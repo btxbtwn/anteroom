@@ -13,6 +13,11 @@ private func openMorePage(_ name: String, app: XCUIApplication) {
     }
     XCTAssertTrue(destination.waitForExistence(timeout: 10))
     destination.tap()
+    // Under load a tap can land while the More list is still settling and be
+    // dropped (#2136); tap the row once more before giving up on the page.
+    let page = app.navigationBars[name]
+    if !page.waitForExistence(timeout: 5), destination.isHittable { destination.tap() }
+    XCTAssertTrue(page.waitForExistence(timeout: 10), "\(name) opened from More")
 }
 
 @MainActor
