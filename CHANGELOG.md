@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1294 — 2026-11-28
+
+- Browser checks run desktop and phone projects separately so changes can be verified sooner.
+
 ## 0.1.1293 — 2026-11-28
 
 - On iPhone, photos you add no longer say they didn't upload when they did.
