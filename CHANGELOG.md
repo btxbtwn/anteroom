@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1295 — 2026-11-28
+
+- Kept the **Analytics → Sales records** filter bar on a single row at 1280px and wider desktop viewports while keeping the phone **Filters** toggle.
+
 ## 0.1.1294 — 2026-11-28
 
 - Browser checks run desktop and phone projects separately so changes can be verified sooner.
