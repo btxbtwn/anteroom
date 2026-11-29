@@ -36,7 +36,7 @@ workflow.
    auto-merge, as AGENTS.md requires before pushing to a queued PR, and never
    turns it back on: another review can arrive on the same commit at any time,
    so whoever has checked every finding queues the PR again. Claude verifies
-   each open finding and each failed CI job (from the failed-job log), fixes
+   each open finding and each failed CI job, fixes
    the real ones and, when GitHub reports `mergeable_state=dirty`, merges
    `origin/main` and resolves conflict markers (never for a PR that is only
    behind). It runs the narrowest tests, commits and pushes. Its push uses
@@ -44,9 +44,14 @@ workflow.
    push with the workflow token would start no CI), and the action's wrapper
    only pushes to the PR's branch. Claude cannot edit `.github/`,
    `anteroom/VERSION` or `CHANGELOG.md`; a merge that conflicts in any of
-   those paths is left to a person, with one note per head. `post-autofix` then:
+   those paths is left to a person, with one note per head. For failed CI,
+   Claude reads the failed attempt's logs and reproduces the failure in a
+   detached checkout of the exact merge commit CI tested. It verifies the
+   repair there and pushes from the PR branch. If that checkout is
+   unavailable, the failure stays open. `post-autofix` then:
    - counts a finding, CI job or merge as fixed only when Claude's own commit
      is on the branch;
+   - leaves failed CI jobs marked already addressed open for a passing CI run;
    - flags a pushed change to a protected path as blocking (changes the merge
      brings in from `main` are not counted);
    - replies in every finding's thread and posts the round's result (including

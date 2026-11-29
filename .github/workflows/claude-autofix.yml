@@ -62,6 +62,7 @@ jobs:
       open: ${{ steps.out.outputs.open }}
       same_repo: ${{ steps.out.outputs.same_repo }}
       ci_run_id: ${{ steps.out.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.out.outputs.ci_run_attempt }}
       skip: ${{ steps.out.outputs.skip }}
     steps:
       - name: Resolve
@@ -71,14 +72,17 @@ jobs:
           INPUT_PR: ${{ inputs.pr_number || github.event.pull_request.number || 0 }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
           CI_RUN: ${{ github.event.workflow_run.id || '' }}
+          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt || '' }}
         run: |
           set -euo pipefail
           pr="$INPUT_PR"
           ci_run_id=""
+          ci_run_attempt=""
           if [ "$EVENT" = "workflow_run" ]; then
             pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" \
               --jq "map(select(.state == \"open\" and (.draft | not) and .head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$GITHUB_REPOSITORY\")) | .[0].number // empty")"
             ci_run_id="$CI_RUN"
+            ci_run_attempt="$CI_ATTEMPT"
             if [ -z "$pr" ]; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
               echo "No open same-repo pull request for $HEAD_SHA."
@@ -100,6 +104,7 @@ jobs:
           echo "same_repo=$same_repo" >> "$GITHUB_OUTPUT"
           echo "open=$open" >> "$GITHUB_OUTPUT"
           echo "ci_run_id=$ci_run_id" >> "$GITHUB_OUTPUT"
+          echo "ci_run_attempt=$ci_run_attempt" >> "$GITHUB_OUTPUT"
           if [ "$same_repo" = "true" ] && [ "$open" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
           else
@@ -126,6 +131,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ needs.resolve.outputs.pr }}
       CI_RUN_ID: ${{ needs.resolve.outputs.ci_run_id }}
+      CI_RUN_ATTEMPT: ${{ needs.resolve.outputs.ci_run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,6 +186,15 @@ jobs:
           python -m venv .venv
           ./scripts/install-locked.sh .venv/bin/python dev
           npm ci --no-audit --no-fund
+      - name: Install dependencies for the exact CI checkout
+        if: steps.prepare.outputs.ci_checkout_ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}/claude-autofix/ci-checkout/anteroom
+        run: |
+          python -m venv .venv
+          ./scripts/install-locked.sh .venv/bin/python dev
+          npm ci --no-audit --no-fund
       - name: Load output schema
         if: steps.prepare.outputs.skip == 'false'
         id: schema
@@ -211,7 +226,7 @@ jobs:
             --permission-mode acceptEdits
             --add-dir ${{ runner.temp }}/claude-autofix
             --add-dir ${{ steps.bot.outputs.dir }}
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(cd:*),Bash(ls:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git fetch:*),Bash(git merge:*),Bash(./check.sh --fast:*),Bash(.venv/bin/python -m pytest:*),Bash(anteroom/.venv/bin/python -m pytest:*),Bash(.venv/bin/ruff:*),Bash(anteroom/.venv/bin/ruff:*),Bash(npx vitest:*),Bash(npm test:*),Bash(npm run lint:*),Bash(node --test:*),Bash(gh pr view:*)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(cd:*),Bash(ls:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git fetch:*),Bash(git merge:*),Bash(./check.sh --fast:*),Bash(.venv/bin/python -m pytest:*),Bash(anteroom/.venv/bin/python -m pytest:*),Bash(.venv/bin/alembic heads:*),Bash(.venv/bin/ruff:*),Bash(anteroom/.venv/bin/ruff:*),Bash(npx vitest:*),Bash(npm test:*),Bash(npm run lint:*),Bash(node --test:*),Bash(gh pr view:*)"
             --disallowedTools "Edit(.github/**),Write(.github/**),Edit(${{ steps.bot.outputs.dir }}/**),Write(${{ steps.bot.outputs.dir }}/**),Edit(anteroom/VERSION),Write(anteroom/VERSION),Edit(CHANGELOG.md),Write(CHANGELOG.md)"
             --json-schema '${{ steps.schema.outputs.json }}'
       - name: Reply to findings
