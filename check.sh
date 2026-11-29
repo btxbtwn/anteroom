@@ -75,8 +75,9 @@ fi
 
 # Same rule as CI's Changelog job, uncommitted notes included. It runs before
 # the long suites: adding a missing note changes the head, so stop here first.
+BEFORE_CHANGELOG=${#FAILED[@]}
 run "Anteroom version and changelog" bash -c "'$PY' anteroom/scripts/check-version-sync.py && '$PY' anteroom/scripts/check-changelog.py --base '$BASE'"
-if [[ " ${FAILED[*]} " == *" Anteroom version and changelog "* ]]; then
+if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
   echo
   echo "Fix the version or release note above before running the other checks."
   exit 1
