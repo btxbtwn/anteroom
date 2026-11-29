@@ -1,1 +1,0 @@
-- Reuse full-size photos you already opened on the web and iPhone instead of downloading them again every time.
