@@ -25,6 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.config import MAX_PHOTO_COUNT
+from anteroom.database import json_value
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
@@ -856,38 +857,73 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         raise McpToolError(f"marketplace must be one of: {', '.join(sorted(MARKETS))}.")
     unsent_only = bool(args.get("unsent_edits_only"))
     box_id = str(args.get("box_id") or "").strip() or None
+    favorites_only = bool(args.get("favorites_only"))
     limit = _bounded_int(args.get("limit"), default=25, minimum=1, maximum=100)
     offset = _bounded_int(args.get("offset"), default=0, minimum=0, maximum=10000)
 
-    convs = list(
-        db.scalars(
-            select(Conversation).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
-        ).all()
-    )
+    conv_query = select(Conversation).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
     if status_filter:
-        convs = [c for c in convs if c.status == status_filter]
+        conv_query = conv_query.where(Conversation.status == status_filter)
     if box_id:
-        convs = [c for c in convs if c.box_id == box_id]
-    if args.get("favorites_only"):
-        convs = [c for c in convs if c.favorite]
+        conv_query = conv_query.where(Conversation.box_id == box_id)
+    if favorites_only:
+        conv_query = conv_query.where(Conversation.favorite.is_(True))
+    convs = list(db.scalars(conv_query).all())
+    if not convs:
+        return {"total": 0, "offset": offset, "limit": limit, "items": []}
 
+    has_conv_filter = bool(status_filter or box_id or favorites_only)
+    conv_ids = [c.id for c in convs]
+
+    # Read compact stored inventory_fields plus only the two extra keys search_inventory
+    # uses (condition and revision-only labels), avoiding ~35 KB full listing_json blobs.
     revisions_by_conv: dict[str, str] = {}
     fields_by_conv: dict[str, dict[str, Any]] = {}
-    for conv_id, rev_id, doc in db.execute(
-        select(Listing.conversation_id, Listing.current_revision_id, ListingRevision.listing_json)
+    listing_query = (
+        select(
+            Listing.conversation_id,
+            Listing.current_revision_id,
+            ListingRevision.inventory_fields,
+            json_value(ListingRevision.listing_json, "condition"),
+            json_value(ListingRevision.listing_json, "labels"),
+        )
         .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
-    ).all():
+    )
+    if has_conv_filter:
+        listing_rows = []
+        for start in range(0, len(conv_ids), 500):
+            batch = conv_ids[start : start + 500]
+            listing_rows.extend(db.execute(listing_query.where(Listing.conversation_id.in_(batch))).all())
+    else:
+        listing_rows = db.execute(listing_query).all()
+    for conv_id, rev_id, inv_fields, condition, doc_labels in listing_rows:
         if rev_id:
             revisions_by_conv[conv_id] = rev_id
-        if isinstance(doc, dict):
+        if isinstance(inv_fields, dict):
+            doc = dict(inv_fields)
+            if condition is not None:
+                doc["condition"] = condition
+            if doc_labels is not None:
+                doc["labels"] = doc_labels
             fields_by_conv[conv_id] = doc
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
     unsent_ids = unsent_edits(db, convs, revisions_by_conv, commit_backfill=False)
 
+    photo_count_query = (
+        select(Photo.conversation_id, func.count(Photo.id))
+        .where(Photo.marketplace.is_(None))
+        .group_by(Photo.conversation_id)
+    )
     photo_counts: dict[str, int] = {}
-    for conv_id in db.scalars(select(Photo.conversation_id).where(Photo.marketplace.is_(None))).all():
-        photo_counts[conv_id] = photo_counts.get(conv_id, 0) + 1
+    if has_conv_filter:
+        for start in range(0, len(conv_ids), 500):
+            batch = conv_ids[start : start + 500]
+            for conv_id, count in db.execute(photo_count_query.where(Photo.conversation_id.in_(batch))).all():
+                photo_counts[conv_id] = int(count)
+    else:
+        for conv_id, count in db.execute(photo_count_query).all():
+            photo_counts[conv_id] = int(count)
 
     matched: list[dict[str, Any]] = []
     for conv in convs:
