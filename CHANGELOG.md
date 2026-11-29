@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1321 — 2026-11-29
+
+- Inventory: show the load failure reason and a Retry button when listings fail to load, stack the Overview list cleanly on phones without horizontal scrolling, and open Price inconsistency details in a tap-accessible popover.
+
+## 0.1.1320 — 2026-11-29
+
+- The privacy policy now says what happens to feedback your AI app sends to Anteroom: it is kept with your account, and on myanteroom.com it is also emailed to the Anteroom team.
+
 ## 0.1.1319 — 2026-11-29
 
 - New listings now check every photo for flaws, including back, inside and tag photos and the area around the buttons. Each stain, mark or fray goes on its own line in the description, with where it is and how many marks there are, instead of being skipped or merged into "one spot".
