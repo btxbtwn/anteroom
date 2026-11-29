@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1341 — 2026-11-29
+
+- Record which verified eBay or Etsy account owns each listing and sale, retain ended listing IDs after delist or relist, and refuse signing in as a different seller while an account is connected.
+
 ## 0.1.1340 — 2026-11-29
 
 - Photo previews, publishing and AI readings on the web no longer download the same photo from storage again each time, so they start sooner.

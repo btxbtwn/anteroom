@@ -1,1 +1,0 @@
-- Record which verified eBay or Etsy account owns each listing and sale, retain ended listing IDs after delist or relist, and refuse signing in as a different seller while an account is connected.
