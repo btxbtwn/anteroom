@@ -45,15 +45,13 @@ leaves the deployment waiting and reports which one failed:
 
 - No open issue carries the `production-hold` label.
 - `https://myanteroom.com/api/health` and `/api/ready` pass on the live version.
-- Every Fly `app` and `worker` Machine is `started`.
-- No `worker` Machine was OOM-killed in the last three hours, and its lowest
-  available memory over the last 30 minutes is at least 500 MiB. These are
-  read with a read-only Fly token kept in the Mac's Keychain.
-
+- Every Fly `app` and `worker` Machine is `started`, read with a read-only Fly
+  token kept in the Mac's Keychain.
 It approves only `Deploy hosted` and Chrome Web Store runs waiting on
 `production`, never changes Fly, the database or a workflow, and after an
-approved hosted deploy confirms the new version is live. The memory rule is
-strict while #2358 is open; loosen it only with measurements from that issue.
+approved hosted deploy confirms the new version is live. Worker memory and
+recent OOM exits are reported with each approval but do not block it (owner's
+decision, 2026-11-29; see #2358).
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
