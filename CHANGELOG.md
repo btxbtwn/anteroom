@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1317 — 2026-11-29
+
+- Anteroom opens on Today so you can see what needs attention before the daily numbers. Failed alert actions and goal deletions show an error, and deleting a goal asks you to confirm.
+
 ## 0.1.1316 — 2026-11-29
 
 - On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
