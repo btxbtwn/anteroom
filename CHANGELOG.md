@@ -6,6 +6,16 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1329 — 2026-11-29
+
+- The Depop jeans form shows the available US package sizes and the suggested size.
+- Enter flat measurements on Depop drafts in inches or centimeters, or use the measurements from Item Details.
+- Save a Depop listing link copied from the app.
+
+## 0.1.1328 — 2026-11-29
+
+- Bulk upload and regenerate review dialogs now trap keyboard focus, close with Escape (dismissing enlarged photos first), use shared buttons and inputs, and label the cost field **Cost of goods**.
+
 ## 0.1.1327 — 2026-11-29
 
 - Confirm before removing AI keys, signing out of AI providers, revoking agent tokens, disconnecting agent apps, forgetting assistant memories, or deleting business expenses.
