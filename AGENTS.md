@@ -10,8 +10,10 @@ and `deploy-hosted.yml`,
 which runs `alembic upgrade head` on the production database and deploys the
 hosted API to Fly.io. The hosted deploy and the Chrome Web Store upload run in
 the `production` environment, which waits for the owner's approval (since
-2026-11-29); the Version bump and the macOS release build do not wait. Agents
-never approve a `production` deployment. Agents open every PR ready for review
+2026-11-29); the Version bump and the macOS release build do not wait. Only the
+scheduled deploy approver may approve one for the owner, and only when its
+checklist passes (see [docs/ci.md](docs/ci.md)); no other agent approves a
+`production` deployment. Agents open every PR ready for review
 and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
 ready to merge (see **Pull requests**), then stay with it until it merges.
 GitHub checks only CI before merging a queued PR; everything else is the

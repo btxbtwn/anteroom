@@ -38,6 +38,23 @@ merge since the last one. To hold production, the owner leaves the deployment
 unapproved; do not disable auto-merge on PRs for that. The Version workflow and
 the macOS release build use the `release` environment and still start on merge.
 
+The owner may approve a waiting deployment by hand at any time. A scheduled
+deploy approver (a T3 Code task on the owner's Mac, at most one approval every
+30 minutes) approves for the owner only when all of these hold, and otherwise
+leaves the deployment waiting and reports which one failed:
+
+- No open issue carries the `production-hold` label.
+- `https://myanteroom.com/api/health` and `/api/ready` pass on the live version.
+- Every Fly `app` and `worker` Machine is `started`.
+- No `worker` Machine was OOM-killed in the last three hours, and its lowest
+  available memory over the last 30 minutes is at least 500 MiB. These are
+  read with a read-only Fly token kept in the Mac's Keychain.
+
+It approves only `Deploy hosted` and Chrome Web Store runs waiting on
+`production`, never changes Fly, the database or a workflow, and after an
+approved hosted deploy confirms the new version is live. The memory rule is
+strict while #2358 is open; loosen it only with measurements from that issue.
+
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
 2.7 runs. Choosing backend tests from the changed files would not help:
