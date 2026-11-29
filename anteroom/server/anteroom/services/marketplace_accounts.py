@@ -29,14 +29,18 @@ from sqlalchemy.orm import Session
 from anteroom.database import SessionLocal, claim_in_worker_session, in_worker_session
 from anteroom.models.marketplace_sign_in import MarketplaceSignIn
 from anteroom.models.ownership import LOCAL_USER_ID
-from anteroom.services import relay_client
+from anteroom.services import marketplace_connections, relay_client
 from anteroom.services.keychain import (
+    delete_connection_tokens,
     delete_marketplace_account,
     get_marketplace_accounts,
     get_relay_device,
+    set_connection_tokens,
     set_marketplace_account,
+    update_connection_tokens,
     update_marketplace_accounts,
 )
+from anteroom.services.marketplace_connections import DifferentSellerError
 from anteroom.services.relay_client import RelayError, relay_request
 from anteroom.services.marketplace_errors import marketplace_call
 
@@ -251,7 +255,27 @@ async def finish_sign_in(marketplace: str, state: str, claim: str) -> dict:
         await in_worker_session(partial(_end_sign_in, taken=True), marketplace, state, message)
         raise RelayError(message, resp.status_code)
     account = _account_record(result)
-    await asyncio.to_thread(set_marketplace_account, marketplace, account)
+    current_accounts = await _accounts()
+    def _record_connection(db: Session):
+        marketplace_connections.sync_from_credentials(db, marketplace, accounts=current_accounts)
+        return marketplace_connections.record_sign_in(db, marketplace, account)
+
+    try:
+        conn = await in_worker_session(_record_connection)
+    except DifferentSellerError as exc:
+        # Unlink the mismatched account from this device on the relay if an older relay linked it,
+        # leaving the connected seller's relay link untouched.
+        wrong_id = account.get("accountId")
+        if wrong_id and await asyncio.to_thread(get_relay_device):
+            try:
+                await relay_request("DELETE", f"/studio/accounts/{marketplace}/{wrong_id}")
+            except Exception as unlink_exc:  # noqa: BLE001 - best-effort cleanup
+                log.warning("could not unlink mismatched %s account on the relay: %s", marketplace, unlink_exc)
+        await in_worker_session(partial(_end_sign_in, taken=True), marketplace, state, str(exc))
+        raise
+    account_with_conn = {**account, "connectionId": conn.id}
+    await asyncio.to_thread(set_connection_tokens, conn.id, account_with_conn)
+    await asyncio.to_thread(set_marketplace_account, marketplace, account_with_conn)
     for warning in result.get("warnings") or []:
         log.warning("%s sign-in: %s", name, warning)
     start_listening()
@@ -280,6 +304,15 @@ async def start_sign_in(marketplace: str, features: list[str] | None = None, cli
     _stop_watching(marketplace)
     params = {"features": ",".join(features)} if features else {}
     params["returnTo"] = _return_to(marketplace, client)
+    current_accounts = await _accounts()
+    def _expected_account(db: Session) -> str | None:
+        marketplace_connections.sync_from_credentials(db, marketplace, accounts=current_accounts)
+        conn = marketplace_connections.active_connection(db, marketplace)
+        return conn.account_id if conn is not None else None
+
+    expected_account_id = await in_worker_session(_expected_account)
+    if expected_account_id:
+        params["expectedAccountId"] = expected_account_id
     resp = await relay_request("POST", f"/studio/oauth/{marketplace}/start", params=params)
     if resp.status_code == 503:
         raise RelayError(f"{NAMES[marketplace]} sign-in isn't set up on Anteroom's relay yet.", 503)
@@ -312,11 +345,24 @@ async def disconnect(marketplace: str) -> None:
     _check(marketplace)
     await asyncio.to_thread(cancel_sign_in, marketplace)
     account = (await _accounts()).get(marketplace)
-    if account and account.get("accountId") and await asyncio.to_thread(get_relay_device):
+    def _mark_disconnected(db: Session) -> tuple[list[str], str | None]:
+        conn = marketplace_connections.active_connection(db, marketplace)
+        active_account_id = conn.account_id if conn is not None else None
+        ids = marketplace_connections.mark_disconnected(db, marketplace)
+        return ids, active_account_id
+
+    disconnected_ids, db_account_id = await in_worker_session(_mark_disconnected)
+    unlink_account_id = (account or {}).get("accountId") or db_account_id
+    if unlink_account_id and await asyncio.to_thread(get_relay_device):
         try:
-            await relay_request("DELETE", f"/studio/accounts/{marketplace}/{account['accountId']}")
+            await relay_request("DELETE", f"/studio/accounts/{marketplace}/{unlink_account_id}")
         except Exception as exc:  # noqa: BLE001 - forget locally regardless
             log.warning("could not unlink %s on the relay: %s", marketplace, exc)
+    token_ids = set(disconnected_ids)
+    if account and account.get("connectionId"):
+        token_ids.add(str(account["connectionId"]))
+    for conn_id in token_ids:
+        await asyncio.to_thread(delete_connection_tokens, conn_id)
     await asyncio.to_thread(delete_marketplace_account, marketplace)
     if not await _accounts() and not _on_web():
         relay_client.stop_stream()
@@ -360,18 +406,26 @@ def _claim_refresh(marketplace: str, claim: str, rejected: str | None) -> tuple[
 
 def _store_refresh(marketplace: str, claim: str, used: dict, refreshed: dict) -> bool:
     """Save refreshed tokens unless the connection changed since the claim."""
-    outcome = {"stored": False}
+    outcome: dict[str, Any] = {"stored": False, "connectionId": None, "saved": None}
 
     def store(accounts):
         current = accounts.get(marketplace)
         if not current or any(current.get(key) != used.get(key) for key in ("accountId", "connectedAt", "refreshToken")):
             return
         held = current.get("refreshClaim")
-        accounts[marketplace] = {**refreshed, "refreshClaim": held} if held and held.get("id") != claim else refreshed
+        saved = {**refreshed, "refreshClaim": held} if held and held.get("id") != claim else refreshed
+        accounts[marketplace] = saved
         outcome["stored"] = True
+        outcome["connectionId"] = saved.get("connectionId")
+        outcome["saved"] = saved
 
     update_marketplace_accounts(store)
-    return outcome["stored"]
+    if outcome["stored"] and outcome["connectionId"]:
+        try:
+            set_connection_tokens(str(outcome["connectionId"]), outcome["saved"])
+        except Exception:  # noqa: BLE001 - active map already saved
+            log.debug("could not mirror refreshed tokens for %s", outcome["connectionId"], exc_info=True)
+    return bool(outcome["stored"])
 
 
 def _release_refresh(marketplace: str, claim: str) -> None:
@@ -403,13 +457,21 @@ def _fresh(account: dict, rejected: str | None) -> bool:
 
 def _mark_sign_in_required(marketplace: str, used: dict, message: str) -> None:
     """Remember a refused grant without invalidating a newer connection or its reviews."""
+    conn_id: list[str | None] = [None]
+
     def mark(accounts):
         current = accounts.get(marketplace)
         if current and all(current.get(key) == used.get(key) for key in
                            ("accountId", "connectedAt", "accessToken", "refreshToken")):
             accounts[marketplace] = {**current, "authError": message}
+            conn_id[0] = current.get("connectionId")
 
     update_marketplace_accounts(mark)
+    if conn_id[0]:
+        try:
+            update_connection_tokens(str(conn_id[0]), lambda saved: saved.update({"authError": message}) if saved else None)
+        except Exception:  # noqa: BLE001 - best-effort mirror
+            log.debug("could not mirror authError for %s", conn_id[0], exc_info=True)
 
 
 async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
@@ -480,7 +542,7 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
 
 
 @marketplace_call("etsy")
-async def etsy_api(method: str, path: str, **kwargs: Any):
+async def etsy_api(method: str, path: str, *, expected_identity: tuple[str, str] | None = None, **kwargs: Any):
     """Call Etsy's API (``path`` under /v3/application/) through the relay.
 
     A 401 from Etsy means the call was refused before it ran, so it is sent once
@@ -489,7 +551,16 @@ async def etsy_api(method: str, path: str, **kwargs: Any):
     if method.upper() not in {"GET", "HEAD"}:
         from anteroom.services.listing_mode import require
         await asyncio.to_thread(require, "direct")
+
+    async def _check_identity() -> None:
+        if expected_identity is None:
+            return
+        from anteroom.services.etsy_workspace import assert_identity
+
+        await asyncio.to_thread(assert_identity, expected_identity)
+
     async def send(token: str):
+        await _check_identity()
         for upload in (kwargs.get("files") or {}).values():
             handle = upload[1] if isinstance(upload, tuple) else None
             if handle is not None and hasattr(handle, "seek"):
@@ -501,10 +572,12 @@ async def etsy_api(method: str, path: str, **kwargs: Any):
             **kwargs,
         )
 
+    await _check_identity()
     token = await access_token("etsy")
     resp = await send(token)
     if resp.status_code == 401 and not relay_refused(resp):
         resp = await send(await access_token("etsy", rejected=token))
+    await _check_identity()
     if relay_refused(resp):
         raise RelayError(RELAY_REFUSED, 401)
     if resp.status_code == 401:
@@ -751,6 +824,8 @@ def _sign_ins() -> dict[str, tuple[str | None, str | None]]:
 def status() -> dict:
     """Blocking: reads the database. Call from a worker thread or a plain route."""
     accounts = get_marketplace_accounts()
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=accounts)
     sign_ins = _sign_ins()
     out = {}
     for marketplace in MARKETPLACES:

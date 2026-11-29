@@ -823,18 +823,29 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
     attempted = False
     rejected = False
     try:
-        shop_id = await asyncio.to_thread(connected_shop_id)
+        shop_id, connected_at = await asyncio.to_thread(_connected_shop)
+        expected_identity = (shop_id, str(connected_at if connected_at is not None else ""))
         if binding.get("etsy_shop_id") and binding["etsy_shop_id"] != shop_id:
             raise ValueError("This Etsy draft belongs to a different connected shop.")
         await _record(record, {"etsy_shop_id": shop_id})
 
+        def _same_shop() -> bool:
+            current_shop, current_connected = _connected_shop()
+            if (current_shop, str(current_connected if current_connected is not None else "")) != expected_identity:
+                return False
+            from anteroom.database import SessionLocal
+            from anteroom.services import marketplace_connections
+
+            with SessionLocal() as db:
+                return marketplace_connections.verify_active_account(db, "etsy", shop_id)
+
         async def write(method: str, path: str, kind: str, **kwargs):
             nonlocal attempted, rejected
-            if await asyncio.to_thread(connected_shop_id) != shop_id or not await _is_active(active):
+            if not await asyncio.to_thread(_same_shop) or not await _is_active(active):
                 raise ValueError("The Etsy action stopped or the connected shop changed. Check its result.")
             await _record(record, {"etsy_pending_write": kind})
             try:
-                if await asyncio.to_thread(connected_shop_id) != shop_id or not await _is_active(active):
+                if not await asyncio.to_thread(_same_shop) or not await _is_active(active):
                     raise ValueError("The Etsy action stopped or the connected shop changed. Check its result.")
             except (Exception, asyncio.CancelledError):
                 # No request has been sent, so this journal entry is safe to clear.
@@ -842,7 +853,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                 raise
             attempted = True
             try:
-                response = await marketplace_accounts.etsy_api(method, path, **kwargs)
+                response = await marketplace_accounts.etsy_api(method, path, expected_identity=expected_identity, **kwargs)
             except marketplace_accounts.SignInRequired:
                 # Refresh failure or a definite 401 cannot have committed this write.
                 rejected = True
@@ -853,6 +864,8 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                     rejected = True
                     await _record(record, {"etsy_pending_write": None})
                 raise
+            if not await asyncio.to_thread(_same_shop):
+                raise ValueError("The Etsy connection changed after the write. Check its result in Etsy.")
             return response
 
         if action == "update":

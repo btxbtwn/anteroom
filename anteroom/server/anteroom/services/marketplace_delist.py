@@ -32,7 +32,7 @@ from anteroom.models.automation import MarketplaceRelistRule
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_listing import MarketplaceListing, UNSETTLED_STATES
 from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
-from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo, as_dict
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services import browser_bridge, marketplace_accounts
 from anteroom.services.api_job_lock import claim_api_job, job_is_live, release_api_job, start_gate
@@ -336,18 +336,23 @@ def _forget_deleted_listing(db: Session, conv_id: str, marketplace: str, deleted
     Anteroom's own listing live, so its record stays.
     """
     records = MarketplaceListingRepo(db)
-    record = records.get(conv_id, marketplace)
+    row = records.row(conv_id, marketplace)
+    record = as_dict(row)
     if record.get("state") not in {"published", "pending_review"}:
         return
     live_id = listing_id(marketplace, record.get("listing_url"))
     if live_id and deleted_id and str(live_id) != str(deleted_id):
         return
+    from anteroom.services import marketplace_connections
     from anteroom.services.native_marketplaces import _resting_state
 
+    if row is not None:
+        marketplace_connections.archive_listing(db, row, end_reason="delisted", deleted_id=deleted_id)
     records.save(conv_id, marketplace, {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None,
                                         "retry_after": None, "etsy_pending_write": None,
                                         "state": _resting_state(marketplace, record), "listing_url": None,
-                                        "listing_id": None, "revision_id": None, "listed_price": None})
+                                        "listing_id": None, "revision_id": None, "listed_price": None},
+                 connection_id=row.connection_id if row is not None else None)
 
 
 MARKS = ("listed", "sold", "not_listed")
@@ -468,11 +473,27 @@ async def _delete_ebay(item_id: str, record: dict | None = None) -> dict:
 
 
 async def _delete_etsy(item_id: str) -> dict:
+    from anteroom.services import keychain
     from anteroom.services.etsy_listings import connected_shop_id
+    from anteroom.services.etsy_workspace import assert_identity as assert_etsy_identity
 
-    shop_id = connected_shop_id()
+    shop_id = await asyncio.to_thread(connected_shop_id)
+    account = (await asyncio.to_thread(keychain.get_marketplace_accounts)).get("etsy") or {}
+    expected_identity: tuple[str, str] | None = (
+        (str(account["accountId"]), str(account.get("connectedAt", "")))
+        if str(account.get("accountId") or "") == shop_id and account.get("accessToken")
+        else None
+    )
+
+    async def _verify_shop() -> None:
+        if expected_identity is not None:
+            await asyncio.to_thread(assert_etsy_identity, expected_identity)
+        elif await asyncio.to_thread(connected_shop_id) != shop_id:
+            raise ValueError("The Etsy connection changed. Review the action again.")
+
+    api_kwargs = {"expected_identity": expected_identity} if expected_identity is not None else {}
     try:
-        remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}")
+        remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}", **api_kwargs)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return {"ok": True, "state": "deleted", "already": True}
@@ -481,7 +502,9 @@ async def _delete_etsy(item_id: str) -> dict:
         raise ValueError("This Etsy listing belongs to another shop. Connect the shop that owns it.")
     if remote.get("state") == "sold_out":
         raise ValueError("This Etsy listing has sold out. It was not deleted.")
-    await marketplace_accounts.etsy_api("DELETE", f"listings/{item_id}")
+    await _verify_shop()
+    await marketplace_accounts.etsy_api("DELETE", f"listings/{item_id}", **api_kwargs)
+    await _verify_shop()
     return {"ok": True, "state": "deleted"}
 
 

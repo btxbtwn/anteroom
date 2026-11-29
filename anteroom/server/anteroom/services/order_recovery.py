@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
+from anteroom.services import marketplace_connections
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.ebay_client import EbayClient, NS, assert_identity, digest, trading_xml
 from anteroom.services.etsy_workspace import EtsyClient
@@ -156,7 +157,7 @@ async def _read(marketplace: str, start: datetime, end: datetime, page: int, exp
         if (not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows) or len(rows) > PAGE_SIZE
                 or type(count) is not int or count < 0 or (not rows and (page - 1) * PAGE_SIZE < count)):
             raise RecoveryError("Etsy returned an unreadable order page. Nothing on this page was saved.")
-        return [(_etsy_lines(row), row) for row in rows], page * PAGE_SIZE < count, client.assert_current, connection, None
+        return [(_etsy_lines(row), row) for row in rows], page * PAGE_SIZE < count, client.assert_current, connection, None, client.shop_id
     client = await EbayClient.connect()
     connection = _connection(client.seller, expected_connection, connected_at)
     root = ET.Element("GetOrdersRequest", xmlns=NS["e"])
@@ -187,10 +188,15 @@ async def _read(marketplace: str, start: datetime, end: datetime, page: int, exp
         if isinstance(result, BaseException):
             raise result
         verified_orders.append(result)
-    return verified_orders, more == "true", lambda: assert_identity(client.seller), connection, client
+    return verified_orders, more == "true", lambda: assert_identity(client.seller), connection, client, client.seller[0]
 
 
-async def recover_ebay_notification(order_id: str, *, session_factory) -> list[str]:
+async def recover_ebay_notification(
+    order_id: str,
+    *,
+    session_factory,
+    expected_account_id: str | None = None,
+) -> list[str]:
     """Treat a notification as an order hint; use the same verified keys as catch-up.
 
     Notification and Trading order-line IDs are different namespaces. Never
@@ -198,6 +204,8 @@ async def recover_ebay_notification(order_id: str, *, session_factory) -> list[s
     """
     order_id = _id(order_id)
     client = await EbayClient.connect()
+    if expected_account_id is not None and str(client.seller[0]) != str(expected_account_id):
+        raise RecoveryError("This sale belongs to a different eBay account than the connected one.", 409)
     root = ET.Element("GetOrdersRequest", xmlns=NS["e"])
     ET.SubElement(root, "OrderRole").text = "Seller"
     ET.SubElement(root, "OrderStatus").text = "All"
@@ -214,8 +222,9 @@ async def recover_ebay_notification(order_id: str, *, session_factory) -> list[s
         with session_factory() as db:
             with start_gate():
                 assert_identity(client.seller)
+                conn_id = marketplace_connections.active_connection_id(db, "ebay", account_id=client.seller[0])
                 before = {row.id for row in db.query(MarketplaceSale).filter_by(marketplace="ebay", order_id=order_id).all()}
-                result = _save(db, "ebay", lines, observed)
+                result = _save(db, "ebay", lines, observed, connection_id=conn_id)
                 if result["conflicts"]:
                     raise RecoveryError("The notified order conflicts with a saved line. This event will be retried.")
             reconcile_unmatched(db, marketplace="ebay")
@@ -238,14 +247,22 @@ async def _record_amounts(session_factory, marketplace: str, orders: list[tuple[
         logging.getLogger(__name__).warning("%s order amounts could not be recorded; the next check will retry", marketplace)
 
 
-def _save_page(session_factory, marketplace: str, lines: list[OrderLine], observed: datetime, verify) -> tuple[dict, int]:
+def _save_page(
+    session_factory,
+    marketplace: str,
+    lines: list[OrderLine],
+    observed: datetime,
+    verify,
+    account_id: str | None = None,
+) -> tuple[dict, int]:
     with session_factory() as db:
         counts: dict[str, int] = {}
         for attempt in range(2):
             try:
                 with start_gate():
                     verify()
-                    counts = _save(db, marketplace, lines, observed)
+                    conn_id = marketplace_connections.active_connection_id(db, marketplace, account_id=account_id)
+                    counts = _save(db, marketplace, lines, observed, connection_id=conn_id)
                 break
             except IntegrityError:
                 db.rollback()
@@ -257,7 +274,14 @@ def _save_page(session_factory, marketplace: str, lines: list[OrderLine], observ
         return counts, reconcile_unmatched(db, marketplace=marketplace)
 
 
-def _save(db: Session, marketplace: str, lines: list[OrderLine], observed: datetime) -> dict:
+def _save(
+    db: Session,
+    marketplace: str,
+    lines: list[OrderLine],
+    observed: datetime,
+    *,
+    connection_id: str | None = None,
+) -> dict:
     counts = {"recorded": 0, "updated": 0, "unchanged": 0, "conflicts": 0}
     unique = {}
     for line in lines:
@@ -279,10 +303,11 @@ def _save(db: Session, marketplace: str, lines: list[OrderLine], observed: datet
             if possible:
                 counts["conflicts"] += 1
                 continue
-            owner = find_listing(db, marketplace, line.listing_id)
-            sale = MarketplaceSale(marketplace=marketplace, order_id=line.order_id, line_id=line.line_id,
-                                   listing_id=line.listing_id, quantity=line.quantity, order_status=line.status,
-                                   order_updated_at=line.modified_at, order_observed_at=observed, sold_at=line.sold_at,
+            owner = find_listing(db, marketplace, line.listing_id, connection_id=connection_id)
+            sale = MarketplaceSale(marketplace=marketplace, connection_id=connection_id, order_id=line.order_id,
+                                   line_id=line.line_id, listing_id=line.listing_id, quantity=line.quantity,
+                                   order_status=line.status, order_updated_at=line.modified_at,
+                                   order_observed_at=observed, sold_at=line.sold_at,
                                    conversation_id=owner.id if owner else None)
             db.add(sale)
             db.flush()
@@ -296,6 +321,8 @@ def _save(db: Session, marketplace: str, lines: list[OrderLine], observed: datet
         if sale.listing_id and sale.listing_id != line.listing_id:
             counts["conflicts"] += 1
             continue
+        if connection_id is not None and sale.connection_id is None:
+            sale.connection_id = connection_id
         if ((sale.order_observed_at and sale.order_observed_at > observed)
                 or (sale.order_updated_at and line.modified_at and line.modified_at < sale.order_updated_at)
                 or (sale.order_status in {"cancelled", "refunded"} and line.status not in {"cancelled", "refunded"}
@@ -342,13 +369,13 @@ async def recover(marketplace: str, start: date, end: date, page: int, connected
         if boundary < start_at or boundary > end_at:
             raise RecoveryError("The recovery boundary is outside the selected dates.", 422)
         end_at = boundary
-    read, more, verify, connection, client = await _read(marketplace, start_at, end_at, page, connection, connected_at)
+    read, more, verify, connection, client, account_id = await _read(marketplace, start_at, end_at, page, connection, connected_at)
     orders = [lines for lines, _ in read]
     lines = [line for order in orders for line in order]
     if session_factory is None:
         from anteroom import database
         session_factory = database.SessionLocal
-    counts, matched = await asyncio.to_thread(_save_page, session_factory, marketplace, lines, observed, verify)
+    counts, matched = await asyncio.to_thread(_save_page, session_factory, marketplace, lines, observed, verify, account_id)
     await _record_amounts(session_factory, marketplace, [(order[0].order_id, source) for order, source in read if order], observed, client)
     return {"marketplace": marketplace, "connection": connection, "through": end_at.replace(tzinfo=UTC).isoformat(), "page": page, "nextPage": page + 1 if more and page < MAX_PAGES else None,
             "ordersScanned": len(orders), "skippedOrders": sum(not order for order in orders), "matched": matched,

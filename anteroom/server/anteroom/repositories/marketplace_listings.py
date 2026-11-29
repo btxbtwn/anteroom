@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
+from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.models.marketplace_listing import (
     FIELDS,
     LIVE_STATES,
@@ -61,29 +62,67 @@ class MarketplaceListingRepo:
     def __init__(self, db: Session):
         self.db = db
 
-    def row(self, conv_id: str, marketplace: str) -> MarketplaceListing | None:
-        return (self.db.query(MarketplaceListing)
-                .filter(MarketplaceListing.conversation_id == conv_id, MarketplaceListing.marketplace == marketplace)
-                .populate_existing().first())
+    def row(self, conv_id: str, marketplace: str, *, connection_id: str | None = None) -> MarketplaceListing | None:
+        query = self.db.query(MarketplaceListing).filter(
+            MarketplaceListing.conversation_id == conv_id,
+            MarketplaceListing.marketplace == marketplace,
+        )
+        if connection_id is not None:
+            query = query.filter(MarketplaceListing.connection_id == connection_id)
+        else:
+            active_rank = case(
+                (MarketplaceListing.state.in_(LIVE_STATES), 2),
+                (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
+                else_=0,
+            )
+            query = query.order_by(active_rank.desc(), MarketplaceListing.updated_at.desc())
+        return query.populate_existing().first()
 
-    def get(self, conv_id: str, marketplace: str) -> dict:
-        return as_dict(self.row(conv_id, marketplace))
+    def get(self, conv_id: str, marketplace: str, *, connection_id: str | None = None) -> dict:
+        return as_dict(self.row(conv_id, marketplace, connection_id=connection_id))
 
     def for_conversation(self, conv_id: str) -> dict[str, dict]:
+        active_rank = case(
+            (MarketplaceListing.state.in_(LIVE_STATES), 2),
+            (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
+            else_=0,
+        )
         rows = (self.db.query(MarketplaceListing).filter(MarketplaceListing.conversation_id == conv_id)
+                .order_by(active_rank.asc(), MarketplaceListing.updated_at.asc())
                 .populate_existing().all())
         return {row.marketplace: as_dict(row) for row in rows}
 
-    def save(self, conv_id: str, marketplace: str, values: dict, *, replace: bool = False) -> dict:
+    def save(self, conv_id: str, marketplace: str, values: dict, *, replace: bool = False,
+             connection_id: str | None = None) -> dict:
         """Write ``values`` onto the record, creating it. ``replace`` clears every field not named."""
         unknown = set(values) - set(FIELDS)
         if unknown:
             raise KeyError(f"Unknown marketplace listing fields: {sorted(unknown)}")
-        row = self.row(conv_id, marketplace)
+        target_conn = connection_id if connection_id is not None else values.get("connection_id")
+        if target_conn is None and marketplace in {"ebay", "etsy"}:
+            active = self.db.scalars(
+                select(MarketplaceConnection.id)
+                .where(
+                    MarketplaceConnection.marketplace == marketplace,
+                    MarketplaceConnection.status == "active",
+                )
+                .order_by(MarketplaceConnection.connected_at.desc())
+            ).first()
+            target_conn = active
+        row = self.row(conv_id, marketplace, connection_id=target_conn) if target_conn is not None else None
         if row is None:
-            row = MarketplaceListing(conversation_id=conv_id, marketplace=marketplace)
+            candidate = self.row(conv_id, marketplace)
+            if candidate is not None and (target_conn is None or candidate.connection_id in (None, target_conn)):
+                row = candidate
+        if row is None:
+            row = MarketplaceListing(conversation_id=conv_id, marketplace=marketplace, connection_id=target_conn)
             self.db.add(row)
+        elif target_conn is not None and row.connection_id is None:
+            row.connection_id = target_conn
         for name in FIELDS if replace else values:
+            if name == "connection_id" and replace and target_conn is not None and "connection_id" not in values:
+                row.connection_id = target_conn
+                continue
             value = values.get(name)
             setattr(row, name, value if value is not None or name != "state" else "not_saved")
         if "listed_price" in values or replace:

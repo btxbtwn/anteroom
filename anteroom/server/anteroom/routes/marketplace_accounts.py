@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import MarketplaceSale
-from anteroom.services import marketplace_accounts, marketplace_delist
+from anteroom.services import marketplace_accounts, marketplace_connections, marketplace_delist
 from anteroom.services.relay_client import RelayError
 from anteroom.services.vendoo_import import vendoo_binding
 
@@ -67,7 +67,7 @@ class FinishRequest(BaseModel):
 async def _finish(marketplace: str, state: str, claim: str) -> dict:
     try:
         return await marketplace_accounts.finish_sign_in(_marketplace(marketplace), state, claim)
-    except marketplace_accounts.SignInNotFound as exc:
+    except (marketplace_accounts.SignInNotFound, marketplace_accounts.DifferentSellerError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except RelayError as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -118,6 +118,13 @@ def cancel_connect(marketplace: str):
 async def disconnect(marketplace: str):
     await marketplace_accounts.disconnect(_marketplace(marketplace))
     return {"ok": True}
+
+
+@router.get("/api/listings/{conversation_id}/marketplace-history")
+def get_marketplace_history(conversation_id: str, marketplace: str | None = None, db: Session = Depends(get_db)):
+    if db.get(Conversation, conversation_id) is None:
+        raise HTTPException(404, "Listing not found")
+    return {"history": marketplace_connections.listing_history(db, conversation_id, marketplace=marketplace)}
 
 
 def _other_marketplaces(listings: dict, sold_on: str) -> list[str]:

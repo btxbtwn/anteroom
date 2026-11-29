@@ -1127,3 +1127,75 @@ describe("deadlines", () => {
     expect(etsy.status).toBe(504);
   });
 });
+
+describe("expectedAccountId and event accountId", () => {
+  it("refuses reconnecting eBay as a different seller before linking and leaves both devices intact", async () => {
+    const devA = await register();
+    const devB = await register();
+    await connectEbay(devA.token, "seller-x");
+    await connectEbay(devB.token, "seller-y");
+
+    mockEbaySignIn("seller-y");
+    const started = await startSignIn(devA.token, "ebay", { query: "expectedAccountId=seller-x" });
+    const callback = await relay(`/oauth/ebay/callback?code=wrong&state=${started.state}`, { redirect: "manual" });
+    expect(callback.status).toBe(409);
+
+    const polled = await result(devA.token, started.state);
+    expect(polled.status).toBe(200);
+    const body = await polled.json();
+    expect(body.errorCode).toBe("account_mismatch");
+    expect(body.error).toMatch(/different eBay account/i);
+
+    const accountsA = await (await relay("/studio/accounts", authed(devA.token))).json();
+    const accountsB = await (await relay("/studio/accounts", authed(devB.token))).json();
+    expect(accountsA.accounts.map((a) => a.accountId)).toEqual(["seller-x"]);
+    expect(accountsB.accounts.map((a) => a.accountId)).toEqual(["seller-y"]);
+  });
+
+  it("refuses reconnecting Etsy as a different shop before linking", async () => {
+    const devA = await register();
+    await connectEtsy(devA.token, { userId: "801", shopId: "101" });
+
+    mockEtsySignIn("802", "202");
+    const started = await startSignIn(devA.token, "etsy", { query: "expectedAccountId=101" });
+    const callback = await relay(`/oauth/etsy/callback?code=wrong&state=${started.state}`, { redirect: "manual" });
+    expect(callback.status).toBe(409);
+
+    const polled = await result(devA.token, started.state);
+    expect(polled.status).toBe(200);
+    const body = await polled.json();
+    expect(body.errorCode).toBe("account_mismatch");
+
+    const accountsA = await (await relay("/studio/accounts", authed(devA.token))).json();
+    expect(accountsA.accounts.map((a) => a.accountId)).toEqual(["101"]);
+  });
+
+  it("stamps top-level accountId on eBay and Etsy webhook events stored in Inbox", async () => {
+    const device = await register();
+    await connectEbay(device.token, "seller-evt");
+    await connectEtsy(device.token, { userId: "803", shopId: "303" });
+
+    const ebayRes = await postEbayNotification({
+      metadata: { topic: "ORDER_CONFIRMATION" },
+      notification: {
+        notificationId: "evt-account-1",
+        eventDate: now(),
+        publishDate: now(),
+        data: { userId: "seller-evt", orderId: "ord-1" },
+      },
+    });
+    expect(ebayRes.status).toBe(204);
+
+    const etsyRes = await postEtsyWebhook("wh-account-1", {
+      event_type: "order.paid",
+      shop_id: 303,
+      resource_url: "https://api.etsy.com/v3/application/shops/303/receipts/999",
+    });
+    expect(etsyRes.status).toBe(200);
+
+    const stored = await events(device.token);
+    const bySource = Object.fromEntries(stored.map((e) => [e.source, e]));
+    expect(bySource.ebay.accountId).toBe("seller-evt");
+    expect(bySource.etsy.accountId).toBe("303");
+  });
+});

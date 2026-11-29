@@ -136,6 +136,12 @@ def identity() -> tuple[str, str]:
 def assert_identity(expected: tuple[str, str]) -> None:
     if identity() != expected:
         raise EbayFailure("The eBay connection changed. Review the action again.", 409)
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    with SessionLocal() as db:
+        if not marketplace_connections.verify_active_account(db, "ebay", expected[0]):
+            raise EbayFailure("The eBay connection changed. Review the action again.", 409)
 
 
 class EbayClient:
@@ -163,7 +169,7 @@ class EbayClient:
             await asyncio.to_thread(require, "direct")
         if not path.startswith(("/sell/", "/commerce/", "/buy/", "/ws/")) or ".." in path:
             raise EbayFailure("Invalid eBay operation.", 422)
-        assert_identity(self.seller)
+        await asyncio.to_thread(assert_identity, self.seller)
         token = self.token
         response: httpx.Response | None = None
         if app:
@@ -194,7 +200,7 @@ class EbayClient:
             response = await relay_request("POST", "/studio/ebay/research", json_body={
                 "operation": operation, "params": research_params, **regional, **({"image": body["image"]} if operation == "image" and body is not None else {}),
             })
-            assert_identity(self.seller)
+            await asyncio.to_thread(assert_identity, self.seller)
         host = api_host(path)
 
         async def _stream_file(file_path: Path, chunk_size: int = 1024 * 1024):
@@ -240,7 +246,7 @@ class EbayClient:
             if response.status_code == 401:
                 # eBay refused the token before running the call: refresh and send it once more.
                 self.token = await access_token("ebay", rejected=token)
-                assert_identity(self.seller)
+                await asyncio.to_thread(assert_identity, self.seller)
                 response = await send(self.token)
         assert response is not None
         # Never put response bodies in our own words: eBay errors can echo private
@@ -250,7 +256,7 @@ class EbayClient:
         if not response.is_success:
             raise _failure_for(response)
         try:
-            assert_identity(self.seller)
+            await asyncio.to_thread(assert_identity, self.seller)
         except (SignInRequired, EbayFailure) as exc:
             # A successful HTTP write may already have taken effect. A changed
             # connection after its response is uncertain, never a safe failure.

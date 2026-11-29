@@ -32,14 +32,15 @@ import logging
 from collections.abc import Callable
 from typing import cast
 
-from sqlalchemy import CursorResult, delete, select
+from sqlalchemy import CursorResult, delete, or_, select
 from sqlalchemy.orm import Session
 
 from anteroom.models.ebay_action import EbayAction
 from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferPolicy, EbayOfferRule
+from anteroom.models.marketplace_connection import MarketplaceListingHistory
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.services import saved_choices
-from anteroom.services.keychain import delete_marketplace_account, get_marketplace_accounts
+from anteroom.services import marketplace_connections, saved_choices
+from anteroom.services.keychain import delete_connection_tokens, delete_marketplace_account, get_marketplace_accounts
 
 EBAY_CHOICES = "ebay-policies"
 log = logging.getLogger(__name__)
@@ -51,21 +52,42 @@ def purge(user_id: str | None, session_factory: Callable[[], Session]) -> bool:
     if not user_id or str(account.get("accountId") or "") != user_id:
         log.info("eBay reported an account closed that is not the connected one; nothing to delete")
         return False
+    conn_ids: list[str] = []
     with session_factory() as db:
         def deleted(statement) -> int:
             return cast(CursorResult, db.execute(statement)).rowcount
 
+        conn = marketplace_connections.connection_for_account(db, "ebay", user_id)
+        listing_filter = (
+            (MarketplaceListing.marketplace == "ebay")
+            & or_(MarketplaceListing.connection_id == conn.id, MarketplaceListing.connection_id.is_(None))
+            if conn is not None
+            else (MarketplaceListing.marketplace == "ebay")
+        )
+        history_filter = (
+            (MarketplaceListingHistory.marketplace == "ebay")
+            & (MarketplaceListingHistory.connection_id == conn.id)
+            if conn is not None
+            else (MarketplaceListingHistory.marketplace == "ebay") & MarketplaceListingHistory.connection_id.is_(None)
+        )
         rules = select(EbayOfferRule.id).where(EbayOfferRule.account_id == user_id)
         counts = {
             "offer sends": deleted(delete(EbayOfferAttempt).where(EbayOfferAttempt.rule_id.in_(rules))),
             "offer rules": deleted(delete(EbayOfferRule).where(EbayOfferRule.account_id == user_id)),
             "offer approvals": deleted(delete(EbayOfferPolicy).where(EbayOfferPolicy.account_id == user_id)),
             "action receipts": deleted(delete(EbayAction).where(EbayAction.account_id == user_id)),
-            "listing records": deleted(delete(MarketplaceListing).where(MarketplaceListing.marketplace == "ebay")),
+            "listing records": deleted(delete(MarketplaceListing).where(listing_filter)),
+            "listing history": deleted(delete(MarketplaceListingHistory).where(history_filter)),
         }
+        conn_ids = marketplace_connections.mark_disconnected(db, "ebay", user_id)
         db.commit()
     if saved_choices.saved(EBAY_CHOICES, user_id) is not None:
         saved_choices.forget(EBAY_CHOICES)
+    token_ids = set(conn_ids)
+    if account.get("connectionId"):
+        token_ids.add(str(account["connectionId"]))
+    for conn_id in token_ids:
+        delete_connection_tokens(conn_id)
     delete_marketplace_account("ebay")
     log.warning("eBay reported the connected account closed; deleted its sign-in, saved eBay policies and %s",
                 ", ".join(f"{count} {name}" for name, count in counts.items()))

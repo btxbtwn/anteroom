@@ -1,0 +1,466 @@
+"""Tests for issue #2361: verified marketplace connections, connection_id attribution, and ended listing history."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+import uuid
+
+from alembic import command
+import httpx
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from anteroom.database import SessionLocal
+from anteroom.models.conversation import Conversation
+from anteroom.models.marketplace_connection import MarketplaceConnection, MarketplaceListingHistory
+from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.services import (
+    auto_relist,
+    ebay_account_deletion,
+    ebay_client,
+    etsy_listings,
+    etsy_workspace,
+    keychain,
+    marketplace_accounts,
+    marketplace_connections,
+    marketplace_delist,
+    order_recovery,
+    relay_sales,
+    schema_migrations,
+)
+from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+
+
+@pytest.fixture
+def isolated_accounts(monkeypatch):
+    """In-memory Keychain store + clean connection/sign-in/listing/sale tables for one test."""
+    store: dict[str, dict] = {}
+    conn_tokens: dict[str, dict] = {}
+
+    def _get_accounts():
+        return {k: dict(v) for k, v in store.items()}
+
+    def _set_account(marketplace: str, account: dict):
+        store[marketplace] = dict(account)
+
+    def _update_accounts(mutate):
+        mutate(store)
+
+    def _del_account(marketplace: str):
+        store.pop(marketplace, None)
+
+    def _get_conn(cid: str):
+        return dict(conn_tokens[cid]) if cid in conn_tokens else None
+
+    def _set_conn(cid: str, account: dict):
+        conn_tokens[cid] = dict(account)
+        return True
+
+    def _update_conn(cid: str, mutate):
+        cur = conn_tokens.get(cid, {})
+        mutate(cur)
+        if cur:
+            conn_tokens[cid] = cur
+
+    def _del_conn(cid: str):
+        conn_tokens.pop(cid, None)
+        return True
+
+    for mod in (keychain, marketplace_accounts, ebay_client, etsy_listings):
+        if hasattr(mod, "get_marketplace_accounts"):
+            monkeypatch.setattr(mod, "get_marketplace_accounts", _get_accounts)
+    monkeypatch.setattr(keychain, "set_marketplace_account", _set_account)
+    monkeypatch.setattr(keychain, "update_marketplace_accounts", _update_accounts)
+    monkeypatch.setattr(keychain, "delete_marketplace_account", _del_account)
+    monkeypatch.setattr(keychain, "get_connection_tokens", _get_conn)
+    monkeypatch.setattr(keychain, "set_connection_tokens", _set_conn)
+    monkeypatch.setattr(keychain, "update_connection_tokens", _update_conn)
+    monkeypatch.setattr(keychain, "delete_connection_tokens", _del_conn)
+    monkeypatch.setattr(marketplace_accounts, "set_marketplace_account", _set_account)
+    monkeypatch.setattr(marketplace_accounts, "update_marketplace_accounts", _update_accounts)
+    monkeypatch.setattr(marketplace_accounts, "delete_marketplace_account", _del_account)
+    monkeypatch.setattr(marketplace_accounts, "set_connection_tokens", _set_conn)
+    monkeypatch.setattr(marketplace_accounts, "update_connection_tokens", _update_conn)
+    monkeypatch.setattr(marketplace_accounts, "delete_connection_tokens", _del_conn)
+    monkeypatch.setattr(marketplace_accounts, "start_listening", lambda: None)
+    monkeypatch.setattr(marketplace_accounts, "POLL_INTERVAL_S", 60)
+    monkeypatch.setattr(marketplace_accounts.webbrowser, "open", lambda _url: True)
+    monkeypatch.setattr(ebay_account_deletion, "get_marketplace_accounts", _get_accounts)
+    monkeypatch.setattr(ebay_account_deletion, "delete_marketplace_account", _del_account)
+    monkeypatch.setattr(ebay_account_deletion, "delete_connection_tokens", _del_conn)
+
+    def _clean():
+        from anteroom.models.marketplace_sign_in import MarketplaceSignIn
+
+        with SessionLocal() as db:
+            db.query(MarketplaceSignIn).delete()
+            db.query(MarketplaceListingHistory).delete()
+            db.query(MarketplaceSale).delete()
+            db.query(MarketplaceListing).delete()
+            db.query(MarketplaceConnection).delete()
+            db.commit()
+
+    _clean()
+    yield store, conn_tokens
+    _clean()
+
+
+def _make_item(db: Session, title: str = "Vintage Jacket") -> Conversation:
+    conv = Conversation(id=f"conv-{uuid.uuid4().hex[:12]}", title=title)
+    db.add(conv)
+    db.commit()
+    return conv
+
+
+def test_refuses_reconnecting_ebay_as_different_seller_and_preserves_original(isolated_accounts, monkeypatch):
+    store, conn_tokens = isolated_accounts
+    calls: list[tuple[str, str, dict]] = []
+    next_seller = {"accountId": "seller-x", "username": "closet_x"}
+
+    async def fake_relay(method, path, params=None, **kwargs):
+        params = dict(params or {})
+        calls.append((method, path, params))
+        if path.endswith("/start"):
+            return httpx.Response(200, json={"state": f"st-{len(calls)}", "authorizeUrl": "https://auth.ebay.test"})
+        if path == "/studio/oauth/result" and params.get("claim"):
+            return httpx.Response(200, json={
+                "accountId": next_seller["accountId"],
+                "username": next_seller["username"],
+                "tokens": {"accessToken": f"tok-{next_seller['accountId']}", "refreshToken": "ref", "expiresIn": 3600},
+            })
+        if method == "DELETE" and path.startswith("/studio/accounts/"):
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(202, json={"status": "pending"})
+
+    monkeypatch.setattr(marketplace_accounts, "relay_request", fake_relay)
+    monkeypatch.setattr(marketplace_accounts, "get_relay_device", lambda: {"deviceId": "dev-1", "token": "t"})
+
+    # 1. Connect eBay as seller X and save a live listing bound to X.
+    asyncio.run(marketplace_accounts.start_sign_in("ebay"))
+    start_state_1 = next(c for c in calls if c[1].endswith("/start"))
+    assert "expectedAccountId" not in start_state_1[2]
+    done = asyncio.run(marketplace_accounts.finish_sign_in("ebay", "st-1", "claim-1"))
+    assert done == {"marketplace": "ebay", "label": "closet_x"}
+
+    with SessionLocal() as db:
+        conn_x = marketplace_connections.active_connection(db, "ebay")
+        assert conn_x is not None and conn_x.account_id == "seller-x"
+        assert conn_tokens[conn_x.id]["accessToken"] == "tok-seller-x"
+        conv = _make_item(db)
+        MarketplaceListingRepo(db).save(conv.id, "ebay", {
+            "state": "published",
+            "listing_id": "123456789012",
+            "ebay_listing_id": "123456789012",
+            "listing_url": "https://www.ebay.com/itm/123456789012",
+        })
+        row = MarketplaceListingRepo(db).row(conv.id, "ebay")
+        assert row is not None and row.connection_id == conn_x.id
+
+    # 2. Attempt sign-in as seller Y while X is active: start sends expectedAccountId=seller-x,
+    #    and finish refuses even if an older relay returned Y's tokens.
+    next_seller = {"accountId": "seller-y", "username": "closet_y"}
+    asyncio.run(marketplace_accounts.start_sign_in("ebay"))
+    start_call_2 = [c for c in calls if c[1].endswith("/start")][-1]
+    assert start_call_2[2]["expectedAccountId"] == "seller-x"
+    state_2 = f"st-{len(calls)}"
+
+    with pytest.raises(marketplace_accounts.DifferentSellerError, match="closet_x"):
+        asyncio.run(marketplace_accounts.finish_sign_in("ebay", state_2, "claim-2"))
+
+    # Seller X's connection, tokens, listing, and relay link are unchanged; Y was unlinked if linked.
+    assert store["ebay"]["accountId"] == "seller-x"
+    assert store["ebay"]["accessToken"] == "tok-seller-x"
+    assert ("DELETE", "/studio/accounts/ebay/seller-y", {}) in calls
+    assert ("DELETE", "/studio/accounts/ebay/seller-x", {}) not in calls
+    with SessionLocal() as db:
+        conn_after = marketplace_connections.active_connection(db, "ebay")
+        assert conn_after is not None and conn_after.id == conn_x.id and conn_after.account_id == "seller-x"
+        row_after = MarketplaceListingRepo(db).row(conv.id, "ebay")
+        assert row_after is not None and row_after.connection_id == conn_x.id
+
+    # 3. Reconnect as seller X succeeds, keeps the same connection_id, and advances connectedAt.
+    old_identity = ebay_client.identity()
+    next_seller = {"accountId": "seller-x", "username": "closet_x_renamed"}
+    asyncio.run(marketplace_accounts.start_sign_in("ebay"))
+    state_3 = f"st-{len(calls)}"
+    done_3 = asyncio.run(marketplace_accounts.finish_sign_in("ebay", state_3, "claim-3"))
+    assert done_3 == {"marketplace": "ebay", "label": "closet_x_renamed"}
+
+    with SessionLocal() as db:
+        conn_re = marketplace_connections.active_connection(db, "ebay")
+        assert conn_re is not None and conn_re.id == conn_x.id and conn_re.label == "closet_x_renamed"
+        row_re = MarketplaceListingRepo(db).row(conv.id, "ebay")
+        assert row_re is not None and row_re.connection_id == conn_x.id
+    with pytest.raises(ebay_client.EbayFailure):
+        ebay_client.assert_identity(old_identity)
+
+    # 4. Disconnect unlinks X on the relay, clears tokens, and retains the connection row as disconnected.
+    asyncio.run(marketplace_accounts.disconnect("ebay"))
+    assert ("DELETE", "/studio/accounts/ebay/seller-x", {}) in calls
+    assert "ebay" not in store
+    assert conn_x.id not in conn_tokens
+    with SessionLocal() as db:
+        assert marketplace_connections.active_connection(db, "ebay") is None
+        kept = db.get(MarketplaceConnection, conn_x.id)
+        assert kept is not None and kept.status == "disconnected" and kept.disconnected_at is not None
+
+
+def test_etsy_two_shops_refusal_and_write_identity_fence(isolated_accounts, monkeypatch):
+    store, _conn_tokens = isolated_accounts
+    calls: list[tuple[str, str, dict]] = []
+    next_shop = {"accountId": "101", "shopName": "ShopOne", "userId": "901"}
+
+    async def fake_relay(method, path, params=None, **kwargs):
+        params = dict(params or {})
+        calls.append((method, path, params))
+        if path.endswith("/start"):
+            return httpx.Response(200, json={"state": f"etsy-{len(calls)}", "authorizeUrl": "https://auth.etsy.test"})
+        if path == "/studio/oauth/result" and params.get("claim"):
+            return httpx.Response(200, json={
+                "accountId": next_shop["accountId"],
+                "shopName": next_shop["shopName"],
+                "userId": next_shop["userId"],
+                "tokens": {"accessToken": f"{next_shop['userId']}.tok", "refreshToken": "r", "expiresIn": 3600},
+            })
+        if method == "DELETE" and path.startswith("/studio/accounts/"):
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(202, json={"status": "pending"})
+
+    monkeypatch.setattr(marketplace_accounts, "relay_request", fake_relay)
+    monkeypatch.setattr(marketplace_accounts, "get_relay_device", lambda: {"deviceId": "dev-1", "token": "t"})
+
+    asyncio.run(marketplace_accounts.start_sign_in("etsy"))
+    asyncio.run(marketplace_accounts.finish_sign_in("etsy", "etsy-1", "c1"))
+    with SessionLocal() as db:
+        conn_101 = marketplace_connections.active_connection(db, "etsy")
+        assert conn_101 is not None and conn_101.account_id == "101"
+
+    # Attempt to sign in as shop 202 -> refused.
+    next_shop = {"accountId": "202", "shopName": "ShopTwo", "userId": "902"}
+    asyncio.run(marketplace_accounts.start_sign_in("etsy"))
+    start_2 = [c for c in calls if c[1].endswith("/start")][-1]
+    assert start_2[2]["expectedAccountId"] == "101"
+    with pytest.raises(marketplace_accounts.DifferentSellerError, match="ShopOne"):
+        asyncio.run(marketplace_accounts.finish_sign_in("etsy", f"etsy-{len(calls)}", "c2"))
+    assert store["etsy"]["accountId"] == "101"
+
+    # Etsy identity fence checks DB active status even if credentials dict still looks cached.
+    ident = etsy_workspace.identity()
+    etsy_workspace.assert_identity(ident)
+    with SessionLocal() as db:
+        marketplace_connections.mark_disconnected(db, "etsy", "101")
+    with pytest.raises(etsy_workspace.EtsyFailure):
+        etsy_workspace.assert_identity(ident)
+
+
+def test_delist_and_relist_retain_ended_listing_ids_and_match_late_sales(isolated_accounts):
+    store, _ = isolated_accounts
+    store["ebay"] = {"accountId": "seller-hist", "label": "hist_shop", "accessToken": "tok", "connectedAt": 100.0}
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=store)
+        conn = marketplace_connections.active_connection(db, "ebay")
+        assert conn is not None
+        conv = _make_item(db, "Selvedge Denim")
+        MarketplaceListingRepo(db).save(conv.id, "ebay", {
+            "state": "published",
+            "listing_id": "111222333444",
+            "ebay_listing_id": "111222333444",
+            "ebay_sku": "ar-denim",
+            "ebay_offer_id": "offer-1",
+            "listing_url": "https://www.ebay.com/itm/111222333444",
+            "listed_price": 45.0,
+        })
+
+        # Delist clears the live URL on marketplace_listings but preserves the ended ID in history.
+        marketplace_delist._forget_deleted_listing(db, conv.id, "ebay", "111222333444")
+        current = MarketplaceListingRepo(db).row(conv.id, "ebay")
+        assert current is not None and current.listing_url is None and current.listing_id is None
+        hist = marketplace_connections.listing_history(db, conv.id, marketplace="ebay")
+        assert len(hist) == 1
+        assert hist[0]["listingId"] == "111222333444"
+        assert hist[0]["connectionId"] == conn.id
+        assert hist[0]["accountId"] == "seller-hist"
+        assert hist[0]["endReason"] == "delisted"
+
+        # A late order arriving for the ended listing ID still matches this item via history.
+        sale = relay_sales.record_sale(
+            db,
+            marketplace="ebay",
+            order_id="late-ord-1",
+            line_id="late-line-1",
+            listing_id="111222333444",
+            quantity=1,
+            sold_at=datetime.now(UTC).replace(tzinfo=None),
+            connection_id=conn.id,
+        )
+        assert sale is not None
+        assert sale.conversation_id == conv.id
+        assert sale.connection_id == conn.id
+
+        # Auto-relist swap also archives the old listing ID before replacing it.
+        MarketplaceListingRepo(db).save(conv.id, "ebay", {
+            "state": "published",
+            "listing_id": "222333444555",
+            "ebay_listing_id": "222333444555",
+            "listing_url": "https://www.ebay.com/itm/222333444555",
+            "listed_price": 40.0,
+        })
+        auto_relist.swap_tracked_listing_id(
+            db,
+            conv.id,
+            "ebay",
+            old_listing_id="222333444555",
+            new_listing_id="333444555666",
+            new_listing_url="https://www.ebay.com/itm/333444555666",
+            new_price=36.0,
+            now=datetime.now(UTC).replace(tzinfo=None),
+        )
+        db.commit()
+        hist_after = marketplace_connections.listing_history(db, conv.id, marketplace="ebay")
+        assert [h["listingId"] for h in hist_after] == ["222333444555", "111222333444"]
+        assert hist_after[0]["endReason"] == "relisted"
+
+
+def test_webhook_sales_stamp_connection_id_and_refuse_wrong_ebay_account(isolated_accounts, monkeypatch):
+    store, _ = isolated_accounts
+    store["ebay"] = {"accountId": "ebay-seller-1", "label": "ebay_one", "accessToken": "etok", "connectedAt": 10.0}
+    store["etsy"] = {"accountId": "555", "label": "EtsyOne", "accessToken": "999.tok", "connectedAt": 20.0}
+    with SessionLocal() as db:
+        synced = marketplace_connections.sync_from_credentials(db, accounts=store)
+        ebay_conn_id = synced["ebay"].id
+        etsy_conn_id = synced["etsy"].id
+        conv = _make_item(db, "Wool Sweater")
+        conv_id = conv.id
+        MarketplaceListingRepo(db).save(conv_id, "etsy", {
+            "state": "published",
+            "listing_id": "777888",
+            "etsy_shop_id": "555",
+            "listing_url": "https://www.etsy.com/listing/777888",
+        })
+
+    # Etsy webhook stamps connection_id from shop 555.
+    async def read_receipt(shop_id, receipt_id):
+        assert shop_id == "555" and receipt_id == "rcpt-1"
+        return {"transactions": [{"transaction_id": "tx-1", "listing_id": 777888, "quantity": 1, "paid_timestamp": 1700000000}]}
+
+    monkeypatch.setattr("anteroom.services.user_settings.sale_detection_enabled", lambda _m: True)
+    created = asyncio.run(relay_sales.handle_event(
+        {"source": "etsy", "eventType": "order.paid", "accountId": "555", "ids": {"shop_id": ["555"], "receipt_id": ["rcpt-1"]}},
+        session_factory=SessionLocal,
+        read_etsy_receipt=read_receipt,
+    ))
+    assert len(created) == 1
+    with SessionLocal() as db:
+        sale = db.get(MarketplaceSale, created[0])
+        assert sale is not None and sale.connection_id == etsy_conn_id and sale.conversation_id == conv_id
+
+    # eBay webhook for a DIFFERENT userId than connected is refused instead of misattributing.
+    async def fake_connect():
+        return ebay_client.EbayClient("etok", ("ebay-seller-1", "10.0"))
+
+    monkeypatch.setattr(ebay_client.EbayClient, "connect", classmethod(lambda cls: fake_connect()))
+    with pytest.raises(order_recovery.RecoveryError, match="different eBay account"):
+        asyncio.run(relay_sales.handle_event(
+            {"source": "ebay", "eventType": "ORDER_CONFIRMATION", "accountId": "other-seller", "ids": {"userId": ["other-seller"], "orderId": ["ord-wrong"]}},
+            session_factory=SessionLocal,
+            read_etsy_receipt=read_receipt,
+        ))
+    assert ebay_conn_id is not None
+
+
+def test_only_one_live_or_unsettled_listing_per_marketplace_across_connections(isolated_accounts):
+    with SessionLocal() as db:
+        conv = _make_item(db, "Leather Boots")
+        conn_a = MarketplaceConnection(marketplace="ebay", account_id="seller-a", label="A", status="active")
+        conn_b = MarketplaceConnection(marketplace="ebay", account_id="seller-b", label="B", status="disconnected")
+        db.add_all([conn_a, conn_b])
+        db.commit()
+
+        # One published + one resting draft on two connections is allowed.
+        db.add_all([
+            MarketplaceListing(conversation_id=conv.id, marketplace="ebay", connection_id=conn_a.id, state="published"),
+            MarketplaceListing(conversation_id=conv.id, marketplace="ebay", connection_id=conn_b.id, state="draft"),
+        ])
+        db.commit()
+
+        # Promoting the second connection to live or unsettled while the first is live violates the partial unique index.
+        row_b = MarketplaceListingRepo(db).row(conv.id, "ebay", connection_id=conn_b.id)
+        assert row_b is not None
+        row_b.state = "publishing"
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+
+def test_ebay_account_deletion_scopes_to_deleted_connection(isolated_accounts):
+    store, _ = isolated_accounts
+    store["ebay"] = {"accountId": "seller-a", "label": "A", "accessToken": "tok-a", "connectedAt": 1.0}
+    with SessionLocal() as db:
+        conv = _make_item(db, "Canvas Tote")
+        conv_id = conv.id
+        conn_a = MarketplaceConnection(marketplace="ebay", account_id="seller-a", label="A", status="active")
+        conn_b = MarketplaceConnection(marketplace="ebay", account_id="seller-b", label="B", status="disconnected")
+        db.add_all([conn_a, conn_b])
+        db.flush()
+        db.add_all([
+            MarketplaceListing(conversation_id=conv_id, marketplace="ebay", connection_id=conn_a.id, state="published", listing_id="1001"),
+            MarketplaceListing(conversation_id=conv_id, marketplace="ebay", connection_id=conn_b.id, state="draft", listing_id="2002"),
+            MarketplaceListingHistory(conversation_id=conv_id, marketplace="ebay", connection_id=conn_a.id, listing_id="1000"),
+            MarketplaceListingHistory(conversation_id=conv_id, marketplace="ebay", connection_id=conn_b.id, listing_id="2000"),
+        ])
+        db.commit()
+        conn_b_id = conn_b.id
+
+    assert ebay_account_deletion.purge("seller-a", SessionLocal) is True
+    with SessionLocal() as db:
+        remaining = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace="ebay").all()
+        assert len(remaining) == 1 and remaining[0].connection_id == conn_b_id
+        remaining_hist = db.query(MarketplaceListingHistory).filter_by(conversation_id=conv_id, marketplace="ebay").all()
+        assert len(remaining_hist) == 1 and remaining_hist[0].connection_id == conn_b_id
+
+
+def test_previous_release_upgrade_backfills_connections_for_existing_listings_and_sales(migration_engine, monkeypatch):  # noqa: F811
+    engine = migration_engine
+    command.upgrade(migration_config(engine), "8afbfbc151dd")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with engine.begin() as conn:
+        conn.execute(sa.text("INSERT INTO conversations (id, title) VALUES ('old-item', 'Old Coat')"))
+        conn.execute(sa.text(
+            "INSERT INTO photos (id, conversation_id, original_filename, stored_filename, mime_type, size_bytes, display_order) "
+            "VALUES ('old-photo', 'old-item', 'a.jpg', 'old-photo.jpg', 'image/jpeg', 123, 0)"
+        ))
+        conn.execute(sa.text(
+            "INSERT INTO marketplace_listings (id, conversation_id, marketplace, state, listing_id, listing_url, created_at, updated_at) "
+            "VALUES ('ml-ebay', 'old-item', 'ebay', 'published', '999888777666', 'https://www.ebay.com/itm/999888777666', :now, :now), "
+            "('ml-etsy', 'old-item', 'etsy', 'published', '444555', 'https://www.etsy.com/listing/444555', :now, :now)"
+        ), {"now": now})
+        conn.execute(sa.text(
+            "INSERT INTO marketplace_sales (id, marketplace, order_id, line_id, listing_id, conversation_id, state, received_at) "
+            "VALUES ('ms-ebay', 'ebay', 'o1', 'l1', '999888777666', 'old-item', 'new', :now), "
+            "('ms-etsy', 'etsy', 'o2', 'l2', '444555', 'old-item', 'new', :now)"
+        ), {"now": now})
+
+    assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
+
+    creds = {
+        "ebay": {"accountId": "legacy-ebay", "label": "LegacyEbay", "accessToken": "tok-e", "connectedAt": 50.0},
+        "etsy": {"accountId": "888", "label": "LegacyEtsy", "accessToken": "123.tok", "connectedAt": 60.0},
+    }
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: None)
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _val: True)
+    with Session(engine) as db:
+        synced = marketplace_connections.sync_from_credentials(db, accounts=creds)
+        assert set(synced) == {"ebay", "etsy"}
+        ebay_ml = db.get(MarketplaceListing, "ml-ebay")
+        etsy_ml = db.get(MarketplaceListing, "ml-etsy")
+        ebay_ms = db.get(MarketplaceSale, "ms-ebay")
+        etsy_ms = db.get(MarketplaceSale, "ms-etsy")
+        assert ebay_ml is not None and ebay_ml.connection_id == synced["ebay"].id
+        assert etsy_ml is not None and etsy_ml.connection_id == synced["etsy"].id
+        assert ebay_ms is not None and ebay_ms.connection_id == synced["ebay"].id
+        assert etsy_ms is not None and etsy_ms.connection_id == synced["etsy"].id
+        assert db.execute(sa.text("SELECT id FROM photos WHERE conversation_id = 'old-item'")).scalar_one() == "old-photo"

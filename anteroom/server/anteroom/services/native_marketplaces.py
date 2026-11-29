@@ -132,7 +132,12 @@ def _record(db: Session, conv_id: str, marketplace: str) -> dict:
 
 
 def _store(db: Session, conv_id: str, marketplace: str, values: dict) -> dict:
-    return MarketplaceListingRepo(db).save(conv_id, marketplace, values)
+    conn_id = values.get("connection_id")
+    if conn_id is None and marketplace in {"ebay", "etsy"}:
+        from anteroom.services import marketplace_connections
+
+        conn_id = marketplace_connections.active_connection_id(db, marketplace)
+    return MarketplaceListingRepo(db).save(conv_id, marketplace, values, connection_id=conn_id)
 
 
 _CLEARED_ERROR = {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None, "retry_after": None}

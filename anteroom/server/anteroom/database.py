@@ -266,6 +266,10 @@ def load_models() -> None:
     from anteroom.models.marketplace_sale import MarketplaceSale, SaleSyncEvent  # noqa: F401
     from anteroom.models.business_expense import BusinessExpense  # noqa: F401
     from anteroom.models.plaid import PlaidConnection, PlaidTransaction  # noqa: F401
+    from anteroom.models.marketplace_connection import (  # noqa: F401
+        MarketplaceConnection,
+        MarketplaceListingHistory,
+    )
     from anteroom.models.marketplace_listing import MarketplaceListing  # noqa: F401
     from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferPolicy, EbayOfferRule  # noqa: F401
     from anteroom.models.ebay_action import EbayAction  # noqa: F401
@@ -335,6 +339,10 @@ BACKFILLED_COLUMNS: dict[str, dict[str, str]] = {
     },
     "marketplace_listings": {
         "executor": "VARCHAR(16)",
+        "connection_id": "VARCHAR",
+    },
+    "marketplace_sales": {
+        "connection_id": "VARCHAR",
     },
 }
 

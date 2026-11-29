@@ -38,10 +38,18 @@ class MarketplaceSale(SellerOwned, Base):
         Index("ix_marketplace_sales_state", "state"),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_marketplace_sales_seller_conversation_id", deferrable=True, initially="DEFERRED"),
+        ForeignKeyConstraint(["user_id", "connection_id"], ["marketplace_connections.user_id", "marketplace_connections.id"],
+            name="fk_marketplace_sales_seller_connection_id", deferrable=True, initially="DEFERRED"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
     marketplace: Mapped[str] = mapped_column(String, nullable=False)
+    connection_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("marketplace_connections.id", ondelete="SET NULL", name="fk_marketplace_sales_connection_id"),
+        nullable=True,
+        index=True,
+    )
     # eBay order ID / Etsy receipt ID, and the line within it.
     order_id: Mapped[str] = mapped_column(String, nullable=False)
     line_id: Mapped[str] = mapped_column(String, nullable=False)

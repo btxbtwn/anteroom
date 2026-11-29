@@ -33,6 +33,8 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "listing_copy_receipts": "listings",
     "listing_videos": "listings",
     "marketplace_listings": "listings",
+    "marketplace_listing_history": "listings",
+    "marketplace_connections": "settings",
     "messages": "listings",
     "similar_item_reviews": "listings",
     "import_reviews": "listings",

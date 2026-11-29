@@ -10,6 +10,7 @@ function rowToEvent(row) {
     seq: row.seq,
     source: row.source,
     eventType: row.event_type,
+    ...(row.account_id ? { accountId: row.account_id } : {}),
     ids: JSON.parse(row.ids),
     occurredAt: row.occurred_at,
     receivedAt: row.received_at,
@@ -26,11 +27,16 @@ export class Inbox extends DurableObject {
         dedupe_key TEXT NOT NULL UNIQUE,
         source TEXT NOT NULL,
         event_type TEXT NOT NULL,
+        account_id TEXT,
         ids TEXT NOT NULL,
         occurred_at TEXT,
         received_at INTEGER NOT NULL
       )
     `);
+    const eventColumns = this.sql.exec("PRAGMA table_info(events)").toArray();
+    if (!eventColumns.some((col) => col.name === "account_id")) {
+      this.sql.exec("ALTER TABLE events ADD COLUMN account_id TEXT");
+    }
     // Every event ID accepted in the last RETENTION_MS, acknowledged or not,
     // so a captured webhook cannot be delivered (or act) a second time.
     this.sql.exec(`
@@ -57,11 +63,12 @@ export class Inbox extends DurableObject {
       ).toArray();
       if (fresh.length === 0) return null;
       return this.sql.exec(
-        `INSERT INTO events (dedupe_key, source, event_type, ids, occurred_at, received_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO events (dedupe_key, source, event_type, account_id, ids, occurred_at, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         event.dedupeKey,
         event.source,
         event.eventType,
+        event.accountId === null || event.accountId === undefined ? null : String(event.accountId),
         JSON.stringify(event.ids),
         event.occurredAt,
         receivedAt,

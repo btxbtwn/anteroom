@@ -175,7 +175,7 @@ async function handleEbayNotification(request, env) {
     return new Response(null, { status: 204 });
   }
   const box = inbox(env, deviceId);
-  const { duplicate } = await box.add(event);
+  const { duplicate } = await box.add({ ...event, accountId: userId });
   // Keep the link until the event is durable so eBay can retry a failed write.
   if (event.eventType === "MARKETPLACE_ACCOUNT_DELETION") {
     if (!duplicate) await dir.unlink("ebay", userId, deviceId);
@@ -215,7 +215,7 @@ async function handleEtsyWebhook(request, env) {
     console.log("[ETSY]", event.eventType, "for an unlinked shop");
     return json({ ok: true });
   }
-  await inbox(env, deviceId).add(event);
+  await inbox(env, deviceId).add({ ...event, accountId: shopId });
   return json({ ok: true });
 }
 
@@ -264,18 +264,22 @@ async function handleOAuthStart(env, deviceId, marketplace, url) {
   if (marketplace !== "ebay" && marketplace !== "etsy") return json({ error: "unknown marketplace" }, 404);
   const returnTo = allowedReturn(env, marketplace, url.searchParams.get("returnTo"));
   if (!returnTo) return json({ error: "Update Anteroom to connect this marketplace." }, 400);
+  const expectedAccountId = url.searchParams.get("expectedAccountId")?.trim() || null;
+  if (expectedAccountId && !/^[A-Za-z0-9._:-]{1,128}$/.test(expectedAccountId)) {
+    return json({ error: "invalid expectedAccountId" }, 400);
+  }
   const state = randomToken(24);
   if (marketplace === "ebay") {
     if (!ebayConfigured(env) || !env.EBAY_RUNAME) return json({ error: "eBay sign-in is not configured" }, 503);
     const features = (url.searchParams.get("features") || "").split(",").filter(Boolean);
     if (features.some((name) => !Object.hasOwn(EBAY_FEATURE_SCOPES, name))) return json({ error: "unknown eBay permission group" }, 400);
-    await directory(env).startSession(state, deviceId, "ebay", returnTo);
+    await directory(env).startSession(state, deviceId, "ebay", returnTo, null, expectedAccountId);
     return json({ state, authorizeUrl: ebayAuthorizeUrl(env, state, features) });
   }
   if (marketplace === "etsy") {
     if (!etsyConfigured(env)) return json({ error: "Etsy sign-in is not configured" }, 503);
     const verifier = randomToken(48);
-    await directory(env).startSession(state, deviceId, "etsy", returnTo, verifier);
+    await directory(env).startSession(state, deviceId, "etsy", returnTo, verifier, expectedAccountId);
     const authorizeUrl = etsyAuthorizeUrl(env, {
       state,
       challenge: await pkceChallenge(verifier),
@@ -353,6 +357,11 @@ async function handleOAuthCallback(env, marketplace, url) {
       marketplace === "ebay"
         ? await completeEbay(env, url, code)
         : await completeEtsy(env, url, code, session.verifier);
+    if (session.expectedAccountId && String(done.accountId) !== String(session.expectedAccountId)) {
+      const reason = `Signed in to a different ${name} account. Sign in with the connected ${name} account, or disconnect it first.`;
+      await dir.finishSession(state, { marketplace, error: reason, errorCode: "account_mismatch" });
+      return callbackPage({ ok: false, title: `${name} was not connected`, detail: reason }, 409);
+    }
     const link = [{ marketplace, accountId: done.accountId, label: done.label, ...(done.userId ? { etsyUserId: done.userId } : {}) }];
     if (done.userId) link.push({ marketplace: "etsy-user", accountId: done.userId, label: done.label });
     const claim = randomToken(24);

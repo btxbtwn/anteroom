@@ -411,6 +411,10 @@ def swap_tracked_listing_id(
     if row is None:
         row = MarketplaceListing(id=new_id(), conversation_id=conv_id, marketplace=marketplace)
         db.add(row)
+    elif old_listing_id and old_listing_id != new_listing_id:
+        from anteroom.services import marketplace_connections
+
+        marketplace_connections.archive_listing(db, row, end_reason="relisted", deleted_id=old_listing_id)
     row.state = "published"
     row.listing_id = new_listing_id
     if new_listing_url:
