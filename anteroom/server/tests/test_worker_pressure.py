@@ -14,7 +14,12 @@ SELLER = "0b9e2a8c-1d4f-4a1e-9c33-5b7f0e6d2a11"
 
 
 @pytest.fixture(autouse=True)
-def fresh_counters():
+def fresh_counters(monkeypatch):
+    # A hosted lifespan test on the same worker may have run install(), which
+    # stops propagation; give each test the logger as it is before install().
+    monkeypatch.setattr(worker_pressure.log, "propagate", True)
+    monkeypatch.setattr(worker_pressure.log, "handlers", [])
+    monkeypatch.setattr(worker_pressure.log, "level", logging.NOTSET)
     worker_pressure.reset()
     yield
     worker_pressure.reset()
