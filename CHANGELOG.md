@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1296 — 2026-11-29
+
+- Added **Inventory** to the desktop navigation rail in the same position as the phone menu, and named the update button when the rail is open.
+
 ## 0.1.1295 — 2026-11-28
 
 - Kept the **Analytics → Sales records** filter bar on a single row at 1280px and wider desktop viewports while keeping the phone **Filters** toggle.

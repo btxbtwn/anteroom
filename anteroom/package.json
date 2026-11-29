@@ -1,7 +1,7 @@
 {
   "name": "anteroom",
   "private": true,
-  "version": "0.1.1295",
+  "version": "0.1.1296",
   "type": "module",
   "scripts": {
     "dev": "vite",
