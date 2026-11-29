@@ -370,11 +370,22 @@ export interface DraftScheduleInput {
   marketplaces: string[];
   /** True only after the seller confirmed these marketplaces and this time. */
   confirm?: boolean;
+  /** The saved eBay promotion percentage the seller confirmed, without a percent sign. */
+  confirmed_ebay_ad_rate?: string | null;
 }
 
 /** What a refused request answers: one sentence for the seller. */
 export interface ErrorDetail {
   detail: string;
+}
+
+export interface EtsyPackage {
+  item_weight: number;
+  item_length: number;
+  item_width: number;
+  item_height: number;
+  item_weight_unit: string;
+  item_dimensions_unit: string;
 }
 
 export interface Expense {
@@ -510,6 +521,16 @@ export interface HomeToday {
   shares_sent: number;
   offers_sent: number;
   automation_actions: number;
+}
+
+export interface ListRequest {
+  revision_id: string;
+  confirm?: boolean;
+  confirmed_ebay_ad_rate?: string | null;
+  shipping_profile_id?: string | null;
+  readiness_state_id?: string | null;
+  return_policy_id?: string | null;
+  etsy_package?: EtsyPackage | null;
 }
 
 /** The listing's current revision, its revision pointer and its validation. */

@@ -49,7 +49,7 @@ function shortWhen(iso: string): string {
  * `render` draws the trigger, so the same dialog opens from a toolbar button
  * on a desktop and from the listing's menu on a phone.
  */
-export function useDraftScheduleEntry(convId: string, draft: boolean) {
+export function useDraftScheduleEntry(convId: string, draft: boolean, ebayAdRate?: string) {
   const [open, setOpen] = useState(false);
   const state = useDraftSchedule(convId).data;
   const scheduledAt = state?.scheduled_publish_at ?? null;
@@ -63,7 +63,7 @@ export function useDraftScheduleEntry(convId: string, draft: boolean) {
           <DialogDescription>Publish this draft later, on the marketplaces you pick.</DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <DraftScheduleControl convId={convId} />
+          <DraftScheduleControl convId={convId} ebayAdRate={ebayAdRate} />
         </DialogPanel>
       </DialogPopup>
     </Dialog>
@@ -71,7 +71,7 @@ export function useDraftScheduleEntry(convId: string, draft: boolean) {
   return { available, scheduled: Boolean(scheduledAt), label, open: () => setOpen(true), dialog };
 }
 
-function DraftScheduleControl({ convId }: { convId: string }) {
+function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRate?: string }) {
   const queryClient = useQueryClient();
   const scheduleQuery = useDraftSchedule(convId);
   const [whenInput, setWhenInput] = useState(defaultFuture);
@@ -91,8 +91,8 @@ function DraftScheduleControl({ convId }: { convId: string }) {
   });
 
   const schedule = useMutation({
-    mutationFn: ({ at, targets }: { at: string; targets: string[] }) =>
-      api.draftSchedule.schedule(convId, at, targets),
+    mutationFn: ({ at, targets, adRate }: { at: string; targets: string[]; adRate?: string }) =>
+      api.draftSchedule.schedule(convId, at, targets, adRate),
     onSuccess: () => { setError(""); refresh(); },
     onError: (err: Error) => setError(err.message),
   });
@@ -116,12 +116,13 @@ function DraftScheduleControl({ convId }: { convId: string }) {
       setError("Choose a future publish date and time.");
       return;
     }
+    const adRate = markets.includes("ebay") ? ebayAdRate : undefined;
     const ok = await confirmDialog(
-      `Schedule this draft to publish on ${markets.map(marketplaceName).join(", ")} at ${parsed.toLocaleString()}? If you edit this draft before then, Anteroom will unschedule it automatically.`,
+      `Schedule this draft to publish on ${markets.map(marketplaceName).join(", ")} at ${parsed.toLocaleString()}? If you edit this draft before then, Anteroom will unschedule it automatically.${adRate ? `\n\nConfirm eBay ad rate of ${adRate}% on attributed sales.` : ""}`,
       { confirmLabel: "Schedule publish" },
     );
     if (!ok) return;
-    schedule.mutate({ at: parsed.toISOString(), targets: markets });
+    schedule.mutate({ at: parsed.toISOString(), targets: markets, adRate });
   };
 
   if (scheduleQuery.isLoading || !state || typeof state.ready_to_list !== "boolean") return null;
