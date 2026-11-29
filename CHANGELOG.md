@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1316 — 2026-11-29
+
+- On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
+- Editing a scheduled draft on the web or iPhone now unschedules it right away.
+
 ## 0.1.1315 — 2026-11-29
 
 - Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
