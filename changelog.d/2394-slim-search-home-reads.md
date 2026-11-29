@@ -1,2 +1,0 @@
-- Speed up connected AI agent inventory searches by reading compact stored item fields instead of every listing's full document.
-- Speed up the Home page and Needs Attention inbox by checking only each item's latest failed job and avoiding full-table photo and listing scans during duplicate detection.

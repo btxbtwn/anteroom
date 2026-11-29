@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1338 — 2026-11-29
+
+- Speed up connected AI agent inventory searches by reading compact stored item fields instead of every listing's full document.
+- Speed up the Home page and Needs Attention inbox by checking only each item's latest failed job and avoiding full-table photo and listing scans during duplicate detection.
+
 ## 0.1.1337 — 2026-11-29
 
 - Saving an unchanged listing reuses its current revision. Opening revision history loads only what the list shows.
