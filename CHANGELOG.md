@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1318 — 2026-11-29
+
+- Anteroom checks unconfirmed listing actions in the background and shows when it needs Chrome or your help. A lost delist reply triggers a read of the original listing.
+
 ## 0.1.1317 — 2026-11-29
 
 - Anteroom opens on Today so you can see what needs attention before the daily numbers. Failed alert actions and goal deletions show an error, and deleting a goal asks you to confirm.
