@@ -60,6 +60,16 @@ _ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "review_draft_photos",
+        "title": "Review a saved draft against its photos",
+        "description": "Explicitly ask the photo model to check saved draft claims against this item's general photos. "
+                       "Returns the reviewed revision, field verdicts, photo IDs, consistency issues and whether "
+                       "the evidence changed. Can incur model usage. Never edits a draft or reaches a marketplace.",
+        "annotations": {**_ANNOTATIONS, "readOnlyHint": True},
+        "inputSchema": {"type": "object", "properties": {"conversation_id": _CONVERSATION_SCHEMA},
+                        "required": ["conversation_id"], "additionalProperties": False},
+    },
+    {
         "name": "read_size_tag",
         "title": "Read the size tag",
         "description": (
@@ -110,6 +120,7 @@ TOOLS: list[dict[str, Any]] = [
 
 # Saving changes the listing's Item Details, so both need Listings write access.
 PERMISSIONS: dict[str, tuple[str, str]] = {
+    "review_draft_photos": ("listings", "read"),
     "read_size_tag": ("listings", "write"),
     "read_measurements": ("listings", "write"),
 }
@@ -193,7 +204,14 @@ def _read_measurements(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     }}]}
 
 
+def _review_draft(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    from anteroom.services import draft_photo_review
+
+    return {"_after": [{_PLACEHOLDER: draft_photo_review.prepare(db, _conversation_id(args))}]}
+
+
 HANDLERS = {
+    "review_draft_photos": _review_draft,
     "read_size_tag": _read_size_tag,
     "read_measurements": _read_measurements,
 }
@@ -232,13 +250,16 @@ async def finish_reads(reads: list[tuple[dict[str, Any], dict[str, Any]]], *, de
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError
-            if request is not None:
+            if request is not None and spec["kind"] != "draft_review":
                 from anteroom.services.hosted_limits import limit_seller_submissions
 
                 # The hosted app's per-seller budget for new model work, as the buttons have.
                 limit_seller_submissions(request)
             async with asyncio.timeout(remaining):
-                data = await _read_and_save(spec, remaining, deadline)
+                if spec["kind"] == "draft_review":
+                    data = await _review_photos(spec, remaining, request)
+                else:
+                    data = await _read_and_save(spec, remaining, deadline)
             result["content"] = [{"type": "text", "text": json.dumps(data, indent=2, default=str)}]
             result["isError"] = False
         except Exception as exc:  # noqa: BLE001 - each reading reports its own failure
@@ -251,6 +272,8 @@ async def finish_reads(reads: list[tuple[dict[str, Any], dict[str, Any]]], *, de
 def _failure(spec: dict[str, Any], exc: Exception) -> str:
     from anteroom.services.provider_deadlines import provider_label, unwrap
 
+    if spec["kind"] == "draft_review":
+        return f"Photo review of revision {spec['revision_id']} unavailable. Freshness could not be verified."
     what = "size tag" if spec["kind"] == "size_tag" else "measurements"
     if isinstance(exc, TimeoutError):
         return f"Reading the {what} took too long, so nothing was saved. Try again."
@@ -264,6 +287,32 @@ def _failure(spec: dict[str, Any], exc: Exception) -> str:
     log.exception("MCP %s reading failed", what, exc_info=exc)
     who = provider_label(getattr(unwrap(spec.get("provider")), "name", None))
     return f"{who} could not read the {what} in these photos. Nothing was saved."
+
+
+async def _review_photos(spec, remaining, request):
+    from anteroom.database import in_worker_session
+    from anteroom.services import draft_photo_review as review
+    from anteroom.services.hosted_limits import limit_seller_submissions
+
+    reason = review.unavailable_reason(spec)
+    answer = {}
+    if reason is None:
+        try:
+            if request is not None:
+                limit_seller_submissions(request)
+            async with asyncio.timeout(max(0, remaining - 1)):
+                provider = await asyncio.to_thread(_photo_provider, "draft fields")
+                keys = [p[1] for p in spec["photos"]]
+                with tempfile.TemporaryDirectory(prefix="draft-photo-review-") as workdir:
+                    paths = await asyncio.to_thread(_download, keys, Path(workdir), remaining)
+                    answer = await review.assess(provider, paths, spec["claims"], spec["hint"])
+        except HTTPException as exc:
+            reason = f"Photo review unavailable (HTTP {exc.status_code})."
+        except Exception:
+            # Provider and storage errors can contain signed URLs or filesystem paths.
+            reason = "Photo evidence unavailable from storage or the configured photo reader."
+    current = await in_worker_session(review.snapshot, spec["conversation_id"])
+    return review.report(spec, answer, reason, current)
 
 
 async def _read_and_save(spec: dict[str, Any], remaining: float, deadline: float) -> dict[str, Any]:
