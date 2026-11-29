@@ -27,6 +27,17 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, Me
 import { Spinner } from "./ui/spinner";
 import { useDraftScheduleEntry } from "./DraftScheduleControl";
 import { isEbayInventoryLocationEdit } from "./listingChanges";
+import {
+  delistErrorKind,
+  humanizeMarketplaceDetail,
+  humanizeMarketplaceError,
+  inferSettingsTarget,
+  isDeletedDraftError,
+  isDepopAccountAddressError,
+  marketplaceFieldLabel,
+  recoveryFields,
+  settingsTargetForField,
+} from "./marketplaceErrors";
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
 import { rowForField } from "./nativeFieldWarnings";
 import { ebayPromotionMessage, ebayPromotionRate } from "../listingPaths";
@@ -36,7 +47,7 @@ const ORDER: Marketplace[] = ["ebay", "etsy", "poshmark", "mercari", "depop"];
 const REMOTE_DRAFT = new Set<Marketplace>(["ebay", "mercari", "depop", "etsy", "poshmark"]);
 
 type Tone = "live" | "sold" | "neutral" | "busy" | "waiting" | "attention" | "failed" | "idle";
-type Status = { tone: Tone; label: string; href?: string; hrefLabel?: string; detail?: string | null; said?: string | null };
+type Status = { tone: Tone; label: string; href?: string; hrefLabel?: string; detail?: string | null; said?: string | null; hasError?: boolean };
 
 const BUSY = new Set(["saving", "publishing", "updating"]);
 type ActionKind = "check" | "list" | "save_draft" | "update" | "cancel" | "reset" | "reconnect";
@@ -53,30 +64,21 @@ export function reconnectText(name: string, session: ExtensionSessionConnect | u
   return `${name} still needs a sign-in. Finish signing in in the Chrome tab, then choose Reconnect ${name} again.`;
 }
 
-// Errors are durable: drafts written by an older Bridge still carry Depop's
-// wire names after Chrome and the web app update. Normalize at the recovery UI,
-// without rewriting the saved refusal or claiming shipping is now valid.
-const DEPOP_SHIPPING_FIELDS = new Set(["national_shipping", "national_shipping_cost", "shipping", "shipping_methods", "parcel_size"]);
-function recoveryFields(marketplace: Marketplace, draft: NativeDraft) {
-  const fields = (draft.error_fields ?? []).map(item => marketplace === "depop" && DEPOP_SHIPPING_FIELDS.has(item.field)
-    ? { ...item, field: "depop_specifics.parcelSize" } : item);
-  return fields.filter((item, index) => marketplace !== "depop" || item.field !== "depop_specifics.parcelSize"
-    || fields.findIndex(other => other.field === item.field) === index);
-}
-
 function shippingRecovery(marketplace: Marketplace, draft: NativeDraft): string | null {
   return marketplace === "depop" && draft.error_code === "missing_fields"
-    && recoveryFields(marketplace, draft).some(item => item.field === "depop_specifics.parcelSize")
+    && recoveryFields(marketplace, draft).some((item) => item.field === "depop_specifics.parcelSize")
     ? "Check Package size here. Manage your default shipping address in Depop."
     : null;
 }
 
-/** The words chat gets for a refused List: which marketplace, both explanations, and the fields to fix. */
+/** The words chat gets for a refused List: which marketplace, plain-English explanations, and the fields to fix. */
 export function askChatPrompt(marketplace: Marketplace, draft: NativeDraft): string {
   const name = marketplaceName(marketplace);
-  const lines = [`Listing this item on ${name} failed. Anteroom said: ${draft.error || "the listing was refused."}`];
-  if (draft.marketplace_message) lines.push(`${name} said: ${draft.marketplace_message}`);
-  if (/could not find draft/i.test(`${draft.error || ""} ${draft.marketplace_message || ""}`)) {
+  const primary = humanizeMarketplaceError(draft.error, marketplace) || "the listing was refused.";
+  const lines = [`Listing this item on ${name} failed. Anteroom said: ${primary}`];
+  const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
+  if (detail) lines.push(`${name} said: ${detail}`);
+  if (isDeletedDraftError(draft)) {
     lines.push(`The saved ${name} draft was deleted. Leave the listing fields as they are. I will press List again so Anteroom starts a new draft.`);
     return lines.join("\n");
   }
@@ -94,17 +96,12 @@ const NOT_FOR_CHAT = new Set(["signed_out", "challenge", "rate_limited", "networ
 
 /** Whether chat can fix this refusal by changing the listing. */
 export function chatCanFix(draft: NativeDraft, marketplace: Marketplace): boolean {
-  const accountAddress = marketplace === "depop" && draft.error_code === "rejected"
-    && draft.error?.startsWith("Depop has no ship-from address Anteroom can use.");
-  return !accountAddress && !NOT_FOR_CHAT.has(draft.error_code ?? "");
-}
-
-function fieldLabel(field: string): string {
-  if (field === "settings.ebay.merchant_location_key") return "Inventory location";
-  if (field === "depop_specifics.parcelSize") return "Package size";
-  if (field === "poshmark_specifics.smartSell.minimumPrice") return "Lowest Price";
-  const last = field.split(".").pop() || field;
-  return last.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+  if (NOT_FOR_CHAT.has(draft.error_code ?? "")) return false;
+  if (isDepopAccountAddressError(marketplace, draft) || isDeletedDraftError(draft)) return false;
+  const fields = recoveryFields(marketplace, draft);
+  const editableFields = fields.filter((item) => !settingsTargetForField(item.field, marketplace));
+  const settingsOnly = Boolean(inferSettingsTarget(marketplace, draft.error, draft.error_code, fields)) && editableFields.length === 0;
+  return !settingsOnly;
 }
 
 function secondsUntil(iso: string | null | undefined, now: number): number {
@@ -178,62 +175,83 @@ function HeldWhileChecking({ checking, holdKey, children }: { checking: boolean;
 export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | undefined, draft: NativeDraft | undefined,
   _revisionId: string | null, etsyEligible: boolean): Status {
   if (live?.sold_here) return { tone: "sold", label: "Sold here", href: live.url ?? undefined, hrefLabel: "View" };
-  const said = draft?.marketplace_message ? `${marketplaceName(marketplace)} said: ${draft.marketplace_message}` : null;
+  const name = marketplaceName(marketplace);
+  const draftError = humanizeMarketplaceError(draft?.error, marketplace);
+  const formatSaid = (raw: string | null | undefined, primary: string | null | undefined) => {
+    const clean = humanizeMarketplaceDetail(raw, marketplace, primary);
+    if (!clean) return null;
+    return clean.startsWith(`${name} `) ? clean : `${name} said: ${clean}`;
+  };
+  const saidFor = (primary: string | null | undefined) => formatSaid(draft?.marketplace_message, primary);
   if (draft && isRunning(draft)) {
     const detail = [draft.progress ? `${draft.progress.label}…` : null, fromAgent(draft.requested_by)].filter(Boolean).join(" · ");
     return { tone: "busy", label: draft.state === "updating" ? "Updating…" : draft.action === "save_draft" ? "Saving draft…" : "Listing…", detail: detail || null };
   }
   if (draft && (draft.state === "unknown" || BUSY.has(draft.state))) {
     const href = live?.state === "deleted" ? undefined : live?.url ?? undefined;
-    if (draft.verification === "reconnect") return { tone: "attention", label: `Reconnect ${marketplaceName(marketplace)}`,
+    if (draft.verification === "reconnect") return { tone: "attention", label: `Reconnect ${name}`,
       detail: "Reconnect this marketplace in Settings → Connections. Anteroom will check the result." };
     if (draft.verification === "waiting_for_chrome") return { tone: "waiting", label: "Waiting for Chrome", href,
       hrefLabel: "View", detail: "Anteroom will check when Chrome reconnects." };
-    if (draft.verification === "checking") return { tone: "waiting", label: `Checking ${marketplaceName(marketplace)}…`, href,
+    if (draft.verification === "checking") return { tone: "waiting", label: `Checking ${name}…`, href,
       hrefLabel: "View", detail: "You can leave this listing. Its status will update here." };
     if (draft.candidates?.length) return { tone: "attention", label: "Which listing is yours?", href, hrefLabel: "View",
       detail: "Several new Depop listings match this item. Choose the one you listed." };
-    if (draft.verification === "needs_review") return { tone: "attention", label: "Needs review", href, hrefLabel: "View",
-      detail: `Anteroom couldn’t confirm the result. Check your ${marketplaceName(marketplace)} shop before trying again.`, said };
-    return { tone: "attention", label: "Unconfirmed", href, hrefLabel: "View", detail: draft.error || "Check the result before trying again.", said };
+    if (draft.verification === "needs_review") {
+      const detail = `Anteroom couldn’t confirm the result. Check your ${name} shop before trying again.`;
+      return { tone: "attention", label: "Needs review", href, hrefLabel: "View", detail, said: saidFor(detail) };
+    }
+    const detail = draftError || "Check the result before trying again.";
+    return { tone: "attention", label: "Unconfirmed", href, hrefLabel: "View", detail, said: saidFor(detail) };
   }
   if (live?.state === "deleting") return { tone: "busy", label: "Delisting…" };
   if (live?.state === "deleted") {
     if (live.verification === "removed") return { tone: "neutral", label: "No longer listed",
-      detail: `${marketplaceName(marketplace)} confirmed the original listing is gone.` };
-    if (draft?.error) return { tone: "failed", label: "Not listed", detail: draft.error, said };
+      detail: `${name} confirmed the original listing is gone.` };
+    if (draftError) return { tone: "failed", label: "Not listed", detail: draftError, said: saidFor(draftError), hasError: true };
     // The marketplace no longer had it: something else removed it, such as Vendoo or the seller.
-    if (live.already_gone) return { tone: "neutral", label: "Already gone", detail: `${marketplaceName(marketplace)} no longer had this listing when Anteroom went to delist it.`,
-      said: live.marketplace_message ? `${marketplaceName(marketplace)} said: ${live.marketplace_message}` : null };
+    if (live.already_gone) {
+      const detail = `${name} no longer had this listing when Anteroom went to delist it.`;
+      return { tone: "neutral", label: "Already gone", detail,
+        said: formatSaid(live.marketplace_message, detail) };
+    }
     return { tone: "neutral", label: "Delisted" };
   }
   if (live?.state === "failed") {
-    if (live.verification === "still_present") return { tone: "attention", label: `Still on ${marketplaceName(marketplace)}`,
+    if (live.verification === "still_present") return { tone: "attention", label: `Still on ${name}`,
       href: live.url ?? undefined, hrefLabel: "View", detail: "The marketplace still has the original listing." };
     if (live.verification === "checking") return { tone: "waiting", label: "Checking removal…", href: live.url ?? undefined,
-      hrefLabel: "View", detail: `Anteroom is checking the original listing on ${marketplaceName(marketplace)}.` };
+      hrefLabel: "View", detail: `Anteroom is checking the original listing on ${name}.` };
     if (live.verification === "waiting_for_chrome") return { tone: "waiting", label: "Waiting for Chrome",
       detail: "Anteroom will check the removal when Chrome reconnects." };
     if (live.verification === "reconnect") return { tone: "attention", label: "Reconnect marketplace",
-      detail: `Reconnect ${marketplaceName(marketplace)} in Settings → Connections to check this removal.` };
+      detail: `Reconnect ${name} in Settings → Connections to check this removal.` };
     if (live.verification === "needs_review") return { tone: "attention", label: "Removal unconfirmed",
       href: live.url ?? undefined, hrefLabel: "View", detail: "Check whether the original listing is still live." };
-    return { tone: "failed", label: "Not delisted", href: live.url ?? undefined, hrefLabel: "View", detail: live.error,
-      said: live.marketplace_message ? `${marketplaceName(marketplace)} said: ${live.marketplace_message}` : null };
+    const detail = humanizeMarketplaceError(live.error, marketplace);
+    return { tone: "failed", label: "Not delisted", href: live.url ?? undefined, hrefLabel: "View", detail,
+      said: formatSaid(live.marketplace_message, detail), hasError: true };
   }
   // Anteroom records the revision it last sent, so it knows when the listing has
   // moved on. Without that record (listed elsewhere, or marked by hand) it can't tell.
   const behind = draft?.state === "published" && Boolean(draft.revision_id) && draft.revision_id !== _revisionId
-    ? `Your latest edits aren't on ${marketplaceName(marketplace)} yet.` : null;
+    ? `Your latest edits aren't on ${name} yet.` : null;
   if (live?.listing_id) {
-    return { tone: "live", label: "Listed", href: live.url ?? undefined, hrefLabel: "View listing", detail: draft?.state === "published" ? draft.error || behind : null, said };
+    const detail = draft?.state === "published" ? draftError || behind : null;
+    return { tone: "live", label: "Listed", href: live.url ?? undefined, hrefLabel: "View listing", detail,
+      said: draft?.state === "published" && draftError ? saidFor(detail) : null,
+      hasError: Boolean(draft?.state === "published" && draftError) };
   }
   if (draft && draft.state !== "draft") {
-    if (draft.state === "published") return { tone: "live", label: "Listed", href: draft.listing_url, hrefLabel: "View listing", detail: draft.error || behind };
+    if (draft.state === "published") {
+      const detail = draftError || behind;
+      return { tone: "live", label: "Listed", href: draft.listing_url, hrefLabel: "View listing", detail,
+        said: draftError ? saidFor(detail) : null, hasError: Boolean(draftError) };
+    }
     if (draft.state === "pending_review") return { tone: "attention", label: "In review", href: draft.listing_url, hrefLabel: "View" };
-    if (draft.error) return { tone: "failed", label: "Not listed", detail: draft.error, said };
+    if (draftError) return { tone: "failed", label: "Not listed", detail: draftError, said: saidFor(draftError), hasError: true };
   }
-  if (draft?.state === "draft" && draft.error) return { tone: "failed", label: "Not listed", detail: draft.error, said };
+  if (draft?.state === "draft" && draftError) return { tone: "failed", label: "Not listed", detail: draftError, said: saidFor(draftError), hasError: true };
   if (draft?.state === "draft" && draft.draft_url) return { tone: "neutral", label: "Draft", href: draft.draft_url, hrefLabel: "View draft",
     detail: draft.revision_id !== _revisionId ? "Changes in Anteroom have not been saved to this draft." : null };
   // eBay keeps a saved draft as an unpublished offer, which has no page to open.
@@ -294,6 +312,8 @@ type MarketplaceProps = {
    * comes along: that form holds the field the answer is about.
    */
   onEditField?: (field: string, marketplace?: string) => void;
+  /** Open Settings → Connections (optionally scrolled to a marketplace or Chrome section). */
+  onOpenConnections?: (targetId?: string) => void;
 };
 
 type FixTarget = { key: string; label: string };
@@ -307,7 +327,7 @@ export function useReportFixTargets(marketplace: string, fields: readonly FixTar
 }
 
 export function MarketplacesLayout({
-  convId, revisionId, title, disabled, etsyEligible, onAskChat, onEditField, savedListing,
+  convId, revisionId, title, disabled, etsyEligible, onAskChat, onEditField, onOpenConnections, savedListing,
   ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, children,
 }: MarketplaceProps & {
   ids: readonly string[];
@@ -663,8 +683,8 @@ export function MarketplacesLayout({
     if (queued) return <Button size="xs" variant="outline" disabled={queued.starting} onClick={() => waitlist.remove(queued.id)}>Cancel</Button>;
     if (unconfirmed(marketplace)) return null;
     if (updatable(marketplace, status)) {
-      // Nothing to send until the listing changes; Update stays in the row's menu.
-      if (!outdated(marketplace)) return null;
+      // Nothing to send until the listing changes (or a previous update failed); Update stays in the row's menu.
+      if (!outdated(marketplace) && !drafts[m]?.error) return null;
       const pending = starting[m] === "update";
       return <Button size="xs" variant="outline" disabled={busy || startingOn(m) || noRevision} onClick={() => void updateNow(m)}>{pending ? "Updating…" : "Update…"}</Button>;
     }
@@ -730,7 +750,7 @@ export function MarketplacesLayout({
       const message = gap.message.trim();
       if (!message) continue;
       const row = rowForField(marketplace, gap.field, targets);
-      const target = isEbayInventoryLocationEdit(gap.field) ? { key: gap.field, label: fieldLabel(gap.field) }
+      const target = isEbayInventoryLocationEdit(gap.field) ? { key: gap.field, label: marketplaceFieldLabel(gap.field) }
         : targets.find((field) => field.key === row);
       const key = target?.key ?? `message:${message}`;
       const issue = issues.get(key) ?? { target, messages: [] };
@@ -780,27 +800,121 @@ export function MarketplacesLayout({
     );
   }
 
-  /** The one thing that fixes this refusal, per error code. */
-  function errorActions(marketplace: Marketplace): ReactNode {
+  /** Actionable recovery buttons for every marketplace error, failed delist, and unconfirmed state. */
+  function errorActions(marketplace: Marketplace, status: Status): ReactNode {
+    if (!canAct(marketplace)) return null;
     const m = marketplace as NativeMarketplace;
     const draft = drafts[m];
-    if (!draft?.error || isRunning(draft) || draft.state === "unknown") return null;
+    const entry = listings[marketplace];
     const name = marketplaceName(marketplace);
-    const code = draft.error_code;
     const buttons: ReactNode[] = [];
+
+    // 1. Unconfirmed / unknown action states: expose recovery directly without hunting the overflow menu.
+    if (draft && !isRunning(draft) && (draft.state === "unknown" || BUSY.has(draft.state))) {
+      if (draft.verification === "checking" || draft.candidates?.length) return null;
+      if (draft.verification === "reconnect") {
+        buttons.push(<Button key="reconnect" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => action.mutate({ marketplace: m, kind: "reconnect" })}>Reconnect {name}</Button>);
+        if (onOpenConnections) {
+          buttons.push(<Button key="connections" size="xs" variant="ghost" className="max-[900px]:min-h-11"
+            onClick={() => onOpenConnections(marketplace === "ebay" ? "direct-ebay" : marketplace === "etsy" ? "direct-etsy" : "accounts")}>Open Connections</Button>);
+        }
+      } else if (draft.verification === "waiting_for_chrome") {
+        if (onOpenConnections) {
+          buttons.push(<Button key="connections" size="xs" variant="outline" className="max-[900px]:min-h-11"
+            onClick={() => onOpenConnections("connections")}>Open Connections</Button>);
+        }
+        buttons.push(<Button key="check" size="xs" variant="ghost" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => action.mutate({ marketplace: m, kind: "check" })}>Check now</Button>);
+      } else {
+        buttons.push(<Button key="check" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => action.mutate({ marketplace: m, kind: "check" })}>Check now</Button>);
+        buttons.push(<Button key="reset" size="xs" variant="ghost" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => void resetNow(m)}>I checked it myself…</Button>);
+        buttons.push(<Button key="mark-listed" size="xs" variant="ghost" className="max-[900px]:min-h-11"
+          onClick={() => setLinking({ marketplace, url: "" })}>Mark as listed…</Button>);
+      }
+      return buttons.length ? <div className="flex flex-wrap items-center gap-1.5">{buttons}</div> : null;
+    }
+
+    // 2. Failed delist states.
+    if (entry?.state === "failed" && entry.verification !== "checking") {
+      const kind = delistErrorKind(entry);
+      if (kind === "reconnect") {
+        buttons.push(<Button key="reconnect" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => action.mutate({ marketplace: m, kind: "reconnect" })}>Reconnect {name}</Button>);
+      } else if (kind === "challenge") {
+        buttons.push(<Button key="open" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
+          onClick={() => action.mutate({ marketplace: m, kind: "reconnect" })}>Open {name}</Button>);
+      } else if (kind === "connections" && onOpenConnections) {
+        buttons.push(<Button key="connections" size="xs" variant="outline" className="max-[900px]:min-h-11"
+          onClick={() => onOpenConnections("connections")}>Open Connections</Button>);
+      }
+      if (entry.verification) {
+        buttons.push(<Button key="check-removal" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={checkRemoval.isPending}
+          onClick={() => checkRemoval.mutate(marketplace)}>Check removal</Button>);
+      }
+      if (deletable(entry)) {
+        buttons.push(<Button key="retry-delist" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={busy}
+          onClick={() => void runDelist([marketplace])}>Try delist again…</Button>);
+      }
+      buttons.push(<Button key="mark-not-listed" size="xs" variant="ghost" className="max-[900px]:min-h-11" disabled={busy}
+        onClick={() => mark.mutate({ marketplace, state: "not_listed" })}>Mark as not listed</Button>);
+      return buttons.length ? <div className="flex flex-wrap items-center gap-1.5">{buttons}</div> : null;
+    }
+
+    // 3. Refused List, Save draft, or live Update errors.
+    if (!draft?.error || isRunning(draft)) return null;
+    const code = draft.error_code;
+    const fields = recoveryFields(marketplace, draft);
+    const settingsTarget = inferSettingsTarget(marketplace, draft.error, code, fields);
+
     if (code === "signed_out") {
-      buttons.push(<Button key="reconnect" size="xs" variant="outline" disabled={startingOn(m)}
+      buttons.push(<Button key="reconnect" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
         onClick={() => action.mutate({ marketplace: m, kind: "reconnect" })}>Reconnect {name}</Button>);
     }
     if (code === "challenge") {
-      buttons.push(<Button key="open" size="xs" variant="outline" disabled={startingOn(m)}
+      buttons.push(<Button key="open" size="xs" variant="outline" className="max-[900px]:min-h-11" disabled={startingOn(m)}
         onClick={() => action.mutate({ marketplace: m, kind: "reconnect" })}>Open {name}</Button>);
     }
-    if (code === "missing_fields" && onEditField) {
-      for (const item of recoveryFields(marketplace, draft)) {
-        buttons.push(<Button key={`edit-${item.field}`} size="xs" variant="ghost" title={item.message}
-          onClick={() => onEditField(item.field, marketplace)}>Edit {fieldLabel(item.field)}</Button>);
+    if (isDepopAccountAddressError(marketplace, draft)) {
+      buttons.push(<Button key="depop-shipping" size="xs" variant="outline" className="max-[900px]:min-h-11"
+        render={<a href="https://www.depop.com/sellinghub/shipping/" target="_blank" rel="noopener noreferrer" />}>
+        Open Depop shipping<ExternalLinkIcon aria-hidden />
+      </Button>);
+    }
+    if (settingsTarget) {
+      const isLocation = settingsTarget.targetId === "ebay-inventory-location";
+      if (isLocation && onEditField) {
+        buttons.push(<Button key="settings" size="xs" variant="outline" className="max-[900px]:min-h-11"
+          onClick={() => onEditField("settings.ebay.merchant_location_key", marketplace)}>{settingsTarget.label}</Button>);
+      } else if (onOpenConnections) {
+        buttons.push(<Button key="settings" size="xs" variant="outline" className="max-[900px]:min-h-11"
+          onClick={() => onOpenConnections(settingsTarget.targetId)}>{settingsTarget.label}</Button>);
       }
+    }
+    if (onEditField) {
+      for (const item of fields) {
+        if (settingsTargetForField(item.field, marketplace)) continue;
+        buttons.push(<Button key={`edit-${item.field}`} size="xs" variant="outline" className="max-[900px]:min-h-11" title={item.message}
+          onClick={() => onEditField(item.field, marketplace)}>Edit {marketplaceFieldLabel(item.field)}</Button>);
+      }
+    }
+    if (isDeletedDraftError(draft) && listable(marketplace, status)) {
+      buttons.push(<Button key="list-again" size="xs" variant="outline" className="max-[900px]:min-h-11"
+        disabled={busy || startingOn(m) || listBlocked(marketplace)} onClick={() => void listNow(m)}>List again…</Button>);
+    } else if (updatable(marketplace, status)) {
+      buttons.push(<Button key="retry-update" size="xs" variant="outline" className="max-[900px]:min-h-11"
+        disabled={busy || startingOn(m) || noRevision} onClick={() => void updateNow(m)}>Try update again…</Button>);
+    } else if (listable(marketplace, status) && retryIn(marketplace) === 0
+      && (code === "network" || code === "challenge" || code === "schema_drift" || isDepopAccountAddressError(marketplace, draft)
+        || (buttons.length === 0 && (!chatCanFix(draft, marketplace) || !onAskChat)))) {
+      const isDraftSave = draft.action === "save_draft" && REMOTE_DRAFT.has(marketplace);
+      buttons.push(<Button key="retry" size="xs" variant="outline" className="max-[900px]:min-h-11"
+        disabled={busy || startingOn(m) || listBlocked(marketplace)}
+        onClick={() => isDraftSave ? action.mutate({ marketplace: m, kind: "save_draft" }) : void listNow(m)}>
+        {isDraftSave ? "Try saving draft again" : "Try again…"}
+      </Button>);
     }
     if (chatCanFix(draft, marketplace) && onAskChat) {
       buttons.push(<Button key="ask" size="xs" variant="outline" className="max-[900px]:min-h-11"
@@ -840,7 +954,15 @@ export function MarketplacesLayout({
 
   function settings(marketplace: Marketplace): ReactNode {
     if (marketplace === "etsy" && etsyCreating && etsyDefaults.isSuccess && !etsyReady) {
-      return <p className="text-muted-foreground">Choose Etsy's default shipping, processing, and return profiles in Settings → Connections.</p>;
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-muted-foreground">Choose Etsy's default shipping, processing, and return profiles in Settings → Connections.</p>
+          {onOpenConnections && (
+            <Button size="xs" variant="outline" className="max-[900px]:min-h-11"
+              onClick={() => onOpenConnections("direct-etsy")}>Open Etsy settings</Button>
+          )}
+        </div>
+      );
     }
     return null;
   }
@@ -1009,20 +1131,11 @@ export function MarketplacesLayout({
               {phone && rowMenu(selectedMarketplace, selectedStatus)}
             </span>
           </div>
-          {detail && <p className={cn(selectedStatus.tone === "failed" ? "text-destructive-foreground" : "text-muted-foreground")}
-            role={selectedStatus.tone === "failed" ? "alert" : undefined}>{detail}</p>}
-          {/* Anteroom's own words lead; the marketplace's raw reply is there for whoever wants it. */}
-          {said && (
-            <details open className="group/said text-muted-foreground">
-              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-[900px]:min-h-11 [&::-webkit-details-marker]:hidden">
-                <ChevronRightIcon aria-hidden className="size-3.5 transition-transform group-open/said:rotate-90" />
-                Details
-              </summary>
-              <p className="mt-1 whitespace-pre-wrap break-words" data-marketplace-message>{said}</p>
-            </details>
-          )}
+          {detail && <p className={cn((selectedStatus.tone === "failed" || selectedStatus.hasError) ? "text-destructive-foreground" : "text-muted-foreground")}
+            role={(selectedStatus.tone === "failed" || selectedStatus.hasError) ? "alert" : undefined}>{detail}</p>}
+          {said && <p className="whitespace-pre-wrap break-words text-muted-foreground" data-marketplace-message>{said}</p>}
           {reconnectNotice(selectedMarketplace)}
-          {errorActions(selectedMarketplace)}
+          {errorActions(selectedMarketplace, selectedStatus)}
           {settings(selectedMarketplace)}
           {linkForm(selectedMarketplace)}
           {drafts[selectedMarketplace]?.candidates?.map(({ url, photo }) => (

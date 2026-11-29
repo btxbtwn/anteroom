@@ -106,3 +106,50 @@ test("checking an unconfirmed Depop publish keeps List blocked after a 404", asy
     await request.delete(`/api/conversations/${id}`);
   }
 });
+
+test("raw Depop JSON errors show plain English with Edit Price and retry actions", async ({ page, phone, request }, info) => {
+  const title = `Depop plain English error ${info.project.name} ${Date.now()}`;
+  const id = await createListing(request, title);
+  const rawProductJson = JSON.stringify({
+    active_status: "active",
+    attributes: { condition: "used_good", colour: ["grey"], product_type: "jumpers" },
+    brand_id: 655,
+    id: 971837666,
+    pictures: [{ id: 5049885141 }],
+    seller: { id: 439456208, username: "shop" },
+    shipping_method: { shipping_id: "USPS", parcel_size: "medium" },
+    variants_all: [{ id: 19, quantity: 1, variant: "XL" }],
+  });
+  try {
+    const saved = await request.put(`/api/conversations/${id}/listing`, { data: { expected_revision_id: "", listing: {
+      title, description: "Fleece jacket", price: 16, quantity: 1,
+    } } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    const rev = (await saved.json()).current_revision_id;
+    await page.route(`**/api/conversations/${id}/marketplace-listings`, route => route.fulfill({ json: {
+      depop: { listing_id: "columbia-fleece", url: "https://www.depop.com/products/columbia-fleece/", source: "anteroom", sold_here: false, state: "live" },
+    } }));
+    await page.route(`**/api/conversations/${id}/native-marketplaces`, route => route.fulfill({ json: {
+      depop: {
+        state: "published", running: false, revision_id: rev, error_code: "schema_drift",
+        error: "Depop did not keep the updated price. Check the live listing.",
+        marketplace_message: rawProductJson,
+      },
+    } }));
+    await openListing(page, phone, title);
+    if (phone) await page.getByRole("tab", { name: "Listing", exact: true }).click();
+    await openForm(page, phone, "Depop");
+    await expect(page.getByText("Depop did not keep the updated price. Check the live listing.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/active_status|variants_all|shipping_method/)).toHaveCount(0);
+    const editPrice = page.getByRole("button", { name: "Edit Price", exact: true });
+    await expect(editPrice).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try update again…", exact: true })).toBeVisible();
+    const price = page.getByRole("spinbutton", { name: /item price/i });
+    await expect(price).toBeVisible({ timeout: 20_000 });
+    await page.screenshot({ path: info.outputPath("depop-actionable-error.png") });
+    await editPrice.click();
+    await expect(price).toBeFocused({ timeout: 15_000 });
+  } finally {
+    await request.delete(`/api/conversations/${id}`);
+  }
+});
