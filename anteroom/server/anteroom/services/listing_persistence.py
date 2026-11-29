@@ -38,6 +38,34 @@ def _note_saved_listings(db, _flush_context, _instances):
     saved |= {row.conversation_id for row in db.dirty if isinstance(row, Listing)}
     if saved:
         db.info.setdefault("saved_listings", set()).update(saved)
+    for row in db.new:
+        if isinstance(row, ListingRevision) and row.source not in {"user_form", "restore"}:
+            _keep_seller_promotion(db, row)
+
+
+def _keep_seller_promotion(db: Session, revision: ListingRevision) -> None:
+    """An agent, template or copied item cannot opt into an eBay advertising fee."""
+    if not isinstance(revision.listing_json, dict):
+        return
+    previous = (db.query(ListingRevision.listing_json)
+                .join(Listing, Listing.current_revision_id == ListingRevision.id)
+                .filter(Listing.conversation_id == revision.conversation_id,
+                        ListingRevision.conversation_id == revision.conversation_id)
+                .scalar()) or {}
+    revision.listing_json = preserve_ebay_promotion(previous, revision.listing_json)
+
+
+def preserve_ebay_promotion(previous: dict, submitted: dict) -> dict:
+    old = previous.get("ebay_specifics") if isinstance(previous, dict) else None
+    new = submitted.get("ebay_specifics")
+    if not ((isinstance(old, dict) and "promotion" in old) or (isinstance(new, dict) and "promotion" in new)):
+        return submitted
+    updated = dict(new) if isinstance(new, dict) else {}
+    if isinstance(old, dict) and "promotion" in old:
+        updated["promotion"] = copy.deepcopy(old["promotion"])
+    else:
+        updated.pop("promotion", None)
+    return {**submitted, "ebay_specifics": updated}
 
 
 @event.listens_for(Session, "after_soft_rollback")
@@ -256,6 +284,9 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
     else:
         revision = repo.insert_revision(conv_id, listing_json, source, parent_revision_id, normalized_hash=digest)
         repo.set_current_revision(conv_id, revision.id, expected_revision_id=expected_revision_id)
+        from anteroom.services import listing_quality
+
+        listing_quality.record_revision(db, previous, revision, restore=source == "restore")
     if source not in {"native_schema", "auto_relist", "scheduled_publish", "sale_quantity_sync"}:
         from anteroom.services.draft_scheduling import unschedule_on_edit
 

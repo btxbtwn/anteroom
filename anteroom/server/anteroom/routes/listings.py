@@ -89,7 +89,7 @@ def update_listing(conv_id: str, body: ListingSave, db: Session = Depends(get_db
     from anteroom.services.listing_editor import save_listing_edit
 
     try:
-        return save_listing_edit(conv_id, body.listing, db, expected_revision_id=body.expected_revision_id)
+        return save_listing_edit(conv_id, body.listing, db, expected_revision_id=body.expected_revision_id, seller_form=True)
     except RevisionConflict as exc:
         raise HTTPException(409, "This listing changed. Reload it before saving your edits.") from exc
 
@@ -369,6 +369,7 @@ def schedule_draft_publish(conv_id: str, body: DraftScheduleInput, db: Session =
             publish_at=body.publish_at,
             marketplaces=body.marketplaces,
             confirm=body.confirm,
+            confirmed_ebay_ad_rate=body.confirmed_ebay_ad_rate,
         )
     except draft_scheduling.SchedulePublishError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc

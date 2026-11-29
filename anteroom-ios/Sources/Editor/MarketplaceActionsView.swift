@@ -143,6 +143,7 @@ final class MarketplaceActionsModel {
 
 struct MarketplaceActionsView: View {
     let title: String
+    let ebayPromotion: String?
     /// A draft also offers Ready to list and scheduled publishing.
     let isDraft: Bool
     /// Unsaved editor edits; only the saved draft can be scheduled.
@@ -159,9 +160,10 @@ struct MarketplaceActionsView: View {
     /// Hand a prompt to the listing assistant, which fixes the listing but never lists it.
     let onAskChat: ((String) -> Void)?
 
-    init(api: AnteroomAPI, listingID: String, revisionID: String?, title: String, isDraft: Bool = false,
-         hasUnsavedChanges: Bool = false, onAskChat: ((String) -> Void)? = nil) {
+    init(api: AnteroomAPI, listingID: String, revisionID: String?, title: String, ebayPromotion: String? = nil,
+         isDraft: Bool = false, hasUnsavedChanges: Bool = false, onAskChat: ((String) -> Void)? = nil) {
         self.title = title
+        self.ebayPromotion = ebayPromotion
         self.isDraft = isDraft
         self.hasUnsavedChanges = hasUnsavedChanges
         self.onAskChat = onAskChat
@@ -201,7 +203,8 @@ struct MarketplaceActionsView: View {
                         }
                         if isDraft {
                             DraftScheduleSection(api: model.api, listingID: model.listingID, title: title,
-                                                 hasUnsavedChanges: hasUnsavedChanges, reload: salesRecorded)
+                                                 hasUnsavedChanges: hasUnsavedChanges, ebayPromotion: ebayPromotion,
+                                                 reload: salesRecorded)
                         }
                     }
                 }
@@ -305,7 +308,7 @@ struct MarketplaceActionsView: View {
                         .disabled(busy)
                 } else {
                     if row.canUpdate {
-                        Button("Update…") { confirming = .update(title: title, marketplace: row.marketplace) }
+                        Button("Update…") { confirming = .update(title: title, marketplace: row.marketplace, ebayPromotion: ebayPromotion) }
                             .buttonStyle(.bordered)
                             .tint(row.outdated ? WorkspaceStyle.accent : nil)
                             .disabled(busy || model.revisionID == nil)
@@ -323,7 +326,7 @@ struct MarketplaceActionsView: View {
                     if row.canList {
                         let wait = model.retryIn(row.marketplace)
                         Button(busy ? "Working…" : wait > 0 ? "Retry in \(wait)s" : "List…") {
-                            confirming = .list(title: title, marketplace: row.marketplace)
+                            confirming = .list(title: title, marketplace: row.marketplace, ebayPromotion: ebayPromotion)
                         }
                         .workspaceProminentButton()
                         .disabled(busy || wait > 0 || model.revisionID == nil)

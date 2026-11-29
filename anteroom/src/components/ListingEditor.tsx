@@ -32,11 +32,12 @@ import { activityPollMs, jobsPollMs } from "../api/polling";
 import { toastManager } from "./ui/toast";
 import { Radio, RadioGroup } from "./ui/radio-group";
 import { Toggle } from "./ui/toggle";
-import { RegenerateListingButton } from "./ClearListingButton";
+import { RegenerateListingButton, useClearListing } from "./ClearListingButton";
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
 import { MarketplacesLayout, useReportFixTargets } from "./MarketplacesSection";
 import { confirmDialog } from "../ui/confirmDialog";
 import { useChatBusy } from "./chat/liveChatStore";
+import { MenuItem } from "./ui/menu";
 import { ListingActionsMenu } from "./ListingReviewActions";
 import { FavoriteToggle } from "./favorites";
 import { type ListingReviewTab } from "./ListingReviewTabs";
@@ -85,6 +86,8 @@ interface Props {
 }
 
 interface EditorField {
+  warning?: string;
+  suggestedAdRate?: string;
   key: string;
   label: string;
   type?: string;
@@ -208,6 +211,8 @@ export function ListingEditor({
   };
 
   const Layout = vendoo ? VendooLayout : MarketplacesLayout;
+  // Held here, not in the menu item, so the confirm and reset outlive the closed menu.
+  const clearing = useClearListing(convId, onCleared);
   const tabs = React.useMemo(() => editorTabs(marketplaceSettings?.selected, runtime), [marketplaceSettings?.selected, runtime]);
 
   // A marketplace the seller no longer lists to falls back to General.
@@ -290,18 +295,24 @@ export function ListingEditor({
           </AlertDescription>
         </Alert> :
       <Layout key={convId} convId={convId} revisionId={data?.current_revision_id || null} title={listingTitle}
+        savedListing={data?.listing}
         disabled={writing || unsaved} etsyEligible={etsyEligible} onAskChat={askChat} onEditField={openBlocker} ids={tabs}
         onPrepare={(tab) => {
           if (vendoo) return;
           if (!unsaved && data?.current_revision_id) void prefetchListingForm(queryClient, convId, tab, data.listing, data.current_revision_id);
         }}
         selected={reviewTab === "forms" && editTab !== "general" ? editTab : "general"}
-        railActions={runtime.features.has("generation") ? <RegenerateListingButton convId={convId} variant="ghost-muted" onRegenerated={onCleared} /> : undefined}
-        railMenu={<span className="flex items-center gap-0.5">
-          {conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : null}
-          <ListingActionsMenu convId={convId} onCleared={onCleared} />
-        </span>}
-        railStatus={editState.saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? editorCopy(vendoo).savingAfterAnt : "Saving…"}</span> : undefined}
+        {...(vendoo
+          ? vendooRail({ convId, conversation, title: String(listing.title || conversation?.title || "Listing"),
+            generation: runtime.features.has("generation"), saving: editState.saving, generating, onCleared })
+          : {
+            railActions: runtime.features.has("generation") ? <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} /> : undefined,
+            railFavorite: conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined,
+            railMenuItems: <MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
+              {clearing.isPending ? "Clearing…" : "Clear listing"}
+            </MenuItem>,
+            railStatus: editState.saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? editorCopy(false).savingAfterAnt : "Saving…"}</span> : undefined,
+          })}
         onSelect={(id) => {
           setFieldTarget(null);
           setEditTab(id);
@@ -386,6 +397,30 @@ export function editorCopy(vendoo: boolean) {
     noExactMatch: (name: string) => `${name} has no exact match. Check this category.`,
     categoryFormMissing: (name: string) => `Some of ${name}'s fields for this category may be missing. Check the listing on ${name} before you publish.`,
     choicesMissing: (name: string) => `${name}'s choices for this field didn't load.`,
+  };
+}
+
+/**
+ * The Vendoo listing mode's rail, exactly as it was before the direct editor's
+ * toolbar: Regenerate, then the favorite and the "More listing actions" menu.
+ * The seller asked for that mode to stay as it is; pinned by VendooLayout.test.tsx.
+ */
+export function vendooRail({ convId, conversation, title, generation, saving, generating, onCleared }: {
+  convId: string;
+  conversation?: { favorite?: boolean | null } | null;
+  title: string;
+  generation: boolean;
+  saving: boolean;
+  generating: boolean;
+  onCleared?: () => void;
+}) {
+  return {
+    railActions: generation ? <RegenerateListingButton convId={convId} variant="ghost-muted" onRegenerated={onCleared} /> : undefined,
+    railMenu: <span className="flex items-center gap-0.5">
+      {conversation ? <FavoriteToggle id={convId} title={title} favorite={Boolean(conversation.favorite)} /> : null}
+      <ListingActionsMenu convId={convId} onCleared={onCleared} />
+    </span>,
+    railStatus: saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? editorCopy(true).savingAfterAnt : "Saving…"}</span> : undefined,
   };
 }
 
@@ -1269,7 +1304,7 @@ export function StructuredEditor({
               {visible.map((f, index) => {
                 const badge = section.fields.find((row) => row.type === "badge" && (f.key === "price" || f.key === "poshmark_specifics.poshmarkPrice"));
                 const badgeOn = badge ? formFieldText(local[badge.key] ?? badge.defaultValue) === "true" : false;
-                const ask = onAskChat && !f.locked ? () => onAskChat(
+                const ask = onAskChat && !f.locked && !f.key.startsWith("ebay_specifics.promotion.") ? () => onAskChat(
                   `Fill or correct only ${marketplaceName(tab)} / ${f.label}${f.section ? ` (${f.section})` : ""} using the photos and seller evidence. Preserve all other fields.`,
                 ) : undefined;
                 // The Vendoo listing mode keeps naming where a field's choices came from, as it always has.
@@ -1337,6 +1372,7 @@ export function StructuredEditor({
                   </p>}
                   {!labelRow && !(f.type === "boolean" && f.presentation === "checkbox") && tools && <div className="mt-1 flex">{tools}</div>}
                   {f.help && f.type !== "photos" && !multiSelectControl(f) && <p className="mt-1 text-xs text-muted-foreground">{f.help}</p>}
+                  {f.warning && <p role="status" className="mt-1 text-xs text-warning-foreground">{f.warning}</p>}
                   {uniqueMarketplaceMessages(f.type === "photos" ? [] : fieldWarnings.get(f.key) ?? [], shownMessages).map((message) =>
                     <p key={message} role="alert" className="mt-1 text-xs text-warning-foreground">{message}</p>)}
                   {f.maxLength != null && (f.multi ? formFieldValues(local[f.key], f.options) : [formFieldText(local[f.key])]).some((value) => value.length > f.maxLength!) &&
@@ -1740,6 +1776,7 @@ function schemaFieldsForTab(
     ...(field.option_groups ? { optionGroups: field.option_groups } : {}),
     ...(field.width ? { width: field.width } : {}),
     ...(field.control_width ? { controlWidth: field.control_width } : {}),
+    ...(field.suggested_ad_rate ? { suggestedAdRate: field.suggested_ad_rate } : {}),
     ...(field.cascade ? { cascade: field.cascade as EditorField["cascade"] } : {}),
     ...(field.option_amounts ? { optionAmounts: field.option_amounts } : {}),
     ...(field.group ? { group: field.group, groupHelp: field.group_help } : {}),

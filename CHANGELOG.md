@@ -6,6 +6,42 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1331 — 2026-11-29
+
+- Choose whether Anteroom may count which generated fields you change, in Settings → Listings → Help improve listings on the web. It stays off unless you turn it on, never records your photos, listing text, chats or the values you enter, and turning it off deletes the counts.
+
+## 0.1.1330 — 2026-11-29
+
+- Set up Promoted Listings on the eBay form and confirm the ad rate when you list or update.
+
+## 0.1.1329 — 2026-11-29
+
+- The Depop jeans form shows the available US package sizes and the suggested size.
+- Enter flat measurements on Depop drafts in inches or centimeters, or use the measurements from Item Details.
+- Save a Depop listing link copied from the app.
+
+## 0.1.1328 — 2026-11-29
+
+- Bulk upload and regenerate review dialogs now trap keyboard focus, close with Escape (dismissing enlarged photos first), use shared buttons and inputs, and label the cost field **Cost of goods**.
+
+## 0.1.1327 — 2026-11-29
+
+- Confirm before removing AI keys, signing out of AI providers, revoking agent tokens, disconnecting agent apps, forgetting assistant memories, or deleting business expenses.
+- Add an Undo toast when deleting a shipping preset so you can restore it right away.
+- Show a clear notice when copying text to the clipboard fails.
+- Clarify Settings → Agents to lead with what connected AI apps can do, remove the unavailable Hosted marketplace browser placeholder in Settings → Experimental, and capitalize "eBay" properly in Settings → Listings.
+
+## 0.1.1326 — 2026-11-29
+
+- On iPhone, a new Today tab shows what needs attention, with a badge counting it, plus today's summary and your goals.
+
+## 0.1.1325 — 2026-11-29
+
+- The listing form gets more room: Ant waits as an "Ask Ant" button on a listing you haven't chatted in, opens at once, and stays minimized once you minimize it.
+- The listing's actions sit in one row above the form: List everywhere is the main button, and Delist everywhere is in the "…" menu, apart from List.
+- Scheduling a draft opens from **Schedule…** with the listing's actions, and only shows on drafts that aren't live.
+- Each marketplace's "…" menu groups Mark as listed, Mark as sold and Mark as not listed under **Tracking**, and **Mark as sold…** is now the one way to record a sale.
+
 ## 0.1.1324 — 2026-11-29
 
 - Catch a missing release note in a pull request's first checks, before the long test run.
