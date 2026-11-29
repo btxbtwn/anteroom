@@ -70,7 +70,7 @@ class EtsyClient:
     @marketplace_call("etsy")
     async def _get(self, path: str, params: dict | None = None) -> dict:
         await asyncio.to_thread(self.assert_current)
-        result = await marketplace_accounts.etsy_api("GET", path, params=params, expected_identity=self.identity)
+        result = await marketplace_accounts.etsy_api("GET", path, params=params)
         await asyncio.to_thread(self.assert_current)
         if not isinstance(result, dict):
             raise EtsyFailure("Etsy returned an unreadable response. Try again.")

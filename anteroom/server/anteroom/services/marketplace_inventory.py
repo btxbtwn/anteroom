@@ -35,7 +35,7 @@ def _number(value) -> float | None:
 async def _ebay(listing_id: str) -> dict:
     client = await EbayClient.connect()
     info = await ebay_workspace.listing(client, listing_id)
-    assert_identity(client.seller)
+    await asyncio.to_thread(assert_identity, client.seller)
     account = keychain.get_marketplace_accounts().get("ebay") or {}
     if (info.get("id") != listing_id or not account.get("label")
             or str(info.get("seller", "")).casefold() != str(account["label"]).casefold()):
@@ -97,13 +97,13 @@ async def _etsy(listing_id: str) -> dict:
     except EtsyFailure as exc:
         # Connection changes must fail the observation, rather than return a
         # successful status from the shop that was just disconnected.
-        client.assert_current()
+        await asyncio.to_thread(client.assert_current)
         if exc.status != 409:
             raise
         result["warning"] = "The listing status was checked, but its single-offering price and quantity could not be verified in USD."
     else:
         result.update(price=price, quantity=quantity)
-    client.assert_current()
+    await asyncio.to_thread(client.assert_current)
     return result
 
 

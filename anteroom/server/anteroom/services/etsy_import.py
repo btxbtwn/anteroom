@@ -1,6 +1,7 @@
 """Read active Etsy listings into Anteroom without writing to Etsy."""
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 import html
 import math
@@ -209,7 +210,7 @@ async def link_listing(client: EtsyClient, listing_id: str, conversation_id: str
             raise EtsyFailure("This listing does not belong to the connected Etsy shop.", 409)
         if item.get("state") != "active":
             raise EtsyFailure("This Etsy listing is not active.", 409)
-        client.assert_current()
+        await asyncio.to_thread(client.assert_current)
 
     try:
         return await inventory_import.link_owned_listing("etsy", listing_id, conversation_id, verify, deadline=deadline)

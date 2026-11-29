@@ -94,13 +94,18 @@ def isolated_accounts(monkeypatch):
     monkeypatch.setattr(ebay_account_deletion, "delete_connection_tokens", _del_conn)
 
     def _clean():
+        from anteroom.models.automation import MarketplaceRelistLog
+        from anteroom.models.job import Job, JobEvent
         from anteroom.models.marketplace_sign_in import MarketplaceSignIn
 
         with SessionLocal() as db:
+            db.query(MarketplaceRelistLog).delete()
             db.query(MarketplaceSignIn).delete()
             db.query(MarketplaceListingHistory).delete()
             db.query(MarketplaceSale).delete()
             db.query(MarketplaceListing).delete()
+            db.query(JobEvent).delete()
+            db.query(Job).delete()
             db.query(MarketplaceConnection).delete()
             db.commit()
 

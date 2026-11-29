@@ -271,6 +271,53 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Multi-connection listing rows and retained ended history cannot be collapsed
-    # back into one row per (conversation_id, marketplace) without data loss.
-    raise RuntimeError("Marketplace connection schema cannot be downgraded; restore a pre-upgrade backup")
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    tables = set(inspector.get_table_names())
+
+    if "marketplace_sales" in tables:
+        if _has_index(inspector, "marketplace_sales", "ix_marketplace_sales_connection_id"):
+            op.drop_index("ix_marketplace_sales_connection_id", table_name="marketplace_sales")
+        ms_cols = {col["name"] for col in inspector.get_columns("marketplace_sales")}
+        ms_has_fk = _has_fk(inspector, "marketplace_sales", "fk_marketplace_sales_connection_id")
+        ms_has_seller_fk = _has_fk(inspector, "marketplace_sales", "fk_marketplace_sales_seller_connection_id")
+        if "connection_id" in ms_cols or ms_has_fk or ms_has_seller_fk:
+            with op.batch_alter_table("marketplace_sales") as batch:
+                if ms_has_seller_fk:
+                    batch.drop_constraint("fk_marketplace_sales_seller_connection_id", type_="foreignkey")
+                if ms_has_fk:
+                    batch.drop_constraint("fk_marketplace_sales_connection_id", type_="foreignkey")
+                if "connection_id" in ms_cols:
+                    batch.drop_column("connection_id")
+
+    if "marketplace_listings" in tables:
+        for idx in (
+            "uq_marketplace_listings_active_item",
+            "uq_marketplace_listings_item_unconnected",
+            "uq_marketplace_listings_item_connection",
+            "ix_marketplace_listings_connection_id",
+        ):
+            if _has_index(inspector, "marketplace_listings", idx):
+                op.drop_index(idx, table_name="marketplace_listings")
+        ml_cols = {col["name"] for col in inspector.get_columns("marketplace_listings")}
+        ml_has_fk = _has_fk(inspector, "marketplace_listings", "fk_marketplace_listings_connection_id")
+        ml_has_seller_fk = _has_fk(inspector, "marketplace_listings", "fk_marketplace_listings_seller_connection_id")
+        ml_has_old_uq = _has_unique(inspector, "marketplace_listings", "uq_marketplace_listings_item")
+        if "connection_id" in ml_cols or ml_has_fk or ml_has_seller_fk or not ml_has_old_uq:
+            with op.batch_alter_table("marketplace_listings") as batch:
+                if ml_has_seller_fk:
+                    batch.drop_constraint("fk_marketplace_listings_seller_connection_id", type_="foreignkey")
+                if ml_has_fk:
+                    batch.drop_constraint("fk_marketplace_listings_connection_id", type_="foreignkey")
+                if "connection_id" in ml_cols:
+                    batch.drop_column("connection_id")
+                if not ml_has_old_uq:
+                    batch.create_unique_constraint(
+                        "uq_marketplace_listings_item",
+                        ["conversation_id", "marketplace"],
+                    )
+
+    if "marketplace_listing_history" in tables:
+        op.drop_table("marketplace_listing_history")
+    if "marketplace_connections" in tables:
+        op.drop_table("marketplace_connections")

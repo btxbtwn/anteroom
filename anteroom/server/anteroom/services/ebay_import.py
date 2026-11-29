@@ -1,6 +1,7 @@
 """Read a seller's existing eBay listings into local inventory. Never write to eBay."""
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal, InvalidOperation
 import math
 import xml.etree.ElementTree as ET
@@ -264,7 +265,7 @@ async def link_listing(client: EbayClient, listing_id: str, conversation_id: str
             raise EbayFailure("This listing does not belong to the connected seller.", 409)
         if info.get("status") != "Active":
             raise EbayFailure("This eBay listing is not active.", 409)
-        assert_identity(client.seller)
+        await asyncio.to_thread(assert_identity, client.seller)
 
     try:
         return await inventory_import.link_owned_listing("ebay", listing_id, conversation_id, verify, deadline=deadline)
