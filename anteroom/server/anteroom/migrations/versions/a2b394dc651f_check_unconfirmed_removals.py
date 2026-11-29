@@ -5,7 +5,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "a2b394dc651f"
-down_revision = "d5e1b7a3c962"
+down_revision = "f1b4c8d2e930"
 branch_labels = None
 depends_on = None
 INDEX = "ix_marketplace_listings_removal_check_at"
