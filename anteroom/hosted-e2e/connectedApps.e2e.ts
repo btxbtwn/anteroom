@@ -69,6 +69,10 @@ test("an app signs in, gets only the access the seller chose, and stops working 
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `e2e/results/hosted/connected-apps-${info.project.name}.png` });
   await row.getByRole("button", { name: "Disconnect Claude" }).click();
+  // Disconnecting asks first; nothing changes until the seller confirms.
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm.getByText("Disconnect Claude?")).toBeVisible();
+  await confirm.getByRole("button", { name: "Disconnect", exact: true }).click();
   await expect(row.getByText("Disconnected", { exact: true })).toBeVisible();
   // Supabase confirmed the sign-out, so nothing is left to finish here.
   await expect(row.getByText("To use it again, connect it from Claude.")).toBeVisible();
