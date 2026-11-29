@@ -418,6 +418,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         watching_chrome_waits = chrome_wait_connections.watch(database_engine)
         from anteroom.services import process_handoff
         process_handoff.reset()
+        from anteroom.services import worker_pressure
+        worker_pressure.install()
+        # Memory, children and runner queues once a minute, for #2358.
+        stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
         if app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
             # Open draft and assistant streams wait for Postgres to announce new progress.
@@ -563,6 +567,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 await asyncio.gather(handoff_done(), worker_done())
             finally:
                 await asyncio.gather(*(asyncio.to_thread(background.stop) for background in backgrounds))
+                await asyncio.to_thread(stop_pressure)
                 await asyncio.to_thread(task_signals.stop)
                 if stop_database_watch is not None:
                     await asyncio.to_thread(stop_database_watch)

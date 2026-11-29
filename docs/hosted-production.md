@@ -123,6 +123,25 @@ network and has its own health check, so blue-green deploys wait for it. If
 long runs of generation exhaust the shared CPU's burst credit, drafts slow
 down but pages do not; move the worker to performance then.
 
+### Pressure readings in the logs
+
+Every hosted process (`services/worker_pressure.py`, #2358) logs:
+
+- `hosted process started role=…` at start and `hosted process stopped role=… reason=signal|worker_failed`
+  on a normal stop. A start line with no stop line before it means the previous
+  process was killed, for example by the kernel's OOM killer.
+- `worker pressure …` once a minute: the process's RSS, available memory, CPU
+  steal since the last line, its child processes by program (`node:3/420mb` is
+  three Node cloud runners using 420 MB), cloud runner operations running and
+  waiting by kind, the photo bytes held by waiting operations, the oldest wait,
+  running drafts and catalog index builds.
+- `cloud runner done kind=… marketplace=… outcome=… wait_ms=… run_ms=… payload_kb=… peak_rss_mb=…`
+  for each finished cloud runner operation. `wait_ms` is the wait for a runner slot.
+
+These lines hold only fixed names and numbers: no seller, listing, cookie,
+photo or error text. Reading them costs one `/proc` scan a minute and no
+database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
+
 ## 2. Use database connections deliberately
 
 [Supabase's connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres)

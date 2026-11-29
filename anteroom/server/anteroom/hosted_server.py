@@ -43,7 +43,15 @@ class HostedServer(uvicorn.Server):
 
 
 def main() -> None:
+    import os
+
     from anteroom import hosted
+    from anteroom.services import worker_pressure
+
+    role = worker_pressure.safe_kind(os.environ.get('ANTEROOM_PROCESS_ROLE', 'all'))
+    worker_pressure.install()
+    # A start with no stop line before it means the previous process was killed.
+    worker_pressure.log.info('hosted process started role=%s', role)
 
     config = uvicorn.Config(
         'anteroom.hosted:app', access_log=False, timeout_graceful_shutdown=120,
@@ -54,6 +62,8 @@ def main() -> None:
         server.run(sockets=[dual_stack_socket(8080)])
     finally:
         hosted.set_worker_stopped_handler(None)
+        reason = 'worker_failed' if server.worker_failed else 'signal' if server.should_exit else 'returned'
+        worker_pressure.log.info('hosted process stopped role=%s reason=%s', role, reason)
     if server.worker_failed:
         sys.exit(1)
 
