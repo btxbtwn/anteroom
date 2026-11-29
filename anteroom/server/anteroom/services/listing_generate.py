@@ -170,7 +170,14 @@ def _photo_set(value: Any) -> set[str]:
     return {str(item).strip() for item in (value if isinstance(value, list) else [value]) if str(item or "").strip()}
 
 
-_NO_FLAWS = {"none", "no flaws", "no flaw", "n a", "na", "nothing", "no damage", "none visible"}
+# A review that found nothing, in the wordings models use ("none", "No visible
+# flaws", "none observed", "no defects noted", "N/A"), matched on `_flaw_key`.
+_NO_FLAWS = re.compile(
+    r"^(?:none|no|nothing|n a|na)"
+    r"(?: (?:visible|observed|apparent|noted|obvious|notable|found|seen|known))?"
+    r"(?: (?:flaws?|damage|issues?|defects?|problems?|wear))?"
+    r"(?: (?:visible|observed|apparent|noted|found|seen|detected))?$"
+)
 
 
 def _flaw_lines(condition: Any) -> list[str]:
@@ -191,10 +198,13 @@ def _flaw_lines(condition: Any) -> list[str]:
         photo = _photo_set(entry.get("photo"))
         photos = _photo_numbers(entry.get("photo"))
         entry_flaws = entry.get("flaws")
+        if isinstance(entry_flaws, str):
+            # A free-JSON reading may send one flaw as a plain string.
+            entry_flaws = [entry_flaws] if entry_flaws.strip() else []
         for flaw in entry_flaws if isinstance(entry_flaws, list) else []:
             text = _flaw_line(flaw)
             key = _flaw_key(flaw)
-            if not text or key in _NO_FLAWS:
+            if not text or _NO_FLAWS.match(key):
                 continue
             seen_on = _photo_set(flaw.get("photos")) if isinstance(flaw, dict) and flaw.get("photos") else photo
             if any((key in seen or seen in key) and (not where or not seen_on or seen_on & where)

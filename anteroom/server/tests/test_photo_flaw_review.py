@@ -186,7 +186,17 @@ def test_a_flaw_with_the_same_name_on_another_photo_is_its_own_line():
 
 def test_a_review_that_found_nothing_adds_no_flaw():
     review = [{"photo": 1, "view": "front", "flaws": "none"},
-              {"photo": 2, "view": "back", "flaws": ["None"]}]
+              {"photo": 2, "view": "back", "flaws": ["None"]},
+              {"photo": 3, "view": "tag", "flaws": ["No visible flaws"]},
+              {"photo": 4, "view": "hem", "flaws": "none observed"},
+              {"photo": 5, "view": "sleeve", "flaws": ["No defects noted.", "N/A", "no visible damage"]}]
     text = format_photo_analysis(evidence(flaws=[], review=review))
     assert "flaws seen in the photos" not in text
-    assert "photos checked for flaws: 1 front; 2 back" in text
+    assert "photos checked for flaws: 1 front; 2 back; 3 tag; 4 hem; 5 sleeve" in text
+
+
+def test_a_review_flaw_sent_as_one_string_is_kept():
+    review = [{"photo": 3, "flaws": "ink mark"}, {"photo": 4, "flaws": ["small hole"]}]
+    lines = [line for line in format_photo_analysis(evidence(flaws=[], review=review)).splitlines()
+             if line.startswith("  - ")]
+    assert lines == ["  - ink mark (photo 3)", "  - small hole (photo 4)"]
