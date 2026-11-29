@@ -440,7 +440,9 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
         stored['title'] = title or ''
     validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
     revision_id = revision.id
-    listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
+    if revision is not before:
+        # A reused revision saved nothing new, so there is nothing to record.
+        listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
