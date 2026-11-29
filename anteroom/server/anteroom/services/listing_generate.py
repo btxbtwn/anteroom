@@ -161,8 +161,16 @@ def _flaw_line(flaw: Any) -> str:
     return description + (f" — {location}" if location else "") + (f" ({photos})" if photos else "")
 
 
-def _flaw_key(text: str) -> str:
+def _flaw_key(flaw: Any) -> str:
+    text = str(flaw.get("description") if isinstance(flaw, dict) else flaw)
     return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+
+
+def _photo_set(value: Any) -> set[str]:
+    return {str(item).strip() for item in (value if isinstance(value, list) else [value]) if str(item or "").strip()}
+
+
+_NO_FLAWS = {"none", "no flaws", "no flaw", "n a", "na", "nothing", "no damage", "none visible"}
 
 
 def _flaw_lines(condition: Any) -> list[str]:
@@ -173,17 +181,26 @@ def _flaw_lines(condition: Any) -> list[str]:
     summary = [flaw for flaw in condition.get("visibleFlaws") or [] if _flaw_line(flaw)]
     flaws = [_flaw_line(flaw) for flaw in summary]
     # The per-photo pass is evidence too: a flaw it saw that the summary dropped
-    # still reaches the listing writer, which never sees the photos.
-    known = [key for key in (_flaw_key(str(flaw.get("description") if isinstance(flaw, dict) else flaw))
-                             for flaw in summary) if key]
+    # still reaches the listing writer, which never sees the photos. A review
+    # flaw is one already listed only when the names match (one contains the
+    # other) and both sit on the same photo, or the listed one names no photo:
+    # two stains on different photos are two flaws.
+    known = [(_flaw_key(flaw), _photo_set(flaw.get("photos")) if isinstance(flaw, dict) else set())
+             for flaw in summary]
     for entry in review:
+        photo = _photo_set(entry.get("photo"))
         photos = _photo_numbers(entry.get("photo"))
-        for flaw in entry.get("flaws") or []:
+        entry_flaws = entry.get("flaws")
+        for flaw in entry_flaws if isinstance(entry_flaws, list) else []:
             text = _flaw_line(flaw)
-            key = _flaw_key(str(flaw.get("description") if isinstance(flaw, dict) else flaw))
-            if not text or any(key in seen or seen in key for seen in known):
+            key = _flaw_key(flaw)
+            if not text or key in _NO_FLAWS:
                 continue
-            known.append(key)
+            seen_on = _photo_set(flaw.get("photos")) if isinstance(flaw, dict) and flaw.get("photos") else photo
+            if any((key in seen or seen in key) and (not where or not seen_on or seen_on & where)
+                   for seen, where in known):
+                continue
+            known.append((key, seen_on))
             flaws.append(text if isinstance(flaw, dict) and flaw.get("photos") else
                          text + (f" ({photos})" if photos else ""))
     lines = [FLAWS_HEADING, *(f"  - {flaw}" for flaw in flaws)] if flaws else []

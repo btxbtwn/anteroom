@@ -172,3 +172,21 @@ def test_listing_writer_gets_every_flaw_and_the_rule_to_disclose_them_all(monkey
     # The canonical description rule, from skills/list-this/SKILL.md.
     assert "Disclose every flaw the photo analysis lists" in system
     assert 'never "one faint spot"' in system
+
+
+def test_a_flaw_with_the_same_name_on_another_photo_is_its_own_line():
+    summary = [{"description": "stain", "location": "front chest", "count": 1, "photos": [1]}]
+    review = [{"photo": 1, "view": "front", "flaws": ["stain on front chest"]},
+              {"photo": 4, "view": "back", "flaws": ["stain"]},
+              {"photo": 5, "view": "back hem", "flaws": ["stain"]}]
+    lines = [line for line in format_photo_analysis(evidence(flaws=summary, review=review)).splitlines()
+             if line.startswith("  - ")]
+    assert lines == ["  - stain — front chest (photo 1)", "  - stain (photo 4)", "  - stain (photo 5)"]
+
+
+def test_a_review_that_found_nothing_adds_no_flaw():
+    review = [{"photo": 1, "view": "front", "flaws": "none"},
+              {"photo": 2, "view": "back", "flaws": ["None"]}]
+    text = format_photo_analysis(evidence(flaws=[], review=review))
+    assert "flaws seen in the photos" not in text
+    assert "photos checked for flaws: 1 front; 2 back" in text
