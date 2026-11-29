@@ -61,7 +61,9 @@ Backend tests inspect frontend, extension and skill sources, so those changes
 must keep backend coverage. Browser-test inputs also run frontend checks because
 knip scans e2e imports. Generated API contracts keep their backend verification.
 Unknown inputs conservatively run every Studio suite. Repo checks and changelog
-validation always run. Native iPhone checks remain in their separate workflow.
+validation always run. The changelog check fails a pull request that changes
+`anteroom/` without adding `changelog.d/<branch-slug>.md`, so a missing note
+shows up in Quick checks instead of after the full stage. Native iPhone checks remain in their separate workflow.
 
 On PRs, standalone `*.e2e.ts` specs at the top of `anteroom/e2e/` or
 `anteroom/hosted-e2e/` select their owning browser suite. Treat shared helpers
