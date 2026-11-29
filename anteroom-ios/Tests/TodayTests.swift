@@ -13,7 +13,7 @@ struct TodayTests {
                    "shares_sent": 1, "offers_sent": 2, "automation_actions": 3},
          "goals": [{"id": "g1", "period": "monthly", "metric": "profit", "label": "Monthly profit",
                     "custom_label": null, "target": 2000, "current": 1250, "remaining": 750,
-                    "progress_percent": 62.5, "expected_percent": 80.2, "pace": "behind",
+                    "progress_percent": 62.5, "expected_percent": 80.2, "pace": "under",
                     "window_start": "2026-11-01", "window_end": "2026-11-30", "days_elapsed": 25,
                     "days_total": 30, "days_remaining": 5, "unit": "currency", "note": null},
                    {"id": "g2", "period": "weekly", "metric": "sell_through_rate", "label": "Weekly sell-through",
@@ -41,7 +41,7 @@ struct TodayTests {
         precondition(TodayText.goalValue(profit.current, unit: profit.unit, locale: us) == "$1,250")
         precondition(TodayText.remaining(profit, locale: us) == "$750 remaining")
         precondition(TodayText.window(profit, locale: us) == "Nov 1 – Nov 30 · 5 days left")
-        precondition(TodayText.pace(profit.pace) == "Behind pace")
+        precondition(TodayText.pace(profit.pace) == "Under pace")
         precondition(TodayText.progress(profit) == ("63% of target", "Pace target 80%"))
         precondition(TodayText.goalValue(sellThrough.current, unit: "percent", locale: us) == "40.3%")
         precondition(TodayText.remaining(sellThrough) == "Target reached")

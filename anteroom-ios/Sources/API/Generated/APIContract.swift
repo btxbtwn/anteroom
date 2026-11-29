@@ -839,7 +839,7 @@ struct GoalProgress: Identifiable, Codable, Hashable, Sendable {
     var progressPercent: Double
     /// Where the seller would be by now at an even pace.
     var expectedPercent: Double
-    /// One of: achieved, ahead, on_track, behind.
+    /// One of: achieved, ahead, on, under.
     var pace: String
     var windowStart: String
     var windowEnd: String

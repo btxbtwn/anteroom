@@ -648,7 +648,7 @@ class GoalProgress(ContractModel):
     progress_percent: float
     expected_percent: float
     """Where the seller would be by now at an even pace."""
-    pace: Literal["achieved", "ahead", "on_track", "behind"]
+    pace: Literal["achieved", "ahead", "on", "under"]
     window_start: str
     window_end: str
     days_elapsed: int

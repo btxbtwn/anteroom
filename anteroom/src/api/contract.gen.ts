@@ -431,7 +431,7 @@ export interface GoalProgress {
   progress_percent: number;
   /** Where the seller would be by now at an even pace. */
   expected_percent: number;
-  pace: "achieved" | "ahead" | "on_track" | "behind";
+  pace: "achieved" | "ahead" | "on" | "under";
   window_start: string;
   window_end: string;
   days_elapsed: number;

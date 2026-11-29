@@ -752,6 +752,13 @@ abrupt termination before persistence or a full queue can omit an email report.
 Original application logs remain the diagnostic source; the status includes
 the process's queue-drop count.
 
+Promotion schedulers record a reason when a round is over 30 minutes late and
+the observed reason changes. A busy job, a disconnected Chrome route, an
+unclaimed round, a failed scheduler pass and a late start have separate labels.
+The previous successful tick is scoped to this seller and scheduling process.
+A restart or diagnostic-cache eviction resets that history. A settings read
+before a known tick can report an overdue round with an unknown cause.
+
 **Operator triage.** Complete the
 [two-phase lifecycle rollout](error-email-storage.md#lifecycle-rollout)
 before enabling triage. Use the operator's Supabase access token for the group API.
@@ -791,3 +798,11 @@ app, the Chrome extension, the webhook relay, and errors that code catches
 without logging outside the shared request, query, mutation and job paths.
 Device failures returned to a hosted job are covered by the failed-job report;
 standalone device crashes still need device-side reporting.
+
+Slow response lines and failed request diagnostics use cumulative milliseconds across
+this request's worker threads. `db_pool_wait_ms` times queue retrieval;
+`db_acquire_ms` also includes opening a new DB connection when necessary.
+`db_held_ms` spans acquisition through pool return and `db_sql_ms` measures driver
+execution. For category tree cache misses, `db_read_ms` includes fetching and
+materializing rows, and `encode_ms` covers building, encoding and hashing the response.
+Overlapping phases are not additive. An absent field means the phase was not observed.

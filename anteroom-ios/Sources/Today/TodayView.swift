@@ -263,7 +263,7 @@ struct GoalRow: View {
     private var paceColor: Color {
         switch goal.pace {
         case "achieved", "ahead": WorkspaceStyle.success
-        case "behind": WorkspaceStyle.warning
+        case "under": WorkspaceStyle.warning
         default: .secondary
         }
     }

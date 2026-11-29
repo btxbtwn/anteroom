@@ -91,6 +91,13 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["listing workflow", "experimental"],
   },
   {
+    id: "jev-field-review",
+    title: "Check draft fields with Jev",
+    section: "experimental",
+    targetId: "jev-field-review",
+    searchTerms: ["verify", "correct", "garment details", "TypeSafe", "OpenRouter"],
+  },
+  {
     id: "hosted-marketplace-browser",
     title: "Hosted marketplace browser",
     section: "experimental",
@@ -274,8 +281,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["extension", "connect chrome", "browser"],
   },
   {
+    id: "after-sale",
+    title: "After a sale",
+    section: "connections",
+    targetId: "after-sale",
+    searchTerms: ["sold", "sale", "delist", "delist other", "auto-adjust quantity", "quantity", "stock", "sale detection"],
+  },
+  {
     id: "extension-folder",
-    title: "Listing extension folder",
+    title: "Extension folder",
     section: "connections",
     targetId: "extension-folder",
     searchTerms: ["load unpacked", "chrome extensions", "developer mode"],

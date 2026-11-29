@@ -24,9 +24,9 @@ enum TodayText {
     static func pace(_ pace: String) -> String {
         switch pace {
         case "achieved": "Achieved"
-        case "ahead": "Ahead"
-        case "on_track": "On track"
-        case "behind": "Behind pace"
+        case "ahead": "Ahead of pace"
+        case "on": "On pace"
+        case "under": "Under pace"
         default: pace
         }
     }
