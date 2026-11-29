@@ -25,26 +25,27 @@ import {
   type AttentionKind,
   type AttentionTarget,
   type GoalMetric,
-  type GoalPace,
   type GoalPeriod,
   type HomeSummaryResponse,
   type SellerGoalProgress,
 } from "../api/home";
 import { homeQuery } from "../api/pageQueries";
-import { cn } from "../lib/utils";
+import { confirmDialog } from "../ui/confirmDialog";
 import { Stat, StatGrid } from "./AnalyticsStat";
+import { GoalPaceBadge, GoalPaceBar, hasPaceLine, paceSummary } from "./GoalPace";
 import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
+import "./ebay/ebay.css";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Spinner } from "./ui/spinner";
+import { toastManager } from "./ui/toast";
 import {
   EmptyRow,
   FormError,
   FormField,
   PageError,
-  PageHeader,
   PageSection,
   PageSkeleton,
   Panel,
@@ -77,13 +78,6 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   pending_approval: "Approval",
   relist_gap: "Relist gap",
   duplicate_listing: "Duplicate",
-};
-
-const PACE_LABELS: Record<GoalPace, string> = {
-  achieved: "Achieved",
-  ahead: "Ahead",
-  on_track: "On track",
-  behind: "Behind pace",
 };
 
 function formatCurrency(value: number | null): string {
@@ -124,12 +118,6 @@ function formatRelativeTime(iso: string | null | undefined): string | null {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function paceBadgeVariant(pace: GoalPace): "success" | "secondary" | "warning" {
-  if (pace === "achieved" || pace === "ahead") return "success";
-  if (pace === "behind") return "warning";
-  return "secondary";
 }
 
 function priorityBadgeVariant(priority: AttentionItem["priority"]): "error" | "warning" | "outline" {
@@ -228,6 +216,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
     scope: goalMutationScope,
     mutationFn: (goalId: string) => api.home.deleteGoal(goalId, timezone),
     onSuccess: (res) => syncGoalsHome(res.home),
+    onError: () => { toastManager.add({ type: "error", title: "Could not delete goal" }); },
   });
 
   const dismissItem = useMutation({
@@ -245,6 +234,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
     },
     onError: async (_err, item, ctx) => {
       if (!attentionOpIsCurrent(item.key, ctx?.epoch)) return;
+      toastManager.add({ type: "error", title: "Could not snooze alert" });
       await queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
     },
   });
@@ -264,6 +254,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
     },
     onError: async (_err, item, ctx) => {
       if (!attentionOpIsCurrent(item.key, ctx?.epoch)) return;
+      toastManager.add({ type: "error", title: "Could not resolve alert" });
       await queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
     },
   });
@@ -283,6 +274,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
     },
     onError: async (_err, itemKey, ctx) => {
       if (!attentionOpIsCurrent(itemKey, ctx?.epoch)) return;
+      toastManager.add({ type: "error", title: "Could not restore alert" });
       await queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
     },
   });
@@ -342,7 +334,8 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
   if (isPending && !data) {
     return (
       <WorkspacePage width="expanded">
-        <PageSkeleton label="Loading Today…" cards={5} />
+        <h1 className="sr-only">Today</h1>
+        <PageSkeleton label="Loading Today…" />
       </WorkspacePage>
     );
   }
@@ -350,7 +343,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
   if (error && !data) {
     return (
       <WorkspacePage width="expanded">
-        <PageHeader title="Today" />
+        <h1 className="sr-only">Today</h1>
         <PageError message={error.message} />
       </WorkspacePage>
     );
@@ -375,242 +368,16 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
 
   return (
     <WorkspacePage width="expanded">
-      <PageHeader
-        title="Today"
-        description={today ? formatHeaderDate(today.date) : "Daily snapshot, goals, and items needing your attention."}
-        actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            {isFetching ? <Spinner /> : <RefreshCwIcon />}
-            Refresh
-          </Button>
-        }
-      />
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="sr-only">Today</h1>
+        {today ? <p className="text-sm text-muted-foreground">{formatHeaderDate(today.date)}</p> : null}
+        <Button type="button" variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+          {isFetching ? <Spinner /> : <RefreshCwIcon />}
+          Refresh
+        </Button>
+      </header>
 
       {error ? <PageError message={error.message} /> : null}
-
-      <PageSection title="Today's summary">
-        <StatGrid className="@3xl/page:grid-cols-5">
-          <Stat
-            label="Units listed"
-            value={String(today?.units_listed ?? 0)}
-            hint={
-              today && today.drafts_created > 0
-                ? `${today.drafts_created} ${today.drafts_created === 1 ? "draft" : "drafts"} created today`
-                : "New listings today"
-            }
-          />
-          <Stat
-            label="Units sold"
-            value={String(today?.units_sold ?? 0)}
-            hint="Paid orders today"
-          />
-          <Stat
-            label="Revenue"
-            value={formatCurrency(today?.revenue ?? 0)}
-            hint="Gross sales today"
-          />
-          <Stat
-            label="Profit"
-            value={today?.profit == null ? "—" : formatCurrency(today.profit)}
-            negative={typeof today?.profit === "number" && today.profit < 0}
-            hint={profitHint}
-          />
-          <Stat
-            label="Automations"
-            value={String(today?.automation_actions ?? 0)}
-            hint={automationHint}
-          />
-        </StatGrid>
-      </PageSection>
-
-      <PageSection
-        title="Goals"
-        description="Track weekly, monthly, quarterly, or yearly profit, sales, listing volume, or sell-through rate."
-        actions={
-          <Button type="button" variant="outline" size="sm" onClick={openNewGoalForm}>
-            <PlusIcon />
-            Add goal
-          </Button>
-        }
-      >
-        {goalFormOpen ? (
-          <Panel divided={false} className="p-4">
-            <form onSubmit={handleGoalSubmit} className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium text-foreground">
-                  {editingGoalId ? "Edit goal" : "New goal"}
-                </span>
-                <Button type="button" variant="ghost" size="xs" onClick={cancelGoalForm} aria-label="Close goal form">
-                  <XIcon />
-                </Button>
-              </div>
-              <div className="grid grid-cols-1 gap-3 @xl/page:grid-cols-4">
-                <FormField label="Period">
-                  <Select value={goalPeriod} onValueChange={(v) => setGoalPeriod((v as GoalPeriod) ?? "monthly")}>
-                    <SelectTrigger size="sm" aria-label="Goal period">
-                      <SelectValue>{periodOption.label}</SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {PERIOD_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </FormField>
-                <FormField label="Metric">
-                  <Select value={goalMetric} onValueChange={(v) => setGoalMetric((v as GoalMetric) ?? "profit")}>
-                    <SelectTrigger size="sm" aria-label="Goal metric">
-                      <SelectValue>{metricOption.label}</SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {METRIC_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </FormField>
-                <FormField label="Target">
-                  <Input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    max={goalMetric === "sell_through_rate" ? "100" : undefined}
-                    value={goalTarget}
-                    onChange={(event) => setGoalTarget(event.target.value)}
-                    placeholder={metricOption.placeholder}
-                    aria-label="Goal target"
-                    required
-                  />
-                </FormField>
-                <FormField label="Label (optional)">
-                  <Input
-                    type="text"
-                    value={goalLabel}
-                    onChange={(event) => setGoalLabel(event.target.value)}
-                    placeholder={`${periodOption.label} target`}
-                    aria-label="Goal label"
-                    maxLength={80}
-                  />
-                </FormField>
-              </div>
-              {goalFormError ? <FormError>{goalFormError}</FormError> : null}
-              <div className="flex items-center justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={cancelGoalForm}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" disabled={saveGoal.isPending || !goalTarget.trim()}>
-                  {saveGoal.isPending ? <Spinner /> : <TargetIcon />}
-                  {editingGoalId ? "Save changes" : "Save goal"}
-                </Button>
-              </div>
-            </form>
-          </Panel>
-        ) : null}
-
-        {goals.length === 0 ? (
-          <EmptyRow>
-            No goals set yet. Add a weekly, monthly, quarterly, or yearly target to track pacing here.
-          </EmptyRow>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2">
-            {goals.map((goal) => {
-              const clampedWidth = Math.max(0, Math.min(100, goal.progress_percent));
-              const remainingText =
-                goal.remaining <= 0
-                  ? "Target reached"
-                  : `${formatGoalValue(goal.remaining, goal.unit)} remaining`;
-              return (
-                <Panel key={goal.id} divided={false} className="flex flex-col gap-3 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">{goal.label}</span>
-                        <Badge variant={paceBadgeVariant(goal.pace)} size="sm">
-                          {PACE_LABELS[goal.pace]}
-                        </Badge>
-                      </div>
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {formatWindow(goal.window_start, goal.window_end)} · {goal.days_remaining}{" "}
-                        {goal.days_remaining === 1 ? "day" : "days"} left
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => openEditGoalForm(goal)}
-                        aria-label={`Edit ${goal.label}`}
-                      >
-                        <PencilIcon />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        disabled={removeGoal.isPending}
-                        onClick={() => removeGoal.mutate(goal.id)}
-                        aria-label={`Delete ${goal.label}`}
-                      >
-                        <Trash2Icon />
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                    <div className="flex items-baseline gap-1.5">
-                      <span className="text-xl font-semibold tracking-tight text-foreground">
-                        {formatGoalValue(goal.current, goal.unit)}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        / {formatGoalValue(goal.target, goal.unit)}
-                      </span>
-                    </div>
-                    <span className="text-xs text-muted-foreground">{remainingText}</span>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                      role="progressbar"
-                      aria-label={goal.label}
-                      aria-valuenow={Math.round(clampedWidth)}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                    >
-                      <div
-                        className={cn(
-                          "h-full rounded-full transition-[width]",
-                          goal.pace === "achieved" ? "bg-success" : "bg-foreground",
-                        )}
-                        style={{ width: `${clampedWidth}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-                      <span>{Math.round(goal.progress_percent)}% of target</span>
-                      <span>
-                        {goal.metric === "sell_through_rate"
-                          ? goal.note ?? `Window ${goal.days_elapsed}/${goal.days_total}d`
-                          : `Pace target ${Math.round(goal.expected_percent)}%`}
-                      </span>
-                    </div>
-                  </div>
-                </Panel>
-              );
-            })}
-          </div>
-        )}
-      </PageSection>
 
       <PageSection
         title={
@@ -621,7 +388,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
             </Badge>
           </span>
         }
-        description="High-priority alerts across sales, marketplace connections, failed jobs, unsent live edits, automation approvals, and possible duplicates."
+        description="Review alerts that may need action."
       >
         <WorkspaceTabs
           label="Needs attention views"
@@ -781,6 +548,208 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
             </RowList>
           )}
         </WorkspaceTabs>
+      </PageSection>
+
+      <PageSection title="Today's summary">
+        <StatGrid className="grid-cols-2 @3xl/page:grid-cols-5">
+          <Stat
+            label="Units listed"
+            value={String(today?.units_listed ?? 0)}
+            hint={
+              today && today.drafts_created > 0
+                ? `${today.drafts_created} ${today.drafts_created === 1 ? "draft" : "drafts"} created today`
+                : "New listings today"
+            }
+          />
+          <Stat
+            label="Units sold"
+            value={String(today?.units_sold ?? 0)}
+            hint="Paid orders today"
+          />
+          <Stat
+            label="Revenue"
+            value={formatCurrency(today?.revenue ?? 0)}
+            hint="Gross sales today"
+          />
+          <Stat
+            label="Profit"
+            value={today?.profit == null ? "—" : formatCurrency(today.profit)}
+            negative={typeof today?.profit === "number" && today.profit < 0}
+            hint={profitHint}
+          />
+          <Stat
+            label="Automations"
+            value={String(today?.automation_actions ?? 0)}
+            hint={automationHint}
+          />
+        </StatGrid>
+      </PageSection>
+
+      <PageSection
+        title="Goals"
+        description="Track weekly, monthly, quarterly, or yearly profit, sales, listing volume, or sell-through rate."
+        actions={
+          <Button type="button" variant="outline" size="sm" onClick={openNewGoalForm}>
+            <PlusIcon />
+            Add goal
+          </Button>
+        }
+      >
+        {goalFormOpen ? (
+          <Panel divided={false} className="p-4">
+            <form onSubmit={handleGoalSubmit} className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {editingGoalId ? "Edit goal" : "New goal"}
+                </span>
+                <Button type="button" variant="ghost" size="xs" onClick={cancelGoalForm} aria-label="Close goal form">
+                  <XIcon />
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 @xl/page:grid-cols-4">
+                <FormField label="Period">
+                  <Select value={goalPeriod} onValueChange={(v) => setGoalPeriod((v as GoalPeriod) ?? "monthly")}>
+                    <SelectTrigger size="sm" aria-label="Goal period">
+                      <SelectValue>{periodOption.label}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {PERIOD_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </FormField>
+                <FormField label="Metric">
+                  <Select value={goalMetric} onValueChange={(v) => setGoalMetric((v as GoalMetric) ?? "profit")}>
+                    <SelectTrigger size="sm" aria-label="Goal metric">
+                      <SelectValue>{metricOption.label}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {METRIC_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </FormField>
+                <FormField label="Target">
+                  <Input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    max={goalMetric === "sell_through_rate" ? "100" : undefined}
+                    value={goalTarget}
+                    onChange={(event) => setGoalTarget(event.target.value)}
+                    placeholder={metricOption.placeholder}
+                    aria-label="Goal target"
+                    required
+                  />
+                </FormField>
+                <FormField label="Label (optional)">
+                  <Input
+                    type="text"
+                    value={goalLabel}
+                    onChange={(event) => setGoalLabel(event.target.value)}
+                    placeholder={`${periodOption.label} target`}
+                    aria-label="Goal label"
+                    maxLength={80}
+                  />
+                </FormField>
+              </div>
+              {goalFormError ? <FormError>{goalFormError}</FormError> : null}
+              <div className="flex items-center justify-end gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={cancelGoalForm}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={saveGoal.isPending || !goalTarget.trim()}>
+                  {saveGoal.isPending ? <Spinner /> : <TargetIcon />}
+                  {editingGoalId ? "Save changes" : "Save goal"}
+                </Button>
+              </div>
+            </form>
+          </Panel>
+        ) : null}
+
+        {goals.length === 0 ? (
+          <EmptyRow>
+            No goals set yet. Add a weekly, monthly, quarterly, or yearly target to track pacing here.
+          </EmptyRow>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2">
+            {goals.map((goal) => {
+              const remainingText =
+                goal.remaining <= 0
+                  ? "Target reached"
+                  : `${formatGoalValue(goal.remaining, goal.unit)} remaining`;
+              return (
+                <Panel key={goal.id} divided={false} className="flex flex-col gap-3 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-foreground">{goal.label}</span>
+                        <GoalPaceBadge goal={goal} format={formatGoalValue} />
+                      </div>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {formatWindow(goal.window_start, goal.window_end)} · {goal.days_remaining}{" "}
+                        {goal.days_remaining === 1 ? "day" : "days"} left
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => openEditGoalForm(goal)}
+                        aria-label={`Edit ${goal.label}`}
+                      >
+                        <PencilIcon />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={removeGoal.isPending}
+                        onClick={async () => {
+                          if (await confirmDialog(`Delete “${goal.label}”?`, { variant: "destructive", confirmLabel: "Delete goal" })) {
+                            removeGoal.mutate(goal.id);
+                          }
+                        }}
+                        aria-label={`Delete ${goal.label}`}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-xl font-semibold tracking-tight text-foreground">
+                        {formatGoalValue(goal.current, goal.unit)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        / {formatGoalValue(goal.target, goal.unit)}
+                      </span>
+                    </div>
+                    <span className="text-xs text-muted-foreground">{remainingText}</span>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <GoalPaceBar goal={goal} />
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                      <span>{paceSummary(goal)}</span>
+                      {hasPaceLine(goal) ? null : (
+                        <span>{goal.note ?? `Window ${goal.days_elapsed}/${goal.days_total}d`}</span>
+                      )}
+                    </div>
+                  </div>
+                </Panel>
+              );
+            })}
+          </div>
+        )}
       </PageSection>
     </WorkspacePage>
   );

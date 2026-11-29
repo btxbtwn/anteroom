@@ -129,6 +129,100 @@ def restamp_reading(db, message_id: str, notes: str | None) -> None:
     db.execute(update(Message).where(Message.id == message_id).values(notes_fingerprint=notes_fingerprint(notes)))
 
 
+FLAWS_HEADING = (
+    "- flaws seen in the photos (disclose every one in the description's Flaws block, "
+    "one per line, keeping its location and count):"
+)
+
+
+def _photo_numbers(value: Any) -> str:
+    numbers = [str(item).strip() for item in (value if isinstance(value, list) else [value]) if str(item or "").strip()]
+    if not numbers:
+        return ""
+    return f"photo{'s' if len(numbers) > 1 else ''} {', '.join(numbers)}"
+
+
+def _flaw_line(flaw: Any) -> str:
+    """One flaw as the listing writer reads it: what, how many, where, and which photos show it."""
+    if not isinstance(flaw, dict):
+        return " ".join(str(flaw or "").split())
+    description = " ".join(str(flaw.get("description") or "").split())
+    if not description:
+        return ""
+    count = " ".join(str(flaw.get("count") if flaw.get("count") is not None else "").split())
+    if count.isdigit():
+        if int(count) > 1 and not description.startswith(count):
+            description = f"{count} × {description}"
+    elif count and count.lower() not in ("one", "a", "an", "single") and count.lower() not in description.lower():
+        # A count in words ("several", "three") is the quantity too.
+        description = f"{description} (count: {count})"
+    location = " ".join(str(flaw.get("location") or "").split())
+    photos = _photo_numbers(flaw.get("photos"))
+    return description + (f" — {location}" if location else "") + (f" ({photos})" if photos else "")
+
+
+def _flaw_key(flaw: Any) -> str:
+    text = str(flaw.get("description") if isinstance(flaw, dict) else flaw)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+
+
+def _photo_set(value: Any) -> set[str]:
+    return {str(item).strip() for item in (value if isinstance(value, list) else [value]) if str(item or "").strip()}
+
+
+# A review that found nothing, in the wordings models use ("none", "No visible
+# flaws", "none observed", "no defects noted", "N/A"), matched on `_flaw_key`.
+_NO_FLAWS = re.compile(
+    r"^(?:none|no|nothing|n a|na)"
+    r"(?: (?:visible|observed|apparent|noted|obvious|notable|found|seen|known))?"
+    r"(?: (?:flaws?|damage|issues?|defects?|problems?|wear))?"
+    r"(?: (?:visible|observed|apparent|noted|found|seen|detected))?$"
+)
+
+
+def _flaw_lines(condition: Any) -> list[str]:
+    """Every flaw on its own line, so none is merged into another or lost in a comma list."""
+    if not isinstance(condition, dict):
+        return []
+    review = [entry for entry in condition.get("photoReview") or [] if isinstance(entry, dict)]
+    summary = [flaw for flaw in condition.get("visibleFlaws") or [] if _flaw_line(flaw)]
+    flaws = [_flaw_line(flaw) for flaw in summary]
+    # The per-photo pass is evidence too: a flaw it saw that the summary dropped
+    # still reaches the listing writer, which never sees the photos. A review
+    # flaw is one already listed only when the names match (one contains the
+    # other) and both sit on the same photo, or the listed one names no photo:
+    # two stains on different photos are two flaws.
+    known = [(_flaw_key(flaw), _photo_set(flaw.get("photos")) if isinstance(flaw, dict) else set())
+             for flaw in summary]
+    for entry in review:
+        photo = _photo_set(entry.get("photo"))
+        photos = _photo_numbers(entry.get("photo"))
+        entry_flaws = entry.get("flaws")
+        if isinstance(entry_flaws, str):
+            # A free-JSON reading may send one flaw as a plain string.
+            entry_flaws = [entry_flaws] if entry_flaws.strip() else []
+        for flaw in entry_flaws if isinstance(entry_flaws, list) else []:
+            text = _flaw_line(flaw)
+            key = _flaw_key(flaw)
+            if not text or _NO_FLAWS.match(key):
+                continue
+            seen_on = _photo_set(flaw.get("photos")) if isinstance(flaw, dict) and flaw.get("photos") else photo
+            if any((key in seen or seen in key) and (not where or not seen_on or seen_on & where)
+                   for seen, where in known):
+                continue
+            known.append((key, seen_on))
+            flaws.append(text if isinstance(flaw, dict) and flaw.get("photos") else
+                         text + (f" ({photos})" if photos else ""))
+    lines = [FLAWS_HEADING, *(f"  - {flaw}" for flaw in flaws)] if flaws else []
+    checked = [
+        f"{entry.get('photo')} {' '.join(str(entry.get('view') or '').split())}".strip()
+        for entry in review if str(entry.get("photo") or "").strip()
+    ]
+    if checked:
+        lines.append(f"- photos checked for flaws: {'; '.join(checked)}")
+    return lines
+
+
 def format_photo_analysis(evidence: dict) -> str:
     evidence = normalize_evidence(evidence)
     parts = ["Photo analysis:"]
@@ -155,10 +249,7 @@ def format_photo_analysis(evidence: dict) -> str:
                 detail.append(f"model confidence (not verified): {fd['confidence']}")
             if detail:
                 parts.append(f"Evidence for {field_key}: {'; '.join(detail)}")
-    condition = evidence.get("condition")
-    flaws = condition.get("visibleFlaws", []) if isinstance(condition, dict) else []
-    if flaws:
-        parts.append(f"- flaws: {', '.join(str(f) for f in flaws if f)}")
+    parts.extend(_flaw_lines(evidence.get("condition")))
     for measurement in evidence.get("measurements") or []:
         if isinstance(measurement, dict):
             label = str(measurement.get("label") or "").strip()
