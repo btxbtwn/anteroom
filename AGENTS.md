@@ -8,10 +8,14 @@ Monorepo combining the `list-this` skill family, the Bridge Chrome extension, an
 patch bump per merged PR with a `changelog.d/` note), the macOS release build,
 and `deploy-hosted.yml`,
 which runs `alembic upgrade head` on the production database and deploys the
-hosted API to Fly.io. Agents open every PR ready for review and queue it for
-auto-merge (`gh pr merge <n> --auto --merge`) only once it is ready to merge
-(see **Pull requests**), then stay with it until it merges. GitHub checks only
-CI before merging a queued PR; everything else is the agent's to confirm first.
+hosted API to Fly.io. The hosted deploy and the Chrome Web Store upload run in
+the `production` environment, which waits for the owner's approval (since
+2026-11-29); the Version bump and the macOS release build do not wait. Agents
+never approve a `production` deployment. Agents open every PR ready for review
+and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
+ready to merge (see **Pull requests**), then stay with it until it merges.
+GitHub checks only CI before merging a queued PR; everything else is the
+agent's to confirm first.
 
 **Invariant:** Automation must never publish listings by default. Generation, category
 resolution and draft creation run unattended and stop at a saved draft.
@@ -333,6 +337,19 @@ runs the full stage, which reports the required `CI` check (see
 queued PR, disable auto-merge. After the push, queue again only when the new
 head meets the same bar. GitHub merges a queued PR as soon as the required `CI`
 check passes and checks nothing else.
+
+Keep the merge lane moving:
+
+- Queue a PR as soon as it meets the bar. The full stage starts only when a PR
+  is queued, so a ready PR that is not queued is making no progress.
+- A production hold is not a reason to disable auto-merge. The owner holds
+  production by not approving the `production` deployment; PRs keep merging.
+- Disable auto-merge only for a reason on that PR: its `CI` failed, you are
+  about to push to it, or a review found a blocker. Say why in a PR comment
+  when you do, and queue it again yourself when the reason clears. A PR left
+  disarmed with a passing `CI` check never merges.
+- When about ten PRs are open, finish and merge those before opening another.
+  File new work as an issue meanwhile.
 
 Do not automatically update other open PRs. Keep merge
 commits: release notes are grouped by them. CI on `main` checks the merged

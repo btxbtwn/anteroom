@@ -30,6 +30,14 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+Merging and releasing to production are separate steps. `Deploy hosted` and the
+Chrome Web Store upload run in the `production` environment, which requires the
+owner's approval before the job starts (set 2026-11-29). The approved deploy
+ships the newest commit on `main` that passed CI, so one approval covers every
+merge since the last one. To hold production, the owner leaves the deployment
+unapproved; do not disable auto-merge on PRs for that. The Version workflow and
+the macOS release build use the `release` environment and still start on merge.
+
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
 2.7 runs. Choosing backend tests from the changed files would not help:
