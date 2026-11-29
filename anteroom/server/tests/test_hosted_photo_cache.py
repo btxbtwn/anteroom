@@ -207,6 +207,22 @@ def test_cache_keeps_to_its_byte_limit_and_evicts_the_oldest(storage, tmp_path):
     assert not kept.has(big, ALICE)
 
 
+def test_a_write_that_fills_the_disk_leaves_no_partial_file(tmp_path, monkeypatch):
+    root = tmp_path / 'full'
+    kept = hosted_photo_cache.configure(root, max_bytes=10)
+    original = hosted_photo_cache.Path.write_bytes
+
+    def short_write(self, data):
+        original(self, data[:3])
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(hosted_photo_cache.Path, 'write_bytes', short_write)
+    for index in range(5):
+        kept.keep(f'{ALICE}/draft_1/{index:032d}.jpg', b'x' * 5)
+    assert kept.size_bytes == 0
+    assert list(root.iterdir()) == [], 'A failed write must not leave files eviction cannot reclaim'
+
+
 def test_parallel_readers_share_one_cache_safely(storage):
     keys = [_stored(storage, color=(0, 0, index * 30)) for index in range(6)]
     errors = []

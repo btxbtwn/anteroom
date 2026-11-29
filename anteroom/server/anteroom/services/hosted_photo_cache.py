@@ -137,6 +137,7 @@ class PhotoCache:
         """Keep an object Storage just returned or accepted. Never raises."""
         if not data or len(data) > self.max_bytes or key.count('/') != 2:
             return
+        part: Path | None = None
         try:
             with self._lock:
                 self._prepare()
@@ -145,6 +146,7 @@ class PhotoCache:
             part.write_bytes(data)
             with self._lock:
                 part.replace(path)
+                part = None
                 previous = self._index.pop(key, None)
                 if previous is not None:
                     self._bytes -= previous
@@ -157,6 +159,13 @@ class PhotoCache:
         except OSError as exc:
             # A full or unwritable disk only costs a later download.
             log.warning('Photo cache write skipped: %s', type(exc).__name__)
+        finally:
+            # A write that failed part way leaves no file the index cannot evict.
+            if part is not None:
+                try:
+                    part.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def drop(self, keys: list[str]) -> None:
         with self._lock:
