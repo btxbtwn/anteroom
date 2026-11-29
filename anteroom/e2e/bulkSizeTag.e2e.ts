@@ -75,14 +75,17 @@ test("bulk upload and regenerate review dialogs trap focus and close on Escape",
   const directory = await mkdtemp(join(tmpdir(), "bulk-dialog-"));
   const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC", "base64");
   try {
-    await mkdir(join(directory, "Jacket"));
-    await writeFile(join(directory, "Jacket", "front.png"), pixel);
+    // The dialog opens only when the pick holds more than one item folder.
+    for (const name of ["Jacket", "Scarf"]) {
+      await mkdir(join(directory, name));
+      await writeFile(join(directory, name, "front.png"), pixel);
+    }
 
     await openListing(page, phone, title);
     if (phone) await page.getByRole("tab", { name: "Listing" }).click();
     await page.locator("input[webkitdirectory]").setInputFiles(directory);
 
-    const bulkDialog = page.getByRole("dialog", { name: "Set details for 1 listings" });
+    const bulkDialog = page.getByRole("dialog", { name: "Set details for 2 listings" });
     await expect(bulkDialog).toBeVisible();
     await expect(bulkDialog.getByLabel("Cost of goods", { exact: true })).toBeVisible();
     await expect(bulkDialog).not.toContainText("Cost of goods (COG)");
