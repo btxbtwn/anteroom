@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1324 — 2026-11-29
+
+- Catch a missing release note in a pull request's first checks, before the long test run.
+
 ## 0.1.1323 — 2026-11-29
 
 - Show a package's pounds next to its ounces in Item Details on the web and iPhone, so a 1 lb 2 oz package no longer reads as 2 oz and matches the Mercari package.

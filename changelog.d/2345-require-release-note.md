@@ -1,1 +1,0 @@
-- Catch a missing release note in a pull request's first checks, before the long test run.
