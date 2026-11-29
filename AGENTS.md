@@ -397,15 +397,19 @@ setup; these rules hold for every agent and every seller.
   the connector entirely. Neither is a substitute when the seller asks for the
   Anteroom MCP; use one only when the seller asks for it by name.
 - **Use the connection the seller already set up before asking for a new one.**
-  Look, in order: your own connected MCP servers (a server named `anteroom`);
-  your client's MCP config, by the server name `anteroom` or the URL above
-  (Settings → Agents gives every client that name, e.g. `~/.claude.json`
-  `mcpServers.anteroom`, `~/.codex/config.toml` `[mcp_servers.anteroom]`); then
-  the `ANTEROOM_MCP_TOKEN` environment variable. The connection may live on
-  another machine the seller works from; use it there rather than copying its
-  token. Only when none of these works, ask the seller to connect in
-  **Settings → Agents** (app sign-in, or an access token for clients without
-  it) through a private secret prompt, never in chat.
+  Look, in order: your own connected MCP servers; your client's MCP config
+  (e.g. `~/.claude.json` `mcpServers.anteroom`, `~/.codex/config.toml`
+  `[mcp_servers.anteroom]`); then the `ANTEROOM_MCP_TOKEN` environment
+  variable. A server or config entry counts only when its URL is
+  `https://myanteroom.com/api/mcp`, not because it is named `anteroom`: the
+  Mac app's Settings → Agents uses that name too. An `anteroom` entry that
+  points at `http://127.0.0.1:4318/api/mcp`, or one that runs
+  `anteroom mcp serve` (stdio), is the Mac app's MCP; skip it unless the
+  seller asks for it by name. The connection may live on another machine the
+  seller works from; use it there rather than copying its token. Only when
+  none of these works, ask the seller to connect in **Settings → Agents**
+  (app sign-in, or an access token for clients without it) through a private
+  secret prompt, never in chat.
 - **A token never leaves where it is stored.** Do not print, log, copy into
   files, commit, or put an access token in an issue, PR or message. Pass it to
   the request from where it is kept.
