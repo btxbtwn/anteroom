@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1297 — 2026-11-29
+
+- Large category pickers release their database connection before preparing the response, leaving it available for other requests.
+
 ## 0.1.1296 — 2026-11-29
 
 - Added **Inventory** to the desktop navigation rail in the same position as the phone menu, and named the update button when the rail is open.
