@@ -46,7 +46,7 @@ const ATTRIBUTES = {
   department: [{ id: 'menswear' }, { id: 'womenswear' }, { id: 'kidswear' }, { id: 'everything-else' }],
   group: [{ id: 'tops', department: ['menswear', 'womenswear', 'kidswear'], product_types: [
     { id: 'tshirts', attribute_ids: ['material', 'occasion', 'body-fit'] }] },
-  { id: 'bottoms', department: ['menswear', 'womenswear', 'kidswear'], product_types: [{ id: 'jeans', attribute_ids: ['bottom-fit', 'material'] }] },
+  { id: 'bottoms', department: ['menswear', 'womenswear', 'kidswear'], product_types: [{ id: 'jeans', attribute_ids: ['bottom-fit', 'material'], measurements: ['waist', 'inseam', 'outseam'] }] },
   { id: 'dresses', department: ['womenswear'], product_types: [{ id: 'dresses', attribute_ids: [] }] }],
   generic_attributes: [
     { id: 'material', max_selection: 3, is_mandatory: false, attributes: [{ id: 'cotton', name_i18n: { 'en-US': 'Cotton' } }, { id: 'polyester', name_i18n: { 'en-US': 'Polyester' } }] },
@@ -134,6 +134,46 @@ test('Depop posts the parcel id the sell page uses for that title', async () => 
     deadline: Date.now() + 30000,
   });
   assert.equal(suggested.shipping_methods[0].parcel_size, 'under_1lb');
+});
+
+test('a saved package title wins when another parcel uses that word as its id', () => {
+  const { c } = newDraft();
+  const rows = [{ id: 'small', title: 'Extra small' }, { id: 'under_12oz', title: 'Small' }];
+  assert.equal(c.depopParcelSize(rows, { depop_specifics: { parcelSize: 'Small' } }).id, 'under_12oz');
+  assert.equal(c.depopParcelSize(rows, { depop_specifics: { parcelSize: 'small' } }).title, 'Extra small');
+  const form = c.depopEditorForm({ ...FULL, depop_specifics: { parcelSize: 'under_12oz' } }, {}, rows);
+  const parcel = form.fields.find(row => row.path === 'depop_specifics.parcelSize');
+  assert.equal(parcel.option_values.Small, 'under_12oz');
+  assert.equal(parcel.value, 'under_12oz');
+  assert.equal(c.depopParcelSize(rows.slice(0, 1), { depop_specifics: { parcelSize: 'Small' } }), null);
+});
+
+test('jeans carry flat measurements in centimeters and use the estimated USPS parcel', async () => {
+  const { c } = newDraft();
+  withCatalog(c, { providers: [200, [{ id: 'USPS', estimated_parcel_size: { id: 'medium' }, parcel_sizes: [
+    { id: 'under_1lb', title: 'Medium' }, { id: 'medium', title: 'Large' }, { id: 'large', title: 'Extra large' },
+  ] }]] });
+  const item = { ...FULL, direct_category_ids: { depop: 'womenswear_jeans' }, depop_specifics: {
+    measurements: { values: [{ id: 'waist', value: '14', unit: 'in' }, { id: 'rise', value: '9', unit: 'in' }] },
+    measurementInputs: { inseam: '22.86 cm', outseam: '37 1/2 in' },
+  } };
+  const fields = await c.depopResolvedFields({ listing: item, deadline: Date.now() + 30000 });
+  const body = c.depopDraftWriteBody(item, fields, [1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.measurements)), { waist: 35.56, inseam: 22.86, outseam: 95.25 });
+  assert.equal(body.shipping_methods[0].parcel_size, 'medium');
+  const live = c.depopLiveWriteBody({ picture_ids: [1] }, item, fields);
+  assert.deepEqual(live.measurements, body.measurements);
+  const wanted = c.depopLiveWanted(item, fields);
+  const state = c.depopLiveState([{ attributes: { measurements: body.measurements } }]);
+  assert.ok(!c.depopLiveMismatch(state, wanted).includes('measurements'));
+  assert.ok(!c.depopLiveMismatch({}, wanted).includes('measurements'));
+  assert.ok(c.depopLiveMismatch({ measurements: {} }, wanted).includes('measurements'));
+  const check = draft => c.depopDraftMismatch(draft, item, fields).includes('measurements');
+  assert.equal(check({ ...body, measurements: { ...body.measurements, waist: 35.559999999999995 } }), false);
+  assert.equal(check({ ...body, measurements: undefined }), true);
+  assert.equal(check({ ...body, measurements: { waist: 14 } }), true);
+  item.depop_specifics.measurementInputs.waist = 'invalid';
+  await assert.rejects(c.depopResolvedFields({ listing: item }), /waist/);
 });
 
 test('Depop relist checks replacement shipping with the same quote as publish', async () => {
@@ -614,6 +654,23 @@ test('a Depop publish whose status read answers 404 stays unconfirmed while its 
   assert.match(result.error, /Selling Hub/);
   assert.equal(result.marketplace_message, 'publish status: HTTP 404; draft: still in drafts');
   assert.ok(draftReads > 1, 'the draft is re-read while Depop works through its queue');
+  assert.equal(publishPosts(requests), 1);
+});
+
+test('two new matches ask the seller which listing was theirs', async () => {
+  const { c, payload } = page();
+  const { requests, run } = depopPublishFixture(c, payload, {
+    draftAfterPost: () => reply(404, {}),
+    shopRows: (sent, posted) => (posted ? ['old', 'one', 'two'] : ['old']).map(slug => ({
+      slug, description: c.depopDescription(sent), price_amount: String(sent.price), user_id: 42,
+      pictures: [{ url: `https://media-photos.depop.com/${slug}.jpg` }],
+    })),
+  });
+  const result = await run();
+  assert.equal(result.ok, false);
+  assert.equal(result.safe_to_retry, false);
+  assert.deepEqual(Array.from(result.candidates, item => item.photo),
+    ['https://media-photos.depop.com/one.jpg', 'https://media-photos.depop.com/two.jpg']);
   assert.equal(publishPosts(requests), 1);
 });
 
@@ -1335,6 +1392,35 @@ test('Depop clothing Size edits replace a cleared label and serialize the select
   listing.depop_specifics.size = row.option_values['0'];
   const recovered = await c.depopResolvedFields({ listing, deadline: Date.now() + 30000 });
   assert.deepEqual(JSON.parse(JSON.stringify(recovered.variants)), { 80: 1 });
+});
+
+test('Depop writes both distinct women’s jeans sizes and blocks publishing with an unresolved size', async () => {
+  const { c, requests, payload } = page();
+  const attributes = { ...ATTRIBUTES,
+    category_size_mapping: [{ department: 'womenswear', product_type: 'jeans', size_set_by_region: { US: 41 } }],
+    size_sets: [{ id: 41, sizes: [{ id: 80, name: '30' }, { id: 81, name: '30"' }] }] };
+  const draft = { description: 'Private draft', price_amount: '12', pictures: [{ id: 9 }], missing_fields: [] };
+  c.fetch = async (url, options) => {
+    requests.push({ url, ...options });
+    return reply(200, options.method === 'GET' ? draft : { id: 'publish-job' });
+  };
+  withCatalog(c, { attributes: [200, attributes] });
+  const item = { ...FULL, size: '30"', direct_category_ids: { depop: 'womenswear_jeans' } };
+  const resolved = { ...payload, listing: item, action: 'publish', confirm: true };
+  for (const [label, id] of [['30', 80], ['30"', 81]]) {
+    item.depop_specifics = { ...FULL.depop_specifics, size: label };
+    const fields = await c.depopResolvedFields(resolved);
+    const body = c.depopDraftWriteBody(item, fields, [9]);
+    assert.equal(body.variant_set, 41);
+    assert.deepEqual(JSON.parse(JSON.stringify(body.variants)), { [id]: 1 });
+  }
+
+  item.depop_specifics = { ...FULL.depop_specifics, size: '31' };
+  resolved.depop_fields = await c.depopResolvedFields(resolved);
+  const result = await c.depopApiAction('publish', resolved);
+  assert.equal(result.error_code, 'missing_fields');
+  assert.match(result.error, /size Depop offers for this category/);
+  assert.ok(!requests.some(request => request.method === 'POST'));
 });
 
 test('Depop publish refuses a draft whose size or type is not the one sent', async () => {

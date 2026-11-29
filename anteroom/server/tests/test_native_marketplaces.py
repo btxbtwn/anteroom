@@ -1438,12 +1438,12 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         with patch.object(native, "SETTLE_DEADLINE_S", 0):
             record = self.list()
         self.assertEqual((record["state"], record["error_code"]), ("unknown", "uncertain"))
-        self.assertIn("Chrome has not said whether this Mercari action finished", record["error"])
+        self.assertIn("Mercari has not confirmed the result", record["error"])
         self.assertEqual(self.client.post(f"{self.base}/mercari/list", json={"revision_id": self.rev.id, "confirm": True}).status_code, 409)
         checked = self.client.post(f"{self.base}/mercari/check")
         self.assertEqual(checked.status_code, 200, checked.text)
         self.assertEqual(checked.json()["state"], "unknown")
-        self.assertIn("I checked it myself", checked.json()["error"])
+        self.assertIn("Mercari has not confirmed the result", checked.json()["error"])
         self.assertEqual(self.client.post(f"{self.base}/mercari/reset", json={}).status_code, 400)
         writes = self.actions()
         reset = self.client.post(f"{self.base}/mercari/reset", json={"confirm": True})
@@ -1455,6 +1455,25 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(self.client.post(f"{self.base}/mercari/reset", json={"confirm": True}).status_code, 409)
         self.bridge.side_effect = [{"ok": True, "state": "draft", "draft_url": URLS["mercari"]}, self.published("mercari")]
         self.assertEqual(self.list()["state"], "published")
+
+    def test_depop_choice_only_accepts_a_match_for_the_unresolved_publish(self):
+        url = LIVE["depop"]
+        choices = [{"url": url}, {"url": "https://www.depop.com/products/another-match/"}]
+        self.bridge.side_effect = [
+            {"ok": True, "state": "draft", "draft_url": URLS["depop"]},
+            {"ok": False, "error_code": "uncertain", "candidates": choices},
+        ]
+        job = self.list("depop")["job_id"]
+        status = self.client.get(self.base).json()["depop"]
+        self.assertEqual((status["verification"], [c["url"] for c in status["candidates"]]),
+                         ("needs_review", [c["url"] for c in choices]))
+        mark = f"/api/conversations/{self.conv.id}/marketplace-listings/depop/mark"
+        body = {"url": url, "state": "listed", "expected_job_id": job}
+        self.assertEqual(self.client.post(mark, json={**body, "expected_job_id": "older"}).status_code, 409)
+        self.assertEqual(self.client.post(mark, json=body).status_code, 200)
+        self.assertEqual(self.client.get(self.base).json()["depop"]["state"], "published")
+        self.assertEqual(self.client.post(mark, json=body).status_code, 409)
+        self.assertEqual(self.actions(), ["save_draft", "publish"])
 
     def test_check_reads_the_journal_and_verifies_the_job(self):
         self.bridge.side_effect = BrowserBridgeError("lost")
@@ -1701,6 +1720,61 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(checked.await_args.args[0]["ebay_offer_id"], "9")
         self.assertEqual(JobRepo(self.db).get(record["job_id"]).status, "completed")
 
+    def test_listing_form_rejects_an_incomplete_enabled_ebay_promotion(self):
+        listing_url = f"/api/conversations/{self.conv.id}/listing"
+        for promotion, reason in [
+            ({"enabled": True, "adRate": "8"}, "campaign"),
+            ({"enabled": True, "campaignId": "42", "adRate": "101"}, "2% to 100%"),
+        ]:
+            result = self.client.put(listing_url, json={
+                "expected_revision_id": self.rev.id,
+                "listing": {**LISTING, "ebay_specifics": {**LISTING.get("ebay_specifics", {}), "promotion": promotion}},
+            })
+            self.assertEqual(result.status_code, 422, result.text)
+            self.assertIn(reason, result.json()["detail"])
+        self.assertEqual(ConversationRepo(self.db).current_revision_id(self.conv.id), self.rev.id)
+
+    def test_an_ebay_ad_failure_keeps_the_publication_completed(self):
+        from fastapi import FastAPI
+
+        from anteroom.routes.hosted_direct_listing import router as hosted_direct
+        from anteroom.services import ebay_listings
+        from anteroom.services.ebay_listing_promotion import UNCONFIRMED, WARNING_CODE
+
+        promotion = {"enabled": True, "campaignId": "42", "adRate": 5.5}
+        self.rev = listing_persistence.save_revision(self.db, self.conv.id, {
+            **LISTING, "ebay_specifics": {**LISTING.get("ebay_specifics", {}), "promotion": promotion},
+        }, "user_form")
+        execute = AsyncMock(return_value={
+            "ok": True, "state": "published", "listing_url": "https://www.ebay.com/itm/123456789012",
+            "warning": UNCONFIRMED,
+        })
+        with (
+            patch("anteroom.services.ebay_client.EbayClient.connect", AsyncMock()),
+            patch.object(ebay_listings, "execute", execute),
+        ):
+            hosted = FastAPI()
+            hosted.include_router(hosted_direct)
+            hosted_client = TestClient(hosted)
+            for client in (self.client, hosted_client):
+                refused = client.post(f"{self.base}/ebay/list", json={"revision_id": self.rev.id, "confirm": True})
+                self.assertEqual(refused.status_code, 409)
+                self.assertIn("5.5%", refused.json()["detail"])
+            execute.assert_not_called()
+            approved = hosted_client.post(f"{self.base}/ebay/list", json={
+                "revision_id": self.rev.id, "confirm": True, "confirmed_ebay_ad_rate": "5.5",
+            })
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.run_jobs()
+            record = self.status()["ebay"]
+            for client in (self.client, hosted_client):
+                refused = client.post(f"{self.base}/ebay/update", json={"revision_id": self.rev.id, "confirm": True})
+                self.assertEqual(refused.status_code, 409)
+                self.assertIn("5.5%", refused.json()["detail"])
+        self.assertEqual(execute.await_args.args[1]["ebay_specifics"]["promotion"], promotion)
+        self.assertEqual((record["state"], record["error_code"], record["error"]), ("published", WARNING_CODE, UNCONFIRMED))
+        self.assertEqual(JobRepo(self.db).get(record["job_id"]).status, "completed")
+
     def test_a_refused_ebay_publish_leaves_a_resumable_draft_with_its_ids(self):
         from anteroom.services import ebay_listings
 
@@ -1837,6 +1911,33 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(self.record("poshmark")["state"], "published")
         self.assertEqual(self.bridge.call_args.args[1], "marketplace.result")
         self.assertFalse(any(call.args[1] == "marketplace.execute" for call in self.bridge.call_args_list))
+
+    def test_background_check_resumes_after_busy_slot_without_resending(self):
+        repo = JobRepo(self.db)
+        job = repo.create(self.conv.id, self.rev.id, LISTING, status="failed", current_step="native_poshmark_list")
+        MarketplaceListingRepo(self.db).save(self.conv.id, "poshmark", {
+            "state": "unknown", "action": "list", "job_id": job.id, "operation_id": job.id,
+        })
+        busy = repo.create(self.conv.id, self.rev.id, LISTING, status="dispatched", current_step="native_poshmark_list")
+        self.assertEqual(asyncio.run(native.reconcile(chrome=True, periodic=True)), 0)
+        repo.update_status(busy.id, "completed")
+        self.bridge.return_value = {"finished": False}
+        self.assertEqual(asyncio.run(native.reconcile(chrome=True, periodic=True)), 1)
+        self.assertEqual(asyncio.run(native.reconcile(chrome=True, periodic=True)), 0)
+        self.bridge.assert_called_once()
+        self.assertEqual(self.bridge.call_args.args[1], "marketplace.result")
+
+    def test_background_check_recovers_a_missing_depop_link_once(self):
+        job = JobRepo(self.db).create(self.conv.id, self.rev.id, LISTING, status="completed", current_step="native_depop_list")
+        MarketplaceListingRepo(self.db).save(self.conv.id, "depop", {
+            "state": "published", "action": "list", "job_id": job.id, "operation_id": job.id, "listing_url": None,
+        })
+        self.bridge.return_value = {"finished": True, "result": self.published("depop")}
+        self.assertEqual(asyncio.run(native.reconcile(chrome=True, periodic=True)), 1)
+        self.assertEqual(self.status()["depop"]["listing_url"], LIVE["depop"])
+        self.assertEqual(asyncio.run(native.reconcile(chrome=True, periodic=True)), 0)
+        self.bridge.assert_awaited_once()
+        self.assertEqual(self.bridge.call_args.args[1], "marketplace.result")
 
     def test_the_watchdog_fails_dead_native_jobs_and_leaves_live_ones_alone(self):
         repo = JobRepo(self.db)

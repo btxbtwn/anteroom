@@ -8,7 +8,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { CircleAlertIcon } from "lucide-react";
 
 import { cn } from "../lib/utils";
-import { Alert, AlertDescription } from "./ui/alert";
+import { Alert, AlertAction, AlertDescription } from "./ui/alert";
 import { Skeleton } from "./ui/skeleton";
 
 /**
@@ -165,11 +165,12 @@ export function ListRow({
   );
 }
 
-export function PageError({ message }: { message: string }) {
+export function PageError({ message, action }: { message: string; action?: ReactNode }) {
   return (
     <Alert variant="error">
       <CircleAlertIcon />
       <AlertDescription>{message}</AlertDescription>
+      {action ? <AlertAction>{action}</AlertAction> : null}
     </Alert>
   );
 }
@@ -200,13 +201,24 @@ export function FormField({
   label,
   className,
   children,
+  htmlFor,
 }: {
   label: ReactNode;
   className?: string;
   children: ReactNode;
+  htmlFor?: string;
 }) {
+  const styles = cn("flex min-w-0 flex-col gap-1.5 text-xs font-medium text-muted-foreground", className);
+  if (htmlFor) {
+    return (
+      <div className={styles}>
+        <label htmlFor={htmlFor}>{label}</label>
+        {children}
+      </div>
+    );
+  }
   return (
-    <label className={cn("flex min-w-0 flex-col gap-1.5 text-xs font-medium text-muted-foreground", className)}>
+    <label className={styles}>
       {label}
       {children}
     </label>

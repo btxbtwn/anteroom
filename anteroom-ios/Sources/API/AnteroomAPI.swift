@@ -242,17 +242,17 @@ final class AnteroomAPI: Sendable {
     /// Lists the saved revision on one marketplace the seller named and confirmed.
     func listOnMarketplace(_ id: String, marketplace: String, revisionID: String, confirmation: SellerConfirmation) async throws {
         try Self.require(confirmation, .list, [marketplace])
-        struct Body: Encodable { let revision_id: String; let confirm: Bool }
         _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/list",
-                                   json: Body(revision_id: revisionID, confirm: true)))
+                                   json: ListRequest(revisionID: revisionID, confirm: true,
+                                                     confirmedEbayAdRate: marketplace == "ebay" ? confirmation.ebayAdRate : nil)))
     }
 
     /// Sends the saved revision to the live listing on one marketplace the seller named and confirmed.
     func updateOnMarketplace(_ id: String, marketplace: String, revisionID: String, confirmation: SellerConfirmation) async throws {
         try Self.require(confirmation, .update, [marketplace])
-        struct Body: Encodable { let revision_id: String; let confirm: Bool }
         _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/update",
-                                   json: Body(revision_id: revisionID, confirm: true)))
+                                   json: ListRequest(revisionID: revisionID, confirm: true,
+                                                     confirmedEbayAdRate: marketplace == "ebay" ? confirmation.ebayAdRate : nil)))
     }
 
     /// Saves the revision as an unpublished draft on the marketplace; buyers cannot see it.
@@ -280,6 +280,37 @@ final class AnteroomAPI: Sendable {
         let listings: [String: MarketplaceLiveListing?] = try await decode(request(
             "POST", "api/conversations/\(id)/marketplace-listings/delist", json: Body(marketplaces: marketplaces, confirm: true)))
         return listings.compactMapValues { $0 }
+    }
+
+    /// Mark as sold: records the sale and its amounts. Never touches a
+    /// marketplace; the answer names live listings the seller may then delist
+    /// through the confirmed Delist.
+    func recordSale(_ id: String, _ sale: SellerSaleInput) async throws -> SellerSaleResult {
+        try await decode(request("POST", "api/conversations/\(id)/marketplace-listings/sold", json: sale))
+    }
+
+    // MARK: Scheduled Draft Publishing
+
+    func draftSchedule(_ id: String) async throws -> DraftSchedule {
+        try await decode(request("GET", "api/conversations/\(id)/schedule"))
+    }
+
+    /// Ready to list; turning it off also clears a pending schedule.
+    func setReadyToList(_ id: String, _ ready: Bool) async throws -> DraftSchedule {
+        try await decode(request("PUT", "api/conversations/\(id)/schedule/ready", json: ReadyToListInput(readyToList: ready)))
+    }
+
+    /// Schedules the saved draft to publish at `at` on the marketplaces the
+    /// seller named and confirmed; the server records that confirmation.
+    func scheduleDraft(_ id: String, at: Date, marketplaces: [String], confirmation: SellerConfirmation) async throws -> DraftSchedule {
+        try Self.require(confirmation, .schedule, marketplaces)
+        return try await decode(request("POST", "api/conversations/\(id)/schedule", json: DraftScheduleInput(
+            publishAt: DraftScheduling.wire(at), marketplaces: marketplaces, confirm: true,
+            confirmedEbayAdRate: marketplaces.contains("ebay") ? confirmation.ebayAdRate : nil)))
+    }
+
+    func unscheduleDraft(_ id: String) async throws -> DraftSchedule {
+        try await decode(request("DELETE", "api/conversations/\(id)/schedule"))
     }
 
     /// Refuses before anything is sent unless the seller confirmed this action on these marketplaces.
@@ -1019,6 +1050,27 @@ final class AnteroomAPI: Sendable {
         try await decode(request("POST", "api/home/attention/restore", json: AttentionRestoreInput(itemKey: key)))
     }
 
+    // MARK: Today
+
+    /// Today's activity in the phone's time zone, the seller's goals and Needs Attention.
+    func homeSummary() async throws -> HomeSummary {
+        try await decode(request("GET", "api/home", query: [Self.timeZoneQuery]))
+    }
+
+    func addGoal(_ goal: GoalInput) async throws -> GoalChangeResult {
+        try await decode(request("POST", "api/home/goals", query: [Self.timeZoneQuery], json: goal))
+    }
+
+    func updateGoal(_ id: String, _ change: GoalUpdate) async throws -> GoalChangeResult {
+        try await decode(request("PATCH", "api/home/goals/\(id)", query: [Self.timeZoneQuery], json: change))
+    }
+
+    func deleteGoal(_ id: String) async throws -> GoalChangeResult {
+        try await decode(request("DELETE", "api/home/goals/\(id)", query: [Self.timeZoneQuery]))
+    }
+
+    private static var timeZoneQuery: URLQueryItem { URLQueryItem(name: "timezone", value: TimeZone.current.identifier) }
+
     // MARK: Business assistant
 
     /// What the seller asked to be called (Settings → Assistant on the web); empty until they say.
@@ -1242,8 +1294,8 @@ final class AnteroomAPI: Sendable {
         return PreparedRequest(request: urlRequest, session: session)
     }
 
-    private func request(_ method: String, _ path: String, json body: some Encodable) async throws -> PreparedRequest {
-        var withBody = try await request(method, path)
+    private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], json body: some Encodable) async throws -> PreparedRequest {
+        var withBody = try await request(method, path, query: query)
         withBody.request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         withBody.request.httpBody = try JSONEncoder().encode(body)
         return withBody

@@ -62,9 +62,12 @@ export function settingsSectionFor(section: SettingsSectionId, hosted: boolean, 
   return managedAI ? DEFAULT_SETTINGS_SECTION : "providers";
 }
 
+/** Search entries for settings only the web app has. */
+const HOSTED_ONLY_SEARCH_IDS = new Set(["agent-mcp-connections", "listing-quality"]);
+
 /** Settings search entries available in the current runtime. */
 export function settingsSearchItemsFor(hosted: boolean, managedAI = false): readonly SettingsSearchItem[] {
-  if (!hosted) return SETTINGS_SEARCH_ITEMS.filter((item) => item.id !== "agent-mcp-connections" && item.section !== "usage");
+  if (!hosted) return SETTINGS_SEARCH_ITEMS.filter((item) => !HOSTED_ONLY_SEARCH_IDS.has(item.id) && item.section !== "usage");
   return SETTINGS_SEARCH_ITEMS.filter(
     (item) =>
       (item.section === "general" && item.id !== "setup-guide") ||
@@ -83,6 +86,8 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "starter", "pro", "business"] },
   { id: "managed-usage", title: "Metered usage", section: "usage", targetId: "managed-usage",
     searchTerms: ["cost", "billing", "OpenRouter", "Photoroom"] },
+  { id: "listing-quality", title: "Help improve listings", section: "listings", targetId: "listing-quality",
+    searchTerms: ["telemetry", "analytics", "privacy", "share", "usage data", "quality"] },
   {
     id: "listing-mode",
     title: "Use Vendoo",
@@ -91,11 +96,11 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["listing workflow", "experimental"],
   },
   {
-    id: "hosted-marketplace-browser",
-    title: "Hosted marketplace browser",
+    id: "jev-field-review",
+    title: "Check draft fields with Jev",
     section: "experimental",
-    targetId: "hosted-marketplace-browser",
-    searchTerms: ["cloud browser", "without an extension", "experimental"],
+    targetId: "jev-field-review",
+    searchTerms: ["verify", "correct", "garment details", "TypeSafe", "OpenRouter"],
   },
   {id:"listing-templates",title:"Saved templates",section:"listings",targetId:"listing-templates",searchTerms:["template","preset","reusable fields","saved defaults"]},
   {
@@ -274,8 +279,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["extension", "connect chrome", "browser"],
   },
   {
+    id: "after-sale",
+    title: "After a sale",
+    section: "connections",
+    targetId: "after-sale",
+    searchTerms: ["sold", "sale", "delist", "delist other", "auto-adjust quantity", "quantity", "stock", "sale detection"],
+  },
+  {
     id: "extension-folder",
-    title: "Listing extension folder",
+    title: "Extension folder",
     section: "connections",
     targetId: "extension-folder",
     searchTerms: ["load unpacked", "chrome extensions", "developer mode"],

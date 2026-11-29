@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +24,7 @@ from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.promotion_automation import PromotionAutomation
+from anteroom.routes.api_contract import GoalChangeResult, HomeSummary
 from anteroom.services import home_dashboard, marketplace_accounts, sales_ledger
 
 
@@ -207,6 +209,8 @@ def test_home_summary_today_kpis_and_goals_crud():
         assert created.json()["ok"] is True
 
     after_create = client.get("/api/home?timezone=UTC").json()
+    # The web and the iPhone read Today through the shared contract.
+    assert len(HomeSummary.model_validate(after_create).goals) == 4
     assert len(after_create["goals"]) == 4
     by_metric = {g["metric"]: g for g in after_create["goals"]}
     assert by_metric["profit"]["current"] == pytest.approx(50.0)
@@ -226,6 +230,7 @@ def test_home_summary_today_kpis_and_goals_crud():
         json={"target": 40, "label": "Stretch Profit"},
     )
     assert updated.status_code == 200
+    assert GoalChangeResult.model_validate(updated.json()).goal_id == goal_id
     updated_profit = next(g for g in updated.json()["home"]["goals"] if g["id"] == goal_id)
     assert updated_profit["label"] == "Stretch Profit"
     assert updated_profit["pace"] == "achieved"
@@ -569,7 +574,8 @@ def test_saved_delete_succeeds_if_dashboard_refresh_fails(monkeypatch):
     monkeypatch.setattr(home_dashboard, "home_summary", failed_refresh)
     result = client.delete(f"/api/home/goals/{goal_id}")
     assert result.status_code == 200
-    assert result.json() == {"ok": True}
+    # No Today to send back: the contract's null home tells the client to reload.
+    assert result.json() == {"ok": True, "goal_id": None, "home": None}
     with SessionLocal() as db:
         assert db.get(SellerGoal, goal_id) is None
 
@@ -936,3 +942,86 @@ def test_resolve_migration_keeps_snoozes_and_row_security(tmp_path, monkeypatch)
         if admin is not None:
             with admin.connect() as connection:
                 connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+def _sales_goal_progress(sold: float, *, now_utc: datetime) -> dict:
+    from types import SimpleNamespace
+
+    goal = SellerGoal(id="g1", period="monthly", metric="sales", target=1000.0, label=None)
+    rows = [SimpleNamespace(sold_at=datetime(2026, 11, 2, tzinfo=UTC), sold_price=sold, stock=0, status="sold", has_cost=False)]
+    return home_dashboard.compute_goal_progress(None, goal, rows, now_utc=now_utc, tz=ZoneInfo("UTC"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("sold", "pace"),
+    [(500.0, "on"), (540.0, "on"), (460.0, "on"), (560.0, "ahead"), (440.0, "under"), (1000.0, "achieved")],
+)
+def test_goal_pace_is_judged_against_the_share_of_the_period_gone(sold, pace):
+    # Halfway through November to the minute: the pace line sits at 50%, and
+    # within 5 points of it is on pace, as on T3 Code's usage page.
+    progress = _sales_goal_progress(sold, now_utc=datetime(2026, 11, 16, tzinfo=UTC))
+    assert progress["expected_percent"] == pytest.approx(50.0)
+    assert progress["pace"] == pace
+
+
+def test_goal_pace_line_moves_within_the_day():
+    morning = _sales_goal_progress(0.0, now_utc=datetime(2026, 11, 16, 0, 0, tzinfo=UTC))
+    evening = _sales_goal_progress(0.0, now_utc=datetime(2026, 11, 16, 18, 0, tzinfo=UTC))
+    assert evening["expected_percent"] == pytest.approx(52.5)
+    assert evening["expected_percent"] > morning["expected_percent"]
+
+def test_resolved_failed_listing_stays_resolved_after_a_background_save():
+    """Resolve hides an alert until what it reports changes (#2030). A price or
+    inventory read saved onto the same failed listing changes nothing it reports."""
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-resolve-failed", title="Denim Jacket", status="listed")
+        db.add(conv)
+        db.flush()
+        _add_listing(db, conv, {"title": "Denim Jacket", "price": 40.0, "quantity": 1})
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="published",
+                                  listing_id="998877665544", listing_url="https://www.ebay.com/itm/998877665544",
+                                  listed_at=now - timedelta(days=2), error="eBay rejected the last update."))
+        db.commit()
+    item = next(i for i in _attention(client)["needs_attention"] if i["key"] == "publish-error:conv-resolve-failed:ebay")
+    resolved = client.post("/api/home/attention/resolve", json={
+        "item_key": item["key"], "kind": item["kind"], "fingerprint": item["fingerprint"],
+    })
+    assert resolved.status_code == 200, resolved.text
+    assert item["key"] not in {i["key"] for i in _attention(client)["needs_attention"]}
+
+    # The inventory check records the live price on that row, as it does on every pass.
+    with SessionLocal() as db:
+        conv = db.get(Conversation, "conv-resolve-failed")
+        MarketplaceListingRepo(db).save(conv.id, "ebay", {"listed_price": 41.0})
+        db.commit()
+
+    assert item["key"] not in {i["key"] for i in _attention(client)["needs_attention"]}
+
+
+def test_resolved_failed_listing_returns_when_a_new_attempt_fails_the_same_way():
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-refail", title="Denim Jacket", status="listed")
+        db.add(conv)
+        db.flush()
+        _add_listing(db, conv, {"title": "Denim Jacket", "price": 40.0, "quantity": 1})
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="failed", job_id="job-first",
+                                  listed_at=now - timedelta(days=2), error="eBay rejected the listing."))
+        db.commit()
+    item = next(i for i in _attention(client)["needs_attention"] if i["key"] == "publish-error:conv-refail:ebay")
+    client.post("/api/home/attention/resolve", json={
+        "item_key": item["key"], "kind": item["kind"], "fingerprint": item["fingerprint"],
+    })
+    assert item["key"] not in {i["key"] for i in _attention(client)["needs_attention"]}
+
+    # The seller tries again and it fails with the same message: a new failure.
+    with SessionLocal() as db:
+        row = db.query(MarketplaceListing).filter_by(conversation_id="conv-refail", marketplace="ebay").one()
+        row.job_id = "job-second"
+        db.commit()
+    assert item["key"] in {i["key"] for i in _attention(client)["needs_attention"]}

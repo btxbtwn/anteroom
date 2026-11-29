@@ -6,6 +6,213 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1331 — 2026-11-29
+
+- Choose whether Anteroom may count which generated fields you change, in Settings → Listings → Help improve listings on the web. It stays off unless you turn it on, never records your photos, listing text, chats or the values you enter, and turning it off deletes the counts.
+
+## 0.1.1330 — 2026-11-29
+
+- Set up Promoted Listings on the eBay form and confirm the ad rate when you list or update.
+
+## 0.1.1329 — 2026-11-29
+
+- The Depop jeans form shows the available US package sizes and the suggested size.
+- Enter flat measurements on Depop drafts in inches or centimeters, or use the measurements from Item Details.
+- Save a Depop listing link copied from the app.
+
+## 0.1.1328 — 2026-11-29
+
+- Bulk upload and regenerate review dialogs now trap keyboard focus, close with Escape (dismissing enlarged photos first), use shared buttons and inputs, and label the cost field **Cost of goods**.
+
+## 0.1.1327 — 2026-11-29
+
+- Confirm before removing AI keys, signing out of AI providers, revoking agent tokens, disconnecting agent apps, forgetting assistant memories, or deleting business expenses.
+- Add an Undo toast when deleting a shipping preset so you can restore it right away.
+- Show a clear notice when copying text to the clipboard fails.
+- Clarify Settings → Agents to lead with what connected AI apps can do, remove the unavailable Hosted marketplace browser placeholder in Settings → Experimental, and capitalize "eBay" properly in Settings → Listings.
+
+## 0.1.1326 — 2026-11-29
+
+- On iPhone, a new Today tab shows what needs attention, with a badge counting it, plus today's summary and your goals.
+
+## 0.1.1325 — 2026-11-29
+
+- The listing form gets more room: Ant waits as an "Ask Ant" button on a listing you haven't chatted in, opens at once, and stays minimized once you minimize it.
+- The listing's actions sit in one row above the form: List everywhere is the main button, and Delist everywhere is in the "…" menu, apart from List.
+- Scheduling a draft opens from **Schedule…** with the listing's actions, and only shows on drafts that aren't live.
+- Each marketplace's "…" menu groups Mark as listed, Mark as sold and Mark as not listed under **Tracking**, and **Mark as sold…** is now the one way to record a sale.
+
+## 0.1.1324 — 2026-11-29
+
+- Catch a missing release note in a pull request's first checks, before the long test run.
+
+## 0.1.1323 — 2026-11-29
+
+- Show a package's pounds next to its ounces in Item Details on the web and iPhone, so a 1 lb 2 oz package no longer reads as 2 oz and matches the Mercari package.
+
+## 0.1.1322 — 2026-11-29
+
+- Record how much memory the hosted background worker uses and what it is running, so the cause of its restarts can be found.
+
+## 0.1.1321 — 2026-11-29
+
+- Inventory: show the load failure reason and a Retry button when listings fail to load, stack the Overview list cleanly on phones without horizontal scrolling, and open Price inconsistency details in a tap-accessible popover.
+
+## 0.1.1320 — 2026-11-29
+
+- The privacy policy now says what happens to feedback your AI app sends to Anteroom: it is kept with your account, and on myanteroom.com it is also emailed to the Anteroom team.
+
+## 0.1.1319 — 2026-11-29
+
+- New listings now check every photo for flaws, including back, inside and tag photos and the area around the buttons. Each stain, mark or fray goes on its own line in the description, with where it is and how many marks there are, instead of being skipped or merged into "one spot".
+
+## 0.1.1318 — 2026-11-29
+
+- Anteroom checks unconfirmed listing actions in the background and shows when it needs Chrome or your help. A lost delist reply triggers a read of the original listing.
+
+## 0.1.1317 — 2026-11-29
+
+- Anteroom opens on Today so you can see what needs attention before the daily numbers. Failed alert actions and goal deletions show an error, and deleting a goal asks you to confirm.
+
+## 0.1.1316 — 2026-11-29
+
+- On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
+- Editing a scheduled draft on the web or iPhone now unschedules it right away.
+
+## 0.1.1315 — 2026-11-29
+
+- Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
+
+## 0.1.1314 — 2026-11-29
+
+- See what connecting eBay unlocks, with quieter calendar and template actions and clearer marketplace loading states.
+
+## 0.1.1313 — 2026-11-29
+
+- Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.
+- Retry Mercari offer-preview checks when Mercari returns a temporary error.
+
+## 0.1.1312 — 2026-11-29
+
+- Turn on Check draft fields with Jev in Settings → Experimental to catch and correct evidence-backed mistakes in generated marketplace fields.
+
+## 0.1.1311 — 2026-11-29
+
+- Goals on Home now show a pace line on each progress bar where an even pace would put you, and say whether you're ahead of pace, on pace or under pace. Hover the badge to see how far ahead or short you are.
+
+## 0.1.1310 — 2026-11-29
+
+- eBay Collar Style is read from the collar in your photos, so point-collar and snap shirts are no longer marked "Button-Down" just because they are button-down shirts.
+
+## 0.1.1309 — 2026-11-29
+
+- Etsy categories for men's and women's clothing now stay under Men's or Women's Clothing: button-downs no longer land in Kids', sweatshirts in Baby, pants in Pajamas or tops in Swimwear.
+
+## 0.1.1308 — 2026-11-29
+
+- Slow and failed hosted requests record database timing, including how long the connection was held. Category tree responses also measure encoding.
+
+## 0.1.1307 — 2026-11-29
+
+- Field messages in the listing editor are in plain words: "Ant is editing this field…", "Saving once Ant finishes…", and a category with no exact match says so.
+- A field whose choices didn't load has its own **Reload** button, and the "Reference choices" labels are gone.
+- Poshmark's Smart Sell is a switch beside Listing Price.
+
+## 0.1.1306 — 2026-11-29
+
+- Inventory and Suggestions use less bandwidth when other parts of your shop change. Suggestions update listing ages without downloading the inventory again.
+
+## 0.1.1305 — 2026-11-29
+
+- Auto-Relist now shows when settings are loading and lets you retry if they fail to load. Choose conditions and labels from searchable lists, and read clearer activity updates.
+- Mercari Auto-Relist shows why it’s paused and whether it’s set to resume when available.
+
+## 0.1.1304 — 2026-11-29
+
+- A failed-listing alert you resolve in Needs attention stays resolved after Anteroom's next inventory check, and comes back only when a new attempt fails.
+
+## 0.1.1303 — 2026-11-29
+
+- Turning on Delist the other marketplaces or Auto-adjust quantity now asks first and says what will happen; turning them off doesn't ask.
+- Disconnecting a marketplace account now asks first and says what stops working.
+- Settings → Connections groups sale detection and the post-sale settings under After a sale, uses plainer descriptions, and keeps the extension folder and Tailscale under Advanced.
+
+## 0.1.1302 — 2026-11-29
+
+- See your automations and approvals before offer activity, with readable dates and approval instructions on phones.
+
+## 0.1.1301 — 2026-11-29
+
+- Overdue promotion rounds report the observed blocker and last successful scheduler tick when the blocker changes.
+
+## 0.1.1300 — 2026-11-29
+
+- Listing generation now always writes a new title instead of sometimes leaving the starting "Draft listing" title.
+
+## 0.1.1299 — 2026-11-29
+
+- If finishing an eBay or Etsy sign-in is interrupted, you can open the same approval link again instead of starting over from Connections.
+
+## 0.1.1298 — 2026-11-29
+
+- Mercari no longer asks you to fix a saved shipping label while it waits for package-specific rates.
+
+## 0.1.1297 — 2026-11-29
+
+- Large category pickers release their database connection before preparing the response, leaving it available for other requests.
+
+## 0.1.1296 — 2026-11-29
+
+- Added **Inventory** to the desktop navigation rail in the same position as the phone menu, and named the update button when the rail is open.
+
+## 0.1.1295 — 2026-11-28
+
+- Kept the **Analytics → Sales records** filter bar on a single row at 1280px and wider desktop viewports while keeping the phone **Filters** toggle.
+
+## 0.1.1294 — 2026-11-28
+
+- Browser checks run desktop and phone projects separately so changes can be verified sooner.
+
+## 0.1.1293 — 2026-11-28
+
+- On iPhone, photos you add no longer say they didn't upload when they did.
+
+## 0.1.1292 — 2026-11-28
+
+- Surface failed and retried automated browser checks on release runs so regressions are caught faster.
+
+## 0.1.1291 — 2026-11-28
+
+- Stop a stuck test-report upload from holding up new Anteroom releases for hours.
+
+## 0.1.1290 — 2026-11-28
+
+- Starting a new listing while inventory is still loading now opens on Draft and appears in the inventory list right away.
+
+## 0.1.1289 — 2026-11-27
+
+- Mercari saves no longer fail with "Mercari changed its listing form" when Mercari briefly misses a request; Anteroom sends it once more.
+
+## 0.1.1288 — 2026-11-27
+
+- Keep streaming chat replies pacing smoothly from the first chunk, even when frames paint slowly.
+
+## 0.1.1287 — 2026-11-27
+
+- The phone accessibility check now tests the sale calendar’s tap targets after the navigation drawer closes.
+
+## 0.1.1286 — 2026-11-27
+
+- Hosted updates are less likely to be held up by a test of AI agent form reads that ran out of time on busy build machines.
+
+## 0.1.1285 — 2026-11-27
+
+- Keep hosted Smart Credit and Free monthly listing caps in preview (non-enforced) mode while continuing to track usage until self-serve plan upgrades are available, with updated Settings → Usage copy.
+
+## 0.1.1284 — 2026-11-27
+
+- A backend test that checks an AI agent's marketplace form no longer fails depending on which hosted Chrome test ran before it.
+
 ## 0.1.1283 — 2026-11-26
 
 - Add hosted subscription tiers (Free, Lister, Starter, Pro, Business) with unified monthly Smart Credits for AI listing generation and AI Studio edits, unlimited manual and bulk cross-listing on all paid tiers, and a Plan & Smart Credits view in Settings → Usage.

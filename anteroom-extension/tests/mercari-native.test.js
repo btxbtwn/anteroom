@@ -214,6 +214,33 @@ test('a changed Mercari form is reported as needing an update', async () => {
   assert.equal(result.safe_to_retry, true);
 });
 
+test('a single PersistedQueryNotFound from Mercari is sent once more and the draft is saved and read back', async () => {
+  const missed = new Set();
+  const once = op => (missed.has(op) ? null : (missed.add(op), reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] })));
+  const { c, opsOf, initializes } = worker({ http: op => (op === 'addDraftItemMutation' || op === 'draftItemQuery' ? once(op) : null) });
+  const result = await c.runMercariNative(message());
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/' });
+  assert.deepEqual(opsOf(), ['uploadDraftItemImageMutation', 'uploadDraftItemImageMutation',
+    'addDraftItemMutation', 'addDraftItemMutation', 'draftItemQuery', 'draftItemQuery']);
+  assert.equal(initializes.length, 1);
+});
+
+test('a PersistedQueryNotFound that repeats is sent only once more', async () => {
+  const { c, opsOf } = worker({ http: op => (op === 'addDraftItemMutation'
+    ? reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] }) : null) });
+  const result = await c.runMercariNative(message());
+  assert.equal(result.error_code, 'schema_drift');
+  assert.equal(result.safe_to_retry, true);
+  assert.equal(opsOf().filter(op => op === 'addDraftItemMutation').length, 2);
+});
+
+test('a send-exactly-once Mercari request is not sent again after PersistedQueryNotFound', async () => {
+  const { c, opsOf } = worker({ respond: () => ({ errors: [{ message: 'PersistedQueryNotFound' }] }) });
+  await assert.rejects(c.mercariRequest(c.mercariOperation('listDraftItemMutation', { input: { draftItemId: 'm9AbC123' } }),
+    { deadline: Date.now() + 30000, resend: false }), error => error.code === 'schema_drift');
+  assert.deepEqual(opsOf(), ['listDraftItemMutation']);
+});
+
 test('Mercari prices are whole dollars, sent in cents', () => {
   const c = loadWorker();
   assert.equal(c.mercariPriceCents(24.6), 2500);
@@ -667,3 +694,85 @@ test('mercariPhotoBlob closes ImageBitmap even when canvas drawing throws', asyn
   );
   assert.equal(closed, true);
 });
+
+test('a safe Mercari read retries a temporary GraphQL error; writes never do', async () => {
+  const transient = { errors: [{ message: 'Oops, an error has occurred. Please try again.' }] };
+
+  // Safe read (like offerToLikerable) recovers when the retry succeeds.
+  let readCalls = 0;
+  const recovered = worker({
+    respond: op => {
+      if (op !== 'offerToLikerable') return undefined;
+      readCalls += 1;
+      return readCalls === 1 ? transient : { offer: { offerToLikerable: true } };
+    },
+  });
+  recovered.c.marketplaceSleep = async () => {};
+  const data = await recovered.c.mercariRequest(
+    { operationName: 'offerToLikerable', variables: { itemId: 'm13472742763' } },
+    { deadline: Date.now() + 30000, retry: true },
+  );
+  assert.equal(data.offer.offerToLikerable, true);
+  assert.equal(readCalls, 2);
+
+  // Repeated temporary errors stop after two retries and surface as a retryable network error.
+  let exhaustedCalls = 0;
+  const exhausted = worker({
+    respond: op => {
+      if (op !== 'offerToLikerable') return undefined;
+      exhaustedCalls += 1;
+      return transient;
+    },
+  });
+  exhausted.c.marketplaceSleep = async () => {};
+  await assert.rejects(
+    exhausted.c.mercariRequest(
+      { operationName: 'offerToLikerable', variables: { itemId: 'm13472742763' } },
+      { deadline: Date.now() + 30000, retry: true },
+    ),
+    err => err.code === 'network' && err.rejected === true
+      && err.marketplace_message === 'Oops, an error has occurred. Please try again.',
+  );
+  assert.equal(exhaustedCalls, 3);
+
+  // Writes and upload mutations are sent once and never retried on the same temporary message.
+  for (const [operationName, opts] of [
+    ['addDraftItemMutation', { deadline: Date.now() + 30000 }],
+    ['createOfferToLikers', { deadline: Date.now() + 30000, resend: false }],
+    ['editListing', { deadline: Date.now() + 30000, retry: true }],
+    ['uploadDraftItemImageMutation', { multipart: new FormData(), deadline: Date.now() + 30000, operationName: 'uploadDraftItemImageMutation', retry: true }],
+  ]) {
+    let calls = 0;
+    const w = worker({
+      respond: op => {
+        if (op !== operationName) return undefined;
+        calls += 1;
+        return transient;
+      },
+    });
+    w.c.marketplaceSleep = async () => {};
+    if (opts.multipart) {
+      opts.multipart.append('operations', JSON.stringify({ operationName }));
+    }
+    await assert.rejects(
+      w.c.mercariRequest(
+        opts.multipart ? null : { operationName, variables: { input: {} } },
+        opts,
+      ),
+      err => err.code === 'rejected'
+        && err.marketplace_message === 'Oops, an error has occurred. Please try again.',
+    );
+    assert.equal(calls, 1, `${operationName} must not retry temporary read errors`);
+  }
+
+  // Disabled Smart Pricing after a floor-crossing relist sends isAutoPriceDrop: false and omits minimumPrice.
+  const c = loadWorker();
+  const disabledCommon = c.mercariCommon({
+    ...listing,
+    price: 11,
+    mercari_specifics: { price: 11, smartPricing: { enabled: false, minimumPrice: 11 } },
+  });
+  assert.equal(disabledCommon.isAutoPriceDrop, false);
+  assert.equal('minPriceForAutoPriceDrop' in disabledCommon, false);
+});
+

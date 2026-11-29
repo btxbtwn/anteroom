@@ -78,7 +78,7 @@ core and the worker takes the shared one.
 | Process group | Role | Machine | Runs |
 | --- | --- | --- | --- |
 | `app` | `web` | performance-1x, 4 GB | Seller requests, Mac and Chrome connections, direct marketplace jobs, Chrome sale checks and promotion rounds (`chrome` lease) |
-| `worker` | `worker` | shared-cpu-1x, 2 GB | Drafts, assistant answers, automations, eBay offers, the job watchdog, sales sync, Plaid expense sync, and cloud marketplace sale checks and promotions (`schedulers` lease) |
+| `worker` | `worker` | shared-cpu-2x, 4 GB (temporary, [#2377](https://github.com/btxbtwn/anteroom/issues/2377)) | Drafts, assistant answers, automations, eBay offers, the job watchdog, sales sync, Plaid expense sync, and cloud marketplace sale checks and promotions (`schedulers` lease) |
 
 <!-- coderabbit-ai-generated:v1 -->
 
@@ -91,6 +91,16 @@ myanteroom.com hung. The live web Machine was raised to 4 GB that night, and
 `deploy/fly/fly.toml` matches it so the next deploy does not shrink RAM. This
 is a temporary capacity stopgap; the root-cause memory spike still needs a fix
 before treating 4 GB as the long-term size.
+
+**Incident mitigation (2026-11-29, [#2377](https://github.com/btxbtwn/anteroom/issues/2377)):** the 2 GB
+worker Machine was kernel OOM-killed four times in under three hours (03:56–04:03
+and 06:22 UTC, v0.1.1297), with as little as 305 MiB available between kills.
+The owner accepted raising it to 4 GB, which roughly doubles that Machine's
+cost. It takes two shared CPUs: Fly allows a shared Machine at most 2048 MB
+per CPU, and the first attempt with one CPU was refused at rollout. This is a temporary stopgap: what the worker
+spawns and holds, especially after a deploy and during concurrent cloud
+marketplace runs, is tracked in [#2358](https://github.com/btxbtwn/anteroom/issues/2358),
+and the size should come back down once that is measured and fixed.
 
 Remaining gaps for [#1816](https://github.com/btxbtwn/anteroom/issues/1816):
 
@@ -122,6 +132,27 @@ claims one. The worker answers forwarded Mac and Chrome calls on the private
 network and has its own health check, so blue-green deploys wait for it. If
 long runs of generation exhaust the shared CPU's burst credit, drafts slow
 down but pages do not; move the worker to performance then.
+
+### Pressure readings in the logs
+
+Every hosted process (`services/worker_pressure.py`, #2358) logs:
+
+- `hosted process started role=…` at start and `hosted process stopped role=… reason=signal|worker_failed`
+  on a normal stop. A start line with no stop line before it means the previous
+  process was killed, for example by the kernel's OOM killer.
+- `worker pressure …` every 5 s for the first two minutes after start (startup
+  memory climbs then, and a deploy starts every scheduler at once), then once a
+  minute: the process's RSS, available memory, CPU
+  steal since the last line, its child processes by program (`node:3/420mb` is
+  three Node cloud runners using 420 MB), cloud runner operations running and
+  waiting by kind, the photo bytes held by waiting operations, the oldest wait,
+  running drafts and catalog index builds.
+- `cloud runner done kind=… marketplace=… outcome=… wait_ms=… run_ms=… payload_kb=… peak_rss_mb=…`
+  for each finished cloud runner operation. `wait_ms` is the wait for a runner slot.
+
+These lines hold only fixed names and numbers: no seller, listing, cookie,
+photo or error text. Reading them costs one `/proc` scan a minute and no
+database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
 
 ## 2. Use database connections deliberately
 
@@ -752,6 +783,13 @@ abrupt termination before persistence or a full queue can omit an email report.
 Original application logs remain the diagnostic source; the status includes
 the process's queue-drop count.
 
+Promotion schedulers record a reason when a round is over 30 minutes late and
+the observed reason changes. A busy job, a disconnected Chrome route, an
+unclaimed round, a failed scheduler pass and a late start have separate labels.
+The previous successful tick is scoped to this seller and scheduling process.
+A restart or diagnostic-cache eviction resets that history. A settings read
+before a known tick can report an overdue round with an unknown cause.
+
 **Operator triage.** Complete the
 [two-phase lifecycle rollout](error-email-storage.md#lifecycle-rollout)
 before enabling triage. Use the operator's Supabase access token for the group API.
@@ -791,3 +829,11 @@ app, the Chrome extension, the webhook relay, and errors that code catches
 without logging outside the shared request, query, mutation and job paths.
 Device failures returned to a hosted job are covered by the failed-job report;
 standalone device crashes still need device-side reporting.
+
+Slow response lines and failed request diagnostics use cumulative milliseconds across
+this request's worker threads. `db_pool_wait_ms` times queue retrieval;
+`db_acquire_ms` also includes opening a new DB connection when necessary.
+`db_held_ms` spans acquisition through pool return and `db_sql_ms` measures driver
+execution. For category tree cache misses, `db_read_ms` includes fetching and
+materializing rows, and `encode_ms` covers building, encoding and hashing the response.
+Overlapping phases are not additive. An absent field means the phase was not observed.

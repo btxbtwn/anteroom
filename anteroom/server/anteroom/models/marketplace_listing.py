@@ -82,6 +82,8 @@ class MarketplaceListing(SellerOwned, Base):
     # A listing with variations: its inventory item group, and {variation SKU: offer ID}.
     ebay_group_key: Mapped[str | None] = mapped_column(String, nullable=True)
     ebay_variant_offers: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Listing and campaign pinned before creating a form-managed ad, including lost replies.
+    ebay_promotion: Mapped[Any] = mapped_column(JSON, nullable=True)
 
     etsy_shop_id: Mapped[str | None] = mapped_column(String, nullable=True)
     etsy_pending_write: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -114,6 +116,7 @@ class MarketplaceListing(SellerOwned, Base):
     # Latest verified direct inventory read; listing identity and read-start time
     # keep a later sale or replacement link from reusing stale stock.
     inventory_observation: Mapped[Any] = mapped_column(JSON, nullable=True)
+    removal_check_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
@@ -122,5 +125,5 @@ class MarketplaceListing(SellerOwned, Base):
 # The fields services read and write as a plain dict.
 FIELDS = tuple(
     column.name for column in MarketplaceListing.__table__.columns
-    if column.name not in {"id", "conversation_id", "marketplace", "created_at", "updated_at", "price_recorded_at"}
+    if column.name not in {"id", "conversation_id", "marketplace", "created_at", "updated_at", "price_recorded_at", "removal_check_at"}
 )

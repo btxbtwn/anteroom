@@ -71,6 +71,61 @@ final class EditorDraftTests: XCTestCase {
         XCTAssertEqual(restored.form.fields.title, "Unsaved title")
         XCTAssertEqual(restored.form.sellerInputs.sku, "Unsaved SKU")
         XCTAssertEqual(restored.form.sellerInputs.size, "0")
+        XCTAssertTrue(restored.formLacksWeightLb)
+        var current = ListingEditorModel.Form()
+        current.weightLb = "1"
+        XCTAssertEqual(restored.recoveredForm(onto: current).weightLb, "1",
+                       "Kept before Weight (lb) existed: the saved pounds stay, so Save does not clear them")
+        let rewritten = try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(restored))
+        XCTAssertEqual(rewritten, restored, "Written again for recovery, it still keeps the saved pounds")
+        XCTAssertEqual(rewritten.recoveredForm(onto: current).weightLb, "1")
+    }
+
+    @MainActor
+    func testRecoveryComparisonKeepsPoundsAKeptCopyNeverHad() throws {
+        var kept = ListingEditorModel.Form()
+        kept.fields.title = "Kept title"
+        var draft = EditorDraft(listingID: "pounds", revisionID: "r1", baselineInputs: SellerInputs(),
+                                form: kept, pending: [:], savedAt: .now)
+        draft.formLacksWeightLb = true
+        var current = ListingEditorModel.Form()
+        current.weightLb = "1"
+        let view = DraftRecoveryView(current: current, draft: draft, recovered: draft.recoveredForm(onto: current),
+                                     useKeptCopy: {}, discardKeptCopy: {})
+        XCTAssertEqual(view.differences.map(\.label), ["Title"],
+                       "A copy kept before Weight (lb) existed does not show the saved pounds as cleared")
+
+        // Unsaved pounds in the editor: Use kept copy restores onto the saved pounds, so the sheet shows them.
+        var saved = ListingEditorModel.Form()
+        saved.weightLb = "1"
+        var editing = saved
+        editing.weightLb = "3"
+        let unsaved = DraftRecoveryView(current: editing, draft: draft, recovered: draft.recoveredForm(onto: saved),
+                                        useKeptCopy: {}, discardKeptCopy: {})
+        let pounds = try XCTUnwrap(unsaved.differences.first { $0.label == "Weight (lb)" })
+        XCTAssertEqual(pounds.current, "3")
+        XCTAssertEqual(pounds.kept, "1", "The sheet shows the saved pounds Use kept copy will put back")
+    }
+
+    func testKeptPoundsEditsStillRestore() throws {
+        var kept = ListingEditorModel.Form()
+        kept.weightLb = ""
+        let draft = EditorDraft(listingID: "pounds", revisionID: "r1", baselineInputs: SellerInputs(),
+                                form: kept, pending: [:], savedAt: .now)
+        let decoded = try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(draft))
+        XCTAssertFalse(decoded.formLacksWeightLb)
+        var current = ListingEditorModel.Form()
+        current.weightLb = "1"
+        XCTAssertEqual(decoded.recoveredForm(onto: current).weightLb, "", "Pounds the seller cleared stay cleared")
+    }
+
+    func testKeptPoundsSurviveTheRoundTrip() throws {
+        var form = ListingEditorModel.Form()
+        form.fields.title = "Boots"
+        form.weightLb = "2"
+        form.weightOz = "6"
+        let roundTrip = try JSONDecoder().decode(ListingEditorModel.Form.self, from: JSONEncoder().encode(form))
+        XCTAssertEqual(roundTrip, form)
     }
 
     func testNotesSaveBaselineRestoresLaterUnsavedListingEdits() {

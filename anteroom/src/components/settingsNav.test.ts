@@ -44,15 +44,19 @@ describe("searchSettings", () => {
     expect(isSettingsSectionId("billing")).toBe(false);
   });
 
+  it("finds the post-sale settings in Connections", () => {
+    for (const query of ["delist", "auto-adjust quantity"]) {
+      expect(searchSettings(query)).toContainEqual(expect.objectContaining({ section: "connections", targetId: "after-sale" }));
+    }
+  });
+
   it("finds saved seller templates in Listings", () => {
     expect(searchSettings("saved templates")).toContainEqual(expect.objectContaining({id:"listing-templates",section:"listings",targetId:"listing-templates"}));
   });
 
-  it("finds the hosted browser experiment by its name and extension-free workflow", () => {
+  it("does not index the removed hosted marketplace browser placeholder", () => {
     for (const query of ["hosted marketplace browser", "without an extension"]) {
-      expect(searchSettings(query)).toContainEqual(expect.objectContaining({
-        section: "experimental", targetId: "hosted-marketplace-browser",
-      }));
+      expect(searchSettings(query)).toEqual([]);
     }
   });
 
@@ -67,6 +71,13 @@ describe("searchSettings", () => {
 });
 
 describe("settings on the web", () => {
+  it("finds the listing quality opt-in only on the web", () => {
+    expect(searchSettings("telemetry", settingsSearchItemsFor(true)).map(item => item.id)).toEqual(["listing-quality"]);
+    expect(searchSettings("help improve listings", settingsSearchItemsFor(true))).toContainEqual(
+      expect.objectContaining({ section: "listings", targetId: "listing-quality" }));
+    expect(searchSettings("telemetry", settingsSearchItemsFor(false))).toEqual([]);
+  });
+
   it("offers account usage to every hosted seller", () => {
     for (const managed of [true, false]) {
       expect(hostedSettingsSections(managed)).toContain("usage");

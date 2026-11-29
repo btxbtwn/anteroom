@@ -647,9 +647,100 @@ extension DirectRecord {
     }
 }
 
+/// A draft's Ready to list switch and its scheduled publish (Scheduled Draft Publishing).
+///
+/// The scheduler publishes only the revision the seller confirmed, only to the
+/// marketplaces named here; saving any edit unschedules it.
+struct DraftSchedule: Codable, Hashable, Sendable {
+    var conversationID: String?
+    var title: String?
+    var readyToList: Bool
+    /// When the publish is due, in UTC; null when nothing is scheduled.
+    var scheduledPublishAt: String?
+    var scheduledMarketplaces: [String] = []
+    var scheduledRevisionID: String?
+    /// When the seller confirmed the marketplaces and time.
+    var scheduledConfirmedAt: String?
+    var scheduledStatus: String?
+    /// Why the last scheduled publish failed or was cancelled.
+    var scheduledError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case conversationID = "conversation_id"
+        case readyToList = "ready_to_list"
+        case scheduledPublishAt = "scheduled_publish_at"
+        case scheduledMarketplaces = "scheduled_marketplaces"
+        case scheduledRevisionID = "scheduled_revision_id"
+        case scheduledConfirmedAt = "scheduled_confirmed_at"
+        case scheduledStatus = "scheduled_status"
+        case scheduledError = "scheduled_error"
+    }
+}
+
+extension DraftSchedule {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        conversationID = try values.decodeIfPresent(String.self, forKey: .conversationID)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        readyToList = try values.decode(Bool.self, forKey: .readyToList)
+        scheduledPublishAt = try values.decodeIfPresent(String.self, forKey: .scheduledPublishAt)
+        scheduledMarketplaces = try values.decodeIfPresent([String].self, forKey: .scheduledMarketplaces) ?? []
+        scheduledRevisionID = try values.decodeIfPresent(String.self, forKey: .scheduledRevisionID)
+        scheduledConfirmedAt = try values.decodeIfPresent(String.self, forKey: .scheduledConfirmedAt)
+        scheduledStatus = try values.decodeIfPresent(String.self, forKey: .scheduledStatus)
+        scheduledError = try values.decodeIfPresent(String.self, forKey: .scheduledError)
+    }
+}
+
+struct DraftScheduleInput: Codable, Hashable, Sendable {
+    /// A future time, ISO 8601 with its offset.
+    var publishAt: String
+    /// Named marketplaces only; never "all".
+    var marketplaces: [String]
+    /// True only after the seller confirmed these marketplaces and this time.
+    var confirm: Bool = false
+    /// The saved eBay promotion percentage the seller confirmed, without a percent sign.
+    var confirmedEbayAdRate: String?
+
+    enum CodingKeys: String, CodingKey {
+        case marketplaces, confirm
+        case publishAt = "publish_at"
+        case confirmedEbayAdRate = "confirmed_ebay_ad_rate"
+    }
+}
+
+extension DraftScheduleInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        publishAt = try values.decode(String.self, forKey: .publishAt)
+        marketplaces = try values.decode([String].self, forKey: .marketplaces)
+        confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+        confirmedEbayAdRate = try values.decodeIfPresent(String.self, forKey: .confirmedEbayAdRate)
+    }
+}
+
 /// What a refused request answers: one sentence for the seller.
 struct ErrorDetail: Codable, Hashable, Sendable {
     var detail: String
+}
+
+struct EtsyPackage: Codable, Hashable, Sendable {
+    var itemWeight: Double
+    var itemLength: Double
+    var itemWidth: Double
+    var itemHeight: Double
+    var itemWeightUnit: String
+    var itemDimensionsUnit: String
+
+    enum CodingKeys: String, CodingKey {
+        case itemWeight = "item_weight"
+        case itemLength = "item_length"
+        case itemWidth = "item_width"
+        case itemHeight = "item_height"
+        case itemWeightUnit = "item_weight_unit"
+        case itemDimensionsUnit = "item_dimensions_unit"
+    }
 }
 
 struct Expense: Identifiable, Codable, Hashable, Sendable {
@@ -803,8 +894,156 @@ struct FavoriteResult: Identifiable, Codable, Hashable, Sendable {
     var favorite: Bool
 }
 
+struct GoalChangeResult: Codable, Hashable, Sendable {
+    var ok: Bool
+    var goalID: String?
+    /// Today after the change; missing when it could not be rebuilt, so the client reloads.
+    var home: HomeSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, home
+        case goalID = "goal_id"
+    }
+}
+
+struct GoalInput: Codable, Hashable, Sendable {
+    /// One of: weekly, monthly, quarterly, yearly.
+    var period: String
+    /// One of: profit, sales, listings, sell_through_rate.
+    var metric: String
+    var target: Double
+    var label: String?
+}
+
+/// One goal and how far the current window is toward it.
+struct GoalProgress: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    /// One of: weekly, monthly, quarterly, yearly.
+    var period: String
+    /// One of: profit, sales, listings, sell_through_rate.
+    var metric: String
+    var label: String
+    var customLabel: String?
+    var target: Double
+    var current: Double
+    var remaining: Double
+    var progressPercent: Double
+    /// Where the seller would be by now at an even pace.
+    var expectedPercent: Double
+    /// One of: achieved, ahead, on, under.
+    var pace: String
+    var windowStart: String
+    var windowEnd: String
+    var daysElapsed: Int
+    var daysTotal: Int
+    var daysRemaining: Int
+    /// One of: currency, percent, count.
+    var unit: String
+    var note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, period, metric, label, target, current, remaining, pace, unit, note
+        case customLabel = "custom_label"
+        case progressPercent = "progress_percent"
+        case expectedPercent = "expected_percent"
+        case windowStart = "window_start"
+        case windowEnd = "window_end"
+        case daysElapsed = "days_elapsed"
+        case daysTotal = "days_total"
+        case daysRemaining = "days_remaining"
+    }
+}
+
+/// Only the fields sent change; a label sent as null clears it.
+struct GoalUpdate: Codable, Hashable, Sendable {
+    /// One of: weekly, monthly, quarterly, yearly.
+    var period: String?
+    /// One of: profit, sales, listings, sell_through_rate.
+    var metric: String?
+    var target: Double?
+    var label: String?
+}
+
 struct HTTPValidationError: Codable, Hashable, Sendable {
     var detail: [ValidationError]?
+}
+
+/// Today: the day's activity, goals and Needs Attention.
+struct HomeSummary: Codable, Hashable, Sendable {
+    var needsAttention: [AttentionItem]
+    /// Snoozed items, back after 7 days if they still apply.
+    var dismissed: [AttentionItem]
+    /// Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes.
+    var resolved: [AttentionItem]
+    var counts: AttentionCounts
+    var today: HomeToday
+    var goals: [GoalProgress]
+
+    enum CodingKeys: String, CodingKey {
+        case dismissed, resolved, counts, today, goals
+        case needsAttention = "needs_attention"
+    }
+}
+
+/// Today's activity, counted in the seller's time zone.
+struct HomeToday: Codable, Hashable, Sendable {
+    var date: String
+    var timezone: String
+    var unitsListed: Int
+    var draftsCreated: Int
+    var unitsSold: Int
+    var revenue: Double
+    /// Null until a sale today has its cost recorded.
+    var profit: Double?
+    /// How many of today's sales have their cost recorded.
+    var profitKnown: Int
+    var sharesSent: Int
+    var offersSent: Int
+    var automationActions: Int
+
+    enum CodingKeys: String, CodingKey {
+        case date, timezone, revenue, profit
+        case unitsListed = "units_listed"
+        case draftsCreated = "drafts_created"
+        case unitsSold = "units_sold"
+        case profitKnown = "profit_known"
+        case sharesSent = "shares_sent"
+        case offersSent = "offers_sent"
+        case automationActions = "automation_actions"
+    }
+}
+
+struct ListRequest: Codable, Hashable, Sendable {
+    var revisionID: String
+    var confirm: Bool = false
+    var confirmedEbayAdRate: String?
+    var shippingProfileID: String?
+    var readinessStateID: String?
+    var returnPolicyID: String?
+    var etsyPackage: EtsyPackage?
+
+    enum CodingKeys: String, CodingKey {
+        case confirm
+        case revisionID = "revision_id"
+        case confirmedEbayAdRate = "confirmed_ebay_ad_rate"
+        case shippingProfileID = "shipping_profile_id"
+        case readinessStateID = "readiness_state_id"
+        case returnPolicyID = "return_policy_id"
+        case etsyPackage = "etsy_package"
+    }
+}
+
+extension ListRequest {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        revisionID = try values.decode(String.self, forKey: .revisionID)
+        confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+        confirmedEbayAdRate = try values.decodeIfPresent(String.self, forKey: .confirmedEbayAdRate)
+        shippingProfileID = try values.decodeIfPresent(String.self, forKey: .shippingProfileID)
+        readinessStateID = try values.decodeIfPresent(String.self, forKey: .readinessStateID)
+        returnPolicyID = try values.decodeIfPresent(String.self, forKey: .returnPolicyID)
+        etsyPackage = try values.decodeIfPresent(EtsyPackage.self, forKey: .etsyPackage)
+    }
 }
 
 /// The listing's current revision, its revision pointer and its validation.
@@ -1318,6 +1557,14 @@ struct PriceDrift: Codable, Hashable, Sendable {
     var price: Double
     /// ``override``: a price typed on that marketplace's form. ``live``: the live listing's known price.
     var source: String
+}
+
+struct ReadyToListInput: Codable, Hashable, Sendable {
+    var readyToList: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case readyToList = "ready_to_list"
+    }
 }
 
 /// A region hidden on the finished frame, such as a name, address or barcode.

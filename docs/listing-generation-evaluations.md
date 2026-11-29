@@ -118,3 +118,63 @@ trials also found unsupported condition/material claims in structurally valid
 responses. Canonical listing rules now explicitly distinguish inferred descriptors
 from supported facts and leave unsupported required shell material as a blocker.
 No provider substitution or production setting change is included.
+
+### Per-photo flaw review (2026-11-27, issue #2295)
+
+A seller photo audit found flaws missing from generated descriptions. They
+included stains on the back and beside the neck tag, cracked seam tape seen only in
+a tag photo, and marks beside the front placket. Several ink marks were also
+reported as "one faint spot". The listing writer never sees the photos; it writes
+from the photo analysis. Before this change, that analysis returned a bare
+`visibleFlaws` list for unnumbered photos and joined it into one comma-separated line.
+
+The photo reading now numbers every photo. Its `condition` must hold a
+`photoReview` entry for each photo (its number, its view and the flaws it shows)
+and one `visibleFlaws` entry per distinct flaw, with a description, a location,
+a count and the photos that show it. The Chat Completions schema rejects a reply
+that is missing either. The analysis text then gives each flaw its own line. When
+the summary is empty but the per-photo review found damage, the review's flaws
+are used. The canonical description rule in `skills/list-this/SKILL.md` requires
+every listed flaw in the Flaws block, without merging or softening.
+
+The case `photo_flaws_everywhere` covers the copy stage: four flaws on the back,
+by the neck tag, inside the collar and three ink marks by the placket. The
+`photo_flaws_disclosed` metric requires each flaw's location terms and the count.
+The backend tests check that metric with labelled outputs and with a
+"one faint spot" corruption. Photo reading itself is not part of the offline
+corpus; the curated `evidence` skips the vision step.
+
+To check a vision model against the audit pattern, run photo analysis on a
+private set of photos with a known flaw on the back, one in a tag or inside
+photo, and several marks in one place. Keep the photos and outputs outside the
+repository. Record whether each flaw appears in `visibleFlaws` with the right
+photo number and count, and whether it reaches the generated Flaws block. No
+live model run is recorded for this change yet. Until one is, this is a prompt
+and contract change, not a measured improvement.
+
+## Hosted observations
+
+The hosted operator can call `GET /api/operator/listing-quality` with the
+operator account configured in `ANTEROOM_OPERATOR_USER_ID`. Optional `since`
+and `until` ISO-8601 timestamps select an inclusive start and exclusive end
+based on when generation saved the draft. The default window is 30 days.
+
+- **Correction rate** divides generated attempts with a persisted seller
+  correction by generated attempts the seller explicitly saved or rated.
+  Each attempt contributes at most once. Repeated saves update the comparison
+  against the generated revision. The field rankings list each field's
+  distinct corrected attempts, distinct affected sellers, and share of
+  reviewed attempts, ordered by corrected attempts. Restoring a revision
+  clears the attempt's correction counts and keeps any earlier review.
+  Marketplace-specific labels outside the fixed fields share a marketplace
+  bucket. To distinguish seller corrections within that bucket, the account
+  stores the field's position in an existing draft revision. Reverting an
+  assistant edit leaves corrections to other fields in the count.
+- **Overwrite rate** divides generated attempts in which a saved generation
+  stage changed a protected seller field by attempts for which a saved stage
+  had a protected seller field to compare.
+  Overwrite counts are grouped by generation stage. When a reset has erased
+  the prior revision before regeneration, there are no prior values to compare.
+- Counts distinguish replaced, cleared and filled values. Only opted-in hosted
+  accounts contribute. Disabling the setting deletes the account's
+  observations. The report returns aggregate counts and fixed field labels.

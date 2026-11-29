@@ -42,7 +42,8 @@ from anteroom.services.api_job_lock import (
     claim_api_job, job_cancel_requested, job_is_live, release_api_job, request_job_cancel, start_gate,
 )
 from anteroom.services.chrome_listing import poshmark_fractional_price_error
-from anteroom.services.listing_result import ERROR_CODES, failure, scrub
+from anteroom.services.ebay_listing_promotion import PromotionMode
+from anteroom.services.listing_result import ERROR_CODES, ListingProblem, failure, scrub
 from anteroom.services.seller_overrides import price_for
 log = logging.getLogger("anteroom.native_marketplaces")
 
@@ -102,6 +103,7 @@ class EtsyPackage(BaseModel):
 class ListRequest(BaseModel):
     revision_id: str
     confirm: bool = False
+    confirmed_ebay_ad_rate: str | None = None
     shipping_profile_id: str | None = None
     readiness_state_id: str | None = None
     return_policy_id: str | None = None
@@ -192,8 +194,25 @@ def status(conv_id: str, db: Session, *, conv=None, records: dict | None = None)
     if records is None:
         records = MarketplaceListingRepo(db).for_conversation(conv_id)
     repo = JobRepo(db)
-    for record in records.values():
+    for marketplace, record in records.items():
         record["running"] = _running(db, record)
+        if record.get("state") in UNSETTLED_STATES and not record["running"]:
+            from anteroom.services import cloud_sessions
+            from anteroom.services.extension_connection import current_extension
+
+            needs_chrome = marketplace not in API_MARKETPLACES and record.get("executor") != "cloud"
+            event = repo.latest_event(record["job_id"], "native_result") if marketplace == "depop" and record.get("job_id") else None
+            candidates = (event.payload or {}).get("candidates") if event else None
+            if candidates:
+                record.update(verification="needs_review", candidates=candidates)
+            elif record.get("executor") == "cloud" and not cloud_sessions.has_active_session(marketplace, db):
+                record["verification"] = "reconnect"
+            elif needs_chrome and not current_extension().connected:
+                record["verification"] = "waiting_for_chrome"
+            elif not record.get("job_id") or _auto_check_delay(db, conv_id, marketplace, record["job_id"]) is None:
+                record["verification"] = "needs_review"
+            else:
+                record["verification"] = "checking"
         if record["running"]:
             event = repo.latest_event(record["job_id"], PROGRESS_EVENT)
             record["progress"] = event.payload if event else None
@@ -281,6 +300,10 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
         warning = str(result.get("warning") or "").strip()
         if warning and state in {"published", "pending_review"}:
             values["error"] = warning[:300]
+            if marketplace == "ebay":
+                from anteroom.services.ebay_listing_promotion import WARNING_CODE
+
+                values["error_code"] = WARNING_CODE
         if marketplace == "etsy":
             values.update(etsy_pending_write=None)
         if url:
@@ -344,10 +367,23 @@ def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, acti
             # A new listing went up, so its age starts over. An Update keeps the date.
             values["listed_at"] = datetime.now(UTC).replace(tzinfo=None)
     stored = _store(db, conv_id, marketplace, values)
+    candidates = []
+    matches = result.get("candidates")
+    if marketplace == "depop" and action in {"list", "publish"} and stored["state"] == "unknown" and isinstance(matches, list):
+        for item in matches[:20]:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not isinstance(url, str) or not re.fullmatch(r"https://www\.depop\.com/products/[a-z0-9][a-z0-9-]{0,200}/", url):
+                continue
+            photo = str(item.get("photo") or "")
+            allowed = re.fullmatch(r"https://(?:media-photos\.depop\.com|media-photos-depop\.s3-accelerate\.amazonaws\.com)/[a-zA-Z0-9/_.-]+", photo)
+            candidates.append({"url": url, "photo": photo if allowed else None})
     JobRepo(db).add_event(job_id, "native_result", f"native_{marketplace}_{action}", {
         "marketplace": marketplace, "action": action, "ok": result.get("ok") is True, "state": stored["state"],
         "error": stored.get("error"), "error_code": stored.get("error_code"),
         "marketplace_message": stored.get("marketplace_message"),
+        **({"candidates": candidates} if len(candidates) > 1 else {}),
     })
     return stored
 
@@ -445,8 +481,8 @@ def _photos(db: Session, conv_id: str, snapshot: dict, marketplace: str) -> tupl
 
 
 async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
-                 relist_rule_id: str | None = None, requested_by: str | None = None,
-                 *, count_for_plan: bool = True) -> dict:
+                 relist_rule_id: str | None = None, requested_by: str | None = None, *,
+                 promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True) -> dict:
     """Check, ask Chrome or eBay, then open the job. Each database step runs on a worker thread
     with its own session, so no pooled connection is held while Chrome or eBay answers."""
     from anteroom.services import subscriptions
@@ -461,6 +497,18 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         _check_start, conv_id, marketplace, body, kind, enforced_plan_listing,
     )
     if marketplace == "ebay":
+        from anteroom.services.ebay_listing_promotion import confirmed_selection, selection
+
+        snapshot["_ebay_promotion_mode"] = promotion_mode
+        snapshot.pop("_recreate_ebay_promotion", None)
+        if kind != "save_draft":
+            try:
+                if promotion_mode == "confirm":
+                    confirmed_selection(snapshot, body.confirmed_ebay_ad_rate)
+                elif kind == "list":
+                    selection(snapshot)
+            except ListingProblem as exc:
+                raise NativeMarketplaceError(409, str(exc)) from exc
         await _require_ebay()
     elif marketplace == "etsy":
         await _require_etsy()
@@ -563,6 +611,7 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                 rule = db.get(MarketplaceRelistRule, relist_rule_id, with_for_update=True)
                 if not rule or rule.marketplace != marketplace or not rule.enabled:
                     raise NativeMarketplaceError(409, "The relist rule was turned off.", reason="relist_rule_disabled")
+            known: dict = {}
             if kind in {"list", "save_draft"}:
                 from anteroom.models.conversation import Conversation
                 from anteroom.services.draft_scheduling import is_sold_or_has_sale
@@ -573,13 +622,20 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                 conv = db.get(Conversation, conv_id, with_for_update=True, populate_existing=True)
                 if conv is None:
                     raise NativeMarketplaceError(404, "Listing not found.")
+                known = live_listings(db, conv_id)
                 if (
                     conv.status == "sold"
-                    or any(entry.get("sold_here") for entry in live_listings(db, conv_id).values())
+                    or any(entry.get("sold_here") for entry in known.values())
                     or is_sold_or_has_sale(db, conv)
                 ):
                     raise NativeMarketplaceError(409, "This item has sold. It cannot be listed again.")
             record = _record(db, conv_id, marketplace)
+            if marketplace == "ebay" and kind == "list" and relist_rule_id is not None and deleted_here:
+                from anteroom.services.ebay_listing_promotion import recreate_from
+
+                old = known.get("ebay") or {}
+                if old.get("state") == "deleted":
+                    snapshot["_recreate_ebay_promotion"] = recreate_from(record, old.get("listing_id"))
             if record.get("state") in UNSETTLED_STATES:
                 raise NativeMarketplaceError(409, f"Check the last {name} action first; Anteroom has not confirmed it.")
             extra: dict = {}
@@ -770,20 +826,23 @@ async def shared_preflight(conv_id: str, revision_id: str | None = None) -> dict
 
 async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
                    relist_rule_id: str | None = None, requested_by: str | None = None,
+                   promotion_mode: Literal["confirm", "leave"] = "confirm",
                    count_for_plan: bool = True) -> dict:
     """Start listing on one marketplace in one seller-confirmed step. Returns at once; poll status.
 
     ``requested_by`` names the agent the seller allowed to ask for it (``services/mcp_marketplace_tools.py``).
     """
+    mode = "recreate" if relist_rule_id is not None else promotion_mode
     return await _start(
-        conv_id, marketplace, body, "list", relist_rule_id, requested_by, count_for_plan=count_for_plan,
+        conv_id, marketplace, body, "list", relist_rule_id, requested_by,
+        promotion_mode=mode, count_for_plan=count_for_plan,
     )
 
 
 async def update_live(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
-                      requested_by: str | None = None) -> dict:
+                      requested_by: str | None = None, promotion_mode: Literal["confirm", "leave"] = "confirm") -> dict:
     """Write the listing saved in Anteroom onto the one already live. One confirmation, never a second listing."""
-    return await _start(conv_id, marketplace, body, "update", requested_by=requested_by)
+    return await _start(conv_id, marketplace, body, "update", requested_by=requested_by, promotion_mode=promotion_mode)
 
 
 async def save_draft(conv_id: str, marketplace: Marketplace, revision_id: str, *,
@@ -912,8 +971,7 @@ async def _send_cancel(operation_id: str) -> None:
     ).model_dump(mode="json"))
 
 
-CHROME_SILENT = ("Chrome has not said whether this {name} action finished. Look for it on {name}: if it is there, "
-                 "use Mark as listed; if not, choose “I checked it myself” and List again.")
+CHROME_SILENT = "{name} has not confirmed the result yet."
 
 
 class _Cancelled(Exception):
@@ -1027,7 +1085,7 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
             from anteroom.services import ebay_listings
 
             result = await ebay_listings.execute(step, snapshot, photos, binding, record, active, confirm=step in {"list", "publish", "update"},
-                                                 conversation_id=conv_id)
+                                                 conversation_id=conv_id, promotion_mode=snapshot.get("_ebay_promotion_mode", "leave"))
         else:
             result = await etsy_listings.execute(step, snapshot, photos, binding, record, active, confirm=step in {"list", "publish", "update"}, **options)
         stored = await _joined_worker_session(_apply_result, conv_id, marketplace, job_id, step, result)
@@ -1042,6 +1100,13 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
                 marketplace, stored, snapshot, stored.get("draft_url"), job, context=None,
                 remember=remember)
             if checked is not None:
+                if marketplace == "ebay" and checked.get("state") == "published":
+                    from anteroom.services.ebay_listing_promotion import UNCONFIRMED, choice, has_change
+
+                    if snapshot.get("_ebay_promotion_mode") != "leave" and has_change(
+                        step, choice(snapshot), binding.get("ebay_promotion") or {},
+                    ):
+                        checked["warning"] = UNCONFIRMED
                 stored = await _joined_worker_session(_apply_result, conv_id, marketplace, job_id, step, checked)
         return stored
     payload = await asyncio.to_thread(_execute_payload, marketplace, step, binding, snapshot, photos, warning)
@@ -1091,11 +1156,14 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
     if record.get("job_id") == job_id and record.get("state") in BUSY_STATES:
         # The worker ended without an answer for the step it was on.
         record = _store(db, conv_id, marketplace, {**_CLEARED_ERROR, "state": "unknown", "error": UNKNOWN, "error_code": "uncertain"})
-    live = record.get("state") in {"published", "pending_review"} and not record.get("error")
+    from anteroom.services.ebay_listing_promotion import WARNING_CODE
+
+    has_error = record.get("error") and record.get("error_code") != WARNING_CODE
+    live = record.get("state") in LIVE_STATES and not has_error
     if (job.cancel_requested or job_cancel_requested(job_id)) and not live:
         repo.update_status(job_id, "cancelled", job.current_step, error="Cancelled.")
         repo.add_event(job_id, "cancelled", job.current_step)
-    elif record.get("job_id") == job_id and not record.get("error") and record.get("state") in {"published", "pending_review", "draft"}:
+    elif record.get("job_id") == job_id and not has_error and record.get("state") in {*LIVE_STATES, "draft"}:
         repo.update_status(job_id, "completed", job.current_step)
     else:
         repo.update_status(job_id, "failed", job.current_step, error=record.get("error") or UNKNOWN)
@@ -1237,13 +1305,14 @@ async def _read_result(marketplace: str, record: dict, snapshot: dict, candidate
     return reply["result"]
 
 
-async def check_result(conv_id: str, marketplace: Marketplace, body: CheckRequest | None = None) -> dict:
+async def check_result(conv_id: str, marketplace: Marketplace, body: CheckRequest | None = None, *,
+                       expected_job: str | None = None) -> dict:
     """Read-only: ask the marketplace what the last action did, and record it.
 
     The database steps run on worker threads; none holds a connection while the marketplace answers.
     """
     record, snapshot, candidate, context, check_job_id, mark_before = await in_worker_session(
-        _open_check, conv_id, marketplace, body)
+        _open_check, conv_id, marketplace, body, expected_job)
     remembered: list[dict] = []
     try:
         result = await _read_result(marketplace, record, snapshot, candidate, _JobRef(check_job_id),
@@ -1251,17 +1320,19 @@ async def check_result(conv_id: str, marketplace: Marketplace, body: CheckReques
         return await in_worker_session(_settle_check, conv_id, marketplace, record, check_job_id, remembered, result,
                                        mark_before)
     except BaseException:
-        await asyncio.shield(in_worker_session(_fail_check, conv_id, marketplace, check_job_id, remembered))
+        await asyncio.shield(in_worker_session(_fail_check, conv_id, marketplace, record, check_job_id, remembered))
         raise
     finally:
         release_api_job(check_job_id)
 
 
-def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest | None):
+def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest | None, expected_job: str | None):
     from anteroom.services.extension_connection import current_extension
 
     _conversation(db, conv_id)
     record = _record(db, conv_id, marketplace)
+    if expected_job and (record.get("job_id") != expected_job or record.get("state") not in UNSETTLED_STATES):
+        raise NativeMarketplaceError(409, "This marketplace action has already changed.")
     if not record.get("job_id"):
         raise NativeMarketplaceError(409, (
             "Anteroom has no saved action to check. "
@@ -1328,9 +1399,11 @@ def _settle_check(db: Session, conv_id: str, marketplace: str, record: dict, che
 
 def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str,
                          remembered: list[dict], result: dict | None, mark_before: dict) -> dict:
-    _keep_remembered(db, conv_id, marketplace, remembered)
     current = _record(db, conv_id, marketplace)
     same_action = current.get("job_id") == record.get("job_id")
+    if not same_action:
+        JobRepo(db).update_status(check_job_id, "completed")
+        return current
     # The seller marked this marketplace (listed with a link, or not listed) after the
     # Check opened. What they saw is newer than this read, whatever state it began in.
     marked = same_action and _seller_mark(db, conv_id, marketplace) != mark_before
@@ -1355,6 +1428,7 @@ def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: di
                 "answered": result.get("state") if isinstance(result, dict) else None})
         repo.update_status(check_job_id, "completed")
         return current
+    _keep_remembered(db, conv_id, marketplace, remembered)
     if result is None:
         stored = _store(db, conv_id, marketplace, {**_CLEARED_ERROR, "state": "unknown", "error_code": "uncertain",
                                                    "error": CHROME_SILENT.format(name=NAMES[marketplace])})
@@ -1372,8 +1446,9 @@ def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: di
     return stored
 
 
-def _fail_check(db: Session, conv_id: str, marketplace: str, check_job_id: str, remembered: list[dict]) -> None:
-    _keep_remembered(db, conv_id, marketplace, remembered)
+def _fail_check(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str, remembered: list[dict]) -> None:
+    if _record(db, conv_id, marketplace) == record:
+        _keep_remembered(db, conv_id, marketplace, remembered)
     JobRepo(db).update_status(check_job_id, "failed", error="Check did not finish.")
 
 
@@ -1407,16 +1482,36 @@ def mark_interrupted(db: Session, job_id: str) -> None:
                                                              "error_code": "uncertain"})
 
 
-async def reconcile(*, chrome: bool) -> int:
+def _auto_check_delay(db: Session, conv_id: str, marketplace: str, job_id: str) -> float | None:
+    """Space out completed reads of this action. Offline and busy passes spend no attempt."""
+    from anteroom.models.job import Job
+
+    started = db.query(Job.created_at).filter(Job.id == job_id).scalar()
+    if not started:
+        return None
+    checks = (db.query(Job.updated_at).filter(
+        Job.conversation_id == conv_id, Job.current_step == f"native_{marketplace}_check",
+        Job.created_at >= started, Job.status.in_(("failed", "completed")),
+    ).order_by(Job.created_at.desc()).limit(3).all())
+    if len(checks) == 3:
+        return None
+    last_check = checks[0][0] if checks else None
+    if last_check is None:
+        return 0
+    elapsed = (datetime.now(UTC) - last_check.replace(tzinfo=UTC)).total_seconds()
+    return max(0, (60 if len(checks) == 1 else 300) - elapsed)
+
+
+async def reconcile(*, chrome: bool, periodic: bool = False) -> int:
     """Check every unconfirmed record that no job is running. Read-only; never lists or publishes.
 
     Runs on startup (eBay and Etsy) and when Chrome reconnects (all). A record
     whose check cannot run now (another job holds the slot) waits for the next one.
     """
     checked = 0
-    for conv_id, marketplace in await in_worker_session(_reconcile_targets, chrome):
+    for conv_id, marketplace, job_id in await in_worker_session(_reconcile_targets, chrome, periodic):
         try:
-            await check_result(conv_id, marketplace)
+            await check_result(conv_id, marketplace, expected_job=job_id)
             checked += 1
         except NativeMarketplaceError as exc:
             log.info("Reconcile skipped %s for %s: %s", marketplace, conv_id, exc)
@@ -1425,20 +1520,23 @@ async def reconcile(*, chrome: bool) -> int:
     return checked
 
 
-def _reconcile_targets(db: Session, chrome: bool) -> list[tuple[str, str]]:
+def _reconcile_targets(db: Session, chrome: bool, periodic: bool = False) -> list[tuple[str, str, str]]:
     from anteroom.services import cloud_sessions
+    from anteroom.services.extension_connection import current_extension
 
-    targets: list[tuple[str, str]] = []
+    targets: list[tuple[str, str, str]] = []
     for row in MarketplaceListingRepo(db).unsettled():
         if not row.job_id or job_is_live(db, row.job_id):
             continue
+        if periodic and _auto_check_delay(db, row.conversation_id, row.marketplace, row.job_id) != 0:
+            continue
         if row.marketplace in API_MARKETPLACES:
-            targets.append((row.conversation_id, row.marketplace))
+            targets.append((row.conversation_id, row.marketplace, row.job_id))
         elif row.executor == "cloud":
             if cloud_sessions.has_active_session(row.marketplace, db):
-                targets.append((row.conversation_id, row.marketplace))
-        elif chrome:
-            targets.append((row.conversation_id, row.marketplace))
+                targets.append((row.conversation_id, row.marketplace, row.job_id))
+        elif chrome and current_extension().connected:
+            targets.append((row.conversation_id, row.marketplace, row.job_id))
     return targets
 
 

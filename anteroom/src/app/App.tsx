@@ -4,10 +4,9 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import { refreshInventory } from "../api/inventoryRefresh";
+import { refreshInventory, refreshInventoryNow } from "../api/inventoryRefresh";
 import { BUSY_POLL_MS, IDLE_POLL_MS, hasOpenJob, inventoryPollMs, pollMs } from "../api/polling";
 import { useReloadStaleFrontend } from "../components/BuildVersion";
-import { isChatToggleShortcut } from "../components/ListingChatPopup";
 import { AntAvatar } from "../components/AntAvatar";
 import { ListingSession } from "../components/listingSession";
 import { HostedSetupChecklist, SetupChecklist } from "../components/SetupChecklist";
@@ -108,19 +107,18 @@ export function App() {
     dispatchOpenListing({ type: "open", id });
   }, []);
   const clearListingWorkspace = (id: string) => dispatchOpenListing({ type: "clear", id });
-  const listingFromUrl = Boolean(initialOpenListing(new URLSearchParams(window.location.search).get("listing")));
   const [suggestionsVisited, setSuggestionsVisited] = useState(false);
   const [returnToSuggestions, setReturnToSuggestions] = useState(false);
-  // The assistant is home, on the Mac and signed in alike; a listing link opens that listing.
-  const home = listingFromUrl || !runtime.views.has("assistant") ? "listings" : "assistant";
+  const shellView = selectedConvId || !runtime.views.has("assistant") ? "listings" : "assistant";
+  const launchView = !selectedConvId && runtime.views.has("home") ? "home" : shellView;
   const [activeView, setActiveView] = useState<WorkspaceView>(() =>
     runtime.hosted && runtime.views.has("analytics") && new URLSearchParams(window.location.search).has("oauth_state_id")
-      ? "analytics" : home,
+      ? "analytics" : launchView,
   );
   const [marketplace, setMarketplace] = useState<Marketplace>("ebay");
-  /** Where Analytics, Settings and the rest return: the assistant is home, inventory is the other place. */
-  const shell = useRef<"listings" | "assistant">(home);
-  const viewBeforeSettings = useRef<WorkspaceView>(home);
+  /** Where Analytics, Settings and the rest return: the most recent inventory or Assistant view. */
+  const shell = useRef<"listings" | "assistant">(shellView);
+  const viewBeforeSettings = useRef<WorkspaceView>(launchView);
   const [pickedThreadId, setPickedThreadId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(DEFAULT_SETTINGS_SECTION);
   const [settingsTargetId, setSettingsTargetId] = useState<string | null>(null);
@@ -147,6 +145,7 @@ export function App() {
   const [threadsWidth, setThreadsWidth] = usePanelWidth("threads");
   const [sidebarCollapsed, setSidebarCollapsed] = usePanelCollapsed("sidebar");
   // On desktop the listing's chat is a column beside the form, or a pop-up over it when narrow; minimized, it is a pill.
+  // Minimizing is remembered; ListingPanes decides per listing whether it opens (and handles ⌘J).
   const [chatMinimized, setChatMinimized] = usePanelCollapsed("listing-chat");
   const setChatOpen = useCallback((open: boolean) => setChatMinimized(!open), [setChatMinimized]);
   // Chat history opens from the History button and starts closed, as a side sheet does.
@@ -174,12 +173,17 @@ export function App() {
   });
   const conversations = inventory.data;
   const inventoryFailed = inventory.isError && conversations === undefined;
+  const inventoryError = inventory.error instanceof Error
+    ? inventory.error.message
+    : inventory.error
+      ? String(inventory.error)
+      : null;
   const assistantThreads = useQuery({
     queryKey: ["assistant", "threads"],
     queryFn: ({ signal }) => api.assistant.threads({ signal }),
     enabled: runtime.features.has("assistant"),
   });
-  // A blank chat is the home screen. A thread opens only when the seller picks one or sends the first message.
+  // Assistant starts with a blank chat. A thread opens only when the seller picks one or sends the first message.
   const assistantThreadId = pickedThreadId && (
     assistantThreads.data?.some((thread) => thread.id === pickedThreadId) ?? !assistantThreads.isFetched
   )
@@ -403,6 +407,12 @@ export function App() {
     closeMobileSidebar();
   };
   const openAutomations = () => togglePage("automations");
+  const openInventory = () => {
+    if (!runtime.views.has("listings")) return;
+    setMobilePane(runtime.hosted ? "editor" : "workspace");
+    closeMobileSidebar();
+    setActiveView("inventory");
+  };
   // The table is the inventory's other view; it returns to the list it came from.
   const toggleInventoryTable = () => {
     if (!runtime.views.has("listings")) return;
@@ -513,17 +523,6 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeView, isMobile, mobileSidebarOpen]);
 
-  useEffect(() => {
-    if (isMobile || activeView !== "listings" || !selectedConvId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isChatToggleShortcut(event) || isConfirmDialogOpen()) return;
-      event.preventDefault();
-      setChatMinimized(!chatMinimized);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMobile, activeView, selectedConvId, chatMinimized, setChatMinimized]);
-
   const showMailToolbar = activeView === "listings" && mobileListOpen;
 
   /** Phone pages open from the navigation drawer; a listing and a settings section step back to their list. */
@@ -561,7 +560,7 @@ export function App() {
       // Navigation can reopen this listing while its last save or upload settles.
       shouldDiscard: () => selectedConvIdRef.current !== id,
     }).then((discarded) => {
-      if (discarded) void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      if (discarded) void refreshInventoryNow(queryClient).catch(() => {});
     });
   }, [queryClient]);
   useEffect(() => {
@@ -586,7 +585,7 @@ export function App() {
   const createConv = useMutation({
     mutationFn: () => api.conversations.create({ title: "New Listing" }),
     onSuccess: (conv) => {
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void refreshInventoryNow(queryClient).catch(() => {});
       const previous = freshDraftId.current;
       freshDraftId.current = conv.id;
       setSelectedConvId(conv.id);
@@ -843,6 +842,7 @@ export function App() {
           <NavRail
             activeView={activeView}
             onOpenHome={openHome}
+            onOpenInventory={openInventory}
             onOpenAnalytics={openAnalytics}
             onOpenMarketplaces={openMarketplaces}
             onOpenAutomations={openAutomations}
@@ -1008,6 +1008,9 @@ export function App() {
                     <InventoryTablePage
                       conversations={conversations}
                       loadFailed={inventoryFailed}
+                      loadError={inventoryError}
+                      retrying={inventory.isFetching}
+                      onRetry={() => { void inventory.refetch(); }}
                       onOpenListing={openListing}
                       sidebarSearch={!isMobile && !sidebarHidden}
                     />

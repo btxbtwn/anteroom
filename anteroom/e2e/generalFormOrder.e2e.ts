@@ -3,7 +3,7 @@ import { createListing, expect, openListing, test, titleBox } from "./fixtures";
 const SECTIONS = ["Item", "Condition & details", "Pricing", "Description", "Color & department", "Measurements (in)", "Shipping", "More details", "Notes & Labels"];
 // The order a seller fills the General form in; screen order must match it.
 const ROWS = ["category_path", "title", "condition", "size", "brand", "price", "description",
-  "primaryColor", "secondaryColor", "department", "weight_oz", "package_dimensions_in", "zipCode"];
+  "primaryColor", "secondaryColor", "department", "weight_lb", "weight_oz", "package_dimensions_in", "zipCode"];
 
 test("General reads in filling order, with More details folded until opened", async ({ page, phone, request }, info) => {
   test.setTimeout(90_000);

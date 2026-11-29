@@ -3,6 +3,7 @@
 Every query uses the verified seller session. No desktop services are imported
 or started, and no request accepts an owner, file path or operational identity.
 """
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -23,7 +24,7 @@ from anteroom.routes import api_contract as contract
 from anteroom.routes.api_contract import CONFLICT, NOT_FOUND, REFUSED
 from anteroom.routes.hosted_direct_listing import ACTION_MARKETPLACES
 from anteroom.routes.suggestions import SuggestionsResponse
-from anteroom.services import generation_feedback, user_settings
+from anteroom.services import generation_feedback, listing_quality, user_settings
 from anteroom.services.hosted_database import get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.hosted_listing_contract import editable_listing, stored_listing_fields
@@ -146,10 +147,10 @@ async def list_conversations(request: Request):
 
 @router.get('/suggestions', response_model=SuggestionsResponse)
 async def suggestions(request: Request):
-    from anteroom.services.suggestions import list_suggestions
+    from anteroom.services.suggestions import rank_suggestions, read_suggestion_inputs
 
-    return await request.app.state.seller_reads.read('suggestions',
-                                                    lambda db: {'suggestions': list_suggestions(db)}, refresh_seconds=60)
+    inputs = await request.app.state.seller_reads.read('suggestions', read_suggestion_inputs)
+    return {'suggestions': await asyncio.to_thread(rank_suggestions, inputs)}
 
 
 def inventory_response(db):
@@ -371,6 +372,10 @@ def get_listing(identity: str, db=Depends(get_seller_db, scope="function")):
 
 @router.put('/conversations/{identity}/listing', response_model=contract.ListingSaveResult, responses={**NOT_FOUND, **CONFLICT})
 def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_seller_db, scope="function")):
+    return _save_listing(identity, body, db)
+
+
+def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: bool = False):
     import copy
     payload = copy.deepcopy(editable_listing(body.listing))
     conv = conversation(db, identity, lock=True)
@@ -393,6 +398,13 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
     previous = before.listing_json if before else {}
     preserve_smart_pricing_toggle(previous, payload)
     prepare_user_listing(previous, payload)
+    from anteroom.services.ebay_listing_promotion import selection
+    from anteroom.services.listing_result import ListingProblem
+
+    try:
+        selection(payload)
+    except ListingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
     match_general_category(db, previous, payload)
     from anteroom.services.unsent_edits import normalized_listing_hash
 
@@ -407,6 +419,10 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
     current.current_revision_id = revision.id
     current.validation_status = None
     current.validation_errors = None
+    # Scheduled Draft Publishing: an edit unschedules the draft in this same
+    # save, so unreviewed changes never publish and nothing still reads scheduled.
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, identity)
     title = payload.get('title') or conv.title
     db.execute(update(Conversation).where(Conversation.id == identity).values(
         title=title,
@@ -419,6 +435,7 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
         stored['title'] = title or ''
     validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
     revision_id = revision.id
+    listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
@@ -463,6 +480,7 @@ class UiInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     theme: Literal['dark', 'light', 'system'] | None = None
     listing_mode: Literal["direct", "vendoo"] | None = None
+    jev_field_review: bool | None = None
     listing_names: Literal['title', 'sku'] | None = None
     settled_shelf_expanded: bool | None = None
     stale_listing_days: int | None = Field(None, ge=15, le=120)
@@ -699,7 +717,8 @@ class RestoreInput(BaseModel):
 @router.post('/conversations/{identity}/revisions/{revision_id}/restore')
 def restore_revision(identity: str, revision_id: str, body: RestoreInput, db=Depends(get_seller_db, scope="function")):
     earlier = get_revision(identity, revision_id, db)
-    result = save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id), db)
+    result = _save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id),
+                           db, restore=True)
     return {'ok': True, 'revision_id': result['revision_id']}
 
 

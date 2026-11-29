@@ -222,9 +222,9 @@ final class DestinationSandboxTests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: notListed)
         waitForExpectations(timeout: 5)
 
-        let analytics = app.tabBars.buttons["Analytics"]
-        XCTAssertTrue(analytics.isHittable, "The Filters menu must release the tab bar")
-        analytics.tap()
+        XCTAssertTrue(app.tabBars.buttons["More"].isHittable, "The Filters menu must release the tab bar")
+        // Today holds the tab bar's place for Analytics, which is in More.
+        openMorePage("Analytics", app: app)
         XCTAssertTrue(app.buttons["Sales records"].waitForExistence(timeout: 15))
         keep(app, "Analytics sales records")
         app.buttons["Inventory analytics"].tap()
@@ -241,10 +241,8 @@ final class DestinationSandboxTests: XCTestCase {
         keep(app, "eBay connection")
         app.buttons["Close"].tap()
 
-        app.tabBars.buttons["More"].tap()
-        let settings = app.buttons["Settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        // More still shows Analytics from earlier; this goes back to its list first.
+        openMorePage("Settings", app: app)
 
         let listings = app.buttons["Listings"].firstMatch
         XCTAssertTrue(listings.waitForExistence(timeout: 10))
@@ -305,10 +303,7 @@ final class AnalyticsSandboxTests: XCTestCase {
         launchSandbox(app)
         let activeTab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Active,'")).firstMatch
         XCTAssertTrue(activeTab.waitForExistence(timeout: 30), "Inventory has loaded")
-        let analytics = app.tabBars.buttons["Analytics"]
-        analytics.tap()
-        // The first tap on the floating tab bar after launch can land before it accepts touches.
-        if !app.buttons["Sales records"].waitForExistence(timeout: 5) { analytics.tap() }
+        openMorePage("Analytics", app: app)
         XCTAssertTrue(app.buttons["Sales records"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Revenue"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Items sold"].exists)
@@ -680,7 +675,8 @@ fileprivate extension XCTestCase {
         create.tap()
         // The editor shows the draft's title, or "Listing" while it has none.
         let editor = app.navigationBars.matching(NSPredicate(format: "identifier IN %@", ["Listing", "New Listing"])).firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 15), "New listing must open the untitled draft in the editor")
+        // A busy simulator can take a while to create and open the draft.
+        XCTAssertTrue(editor.waitForExistence(timeout: 40), "New listing must open the untitled draft in the editor")
     }
 
     @MainActor
@@ -714,7 +710,7 @@ final class PolishScreenshotTests: XCTestCase {
             XCTAssertTrue(app.buttons["Date created"].waitForExistence(timeout: 10), "Sort by lists the fields")
             keep(app, "\(theme): Sort menu")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6)).tap()
-            app.tabBars.buttons["Analytics"].tap()
+            openMorePage("Analytics", app: app)
             XCTAssertTrue(app.staticTexts["Items sold"].waitForExistence(timeout: 30))
             keep(app, "\(theme): Sales records")
             app.buttons["Inventory analytics"].tap()
@@ -880,5 +876,271 @@ final class CoreFlowSandboxTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+/// Today comes first in the tab bar, badged with the alerts that need
+/// attention, and shows the web's summary and goals.
+@MainActor
+final class TodaySandboxTests: XCTestCase {
+    func testTodayShowsAttentionSummaryAndGoals() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app, tab: "Today")
+        let today = app.tabBars.buttons["Today"].firstMatch
+        XCTAssertTrue(app.staticTexts["Today's summary"].waitForExistence(timeout: 30) || app.staticTexts["TODAY'S SUMMARY"].exists)
+        XCTAssertTrue(app.staticTexts["Units listed"].waitForExistence(timeout: 10))
+        // The badge counts the active alerts shown under Needs attention.
+        let open = app.buttons["today-open-attention"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        keep(app, "Today")
+        open.tap()
+        XCTAssertTrue(app.navigationBars["Needs attention"].waitForExistence(timeout: 15))
+        let active = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Active'")).firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 15))
+        let count = active.label.split(separator: " ").last.flatMap { Int($0) } ?? 0
+        // The badge follows the list it counts (it updates once the list loads).
+        let badge = NSPredicate { object, _ in
+            let value = (object as? XCUIElement)?.value as? String ?? ""
+            return (value.isEmpty ? 0 : Int(value.split(separator: " ").first ?? "") ?? -1) == count
+        }
+        expectation(for: badge, evaluatedWith: today)
+        waitForExpectations(timeout: 15)
+        let attention = app.navigationBars["Needs attention"]
+        for _ in 0..<3 where attention.exists {
+            attention.buttons["BackButton"].tap()
+            _ = open.waitForExistence(timeout: 10)
+        }
+        XCTAssertFalse(attention.exists, "Back returns to Today")
+
+        // Add a goal, see its progress, then delete it after confirming.
+        let add = app.buttons["today-add-goal"]
+        for _ in 0..<4 where !add.isHittable { app.swipeUp() }
+        add.tap()
+        let target = app.textFields["goal-target"]
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        target.tap()
+        target.typeText("40")
+        keep(app, "New goal")
+        app.buttons["Save goal"].tap()
+        let goal = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Monthly profit'")).firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 30), "The new goal shows on Today")
+        XCTAssertTrue(goal.label.contains("/ $40"), "The goal shows its target")
+        keep(app, "Today with a goal")
+        goal.swipeLeft()
+        app.buttons["Delete"].firstMatch.tap()
+        let confirm = app.buttons["Delete Monthly profit"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "Deleting a goal asks first")
+        confirm.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: goal)
+        waitForExpectations(timeout: 30)
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+/// Mark as sold records the sale only and offers Delist for the rest behind
+/// its own confirmation; a draft shows Ready to list and scheduled publishing.
+@MainActor
+final class SoldAndScheduleSandboxTests: XCTestCase {
+    func testMarkAsSoldOffersDelistOnlyAfterConfirming() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app)
+        // The sample dress is live on Poshmark and Etsy.
+        openMarketplaces("Free People S Pink Floral Midi Dress", app: app)
+        app.buttons["marketplaces-mark-sold"].tap()
+        XCTAssertTrue(app.navigationBars["Mark as sold"].waitForExistence(timeout: 10))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sold on'")).firstMatch.tap()
+        let poshmark = app.buttons["Poshmark"].firstMatch
+        XCTAssertTrue(poshmark.waitForExistence(timeout: 10))
+        poshmark.tap()
+        let price = app.textFields["sale-price"]
+        XCTAssertTrue(price.waitForExistence(timeout: 10))
+        // A tap while the menu closes can miss focus; tap until the field has it.
+        for _ in 0..<3 where (price.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            price.tap()
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
+        }
+        price.typeText("42.50")
+        keep(app, "Mark as sold")
+        app.buttons["Save sale"].tap()
+        // Recording the sale never delists: the rest is offered behind a confirmation naming Etsy.
+        let offer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Etsy'")).firstMatch
+        XCTAssertTrue(offer.waitForExistence(timeout: 30), "Delist of the other marketplaces is offered")
+        keep(app, "Delist offered after the sale")
+        let delist = app.buttons["Delist from Etsy"]
+        XCTAssertTrue(delist.exists, "The confirmation names only Etsy")
+        // The popover has no Cancel button on iOS 26: tapping outside dismisses it without delisting.
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        if outside.exists { outside.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.08)).tap() }
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: delist)
+        waitForExpectations(timeout: 10)
+        // Dismissing the offer delisted nothing: Etsy is still listed.
+        let etsy = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Etsy, Listed'")).firstMatch
+        XCTAssertTrue(etsy.waitForExistence(timeout: 30), "Etsy stays listed")
+        keep(app, "Marketplaces after the sale")
+    }
+
+    func testDraftShowsReadyToListAndSchedule() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app)
+        openNewListing(app)
+        openManage(app)
+        let ready = app.switches["schedule-ready"]
+        for _ in 0..<5 where !ready.isHittable { app.swipeUp() }
+        XCTAssertTrue(ready.exists, "A draft offers Ready to list")
+        keep(app, "Ready to list and schedule publish")
+    }
+
+    private func openMarketplaces(_ title: String, app: XCUIApplication) {
+        let listing = app.staticTexts[title].firstMatch
+        XCTAssertTrue(listing.waitForExistence(timeout: 30))
+        for _ in 0..<4 where !listing.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        let actions = app.buttons["Listing actions"]
+        for _ in 0..<4 where !actions.exists {
+            if listing.exists && listing.isHittable { listing.tap() }
+            _ = actions.waitForExistence(timeout: 20)
+        }
+        XCTAssertTrue(actions.exists, "The listing opens")
+        openManage(app)
+    }
+
+    private func openManage(_ app: XCUIApplication) {
+        let actions = app.buttons["Listing actions"]
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: actions)
+        waitForExpectations(timeout: 30)
+        let manage = app.buttons["Manage marketplaces"]
+        for _ in 0..<3 where !manage.exists {
+            actions.tap()
+            _ = manage.waitForExistence(timeout: 5)
+        }
+        manage.tap()
+        XCTAssertTrue(app.navigationBars["Marketplaces"].waitForExistence(timeout: 15))
+        // The sheet's list is lazy: Mark as sold sits below the marketplace rows.
+        XCTAssertTrue(app.staticTexts["Poshmark"].firstMatch.waitForExistence(timeout: 60), "The marketplaces load")
+        let markSold = app.buttons["marketplaces-mark-sold"]
+        for _ in 0..<6 where !markSold.isHittable {
+            app.swipeUp()
+            _ = markSold.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(markSold.isHittable, "Mark as sold is offered")
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+/// The camera stays open between shots. On the sandbox the simulator has no
+/// camera, so Debug builds stand in a generated photo for each shot.
+@MainActor
+final class CameraSandboxTests: XCTestCase {
+    func testCameraKeepsShootingAndAddsTheKeptShotsInOrder() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app)
+        openNewListing(app)
+        open(app.buttons["Take listing photos"].firstMatch, until: app.buttons["camera-shutter"])
+        shoot(3, app: app)
+        keep(app, "Camera tray with three shots")
+        app.buttons["Discard photo 2"].tap()
+        XCTAssertTrue(app.staticTexts["2 photos"].waitForExistence(timeout: 5), "Discarding a shot updates the count")
+        let done = app.buttons["camera-done"]
+        XCTAssertEqual(done.label, "Add 2 photos")
+        done.tap()
+        // Both kept shots upload to the draft.
+        XCTAssertTrue(app.staticTexts["2 of 20 photos"].waitForExistence(timeout: 30), "Done adds every kept shot")
+        keep(app, "Listing photos after the camera")
+    }
+
+    func testBulkListingTakesPhotosAndOpensFiles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app)
+        open(app.buttons["Bulk listing"].firstMatch, until: app.buttons["bulk-camera"])
+        XCTAssertTrue(app.buttons["bulk-choose-files"].exists, "Bulk listing offers Files")
+        keep(app, "Bulk listing photo sources")
+        open(app.buttons["bulk-camera"], until: app.buttons["camera-shutter"])
+        shoot(2, app: app)
+        app.buttons["camera-done"].tap()
+        XCTAssertTrue(app.staticTexts["0 items · 2 photos to group"].waitForExistence(timeout: 15),
+                      "Camera shots join the photos to group")
+        keep(app, "Bulk listing after the camera")
+    }
+
+    /// A tap on a busy simulator can be dropped; tap until the next screen shows.
+    private func open(_ button: XCUIElement, until shown: XCUIElement) {
+        XCTAssertTrue(button.waitForExistence(timeout: 30))
+        for _ in 0..<3 where !shown.exists {
+            if button.exists && button.isHittable { button.tap() }
+            _ = shown.waitForExistence(timeout: 20)
+        }
+        XCTAssertTrue(shown.exists, "\(button.label) opens")
+    }
+
+    private func shoot(_ count: Int, app: XCUIApplication) {
+        let shutter = app.buttons["camera-shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 10))
+        for number in 1...count {
+            shutter.tap()
+            let label = number == 1 ? "1 photo" : "\(number) photos"
+            XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 10), "The camera stays open after shot \(number)")
+        }
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+/// Opening history (like the assistant and marketplaces) with unsaved edits
+/// saves them first instead of asking the seller to.
+@MainActor
+final class EditorAutosaveSandboxTests: XCTestCase {
+    func testOpeningHistorySavesUnsavedEditsFirst() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["ANTEROOM_SANDBOX_URL"] = "http://localhost:4320"
+        launchSandbox(app)
+        openNewListing(app)
+        let name = "Autosaved draft \(UUID().uuidString.prefix(8))"
+        enterListingTitle(name, app: app)
+        let bar = app.navigationBars[name]
+        XCTAssertTrue(bar.waitForExistence(timeout: 15))
+        XCTAssertTrue(bar.buttons["Save"].isEnabled, "The title is not saved yet")
+        let actions = app.buttons["Listing actions"]
+        XCTAssertTrue(actions.isEnabled, "Listing actions stay available with unsaved edits")
+        let history = app.buttons["Listing history"]
+        for _ in 0..<3 where !history.exists {
+            actions.tap()
+            _ = history.waitForExistence(timeout: 5)
+        }
+        history.tap()
+        XCTAssertTrue(app.navigationBars["Listing history"].waitForExistence(timeout: 30), "History opens after saving")
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "History opened after saving"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.buttons["Done"].firstMatch.tap()
+        expectation(for: NSPredicate(format: "enabled == false"), evaluatedWith: app.navigationBars[name].buttons["Save"])
+        waitForExpectations(timeout: 30)
     }
 }

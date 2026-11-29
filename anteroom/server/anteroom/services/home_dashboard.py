@@ -224,6 +224,9 @@ def _today_summary(
     }
 
 
+PACE_BAND_POINTS = 5.0
+
+
 def compute_goal_progress(
     db: Session,
     goal: SellerGoal,
@@ -240,7 +243,11 @@ def compute_goal_progress(
     days_total = (end_day - start_day).days + 1
     days_elapsed = max(1, min(days_total, (local_today - start_day).days + 1))
     days_remaining = max(0, (end_day - local_today).days)
-    elapsed_fraction = days_elapsed / days_total
+    # The pace line moves with the clock, not by whole days, as on T3 Code's usage page.
+    window_seconds = (end_utc - start_utc).total_seconds()
+    elapsed_fraction = (
+        min(1.0, max(0.0, (now_utc - start_utc).total_seconds() / window_seconds)) if window_seconds > 0 else 1.0
+    )
 
     period_sales = [
         row
@@ -283,22 +290,17 @@ def compute_goal_progress(
         if goal.metric == "sell_through_rate"
         else round(elapsed_fraction * 100.0, 1)
     )
-    expected_by_now = (
-        round(target, 2)
-        if goal.metric == "sell_through_rate"
-        else round(target * elapsed_fraction, 2)
-    )
-
+    # Within 5 points of the pace line is on pace (T3 Code's usage-limit rule).
     if current is None:
-        pace = "behind"
+        pace = "under"
     elif current_value >= target:
         pace = "achieved"
-    elif expected_by_now <= 0 or current_value >= expected_by_now * 1.05:
+    elif raw_percent - expected_percent > PACE_BAND_POINTS:
         pace = "ahead"
-    elif current_value >= expected_by_now * 0.90:
-        pace = "on_track"
+    elif raw_percent - expected_percent < -PACE_BAND_POINTS:
+        pace = "under"
     else:
-        pace = "behind"
+        pace = "on"
 
     unit = (
         "currency"
@@ -529,7 +531,9 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             "action_label": "Fix listing",
             "target": {"view": "listings", "conversation_id": ml.conversation_id},
             "occurred_at": _iso(ml.updated_at),
-            "fingerprint": _fingerprint(ml.state, ml.error, _iso(ml.updated_at)),
+            # A new attempt runs as a new job; background saves (a price or
+            # inventory read) touch updated_at and must not undo a Resolve.
+            "fingerprint": _fingerprint(ml.state, ml.error, ml.job_id),
         })
 
     # 4. Listings with unsent live edits
