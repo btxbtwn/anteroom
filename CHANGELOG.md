@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1315 — 2026-11-29
+
+- Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
+
+## 0.1.1314 — 2026-11-29
+
+- See what connecting eBay unlocks, with quieter calendar and template actions and clearer marketplace loading states.
+
 ## 0.1.1313 — 2026-11-29
 
 - Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.
