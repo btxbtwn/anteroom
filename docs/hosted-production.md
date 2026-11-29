@@ -170,7 +170,19 @@ indefinitely. The longest seller read measured is the inventory list, about
 capped at 20 s. Migrations use their own login and are unaffected. When a
 seller sees `canceling statement due to statement timeout` or a connection
 closed for idle-in-transaction, fix the code holding the transaction rather
-than raising these. The seller policies read the signed-in seller through a
+than raising these.
+
+The client side has deadlines too (`POSTGRES_NETWORK_DEADLINES` in
+`database.py`): a 10 s connect timeout, TCP keepalives after 10 s idle (3
+probes 5 s apart) and a 20 s `tcp_user_timeout`. On 2026-11-26 connections
+between Fly and the pooler intermittently stopped delivering packets. Without
+these deadlines a thread waited until Postgres ended the idle transaction
+(30 s), until the connect gave up, or until the kernel abandoned the socket
+after about 15 minutes, which left automations hours overdue (#2266). Before
+blaming the code when a connection closes for idle-in-transaction, check
+`TCPAbortOnTimeout` and `TCPTimeouts` in `/proc/net/netstat` on the Machine.
+
+The seller policies read the signed-in seller through a
 scalar subquery, so Postgres evaluates it once per statement (an InitPlan)
 instead of parsing the claims JSON for every row a scan visits.
 
@@ -740,6 +752,13 @@ abrupt termination before persistence or a full queue can omit an email report.
 Original application logs remain the diagnostic source; the status includes
 the process's queue-drop count.
 
+Promotion schedulers record a reason when a round is over 30 minutes late and
+the observed reason changes. A busy job, a disconnected Chrome route, an
+unclaimed round, a failed scheduler pass and a late start have separate labels.
+The previous successful tick is scoped to this seller and scheduling process.
+A restart or diagnostic-cache eviction resets that history. A settings read
+before a known tick can report an overdue round with an unknown cause.
+
 **Operator triage.** Complete the
 [two-phase lifecycle rollout](error-email-storage.md#lifecycle-rollout)
 before enabling triage. Use the operator's Supabase access token for the group API.
@@ -779,3 +798,11 @@ app, the Chrome extension, the webhook relay, and errors that code catches
 without logging outside the shared request, query, mutation and job paths.
 Device failures returned to a hosted job are covered by the failed-job report;
 standalone device crashes still need device-side reporting.
+
+Slow response lines and failed request diagnostics use cumulative milliseconds across
+this request's worker threads. `db_pool_wait_ms` times queue retrieval;
+`db_acquire_ms` also includes opening a new DB connection when necessary.
+`db_held_ms` spans acquisition through pool return and `db_sql_ms` measures driver
+execution. For category tree cache misses, `db_read_ms` includes fetching and
+materializing rows, and `encode_ms` covers building, encoding and hashing the response.
+Overlapping phases are not additive. An absent field means the phase was not observed.

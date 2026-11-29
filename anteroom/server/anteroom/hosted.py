@@ -83,6 +83,8 @@ def _skip_client_warning(scope, route, status: int, *, fly_replay: bool) -> bool
         return True
     if template == "/api/marketplaces/sessions" and status == 409:
         return True
+    if status == 402:
+        return True
     return False
 
 
@@ -143,8 +145,9 @@ class AccessLogMiddleware:
                 http_log.warning("%s %s answered %s", scope["method"], template, status)
             request_context.reset(context)
             # 499: the client closed the connection before any response started.
-            access_log.info("%s %s %s %dms", scope["method"], template, status or (500 if failed else 499),
-                            round((time.perf_counter() - started) * 1000))
+            access_log.info("%s %s %s %dms%s", scope["method"], template, status or (500 if failed else 499),
+                            round((time.perf_counter() - started) * 1000),
+                            "".join(f" {k}={v}" for k, v in scope.get("anteroom_request_phases", {}).items()))
 
 
 def _build_csp(supabase_url: str) -> str:
@@ -337,9 +340,15 @@ class SellerSessionMiddleware:
             )
         else:
             scope.setdefault("state", {})["seller"] = identity
+            from dataclasses import replace
+
             from anteroom.services.hosted_context import for_seller
-            from anteroom.services.service_context import use
-            with use(for_seller(identity.user_id, context_token)):
+            from anteroom.services.service_context import ServiceContext, use
+            context = for_seller(identity.user_id, context_token)
+            email = getattr(identity, "email", None)
+            if isinstance(context, ServiceContext) and email and not context.seller_email:
+                context = replace(context, seller_email=email)
+            with use(context):
                 await self.app(scope, receive, send)
             return
         await response(scope, receive, send)
@@ -699,6 +708,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.include_router(account_router)
     from anteroom.routes.operator_usage import router as operator_usage_router
     app.include_router(operator_usage_router)
+    from anteroom.routes.subscriptions import operator_router as operator_plans_router, router as subscriptions_router
+    app.include_router(subscriptions_router)
+    app.include_router(operator_plans_router)
     from anteroom.routes.listings import apply_price_drop, preview_price_drop, stream_price_drop_comps
     from anteroom.services.hosted_limits import limit_seller_submissions
     app.add_api_route('/api/conversations/{conv_id}/price-drop/preview', preview_price_drop, methods=['POST'])

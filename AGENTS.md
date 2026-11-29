@@ -92,6 +92,15 @@ Use `--content docs` for specs/skills prose, `--content config` for JSON/YAML/TO
   product quotas, global single-job gates or fixed batch-generation limits.
   A long model, photo or network task must not block navigation, typing,
   editing another draft, submitting more work or another seller's work.
+  **Exception (approved 2026-11-26):** Hosted subscription plans meter
+  per-account monthly Smart Credit usage for AI listing generation and
+  AI Studio photo edits, plus a Free-tier monthly count of distinct first-time
+  listed items (`services/subscriptions.py`). Monthly cap enforcement stays off
+  by default (`PLAN_LIMITS_ENFORCED = False`) until an explicitly approved
+  future release ships with a working upgrade path (see `deploy/fly/README.md`).
+  When enabled, plan checks are scoped to one seller, never block other
+  sellers, and leave manual editing, updates, delisting, and paid-plan
+  cross-listing unrestricted.
 - Keep operations scoped to their draft, account and task. Preserve atomic
   saves, stale-edit protection, cancellation, row security and explicit
   marketplace confirmation. Provider and physical resource limits must be
@@ -374,6 +383,49 @@ human reviewers can use them too.
   - **Fly.io** for the hosted Anteroom API, built from a Dockerfile. Docker is for the hosted API only; the Mac app does not need it.
   - **`webhook-relay/` on Cloudflare Workers**, as below.
 - `webhook-relay/` on Cloudflare Workers It never calls Studio and never acts on a listing. It stores only device IDs, token hashes, linked marketplace account IDs and event IDs, plus sign-in tokens for at most 15 minutes until the device collects them: no buyer names, addresses, prices or listing text. Etsy API calls pass through it unstored. Studio reaches it outbound only, so the loopback-only rule still holds.
+
+## Using the Anteroom MCP connector
+
+Sellers connect their own AI agents (Claude, ChatGPT, Gemini, Codex, Cursor and
+others) to Anteroom's MCP connector. Do not assume any one seller's machine or
+setup; these rules hold for every agent and every seller.
+
+- **"The Anteroom MCP" means the seller's hosted connector,
+  `https://myanteroom.com/api/mcp`.** The Mac app's loopback MCP
+  (`http://127.0.0.1:4318/api/mcp`) reads that Mac's own database, not the
+  seller's hosted account, and reading the production database directly skips
+  the connector entirely. Neither is a substitute when the seller asks for the
+  Anteroom MCP; use one only when the seller asks for it by name.
+- **Use the connection the seller already set up before asking for a new one.**
+  Look, in order: your own connected MCP servers; your client's MCP config
+  (e.g. `~/.claude.json` `mcpServers.anteroom`, `~/.codex/config.toml`
+  `[mcp_servers.anteroom]`); then the `ANTEROOM_MCP_TOKEN` environment
+  variable. A server or config entry counts only when its URL is
+  `https://myanteroom.com/api/mcp`, not because it is named `anteroom`: the
+  Mac app's Settings → Agents uses that name too. An `anteroom` entry that
+  points at `http://127.0.0.1:4318/api/mcp`, or one that runs
+  `anteroom mcp serve` (stdio), is the Mac app's MCP; skip it unless the
+  seller asks for it by name. The connection may live on another machine the
+  seller works from; use it there rather than copying its token. Only when
+  none of these works, ask the seller to connect in **Settings → Agents**
+  (app sign-in, or an access token for clients without it) through a private
+  secret prompt, never in chat.
+- **A token never leaves where it is stored.** Do not print, log, copy into
+  files, commit, or put an access token in an issue, PR or message. Pass it to
+  the request from where it is kept.
+- **The connector's permissions are the seller's.** Read tools are always
+  safe. Marketplace tools work only as far as the seller granted that
+  connection (see **Invariant**, exception 4); never ask the seller to widen a
+  permission to finish a task they did not ask for.
+- **File an issue for every problem you hit with the connector.** An error, a
+  timeout, a missing tool, a result that is wrong, confusing or truncated
+  without saying so, a tool that does not do what its description says, or a
+  setup step that made you guess. Search open issues first
+  (`gh issue list --search "mcp <words>"`) and add to a match; otherwise file
+  one from the Bug or Feature form, titled with what went wrong in the
+  seller's words, with the tool name, the arguments (without tokens or buyer
+  details) and what came back. Do this even when you found a way around it,
+  so the connector keeps improving.
 
 ## Linux and cloud agents
 
