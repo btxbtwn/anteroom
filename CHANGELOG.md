@@ -6,6 +6,18 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1300 — 2026-11-29
+
+- Listing generation now always writes a new title instead of sometimes leaving the starting "Draft listing" title.
+
+## 0.1.1299 — 2026-11-29
+
+- If finishing an eBay or Etsy sign-in is interrupted, you can open the same approval link again instead of starting over from Connections.
+
+## 0.1.1298 — 2026-11-29
+
+- Mercari no longer asks you to fix a saved shipping label while it waits for package-specific rates.
+
 ## 0.1.1297 — 2026-11-29
 
 - Large category pickers release their database connection before preparing the response, leaving it available for other requests.
