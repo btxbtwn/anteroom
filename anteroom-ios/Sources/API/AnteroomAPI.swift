@@ -896,8 +896,18 @@ final class AnteroomAPI: Sendable {
         return try await decode(upload)
     }
 
-    func photoData(listingID: String, photoID: String) async throws -> Data {
-        try await send(request("GET", "api/conversations/\(listingID)/photos/\(photoID)/bytes"))
+    /// A photo at full size. With the photo's `version` the server marks it
+    /// immutable, and it is kept on disk so reopening the viewer does not
+    /// download it again.
+    func photoData(listingID: String, photoID: String, version: String? = nil) async throws -> Data {
+        let version = version?.isEmpty == false ? version : nil
+        let key = version.map { "photo/\(listingID)/\(photoID)@\($0)" }
+        if let key, let kept = await immutable.data(for: key) { return kept }
+        let generation = await immutable.generation
+        let query = version.map { [URLQueryItem(name: "v", value: $0)] } ?? []
+        let data = try await send(request("GET", "api/conversations/\(listingID)/photos/\(photoID)/bytes", query: query))
+        if let key { await immutable.store(data, for: key, generation: generation) }
+        return data
     }
 
     /// A photo's thumbnail at one of the sizes the server keeps. With the

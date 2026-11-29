@@ -595,23 +595,27 @@ def photos(identity: str, marketplace: str | None = None, db=Depends(get_seller_
 
 
 @router.get('/conversations/{identity}/photos/{photo_id}/bytes')
-def photo_bytes(identity: str, photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
+                db=Depends(get_seller_db, scope="function")):
     from anteroom.services.hosted_photos import storage_call
     row = owned_photo(db, identity, photo_id)
-    key = row.stored_filename
+    key, version = row.stored_filename, row.checksum
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
     data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2])
-    return Response(data, media_type='image/jpeg')
+    # The URL names this version of the photo, so the browser keeps it for this sign-in.
+    kept = bool(v) and v == (version or '')[:12]
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
+                                                           'Vary': 'Authorization'} if kept else None)
 
 
 @router.get('/photos/{photo_id}')
-def photo_by_id(photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
         raise HTTPException(404, 'Photo not found')
-    return photo_bytes(row.conversation_id, photo_id, request, db)
+    return photo_bytes(row.conversation_id, photo_id, request, v=v, db=db)
 
 
 @router.delete('/conversations/{identity}/photos/{photo_id}')

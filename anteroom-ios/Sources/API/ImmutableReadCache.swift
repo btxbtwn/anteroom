@@ -2,10 +2,11 @@ import CryptoKit
 import Foundation
 
 /// Server answers that never change for the URL that asked for them: a photo
-/// thumbnail named by its content version (`v=`), a marketplace choice list
-/// named by its version. The server marks both `immutable`, and the app keeps
-/// them on disk across launches, so a reopened listing draws without asking
-/// again. The API's own session stays ephemeral for everything else.
+/// or thumbnail named by its content version (`v=`), or a marketplace choice
+/// list named by its version. The server marks them `immutable`, and the app
+/// keeps them on disk across launches, so a reopened listing or photo viewer
+/// draws without asking again. The API's own session stays ephemeral for
+/// everything else.
 ///
 /// Everything here belongs to the signed-in seller. Sign-out empties it, and a
 /// download that started before sign-out is not kept.
@@ -13,6 +14,7 @@ actor ImmutableReadCache {
     private let directory: URL
     private let limit: Int
     private var writes = 0
+    private var bytesSinceTrim = 0
     /// Moves on each `clear`; a download from before it is not stored.
     private(set) var generation = 0
 
@@ -31,15 +33,21 @@ actor ImmutableReadCache {
     }
 
     func store(_ data: Data, for key: String, generation: Int) {
-        guard generation == self.generation, !data.isEmpty else { return }
+        guard generation == self.generation, !data.isEmpty, data.count <= limit else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: file(for: key), options: [.atomic, .completeFileProtection])
         writes += 1
-        if writes % 50 == 1 { trim() }
+        bytesSinceTrim += data.count
+        let trimThreshold = max(1, min(limit / 10, 5 * 1024 * 1024))
+        if writes % 50 == 1 || bytesSinceTrim >= trimThreshold {
+            bytesSinceTrim = 0
+            trim()
+        }
     }
 
     func clear() {
         generation += 1
+        bytesSinceTrim = 0
         try? FileManager.default.removeItem(at: directory)
     }
 
