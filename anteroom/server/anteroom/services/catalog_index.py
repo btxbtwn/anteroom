@@ -748,11 +748,17 @@ def _build_hosted(snapshot: CatalogSnapshot, owner: str) -> dict[str, Any]:
     }
     with tempfile.TemporaryDirectory(prefix='build-', dir=root) as directory:
         output = Path(directory)
-        subprocess.run(
-            [sys.executable, '-m', 'anteroom.services.catalog_index_worker', owner, directory],
-            input=json.dumps(worker_input), text=True, check=True,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=HOSTED_BUILD_TIMEOUT_SEC,
-        )
+        from anteroom.services import worker_pressure
+
+        worker_pressure.add_gauge('catalog_builds', 1)
+        try:
+            subprocess.run(
+                [sys.executable, '-m', 'anteroom.services.catalog_index_worker', owner, directory],
+                input=json.dumps(worker_input), text=True, check=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=HOSTED_BUILD_TIMEOUT_SEC,
+            )
+        finally:
+            worker_pressure.add_gauge('catalog_builds', -1)
         result = json.loads((output / 'result.json').read_text())
         docs_indexed = bool(result.pop('indexed'))
         result.pop('categories_indexed', None)
