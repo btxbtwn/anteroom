@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1335 — 2026-11-29
+
+- Operator error groups now show observed seven-day occurrences, affected seller counts, releases and a code-only stack sample even after email delivery.
+
 ## 0.1.1334 — 2026-11-29
 
 - Reuse full-size photos you already opened on the web and iPhone instead of downloading them again every time.
