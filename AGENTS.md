@@ -350,6 +350,12 @@ Keep the merge lane moving:
   about to push to it, or a review found a blocker. Say why in a PR comment
   when you do, and queue it again yourself when the reason clears. A PR left
   disarmed with a passing `CI` check never merges.
+- A PR that adds an Alembic revision is queued only when no other queued PR
+  adds one and its `down_revision` is `main`'s current head. Two that merge
+  independently leave `main` with two migration heads.
+- The scheduled merge lane keeper queues PRs that meet its checks and skips
+  any with the `hold-merge` label (see [docs/ci.md](docs/ci.md)). Use that
+  label for a PR that must wait for the owner.
 - When about ten PRs are open, finish and merge those before opening another.
   File new work as an issue meanwhile.
 

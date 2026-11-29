@@ -54,6 +54,21 @@ approved hosted deploy confirms the new version is live. Worker memory and
 recent OOM exits are reported with each approval but do not block it (owner's
 decision, 2026-11-29; see #2358).
 
+A second scheduled task, the merge lane keeper, runs every 15 minutes on the
+owner's Mac and queues open PRs so that nobody has to remember to. It queues a
+PR (`gh pr merge <n> --auto --merge`) when it is not a draft, has no conflict,
+its **Quick checks** and **Claude review** passed on the current head, no review
+thread is open, it has no `hold-merge` label, and nobody disarmed it with a
+comment since its last push. It never pushes, merges directly, edits a PR or
+resolves a thread. Put `hold-merge` on a PR that must wait for the owner.
+
+PRs that add an Alembic revision merge one at a time. Two such PRs each pass
+alone, and `main` does not require a branch to be up to date, so merging both
+leaves two migration heads and stops the hosted deploy. The keeper queues one
+only when no other queued PR adds a revision and its `down_revision` is
+`main`'s current head; otherwise it comments once that the revision needs
+re-parenting. Agents follow the same rule when queuing by hand.
+
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
 2.7 runs. Choosing backend tests from the changed files would not help:
