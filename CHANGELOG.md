@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1337 — 2026-11-29
+
+- Saving an unchanged listing reuses its current revision. Opening revision history loads only what the list shows.
+
 ## 0.1.1336 — 2026-11-29
 
 - Show marketplace listing, update, and delist errors in plain English instead of raw JSON payloads, API error codes, or internal field names.
