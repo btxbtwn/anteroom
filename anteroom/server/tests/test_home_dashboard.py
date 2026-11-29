@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -936,3 +937,30 @@ def test_resolve_migration_keeps_snoozes_and_row_security(tmp_path, monkeypatch)
         if admin is not None:
             with admin.connect() as connection:
                 connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+def _sales_goal_progress(sold: float, *, now_utc: datetime) -> dict:
+    from types import SimpleNamespace
+
+    goal = SellerGoal(id="g1", period="monthly", metric="sales", target=1000.0, label=None)
+    rows = [SimpleNamespace(sold_at=datetime(2026, 11, 2, tzinfo=UTC), sold_price=sold, stock=0, status="sold", has_cost=False)]
+    return home_dashboard.compute_goal_progress(None, goal, rows, now_utc=now_utc, tz=ZoneInfo("UTC"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("sold", "pace"),
+    [(500.0, "on"), (540.0, "on"), (460.0, "on"), (560.0, "ahead"), (440.0, "under"), (1000.0, "achieved")],
+)
+def test_goal_pace_is_judged_against_the_share_of_the_period_gone(sold, pace):
+    # Halfway through November to the minute: the pace line sits at 50%, and
+    # within 5 points of it is on pace, as on T3 Code's usage page.
+    progress = _sales_goal_progress(sold, now_utc=datetime(2026, 11, 16, tzinfo=UTC))
+    assert progress["expected_percent"] == pytest.approx(50.0)
+    assert progress["pace"] == pace
+
+
+def test_goal_pace_line_moves_within_the_day():
+    morning = _sales_goal_progress(0.0, now_utc=datetime(2026, 11, 16, 0, 0, tzinfo=UTC))
+    evening = _sales_goal_progress(0.0, now_utc=datetime(2026, 11, 16, 18, 0, tzinfo=UTC))
+    assert evening["expected_percent"] == pytest.approx(52.5)
+    assert evening["expected_percent"] > morning["expected_percent"]

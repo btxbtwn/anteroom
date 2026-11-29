@@ -1,0 +1,1 @@
+- Goals on Home now show a pace line on each progress bar where an even pace would put you, and say whether you're ahead of pace, on pace or under pace. Hover the badge to see how far ahead or short you are.

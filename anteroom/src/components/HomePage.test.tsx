@@ -71,7 +71,7 @@ const sampleHome: HomeSummaryResponse = {
       remaining: 14,
       progress_percent: 30,
       expected_percent: 60,
-      pace: "behind",
+      pace: "under",
       window_start: "2026-11-16",
       window_end: "2026-11-22",
       days_elapsed: 5,
@@ -210,9 +210,12 @@ describe("HomePage", () => {
     expect(text).toContain("Monthly Profit");
     expect(text).toContain("$1,500");
     expect(text).toContain("$2,000");
-    expect(text).toContain("Ahead");
+    expect(text).toContain("Ahead of pace");
+    expect(text).toContain("75% of target · 70% of the month gone");
     expect(text).toContain("Weekly Listings");
-    expect(text).toContain("Behind pace");
+    expect(text).toContain("Under pace");
+    expect(text).toContain("30% of target · 60% of the week gone");
+    expect(container.querySelectorAll("[data-pace-line]")).toHaveLength(2);
 
     expect(text).toContain("Vintage Wool Coat sold on eBay — still live on Poshmark");
     expect(text).toContain("Poshmark session expired");
