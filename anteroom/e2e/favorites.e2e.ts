@@ -51,8 +51,11 @@ test("a seller stars an item, filters to favorites, and unstars it from the edit
   await listings.getByRole("link", { name: starred, exact: true }).click();
   // A phone opens the item on its chat; the star sits with the listing's actions.
   if (phone) await page.getByRole("tab", { name: "Listing" }).click();
-  // The sidebar row carries a star of the same name; this one sits with the listing's actions.
-  const editor = page.getByRole("navigation", { name: "Marketplaces" });
+  // The sidebar row carries a star of the same name; this one sits with the listing's actions:
+  // the actions row above the form on desktop, the form picker's row on a phone.
+  const editor = phone
+    ? page.getByRole("navigation", { name: "Marketplaces" })
+    : page.getByRole("toolbar", { name: "Listing actions" });
   const editorStar = editor.getByRole("button", { name: `Remove from favorites: ${starred}` });
   await expect(editorStar).toHaveAttribute("aria-pressed", "true");
   await page.screenshot({ path: info.outputPath("favorites-editor.png") });

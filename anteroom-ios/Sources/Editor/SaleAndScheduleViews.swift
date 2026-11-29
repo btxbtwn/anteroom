@@ -98,6 +98,8 @@ struct DraftScheduleSection: View {
     let title: String
     /// Unsaved edits would not be what publishes, so scheduling waits for Save.
     var hasUnsavedChanges = false
+    /// The saved eBay promotion rate, shown in the confirmation and sent with an eBay schedule.
+    var ebayPromotion: String? = nil
     /// Changes when something else may have changed the schedule (a recorded sale unschedules a sold draft).
     var reload = 0
     var onChange: () -> Void = {}
@@ -194,7 +196,7 @@ struct DraftScheduleSection: View {
         }
         problem = nil
         confirming = .schedule(title: title, marketplaces: marketplaces,
-                               at: publishAt.formatted(date: .abbreviated, time: .shortened))
+                               at: publishAt.formatted(date: .abbreviated, time: .shortened), ebayPromotion: ebayPromotion)
     }
 
     /// Runs one change at a time and shows the server's answer, or why it refused.
