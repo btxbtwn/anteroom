@@ -1,0 +1,1 @@
+- Keep checks for likes and scheduled promotions from reading your whole job history.
