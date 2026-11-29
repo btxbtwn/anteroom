@@ -31,7 +31,7 @@ from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.services import listing_mode, listing_persistence
-from anteroom.services.automation_age import load_listed_index, resolve_listed_at
+from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
     mercari_whole_dollars,
@@ -470,6 +470,7 @@ def _eligible_candidates(
     conv_id: str | None = None,
     respect_backoff: bool = True,
     preview: bool = False,
+    listed_index: ListedIndex | None = None,
 ) -> list[dict[str, Any]]:
     remaining = 0
     if not preview:
@@ -567,12 +568,11 @@ def _eligible_candidates(
     conv_ids = [conv.id for conv in eligible_convs]
 
     known_by_conv = listings_for(db, eligible_convs)
-    listed_index = None
     listings_by_conv = {row.conversation_id: row for row in db.query(Listing).filter(Listing.conversation_id.in_(conv_ids)).all()}
     rev_ids = [row.current_revision_id for row in listings_by_conv.values() if row.current_revision_id]
     revs_by_id = {row.id: row for row in db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all()} if rev_ids else {}
 
-    candidates: list[dict[str, Any]] = []
+    targets = []
     for ml, conv in eligible_rows:
         entry = (known_by_conv.get(conv.id) or {}).get(rule.marketplace) or {}
         if entry.get("sold_here") or entry.get("state") not in (None, "live", "failed") or not entry.get("listing_id"):
@@ -584,13 +584,17 @@ def _eligible_candidates(
             else (extract_listing_id(rule.marketplace, ml.listing_url) if (ml is not None and ml.listing_url) else None)
         )
         matched_ml = ml if (ml is not None and ml_id == selected_id) else None
+        targets.append((conv, selected_id, matched_ml))
+
+    index = listed_index or ListedIndex()
+    index.load(db, (conv.id for conv, _, ml in targets if ml is None or ml.listed_at is None))
+    candidates: list[dict[str, Any]] = []
+    for conv, selected_id, matched_ml in targets:
         if matched_ml is not None and matched_ml.listed_at is not None:
             listed_at = matched_ml.listed_at
         else:
-            if listed_index is None:
-                listed_index = load_listed_index(db)
             listed_at, _src = resolve_listed_at(
-                listed_index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
+                index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
             )
         if not is_due_for_relist(rule.marketplace, listed_at, rule, moment):
             continue
@@ -627,7 +631,7 @@ def _eligible_candidates(
             "price": price,
             "likes": likes,
             "labels": labels,
-            "listing_id": str(entry["listing_id"]),
+            "listing_id": selected_id,
             "revision_id": rev.id if rev else None,
             "listed_at": _as_naive_utc(listed_at),
         }
@@ -655,11 +659,12 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
                     .all())
     pending = {market: {conv_id for name, conv_id in pending_rows if name == market} for market in markets}
     previews = []
+    listed_index = ListedIndex()
     for market in markets:
         rule = rules.get(market)
         view = rule_view(db, rule, moment) if rule else _default_rule_view(market, _relisted_last_24h(db, market, moment))
         if rule and rule.enabled:
-            candidates = _eligible_candidates(db, rule, moment, preview=True)
+            candidates = _eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index)
             details, counts = _preview_candidates(db, rule, view["remaining_today"], candidates, pending[market], limit)
         else:
             details, counts = [], {"within_cap": 0, "over_cap": 0, "retry_backoff": 0, "pending": 0}
@@ -1051,8 +1056,9 @@ def _load_enabled_rules_and_candidates(
         return []
     plan: list[dict[str, Any]] = []
     stamped = False
+    listed_index = ListedIndex()
     for rule in rules:
-        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff)
+        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index)
         if scheduled and not dry_run:
             rule.last_run_at = moment
             stamped = True

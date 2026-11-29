@@ -96,7 +96,7 @@ def test_conflicting_timestamp_ties_never_allow_an_unconfirmed_send_to_repeat(mi
         # alternative winner of the ambiguous tie must still refuse a resend.
         with patch("anteroom.database.SessionLocal", sessionmaker(bind=engine)), \
              patch.object(promotion_automations, "_now", return_value=now), \
-             patch.object(promotion_automations, "_covered", return_value=[(SimpleNamespace(id="item"), "item", None)]), \
+             patch.object(promotion_automations, "_live_targets", return_value=[(SimpleNamespace(id="item", notes=None), "item")]), \
              patch.object(promotion_automations.promotions, "require_chrome"), \
              patch.object(promotion_automations.promotions, "review", new_callable=AsyncMock) as review, \
              patch.object(promotion_automations.promotions, "perform", new_callable=AsyncMock) as perform:

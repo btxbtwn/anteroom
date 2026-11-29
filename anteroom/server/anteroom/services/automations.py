@@ -45,8 +45,8 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services.automation_age import (
+    ListedIndex,
     listed_markets,
-    load_listed_index,
     resolve_listed_at,
 )
 from anteroom.services.automation_pricing import PriceError, drop_price
@@ -379,7 +379,8 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     by_item: dict[str, list[MarketplaceListing]] = {}
     for row in rows:
         by_item.setdefault(row.conversation_id, []).append(row)
-    listed = load_listed_index(db)
+    listed = ListedIndex()
+    listed.load(db, (conv.id for conv in conversations))
     items = []
     for conv in conversations:
         listing = listings.get(conv.id) or {}
