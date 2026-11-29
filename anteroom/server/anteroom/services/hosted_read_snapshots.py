@@ -35,17 +35,37 @@ def _version(context, name):
     if engine.dialect.name != 'postgresql':
         raise HTTPException(503, 'The cloud database is not configured')
     with context.session_factory() as db:
-        query = select(SellerChange.topic, SellerChange.changed_at).order_by(SellerChange.topic)
-        if name in _SIDEBAR_TOPICS:
-            query = query.where(SellerChange.topic.in_(_SIDEBAR_TOPICS[name]))
-        changes = tuple(db.execute(query).all())
-        # Trusted worker SQL can change durable task state without publishing
-        # a feed row. Busy membership must still invalidate suggestions. Lease
-        # timestamps and queued -> running do not change that membership.
-        busy = tuple(db.scalars(select(BackgroundTask.conversation_id).where(
-            BackgroundTask.status.in_(ACTIVE), BackgroundTask.conversation_id.isnot(None))
-            .distinct().order_by(BackgroundTask.conversation_id)).all())
+        return seller_changes(db, _SIDEBAR_TOPICS.get(name))
+
+
+def seller_changes(db, topics: tuple[str, ...] | None = None):
+    """When each of ``topics`` (every topic for None) last changed, and which items have work running."""
+    query = select(SellerChange.topic, SellerChange.changed_at).order_by(SellerChange.topic)
+    if topics is not None:
+        query = query.where(SellerChange.topic.in_(topics))
+    changes = tuple(tuple(row) for row in db.execute(query))
+    # Trusted worker SQL can change durable task state without publishing
+    # a feed row. Busy membership must still invalidate suggestions. Lease
+    # timestamps and queued -> running do not change that membership.
+    busy = tuple(db.scalars(select(BackgroundTask.conversation_id).where(
+        BackgroundTask.status.in_(ACTIVE), BackgroundTask.conversation_id.isnot(None))
+        .distinct().order_by(BackgroundTask.conversation_id)).all())
     return changes, busy
+
+
+# The seller, topics and version a snapshot build started from. Reads inside
+# the build that keep their own cache use it instead of asking again.
+_build_version: ContextVar[tuple[str, tuple[str, ...] | None, Any] | None] = ContextVar(
+    'snapshot_build_version', default=None)
+
+
+def build_changes(seller_id: str, topics: tuple[str, ...]):
+    """``seller_changes(db, topics)`` as this snapshot build saw it; None outside a build that covers ``topics``."""
+    known = _build_version.get()
+    if known is None or known[0] != seller_id or (known[1] is not None and not set(topics) <= set(known[1])):
+        return None
+    changes, busy = known[2]
+    return tuple(change for change in changes if change[0] in topics), busy
 
 
 # Diagnostics only: where a slow read spent its time. Every value is a count,
@@ -92,7 +112,7 @@ async def _in_thread(function, *args):
 
 # Fixed names only: never SQL text, parameters, seller IDs or row contents.
 INVENTORY_STEPS = ('analytics', 'reconcile', 'conversations', 'covers', 'listings',
-                   'direct', 'sales', 'unsent', 'prices', 'assemble')
+                   'direct', 'unsent', 'prices', 'assemble')
 SUGGESTION_STEPS = ('preferences', 'covers', 'photo_counts', 'listing_rows',
                     'direct', 'conversations', 'busy', 'ranking')
 
@@ -228,6 +248,7 @@ class SellerReadSnapshots:
                 async def build(snapshot_version=version):
                     phases: dict[str, Any] = {}
                     _build_phases.set(phases)
+                    _build_version.set((context.seller_id, _SIDEBAR_TOPICS.get(name), snapshot_version))
                     started = perf_counter()
                     try:
                         result, queued, _ran = await _in_thread(_load, context, load)

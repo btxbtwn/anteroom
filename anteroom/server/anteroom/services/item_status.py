@@ -196,12 +196,22 @@ def repeated_lines(lines: list[MarketplaceSale]) -> set[str]:
 
 def paid_lines(db: Session, conv_ids: set[str] | None = None) -> dict[str, list[MarketplaceSale]]:
     """Each item's paid sales, every sale once (see ``repeated_lines``)."""
+    return group_paid_lines(read_paid_lines(db, conv_ids))
+
+
+def read_paid_lines(db: Session, conv_ids: set[str] | None = None) -> list[MarketplaceSale]:
+    """Every paid sales-ledger line linked to an item, repeated ones included."""
     query = db.query(MarketplaceSale).filter(MarketplaceSale.conversation_id.isnot(None),
                                              MarketplaceSale.order_status.in_(PAID_STATUSES))
     if conv_ids is not None:
         query = query.filter(MarketplaceSale.conversation_id.in_(conv_ids))
+    return query.all()
+
+
+def group_paid_lines(lines: list[MarketplaceSale]) -> dict[str, list[MarketplaceSale]]:
+    """``read_paid_lines`` by item, without the lines that repeat another (``paid_lines``)."""
     grouped: dict[str, list[MarketplaceSale]] = {}
-    for line in query.all():
+    for line in lines:
         if line.conversation_id is not None:
             grouped.setdefault(line.conversation_id, []).append(line)
     for conv_id, own in grouped.items():

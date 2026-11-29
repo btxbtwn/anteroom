@@ -53,8 +53,10 @@ class SuggestionsTest(unittest.TestCase):
         from anteroom.services import hosted_read_snapshots as snapshots
 
         conv = self.convs.create(title="Private draft title")
-        listing_persistence.save_revision(self.db, conv.id, {"title": "Private draft title", "price": 18}, "user_form")
-        self.listings.get_current(conv.id).validation_status = "error"
+        # Suggestions close the session they read; keep the ID, not the expired row.
+        conv_id = conv.id
+        listing_persistence.save_revision(self.db, conv_id, {"title": "Private draft title", "price": 18}, "user_form")
+        self.listings.get_current(conv_id).validation_status = "error"
         self.db.commit()
         queries = []
         engine = self.db.get_bind()
@@ -67,7 +69,7 @@ class SuggestionsTest(unittest.TestCase):
             baseline = list_suggestions(self.db, now=NOW)
             baseline_calls = len(queries)
             self.assertEqual([(card['conversation_id'], card['kind']) for card in baseline],
-                             [(conv.id, 'fix_validation')])
+                             [(conv_id, 'fix_validation')])
             queries.clear()
             phases = {}
             token = snapshots._build_phases.set(phases)
@@ -206,6 +208,8 @@ class SuggestionsTest(unittest.TestCase):
 
     def test_a_relist_through_anteroom_starts_that_marketplace_over(self):
         conv = self.convs.create(title="Relisted")
+        # Suggestions close the session they read; keep the ID, not the expired row.
+        conv_id = conv.id
         conv.notes = json.dumps({
             "vendooMarketplaces": ["ebay", "poshmark"],
             "vendooDates": {"listedByMarketplace": {
@@ -213,7 +217,7 @@ class SuggestionsTest(unittest.TestCase):
                 "poshmark": "2026-06-02T00:00:00Z",
             }},
         })
-        self.convs.update_status(conv.id, "active")
+        self.convs.update_status(conv_id, "active")
         self.db.commit()
         records = MarketplaceListingRepo(self.db)
 
@@ -221,13 +225,13 @@ class SuggestionsTest(unittest.TestCase):
             return [card["age_days"] for card in list_suggestions(self.db, now=NOW) if card["kind"] == "stale_active"]
 
         self.assertEqual(stale_ages(), [110])
-        records.save(conv.id, "poshmark", {"state": "published", "listed_at": datetime(2026, 9, 19)})
+        records.save(conv_id, "poshmark", {"state": "published", "listed_at": datetime(2026, 9, 19)})
         # eBay still carries the copy from June.
         self.assertEqual(stale_ages(), [90])
-        records.save(conv.id, "ebay", {"state": "published", "listed_at": datetime(2026, 9, 19)})
+        records.save(conv_id, "ebay", {"state": "published", "listed_at": datetime(2026, 9, 19)})
         self.assertEqual(stale_ages(), [])
         # A record that is no longer live does not vouch for the marketplace.
-        records.save(conv.id, "ebay", {"state": "draft"})
+        records.save(conv_id, "ebay", {"state": "draft"})
         self.assertEqual(stale_ages(), [90])
 
     def test_stale_starts_at_sixty_days_and_older_ranks_first(self):
