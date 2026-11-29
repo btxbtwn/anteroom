@@ -464,3 +464,85 @@ def test_previous_release_upgrade_backfills_connections_for_existing_listings_an
         assert ebay_ms is not None and ebay_ms.connection_id == synced["ebay"].id
         assert etsy_ms is not None and etsy_ms.connection_id == synced["etsy"].id
         assert db.execute(sa.text("SELECT id FROM photos WHERE conversation_id = 'old-item'")).scalar_one() == "old-photo"
+
+
+def test_native_job_writes_stay_on_the_connection_that_started_the_job(isolated_accounts):
+    from anteroom.services import native_marketplaces
+
+    with SessionLocal() as db:
+        conv = _make_item(db, "Denim Jacket")
+        conn_x = MarketplaceConnection(marketplace="ebay", account_id="seller-x", label="X", status="active")
+        db.add(conn_x)
+        db.commit()
+        MarketplaceListingRepo(db).save(conv.id, "ebay", {"state": "publishing", "action": "publish", "job_id": "job-x"},
+                                        connection_id=conn_x.id)
+        db.commit()
+        # The seller disconnects X and connects Y while the job is still running.
+        conn_x.status = "disconnected"
+        conn_y = MarketplaceConnection(marketplace="ebay", account_id="seller-y", label="Y", status="active")
+        db.add(conn_y)
+        db.commit()
+
+        native_marketplaces._store(db, conv.id, "ebay", {"state": "published", "listing_id": "123456789012"})
+        db.commit()
+
+        rows = db.query(MarketplaceListing).filter_by(conversation_id=conv.id, marketplace="ebay").all()
+        assert [(row.connection_id, row.state, row.listing_id) for row in rows] == [(conn_x.id, "published", "123456789012")]
+
+        # The next job starts on the active connection.
+        native_marketplaces._store(db, conv.id, "ebay", {"state": "not_saved", "listing_id": None})
+        db.commit()
+        native_marketplaces._store(db, conv.id, "ebay", {"state": "saving", "action": "save", "job_id": "job-y"})
+        db.commit()
+        busy = MarketplaceListingRepo(db).row(conv.id, "ebay", connection_id=conn_y.id)
+        assert busy is not None and busy.job_id == "job-y" and busy.state == "saving"
+
+
+def test_relist_picks_the_live_connection_record_beside_a_retained_draft(isolated_accounts):
+    from anteroom.models.automation import MarketplaceRelistLog
+    from anteroom.models.job import Job
+
+    with SessionLocal() as db:
+        conv = _make_item(db, "Wool Coat")
+        conn_a = MarketplaceConnection(marketplace="ebay", account_id="seller-a", label="A", status="disconnected")
+        conn_b = MarketplaceConnection(marketplace="ebay", account_id="seller-b", label="B", status="active")
+        db.add_all([conn_a, conn_b])
+        db.commit()
+        # Account A's retained draft is the first-inserted row.
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", connection_id=conn_a.id,
+                                  state="draft", job_id="job-a"))
+        db.commit()
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", connection_id=conn_b.id,
+                                  state="published", listing_id="400000000001", ebay_listing_id="400000000001",
+                                  job_id="job-b"))
+        db.commit()
+
+        auto_relist.swap_tracked_listing_id(
+            db, conv.id, "ebay", old_listing_id="400000000001", new_listing_id="400000000002",
+            now=datetime.now(UTC).replace(tzinfo=None),
+        )
+        db.commit()
+        row_a = MarketplaceListingRepo(db).row(conv.id, "ebay", connection_id=conn_a.id)
+        row_b = MarketplaceListingRepo(db).row(conv.id, "ebay", connection_id=conn_b.id)
+        assert row_a is not None and row_a.state == "draft" and row_a.listing_id is None
+        assert row_b is not None and row_b.listing_id == "400000000002"
+
+        # A relist job finished on B: reconciliation reads B's record, not A's draft.
+        job = Job(conversation_id=conv.id, approved_revision_id="rev", listing_snapshot={}, status="completed")
+        db.add(job)
+        db.commit()
+        row_b.job_id = job.id
+        row_b.listing_id = row_b.ebay_listing_id = "400000000003"
+        log = MarketplaceRelistLog(conversation_id=conv.id, marketplace="ebay", native_job_id=job.id,
+                                   old_listing_id="400000000002", status="relist_pending")
+        db.add(log)
+        db.commit()
+
+        pending = auto_relist._reconcile_pending_relists(db, datetime.now(UTC).replace(tzinfo=None), "ebay")
+        db.commit()
+        assert pending == set()
+        assert log.status == "completed" and log.new_listing_id == "400000000003"
+        retained = MarketplaceListingRepo(db).row(conv.id, "ebay", connection_id=conn_a.id)
+        assert retained is not None and retained.state == "draft"
+        db.query(MarketplaceRelistLog).filter_by(id=log.id).delete()
+        db.commit()

@@ -20,6 +20,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
@@ -30,6 +31,7 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.services import listing_mode, listing_persistence
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
@@ -395,6 +397,33 @@ def matches_filters(item: dict[str, Any], filters: dict[str, Any]) -> bool:
     return True
 
 
+def _tracked_row(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    *,
+    job_id: str | None = None,
+    listing_id: str | None = None,
+) -> MarketplaceListing | None:
+    """The record a relist acts on.
+
+    An item may keep one record per marketplace connection (a retained draft for an
+    old account beside the live one), so pick by the relist's job, then by the
+    listing it replaces, then the live or busy record.
+    """
+    query = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace=marketplace)
+    if job_id:
+        row = query.filter(MarketplaceListing.job_id == job_id).first()
+        if row is not None:
+            return row
+    if listing_id:
+        row = query.filter(or_(MarketplaceListing.listing_id == listing_id,
+                               MarketplaceListing.ebay_listing_id == listing_id)).first()
+        if row is not None:
+            return row
+    return MarketplaceListingRepo(db).row(conv_id, marketplace)
+
+
 def swap_tracked_listing_id(
     db: Session,
     conv_id: str,
@@ -405,9 +434,10 @@ def swap_tracked_listing_id(
     new_listing_url: str | None = None,
     new_price: float | None = None,
     now: datetime,
+    job_id: str | None = None,
 ) -> None:
     """Atomically replace old_listing_id with new_listing_id so post-sale auto-delisting stays pinned."""
-    row = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace=marketplace).first()
+    row = _tracked_row(db, conv_id, marketplace, job_id=job_id, listing_id=old_listing_id)
     if row is None:
         row = MarketplaceListing(id=new_id(), conversation_id=conv_id, marketplace=marketplace)
         db.add(row)
@@ -935,11 +965,7 @@ def _reconcile_pending_relists(
     changed = False
     job_repo = JobRepo(db)
     for row in pending_rows:
-        ml = (
-            db.query(MarketplaceListing)
-            .filter_by(conversation_id=row.conversation_id, marketplace=row.marketplace)
-            .first()
-        )
+        ml = _tracked_row(db, row.conversation_id, row.marketplace, job_id=row.native_job_id)
         if row.native_job_id:
             job = job_repo.get(row.native_job_id)
             if (ml is None or job is None or job.conversation_id != row.conversation_id
@@ -956,6 +982,7 @@ def _reconcile_pending_relists(
                     new_listing_url=ml.listing_url,
                     new_price=row.new_price,
                     now=moment,
+                    job_id=row.native_job_id,
                 )
                 row.status = "completed"
                 row.new_listing_id = str(ml.listing_id)
@@ -1112,6 +1139,7 @@ def _record_log(
             new_listing_url=new_listing_url,
             new_price=new_price,
             now=moment,
+            job_id=native_job_id,
         )
     row = db.get(MarketplaceRelistLog, attempt_id) if attempt_id else None
     if row is None:

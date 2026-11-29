@@ -134,9 +134,17 @@ def _record(db: Session, conv_id: str, marketplace: str) -> dict:
 def _store(db: Session, conv_id: str, marketplace: str, values: dict) -> dict:
     conn_id = values.get("connection_id")
     if conn_id is None and marketplace in {"ebay", "etsy"}:
-        from anteroom.services import marketplace_connections
+        # A write for the job already on the record (progress, result, cleanup, check)
+        # stays on that job's connection even if the seller switched accounts meanwhile.
+        # Only a write that starts a new job resolves the active connection.
+        current = _record(db, conv_id, marketplace)
+        starting = "job_id" in values and values["job_id"] != current.get("job_id")
+        if current.get("job_id") and current.get("connection_id") and not starting:
+            conn_id = current["connection_id"]
+        else:
+            from anteroom.services import marketplace_connections
 
-        conn_id = marketplace_connections.active_connection_id(db, marketplace)
+            conn_id = marketplace_connections.active_connection_id(db, marketplace)
     return MarketplaceListingRepo(db).save(conv_id, marketplace, values, connection_id=conn_id)
 
 

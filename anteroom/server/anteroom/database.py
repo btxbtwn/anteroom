@@ -339,10 +339,6 @@ BACKFILLED_COLUMNS: dict[str, dict[str, str]] = {
     },
     "marketplace_listings": {
         "executor": "VARCHAR(16)",
-        "connection_id": "VARCHAR",
-    },
-    "marketplace_sales": {
-        "connection_id": "VARCHAR",
     },
 }
 
