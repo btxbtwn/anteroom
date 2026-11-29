@@ -272,3 +272,18 @@ def test_a_kept_photo_expires_after_its_maximum_age(storage, tmp_path, monkeypat
         service_context.current().photos.read(second)
     assert [path.name for path in (tmp_path / 'aged').iterdir()] == [hashlib.sha256(second.encode()).hexdigest()]
     assert hosted_photo_cache.cache().size_bytes == len(storage.objects[second])
+
+
+def test_an_idle_process_sweeps_expired_photos_off_disk(storage, tmp_path, monkeypatch):
+    """No later write is needed: the periodic sweep removes an expired file."""
+    now = [5000.0]
+    monkeypatch.setattr(hosted_photo_cache.time, 'monotonic', lambda: now[0])
+    hosted_photo_cache.configure(tmp_path / 'idle')
+    key = _stored(storage)
+    with _request(ALICE):
+        service_context.current().photos.read(key)
+    assert hosted_photo_cache._sweeper is not None and hosted_photo_cache._sweeper.daemon
+    now[0] += hosted_photo_cache.MAX_AGE_SECONDS
+    hosted_photo_cache.cache().sweep()
+    assert list((tmp_path / 'idle').iterdir()) == []
+    assert hosted_photo_cache.cache().size_bytes == 0

@@ -110,6 +110,16 @@ class PhotoCache:
             self._bytes -= size
             self._file(key).unlink(missing_ok=True)
 
+    def _remove_expired(self, now: float) -> None:
+        """Delete every entry past its maximum age. Call under the lock."""
+        for old in [old for old, kept in self._kept_at.items() if now - kept >= self.max_age]:
+            self._remove(old)
+
+    def sweep(self) -> None:
+        """Delete expired files, so an idle process keeps nothing past its maximum age."""
+        with self._lock:
+            self._remove_expired(time.monotonic())
+
     def _lost(self, key: str) -> None:
         with self._lock:
             size = self._index.pop(key, None)
@@ -164,6 +174,7 @@ class PhotoCache:
         try:
             with self._lock:
                 self._prepare()
+            _start_sweeper()
             path = self._file(key)
             part = path.with_name(f'{path.name}.{uuid.uuid4().hex}.part')
             part.write_bytes(data)
@@ -177,8 +188,7 @@ class PhotoCache:
                 self._index[key] = len(data)
                 self._kept_at[key] = now
                 self._bytes += len(data)
-                for old in [old for old, kept in self._kept_at.items() if now - kept >= self.max_age]:
-                    self._remove(old)
+                self._remove_expired(now)
                 while self._bytes > self.max_bytes and self._index:
                     old, size = self._index.popitem(last=False)
                     self._kept_at.pop(old, None)
@@ -217,6 +227,31 @@ def cache() -> PhotoCache:
             if _cache is None:
                 _cache = PhotoCache(_default_root(), _default_max_bytes())
     return _cache
+
+
+# How often the process sweeps expired files without waiting for a new write.
+SWEEP_SECONDS = 15 * 60
+_sweeper: threading.Thread | None = None
+
+
+def _sweep_forever() -> None:
+    while True:
+        time.sleep(SWEEP_SECONDS)
+        try:
+            cache().sweep()
+        except Exception:  # noqa: BLE001 - one failed sweep must not end the sweeper
+            log.warning('Photo cache sweep failed')
+
+
+def _start_sweeper() -> None:
+    """One daemon thread per process, started once the cache first holds a file."""
+    global _sweeper
+    if _sweeper is not None:
+        return
+    with _cache_lock:
+        if _sweeper is None:
+            _sweeper = threading.Thread(target=_sweep_forever, name='photo-cache-sweep', daemon=True)
+            _sweeper.start()
 
 
 def configure(root: Path, max_bytes: int = DEFAULT_MAX_BYTES, max_age: float = MAX_AGE_SECONDS) -> PhotoCache:
