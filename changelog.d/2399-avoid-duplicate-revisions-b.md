@@ -1,0 +1,1 @@
+- Saving an unchanged listing reuses its current revision. Opening revision history loads only what the list shows.

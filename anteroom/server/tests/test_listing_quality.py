@@ -88,6 +88,24 @@ def test_reverting_assistant_specific_keeps_another_seller_correction(cloud, sig
     assert client.get(REPORT, headers=alice).json()["corrected_attempts"] == 0
 
 
+def test_unchanged_hosted_save_of_generated_revision_records_nothing(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    alice = headers(signing_keys)
+    assert client.put(CONSENT, headers=alice, json={"enabled": True}).is_success
+    draft = client.post("/api/conversations", headers=alice, json={"title": "Scarf"}).json()["id"]
+    fields = {"title": "Scarf", "price": 12}
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        generated = save_revision(db, draft, fields, source="model", expected_revision_id="").id
+    response = client.put(f"/api/conversations/{draft}/listing", headers=alice,
+                          json={"listing": fields, "expected_revision_id": generated})
+    assert response.status_code == 200, response.text
+    assert response.json()["revision_id"] == generated
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        attempts = db.scalars(select(ListingQualityAttempt)).all()
+        assert [attempt.id for attempt in attempts] == [generated]
+        assert attempts[0].reviewed_at is None
+
+
 def test_hosted_consent_and_attempt_report(cloud, signing_keys, monkeypatch):  # noqa: F811
     client, engine = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)

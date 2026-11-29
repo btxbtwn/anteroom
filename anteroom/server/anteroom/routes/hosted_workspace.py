@@ -19,7 +19,7 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES
 from anteroom.services.validation import etsy_eligible, validate_listing
 from anteroom.repositories import hosted_drafts
-from anteroom.repositories.queries import ConversationRepo, scheduled_publish_at_column
+from anteroom.repositories.queries import ConversationRepo, ListingRepo, scheduled_publish_at_column
 from anteroom.routes import api_contract as contract
 from anteroom.routes.api_contract import CONFLICT, NOT_FOUND, REFUSED
 from anteroom.routes.hosted_direct_listing import ACTION_MARKETPLACES
@@ -406,13 +406,18 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
     except ListingProblem as exc:
         raise HTTPException(422, str(exc)) from exc
     match_general_category(db, previous, payload)
+    from anteroom.services.listing_persistence import revision_matches, touch_revision
     from anteroom.services.unsent_edits import normalized_listing_hash
 
-    revision = ListingRevision(conversation_id=identity, listing_json=payload,
-                               normalized_hash=normalized_listing_hash(payload), source='user_form',
-                               parent_revision_id=before.id if before else None)
-    db.add(revision)
-    db.flush()
+    digest = normalized_listing_hash(payload)
+    if before is not None and revision_matches(before, payload, digest):
+        if not touch_revision(db, identity, before.id):
+            raise HTTPException(409, 'This listing changed on another device. Reload before saving again.')
+        revision = before
+        payload = before.listing_json
+    else:
+        revision = ListingRepo(db).insert_revision(identity, payload, 'user_form',
+            parent_revision_id=before.id if before else None, normalized_hash=digest)
     if current is None:
         current = Listing(conversation_id=identity)
         db.add(current)
@@ -435,7 +440,9 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
         stored['title'] = title or ''
     validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
     revision_id = revision.id
-    listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
+    if revision is not before:
+        # A reused revision saved nothing new, so there is nothing to record.
+        listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
@@ -690,12 +697,11 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
 @router.get('/conversations/{identity}/revisions')
 def revisions(identity: str, db=Depends(get_seller_db, scope="function")):
     conversation(db, identity)
-    rows = db.scalars(select(ListingRevision).where(ListingRevision.conversation_id == identity)
-                      .order_by(ListingRevision.created_at.desc(), ListingRevision.id.desc())).all()
+    rows = ListingRepo(db).revision_summaries(identity)
     ids = {row.id for row in rows}
     return [{'id': row.id, 'source': row.source, 'created_at': row.created_at,
              'parent_revision_id': row.parent_revision_id if row.parent_revision_id in ids else None,
-             'title': (row.listing_json or {}).get('title', '')} for row in rows]
+             'title': row.title if row.title is not None else ''} for row in rows]
 
 
 def owned_revision(db, identity, revision_id):
