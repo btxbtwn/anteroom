@@ -90,6 +90,13 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     targetId: "listing-mode",
     searchTerms: ["listing workflow", "experimental"],
   },
+  {
+    id: "jev-field-review",
+    title: "Check draft fields with Jev",
+    section: "experimental",
+    targetId: "jev-field-review",
+    searchTerms: ["verify", "correct", "garment details", "TypeSafe", "OpenRouter"],
+  },
   {id:"listing-templates",title:"Saved templates",section:"listings",targetId:"listing-templates",searchTerms:["template","preset","reusable fields","saved defaults"]},
   {
     id: "preferred-name",
