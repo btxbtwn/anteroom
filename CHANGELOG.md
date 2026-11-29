@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1333 — 2026-11-29
+
+- Hosted updates go out on their own again after each change, and can be paused in one step when something needs checking first.
+
 ## 0.1.1332 — 2026-11-29
 
 - Keep checks for likes and scheduled promotions from reading your whole job history.
