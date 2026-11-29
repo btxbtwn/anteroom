@@ -70,20 +70,6 @@ DELIST_BLOCKERS = ("signed_out", "challenge", "chrome_unavailable", "rate_limite
 RULE_DISABLED_AFTER_DELETE = "The relist rule was turned off after deletion. Review the listing before recreating it."
 # How long a relist cancelled mid-delete waits to put its price back.
 RESTORE_PRICE_DEADLINE_S = 30.0
-# Marketplaces whose replacement is first saved as a native draft, which the marketplace
-# can refuse. Relisting deletes the old listing first, so a refused draft left the item
-# down (production 2026-11-25: Mercari refused native_mercari_save_draft after the delete).
-# A replacement draft cannot be saved and verified before that delete: the item's one
-# marketplace_listings row holds the live listing, and a draft is refused while it is live.
-# Until it can, Auto-Relist leaves these listings up rather than delete one first.
-REPLACEMENT_UNVERIFIED = {
-    "mercari": ("Mercari Auto-Relist is paused: Mercari can refuse the replacement after the old listing is "
-                "deleted, so Anteroom leaves Mercari listings up with their price unchanged."),
-}
-# A paused marketplace logs why at most once a day. The row neither counts toward the
-# daily cap nor starts the retry wait, since nothing was tried.
-PAUSED_STATUS = "skipped_paused"
-PAUSED_LOG_INTERVAL = timedelta(hours=24)
 
 
 class AutoRelistError(ValueError):
@@ -152,7 +138,7 @@ def _default_rule_view(marketplace: str, relisted_today: int = 0) -> dict[str, A
         "relisted_today": relisted_today,
         "remaining_today": max(DEFAULT_DAILY_CAP - relisted_today, 0),
         "last_run_at": None,
-        "paused_reason": REPLACEMENT_UNVERIFIED.get(marketplace),
+        "paused_reason": None,
     }
 
 
@@ -173,7 +159,7 @@ def rule_view(db: Session, row: MarketplaceRelistRule, moment: datetime | None =
         "relisted_today": done,
         "remaining_today": max(int(row.daily_cap) - done, 0),
         "last_run_at": _iso(row.last_run_at),
-        "paused_reason": REPLACEMENT_UNVERIFIED.get(row.marketplace),
+        "paused_reason": None,
     }
 
 
@@ -952,22 +938,32 @@ async def _restore_price_after_cancel(conv_id: str, price_revision_id: str, orig
 PENDING_STAGE_DELETING = "stage:deleting"
 PENDING_STAGE_PUBLISHING = "stage:publishing"
 PENDING_NO_JOB_GRACE = timedelta(minutes=15)
+UNCONFIRMED_DELETE = "The marketplace did not confirm the delete; checking whether the old listing is gone."
+# Removal checks still reading the old listing, or waiting for the seller to look.
+UNRESOLVED_REMOVAL = {"checking", "needs_review", "waiting_for_chrome", "reconnect"}
+
+
+def _delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
+    """The delete record this attempt wrote for its old listing, if any."""
+    conv = db.get(Conversation, attempt.conversation_id)
+    if conv is None:
+        return None
+    delists = parse_notes(conv.notes).get("marketplaceDelists")
+    receipt = delists.get(attempt.marketplace) if isinstance(delists, dict) else None
+    if (not isinstance(receipt, dict) or not attempt.old_listing_id
+            or receipt.get("listing_id") != attempt.old_listing_id):
+        return None
+    try:
+        at = _as_naive_utc(datetime.fromisoformat(str(receipt.get("at"))))
+    except ValueError:
+        return None
+    # Receipts keep whole seconds.
+    return receipt if at is not None and at >= attempt.created_at.replace(microsecond=0) else None
 
 
 def _has_delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> bool:
-    conv = db.get(Conversation, attempt.conversation_id)
-    if conv is None:
-        return False
-    delists = parse_notes(conv.notes).get("marketplaceDelists")
-    receipt = delists.get(attempt.marketplace) if isinstance(delists, dict) else None
-    if (not isinstance(receipt, dict) or receipt.get("state") != "deleted"
-            or not attempt.old_listing_id or receipt.get("listing_id") != attempt.old_listing_id):
-        return False
-    try:
-        deleted_at = _as_naive_utc(datetime.fromisoformat(str(receipt.get("at"))))
-    except ValueError:
-        return False
-    return deleted_at is not None and deleted_at >= attempt.created_at
+    receipt = _delete_receipt(db, attempt)
+    return bool(receipt and receipt.get("state") == "deleted")
 
 
 def _reconcile_pending_relists(
@@ -1027,7 +1023,9 @@ def _reconcile_pending_relists(
                 changed = True
                 continue
             row.status = "down_needs_relist"
-            if ml is not None and ml.error:
+            if row.marketplace == "mercari":
+                row.reason = _mercari_recovery_reason(ml.error if ml is not None else None)
+            elif ml is not None and ml.error:
                 row.reason = str(ml.error)[:500]
             changed = True
             continue
@@ -1069,11 +1067,26 @@ def _reconcile_pending_relists(
             continue
         reason_text = str(row.reason or "")
         aged_out = row.created_at <= moment - PENDING_NO_JOB_GRACE
-        if (aged_out and reason_text.startswith(PENDING_STAGE_DELETING)
-                and (ml is None or ml.state not in LIVE_STATES) and _has_delete_receipt(db, row)):
+        deleting = reason_text.startswith(PENDING_STAGE_DELETING)
+        receipt = _delete_receipt(db, row) if deleting else None
+        verification = (receipt or {}).get("verification")
+        if (deleting and (aged_out or verification == "removed") and (ml is None or ml.state not in LIVE_STATES)
+                and receipt is not None and receipt.get("state") == "deleted"):
+            # An unconfirmed delete a later read found gone: nothing republishes it unattended.
             row.status = "down_needs_relist"
-            row.reason = "The old listing is confirmed absent and no replacement was recorded. Verify the marketplace before relisting."
+            row.reason = (_mercari_recovery_reason(None) if row.marketplace == "mercari" else
+                          "The old listing is confirmed absent and no replacement was recorded. Verify the marketplace before relisting.")
             changed = True
+            continue
+        if receipt is not None and receipt.get("state") == "failed" and verification == "still_present":
+            _restore_attempt_price(db, row)
+            row.status = "failed"
+            row.reason = "The delete did not confirm, and a later check found the old listing still up. Nothing was relisted."
+            changed = True
+            continue
+        if receipt is not None and receipt.get("state") == "failed" and verification in UNRESOLVED_REMOVAL:
+            # The removal check is still reading the old listing, or needs the seller to look.
+            still_pending.add((row.conversation_id, row.marketplace))
             continue
         if (aged_out and reason_text.startswith(PENDING_STAGE_DELETING) and ml is not None
                 and ml.state in LIVE_STATES and ml.listing_id == row.old_listing_id
@@ -1207,6 +1220,11 @@ def _record_log(
     }
 
 
+def _mercari_recovery_reason(error: str | None) -> str:
+    return ("The original Mercari listing was removed. Check your live listings first. If the replacement is absent, "
+            "open the saved Mercari draft, review its photos and publish it manually. " + (error or ""))[:500].rstrip()
+
+
 def _rule_enabled(db: Session, rule_id: str) -> bool:
     rule = db.get(MarketplaceRelistRule, rule_id)
     return bool(rule and rule.enabled)
@@ -1293,9 +1311,6 @@ def _reserve_relist_attempt(
             return {"reserved": False, "outcome": None}
 
         price_error = poshmark_fractional_price_error(new_price) if marketplace == "poshmark" else None
-        if (paused := REPLACEMENT_UNVERIFIED.get(marketplace)) is not None:
-            return {"reserved": False, "outcome": _record_pause(db, entry, paused, moment)}
-
         preflight_error = readiness_error or price_error
         if marketplace == "ebay" and not preflight_error:
             from anteroom.services.ebay_listing_promotion import selection
@@ -1349,32 +1364,6 @@ def _reserve_relist_attempt(
                 completion_note = _mercari_smart_pricing_disabled_note(orig_rev.listing_json, prep_rev.listing_json)
         return {"reserved": True, "attempt_id": attempt_id, "revision_id": revision_id,
                 "original_revision_id": current_revision_id, "completion_note": completion_note}
-
-
-def _record_pause(db: Session, entry: dict[str, Any], reason: str, moment: datetime) -> dict[str, Any]:
-    """Log that a paused marketplace left this listing up, at most once a day.
-
-    Nothing is deleted, priced or sent. A pass within the interval reports the
-    reason without writing another row.
-    """
-    marketplace = entry["marketplace"]
-    outcome = {
-        "conversation_id": entry["conversation_id"], "marketplace": marketplace,
-        "old_listing_id": entry["listing_id"], "new_listing_id": None, "status": PAUSED_STATUS, "reason": reason,
-    }
-    logged = (
-        db.query(MarketplaceRelistLog.id)
-        .filter(MarketplaceRelistLog.marketplace == marketplace, MarketplaceRelistLog.status == PAUSED_STATUS,
-                MarketplaceRelistLog.created_at > moment - PAUSED_LOG_INTERVAL)
-        .first()
-    )
-    if logged is not None:
-        return outcome
-    return _record_log(
-        db, conv_id=entry["conversation_id"], marketplace=marketplace, old_listing_id=entry["listing_id"],
-        new_listing_id=None, old_price=entry["price"], new_price=entry["price"], status=PAUSED_STATUS,
-        reason=reason, moment=moment,
-    )
 
 
 def _update_attempt_stage(
@@ -1434,7 +1423,7 @@ async def run_auto_relist(
                 "old_price": entry["price"],
                 "new_price": entry["new_price"],
                 "status": "dry_run",
-                "reason": REPLACEMENT_UNVERIFIED.get(entry["marketplace"]),
+                "reason": None,
             }
             for entry in plan
         ]
@@ -1442,8 +1431,6 @@ async def run_auto_relist(
     async def _run_delist(
         conv_id: str, marketplace: str, expected_listing_id: str, rule_id: str, revision_id: str
     ) -> dict[str, Any]:
-        if marketplace in REPLACEMENT_UNVERIFIED:
-            return {"ok": False, "error": REPLACEMENT_UNVERIFIED[marketplace]}
         if not await in_worker_session(_rule_enabled, rule_id):
             return {
                 "ok": False,
@@ -1461,17 +1448,22 @@ async def run_auto_relist(
                 confirm=True,
                 expected={marketplace: expected_listing_id},
                 relist_rule_id=rule_id,
-                expected_revision_id=revision_id if marketplace == "depop" else None,
+                expected_revision_id=revision_id if marketplace in {"depop", "mercari"} else None,
             )
         except DelistError as exc:
             if exc.reason == "relist_rule_disabled":
                 return {"ok": False, "skipped": True, "error": str(exc)}
             return {"ok": False, "error": str(exc), "error_code": exc.reason}
         entry_res = res.get(marketplace) or {}
+        if marketplace == "mercari" and entry_res.get("state") == "deleted" and entry_res.get("already_gone"):
+            return {"ok": False, "already_gone": True,
+                    "error": "The original Mercari listing was already absent. Check why it was removed before using the saved draft."}
         return {
             "ok": entry_res.get("state") == "deleted",
             "error": entry_res.get("error"),
             "error_code": entry_res.get("error_code"),
+            # The delete may have happened: a read of the old listing settles it, never a second delete.
+            "unconfirmed": entry_res.get("state") == "failed" and bool(entry_res.get("verification")),
         }
 
     async def _run_list(
@@ -1577,9 +1569,6 @@ async def run_auto_relist(
         if not reservation["reserved"]:
             if reservation.get("outcome") is not None:
                 outcomes.append(reservation["outcome"])
-                if market in REPLACEMENT_UNVERIFIED:
-                    # One refusal per pass says why; the rest of this marketplace waits.
-                    blocked_markets.add(market)
             continue
 
         attempt_id = reservation["attempt_id"]
@@ -1595,6 +1584,23 @@ async def run_auto_relist(
             log.warning("Auto-relist delist of %s on %s stopped", conv_id, market, exc_info=True)
             delist_res = {"ok": False, "error": str(getattr(exc, "detail", None) or exc)
                           or "Could not delist the old listing."}
+        if delist_res.get("unconfirmed"):
+            # Whether the old listing is gone is not known yet. Keep the attempt and its
+            # price until the removal check reads it; _reconcile_pending_relists settles it.
+            blocked_markets.add(market)
+            outcomes.append(await in_worker_session(_record_log_payload, {
+                "attempt_id": attempt_id, "conv_id": conv_id,
+                "marketplace": market,
+                "old_listing_id": old_id,
+                "new_listing_id": None,
+                "old_price": entry["price"],
+                "new_price": entry["new_price"],
+                "status": "relist_pending",
+                "reason": f"{PENDING_STAGE_DELETING} | {UNCONFIRMED_DELETE} "
+                          + str(delist_res.get("error") or ""),
+                "moment": moment if now is not None else _now(),
+            }))
+            continue
         if not delist_res.get("ok"):
             if delist_res.get("error_code") in DELIST_BLOCKERS:
                 blocked_markets.add(market)
@@ -1607,6 +1613,8 @@ async def run_auto_relist(
                 log.warning("Auto-relist could not put back the prices of %s after a failed delist", conv_id,
                             exc_info=True)
             delist_status = "skipped_rule_disabled" if delist_res.get("skipped") else "failed"
+            if delist_res.get("already_gone"):
+                delist_status = "down_needs_relist"
             outcomes.append(await in_worker_session(_record_log_payload, {
                 "attempt_id": attempt_id, "conv_id": conv_id,
                 "marketplace": market,
@@ -1639,6 +1647,8 @@ async def run_auto_relist(
                 status = "relist_pending"
             else:
                 status = "down_needs_relist"
+                if market == "mercari":
+                    error_msg = _mercari_recovery_reason(error_msg)
             outcomes.append(await in_worker_session(_record_log_payload, {
                 "attempt_id": attempt_id, "conv_id": conv_id,
                 "marketplace": market,
