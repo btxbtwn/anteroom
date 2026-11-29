@@ -81,6 +81,7 @@ interface Props {
   onEditTabChange: (tab: string) => void;
   onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean) => void;
   onEditInventoryLocation?: () => void;
+  onOpenConnections?: (targetId?: string) => void;
   /** The listing's chat, beside the form or floated over its corner on desktop. */
   chat?: React.ReactNode;
 }
@@ -160,6 +161,7 @@ export function ListingEditor({
   onEditTabChange: setEditTab,
   onBulkListingsCreated,
   onEditInventoryLocation,
+  onOpenConnections,
   chat,
 }: Props) {
   const runtime = useWorkspaceRuntime();
@@ -296,7 +298,8 @@ export function ListingEditor({
         </Alert> :
       <Layout key={convId} convId={convId} revisionId={data?.current_revision_id || null} title={listingTitle}
         savedListing={data?.listing}
-        disabled={writing || unsaved} etsyEligible={etsyEligible} onAskChat={askChat} onEditField={openBlocker} ids={tabs}
+        disabled={writing || unsaved} etsyEligible={etsyEligible} onAskChat={askChat} onEditField={openBlocker}
+        onOpenConnections={onOpenConnections} ids={tabs}
         onPrepare={(tab) => {
           if (vendoo) return;
           if (!unsaved && data?.current_revision_id) void prefetchListingForm(queryClient, convId, tab, data.listing, data.current_revision_id);

@@ -520,7 +520,7 @@ def _failure(exc: Exception, pending: str | None) -> dict:
         return failure("Anteroom could not reach eBay. Check the connection and List again.", "network", safe=True)
     if isinstance(exc, EbayFailure) and exc.code:
         # A definite refusal: eBay answered and did not run the call.
-        return failure(str(exc), exc.code, safe=True, retry_after_s=exc.retry_after_s, marketplace_message=said)
+        return failure(str(exc), exc.code, safe=True, fields=exc.fields, retry_after_s=exc.retry_after_s, marketplace_message=said)
     if isinstance(exc, EbayFailure) and exc.status >= 500 and pending not in _UNREPEATABLE and str(exc) == EBAY_DOWN:
         # A gateway 503 (and its cousins) is eBay being down, not a refusal of this listing.
         # Hand-raised failures also default to status 502, and those keep their own words.

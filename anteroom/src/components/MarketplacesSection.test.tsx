@@ -50,6 +50,7 @@ function withMissing(preflight?: { marketplaces: Record<string, { ready: boolean
 function render(drafts: NativeDrafts, listings: MarketplaceListings = {}, { error = null as Error | null, pending = false, etsyEligible = true,
   etsyReady = false, selected = "", notes = undefined as string[] | undefined,
   onAskChat = undefined as ((text: string) => void) | undefined, onEditField = undefined as ((field: string) => void) | undefined,
+  onOpenConnections = undefined as ((targetId?: string) => void) | undefined,
   preflight = { marketplaces: {} } as { marketplaces: Record<string, { ready: boolean; gaps: PreflightGap[]; missing?: MissingField[] }> } | undefined,
   preflightMissing = false, preflightPlaceholder = false, preflightError = false, preflightFetching = undefined as boolean | undefined,
   nativeFields = [] as { key: string; path: string; label: string; value: string; required: boolean; options: string[] }[],
@@ -71,7 +72,7 @@ function render(drafts: NativeDrafts, listings: MarketplaceListings = {}, { erro
     </MarketplacesLayout>,
   );
   return renderToStaticMarkup(<MarketplacesSection convId="item" revisionId={revisionId} title="Tee" disabled={false} etsyEligible={etsyEligible}
-    selected={selected} onAskChat={onAskChat} onEditField={onEditField} />);
+    selected={selected} onAskChat={onAskChat} onEditField={onEditField} onOpenConnections={onOpenConnections} />);
 }
 
 function row(html: string, name: string) {
@@ -89,12 +90,14 @@ describe("marketplaces section", () => {
     expect(render({}, {}, { selected: "ebay" })).not.toContain("Requires desktop Chrome with the Bridge extension connected");
   });
 
-  it("shows a listing failure after an earlier delist", () => {
+  it("shows a listing failure after an earlier delist in plain English", () => {
     const html = render({ depop: { state: "not_saved", error: "Depop needs a parcel size.", marketplace_message: "parcel_size is required" } },
-      { depop: { ...live, state: "deleted" } }, { selected: "depop" });
+      { depop: { ...live, state: "deleted" } }, { selected: "depop", onEditField: vi.fn() });
     expect(html).toContain("Not listed");
     expect(html).toContain("Depop needs a parcel size.");
-    expect(html).toMatch(/<details open=""[^>]*>.*Depop said: parcel_size is required/s);
+    expect(html).toContain("Depop said: Package size is required.");
+    expect(html).not.toContain("parcel_size");
+    expect(enabledButton(html, "Edit Package size")).toBe(true);
   });
 
   it("waits for the saved listing before offering List or Save draft", () => {
@@ -328,11 +331,12 @@ describe("marketplaces section", () => {
     }
   });
 
-  it("shows the marketplace's own words and one action per error code", () => {
+  it("shows plain-English marketplace errors and actionable buttons for every error state", () => {
     const fields = [{ field: "ebay_specifics.category_specifics.Color", message: "eBay needs Color." }];
     const missing = render({ ebay: { state: "not_saved", error: "eBay needs Color.", error_code: "missing_fields", error_fields: fields,
       marketplace_message: "25002: A user error has occurred. Color is missing." } }, {}, { selected: "ebay", onAskChat: vi.fn(), onEditField: vi.fn() });
-    expect(missing).toContain("eBay said: 25002: A user error has occurred. Color is missing.");
+    expect(missing).toContain("eBay said: Color is missing.");
+    expect(missing).not.toContain("25002:");
     expect(enabledButton(missing, "Edit Color")).toBe(true);
     const location = render({ ebay: { state: "not_saved", error: "Choose the inventory location.", error_code: "missing_fields",
       error_fields: [{ field: "settings.ebay.merchant_location_key", message: "Choose the inventory location." }] } },
@@ -349,9 +353,61 @@ describe("marketplaces section", () => {
     const challenge = render({ mercari: { state: "draft", draft_url: "https://www.mercari.com/sell/draft/x/", error: "Finish Mercari's check.",
       error_code: "challenge" } }, {}, { selected: "mercari" });
     expect(enabledButton(challenge, "Open Mercari")).toBe(true);
+    expect(enabledButton(challenge, "Try again…")).toBe(true);
     const later = new Date(Date.now() + 60_000).toISOString();
     const limited = render({ poshmark: { state: "not_saved", error: "Poshmark is busy.", error_code: "rate_limited", retry_after: later } }, {}, { selected: "poshmark" });
     expect(/<button[^>]*disabled=""[^>]*>Retry in \d+s<\/button>/.test(limited)).toBe(true);
+  });
+
+  it("hides raw Depop JSON dumps and offers Edit Price and Try update again on a failed live update", () => {
+    const rawProduct = JSON.stringify({
+      active_status: "active",
+      attributes: { condition: "used_good", product_type: "jumpers" },
+      brand_id: 655,
+      id: 971837666,
+      pictures: [{ id: 5049885141 }],
+      seller: { id: 439456208, username: "shop" },
+      variants_all: [{ id: 19, variant: "XL" }],
+    });
+    const html = render(
+      { depop: { state: "published", revision_id: "current", error: "Depop did not keep the updated price. Check the live listing.",
+        error_code: "schema_drift", marketplace_message: rawProduct } },
+      { depop: { ...live, url: "https://www.depop.com/products/jacket/", listing_id: "jacket" } },
+      { selected: "depop", onEditField: vi.fn(), onAskChat: vi.fn() },
+    );
+    expect(html).toContain("Depop did not keep the updated price. Check the live listing.");
+    expect(html).not.toContain("active_status");
+    expect(html).not.toContain("variants_all");
+    expect(html).not.toContain("<details");
+    expect(enabledButton(html, "Edit Price")).toBe(true);
+    expect(enabledButton(html, "Try update again…")).toBe(true);
+  });
+
+  it("shows direct recovery actions for unconfirmed, failed delist, and settings errors", () => {
+    const unconfirmed = render(
+      { depop: { state: "unknown", error: "Anteroom could not confirm what happened.", error_code: "uncertain", verification: "needs_review" } },
+      {}, { selected: "depop" },
+    );
+    expect(enabledButton(unconfirmed, "Check now")).toBe(true);
+    expect(enabledButton(unconfirmed, "I checked it myself…")).toBe(true);
+    expect(enabledButton(unconfirmed, "Mark as listed…")).toBe(true);
+
+    const failedDelist = render(
+      {},
+      { mercari: { ...live, state: "failed", error: "Mercari refused the request (HTTP 500).", error_code: "network", verification: "needs_review" } },
+      { selected: "mercari" },
+    );
+    expect(failedDelist).not.toContain("HTTP 500");
+    expect(enabledButton(failedDelist, "Check removal")).toBe(true);
+    expect(enabledButton(failedDelist, "Try delist again…")).toBe(true);
+    expect(enabledButton(failedDelist, "Mark as not listed")).toBe(true);
+
+    const etsySettings = render(
+      { etsy: { state: "not_saved", error: "Etsy needs a shipping profile. Choose one in Settings → Connections.", error_code: "missing_fields" } },
+      {}, { selected: "etsy", etsyReady: true, onOpenConnections: vi.fn(), onAskChat: vi.fn() },
+    );
+    expect(enabledButton(etsySettings, "Open Etsy settings")).toBe(true);
+    expect(etsySettings).not.toContain(">Fix with Ant</button>");
   });
 
   it("does not offer listing-field chat for a confirmed Depop account address refusal", () => {
@@ -360,10 +416,11 @@ describe("marketplaces section", () => {
       {}, { selected: "depop", onAskChat: vi.fn(), onEditField: vi.fn() });
     expect(html).toContain("shipping address in Depop");
     expect(enabledButton(html, "Fix with Ant")).toBe(false);
+    expect(html).toContain("Open Depop shipping");
     expect(html).not.toContain("Edit Package size");
   });
 
-  it("recovers persisted Depop shipping names through one reachable Package size action", () => {
+  it("recovers persisted Depop shipping names through one reachable Package size action without wire jargon", () => {
     const html = render({ depop: { state: "draft", error: "Depop needs shipping.", error_code: "missing_fields",
       marketplace_message: "missing_fields: national_shipping",
       error_fields: ["national_shipping", "national_shipping_cost", "shipping", "shipping_methods", "parcel_size"].map(field => ({ field, message: "Depop needs shipping." })) } },
@@ -373,7 +430,8 @@ describe("marketplaces section", () => {
     expect(html).not.toContain("Edit National shipping");
     expect(html).toContain("Check Package size here");
     expect(html).toContain("shipping address in Depop");
-    expect(html).toContain("Depop said: missing_fields: national_shipping");
+    expect(html).not.toContain("missing_fields:");
+    expect(html).not.toContain("national_shipping");
   });
 
   it("preserves distinct validation messages for another marketplace's field", () => {
@@ -389,17 +447,17 @@ describe("marketplaces section", () => {
     expect(askChatPrompt("depop", draft)).toContain("Fields: depop_specifics.parcelSize");
     expect(askChatPrompt("depop", draft)).toContain("Anteroom cannot edit that account address");
     const html = render({ mercari: draft }, {}, { selected: "mercari", onEditField: vi.fn() });
-    expect(enabledButton(html, "Edit National shipping")).toBe(true);
+    expect(enabledButton(html, "Edit Shipping")).toBe(true);
     expect(html).not.toContain("Check Package size here");
   });
 
-  it("keeps the marketplace's raw words under Details and offers chat only for what chat can fix", () => {
+  it("keeps Etsy enum jargon out of the UI and offers chat only for what chat can fix", () => {
     const refused = render({ etsy: { state: "not_saved", error: "Etsy needs to know who made this item.", error_code: "missing_fields",
       error_fields: [{ field: "etsy_specifics.who_made", message: "Etsy needs to know who made this item." }],
-      marketplace_message: "Invalid value () for enum(i_did, someone_else, collective)" } }, {}, { selected: "etsy", etsyReady: true, onAskChat: vi.fn() });
-    expect(refused).toMatch(/<details open=""[^>]*>.*<summary[^>]*>.*Details.*<\/summary>.*Etsy said: Invalid value/s);
-    expect(refused.indexOf("<details")).toBeLessThan(refused.indexOf("Etsy said:"));
-    expect(refused.match(/Etsy said:/g)).toHaveLength(1);
+      marketplace_message: "Invalid value () for enum(i_did, someone_else, collective)" } }, {}, { selected: "etsy", etsyReady: true, onAskChat: vi.fn(), onEditField: vi.fn() });
+    expect(refused).not.toContain("enum(");
+    expect(refused).not.toContain("i_did");
+    expect(enabledButton(refused, "Edit Who made it")).toBe(true);
     expect(enabledButton(refused, "Fix with Ant")).toBe(true);
     for (const error_code of ["network", "signed_out", "rate_limited", "uncertain"] as const) {
       const html = render({ etsy: { state: "not_saved", error: "Etsy is having trouble right now.", error_code } }, {},
@@ -651,13 +709,13 @@ describe("marketplaces section", () => {
       { state: "draft", error: "Poshmark won't turn on Smart Sell at this Lowest Price.", marketplace_message: "Your minimum price is too low" } as NativeDraft,
       "current", true);
     expect(refused).toMatchObject({ tone: "failed", label: "Not listed", detail: "Poshmark won't turn on Smart Sell at this Lowest Price." });
-    expect(refused.said).toBe("Poshmark said: Your minimum price is too low");
+    expect(refused.said).toBe("Poshmark said: Your minimum price is too low.");
     expect(rowStatus("mercari", { ...live, state: "deleted" }, undefined, "current", true).label).toBe("Delisted");
     expect(rowStatus("depop", { ...live, state: "deleted", url: "https://www.depop.com/products/x/", listing_id: "x" }, undefined, "current", true).label).toBe("Delisted");
     // Already gone says only that the marketplace no longer had it, never who removed it.
     const gone = rowStatus("mercari", { ...live, state: "deleted", already_gone: true, marketplace_message: "Item is no longer available" }, undefined, "current", true);
     expect(gone).toMatchObject({ tone: "neutral", label: "Already gone", detail: "Mercari no longer had this listing when Anteroom went to delist it." });
-    expect(gone.said).toBe("Mercari said: Item is no longer available");
+    expect(gone.said).toBe("Mercari said: Item is no longer available.");
     expect(withMenus(() => render({}, { depop: { ...live, url: "https://www.depop.com/products/x/", listing_id: "x" } }))).not.toContain("Delist everywhere…");
     expect(withMenus(() => render({}, { mercari: live, depop: { ...live, url: "https://www.depop.com/products/y/", listing_id: "y" } }))).toContain("Delist everywhere…");
     expect(deletable({ ...live, state: "failed" })).toBe(true);
