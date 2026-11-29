@@ -47,6 +47,7 @@ leaves the deployment waiting and reports which one failed:
 - `https://myanteroom.com/api/health` and `/api/ready` pass on the live version.
 - Every Fly `app` and `worker` Machine is `started`, read with a read-only Fly
   token kept in the Mac's Keychain.
+
 It approves only `Deploy hosted` and Chrome Web Store runs waiting on
 `production`, never changes Fly, the database or a workflow, and after an
 approved hosted deploy confirms the new version is live. Worker memory and
