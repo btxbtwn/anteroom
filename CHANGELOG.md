@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1327 — 2026-11-29
+
+- Confirm before removing AI keys, signing out of AI providers, revoking agent tokens, disconnecting agent apps, forgetting assistant memories, or deleting business expenses.
+- Add an Undo toast when deleting a shipping preset so you can restore it right away.
+- Show a clear notice when copying text to the clipboard fails.
+- Clarify Settings → Agents to lead with what connected AI apps can do, remove the unavailable Hosted marketplace browser placeholder in Settings → Experimental, and capitalize "eBay" properly in Settings → Listings.
+
 ## 0.1.1326 — 2026-11-29
 
 - On iPhone, a new Today tab shows what needs attention, with a badge counting it, plus today's summary and your goals.
