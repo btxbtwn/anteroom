@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1340 — 2026-11-29
+
+- Photo previews, publishing and AI readings on the web no longer download the same photo from storage again each time, so they start sooner.
+
 ## 0.1.1339 — 2026-11-29
 
 - The inventory list, Suggestions and sales figures load faster and use less cloud data: they no longer download every item's full notes and the whole sales ledger each time they refresh, and the sales figures are reused until your listings or sales actually change.
