@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1330 — 2026-11-29
+
+- Set up Promoted Listings on the eBay form and confirm the ad rate when you list or update.
+
 ## 0.1.1329 — 2026-11-29
 
 - The Depop jeans form shows the available US package sizes and the suggested size.
