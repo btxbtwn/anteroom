@@ -77,6 +77,10 @@ def save_draft(draft_id: str, body: DraftSave, db=Depends(get_seller_db, scope="
     draft, previous, revision = saved
     if revision is not None:
         record_revision(db, previous, revision)
+        # The save made a new revision; a scheduled publish of the old one is
+        # cancelled (the scheduler also refuses a revision that changed).
+        from anteroom.services.draft_scheduling import unschedule_on_edit
+        unschedule_on_edit(db, draft_id)
     result = detail(db, draft)
     db.commit()
     return result

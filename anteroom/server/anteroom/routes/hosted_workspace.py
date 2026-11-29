@@ -3,6 +3,7 @@
 Every query uses the verified seller session. No desktop services are imported
 or started, and no request accepts an owner, file path or operational identity.
 """
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -146,10 +147,10 @@ async def list_conversations(request: Request):
 
 @router.get('/suggestions', response_model=SuggestionsResponse)
 async def suggestions(request: Request):
-    from anteroom.services.suggestions import list_suggestions
+    from anteroom.services.suggestions import rank_suggestions, read_suggestion_inputs
 
-    return await request.app.state.seller_reads.read('suggestions',
-                                                    lambda db: {'suggestions': list_suggestions(db)}, refresh_seconds=60)
+    inputs = await request.app.state.seller_reads.read('suggestions', read_suggestion_inputs)
+    return {'suggestions': await asyncio.to_thread(rank_suggestions, inputs)}
 
 
 def inventory_response(db):
@@ -411,6 +412,10 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
     current.current_revision_id = revision.id
     current.validation_status = None
     current.validation_errors = None
+    # Scheduled Draft Publishing: an edit unschedules the draft in this same
+    # save, so unreviewed changes never publish and nothing still reads scheduled.
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, identity)
     title = payload.get('title') or conv.title
     db.execute(update(Conversation).where(Conversation.id == identity).values(
         title=title,
@@ -468,6 +473,7 @@ class UiInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     theme: Literal['dark', 'light', 'system'] | None = None
     listing_mode: Literal["direct", "vendoo"] | None = None
+    jev_field_review: bool | None = None
     listing_names: Literal['title', 'sku'] | None = None
     settled_shelf_expanded: bool | None = None
     stale_listing_days: int | None = Field(None, ge=15, le=120)

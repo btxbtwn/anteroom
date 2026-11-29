@@ -6,6 +6,54 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1316 — 2026-11-29
+
+- On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
+- Editing a scheduled draft on the web or iPhone now unschedules it right away.
+
+## 0.1.1315 — 2026-11-29
+
+- Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
+
+## 0.1.1314 — 2026-11-29
+
+- See what connecting eBay unlocks, with quieter calendar and template actions and clearer marketplace loading states.
+
+## 0.1.1313 — 2026-11-29
+
+- Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.
+- Retry Mercari offer-preview checks when Mercari returns a temporary error.
+
+## 0.1.1312 — 2026-11-29
+
+- Turn on Check draft fields with Jev in Settings → Experimental to catch and correct evidence-backed mistakes in generated marketplace fields.
+
+## 0.1.1311 — 2026-11-29
+
+- Goals on Home now show a pace line on each progress bar where an even pace would put you, and say whether you're ahead of pace, on pace or under pace. Hover the badge to see how far ahead or short you are.
+
+## 0.1.1310 — 2026-11-29
+
+- eBay Collar Style is read from the collar in your photos, so point-collar and snap shirts are no longer marked "Button-Down" just because they are button-down shirts.
+
+## 0.1.1309 — 2026-11-29
+
+- Etsy categories for men's and women's clothing now stay under Men's or Women's Clothing: button-downs no longer land in Kids', sweatshirts in Baby, pants in Pajamas or tops in Swimwear.
+
+## 0.1.1308 — 2026-11-29
+
+- Slow and failed hosted requests record database timing, including how long the connection was held. Category tree responses also measure encoding.
+
+## 0.1.1307 — 2026-11-29
+
+- Field messages in the listing editor are in plain words: "Ant is editing this field…", "Saving once Ant finishes…", and a category with no exact match says so.
+- A field whose choices didn't load has its own **Reload** button, and the "Reference choices" labels are gone.
+- Poshmark's Smart Sell is a switch beside Listing Price.
+
+## 0.1.1306 — 2026-11-29
+
+- Inventory and Suggestions use less bandwidth when other parts of your shop change. Suggestions update listing ages without downloading the inventory again.
+
 ## 0.1.1305 — 2026-11-29
 
 - Auto-Relist now shows when settings are loading and lets you retry if they fail to load. Choose conditions and labels from searchable lists, and read clearer activity updates.
