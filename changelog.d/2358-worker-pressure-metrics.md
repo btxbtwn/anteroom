@@ -1,0 +1,1 @@
+- Record how much memory the hosted background worker uses and what it is running, so the cause of its restarts can be found.
