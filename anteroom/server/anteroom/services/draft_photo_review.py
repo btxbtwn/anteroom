@@ -174,9 +174,11 @@ def report(spec, answer, unavailable, current):
                 status = "uncertain"
         fields[path] = {"status": status, "evidence": evidence if status != "no_evidence" else []}
     conflicts = answer.get("conflicts")
-    issues = [pair for pair in conflicts if isinstance(pair, list) and len(pair) == 2 and
-              all(isinstance(p, str) and p in spec["claims"] for p in pair) and pair[0] != pair[1] and
-              any(fields[p]["status"] == "mismatch" for p in pair)] if isinstance(conflicts, list) else []
+    issues = [
+        pair for pair in conflicts
+        if isinstance(pair, list) and len(pair) == 2 and pair[0] != pair[1]
+        and all(isinstance(p, str) and p in spec["claims"] for p in pair)
+    ] if isinstance(conflicts, list) else []
     return {"conversation_id": spec["conversation_id"], "revision_id": spec["revision_id"],
             "current_revision_id": current.revision.id if current else None, "draft_changed": changed,
             "evidence_unavailable": unavailable, "fields": fields, "consistency_issues": issues}

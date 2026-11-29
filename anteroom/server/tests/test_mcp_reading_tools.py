@@ -526,17 +526,19 @@ def test_review_requires_visible_units_and_flags_conflicting_fields(model):
     _call(client, "edit_listing", {"conversation_id": conv_id, "fields": {"size": "L", "title": "Shirt size M"}})
     length, sleeve = "item_details.measurements.top.length", "item_details.measurements.top.sleeve"
     tape = {"photo": 1, "kind": "tape", "observation": "Collar to hem", "start": 0, "end": 50.8}
-    tag = {"photo": 2, "kind": "tag", "observation": "Tag reads M"}
+    tag = {"photo": 2, "kind": "tag", "observation": "Size tag is unreadable"}
     model(FakeProvider([{"fields": {
         length: {"status": "supported", "evidence": [{**tape, "unit": "cm"}]},
         sleeve: {"status": "mismatch", "evidence": [tape]},
         "title": {"status": "uncertain", "evidence": [tag]},
-        "size": {"status": "mismatch", "evidence": [tag]},
-    }, "conflicts": [["title", "size"], ["unknown", "size"]]}]))
+        "size": {"status": "no_evidence", "evidence": []},
+    }, "conflicts": [["title", "size"], ["unknown", "size"], ["size", "size"]]}]))
     result, error = _call(client, "review_draft_photos", {"conversation_id": conv_id})
     assert not error, result
     assert result["fields"][length]["status"] == "supported"
     assert result["fields"][sleeve] == {"status": "uncertain", "evidence": []}
+    assert result["fields"]["title"]["status"] == "uncertain"
+    assert result["fields"]["size"] == {"status": "no_evidence", "evidence": []}
     assert result["consistency_issues"] == [["title", "size"]]
 
 
