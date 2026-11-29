@@ -1,7 +1,8 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { VendooDraft } from "./vendooDraft";
-import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, Expense, ExpenseInput, ExpenseUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
+import type { ListRequest } from "./contract.gen";
+import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
@@ -103,7 +104,7 @@ import type {
   McpTokenCreateResponse,
   McpTokenPermissions,
 } from "./agentConnection";
-import { browserTimeZone, type GoalMetric, type GoalPeriod, type HomeMutationResponse, type HomeSummaryResponse } from "./home";
+import { browserTimeZone, type HomeMutationResponse, type HomeSummaryResponse } from "./home";
 import type {
   DirectConnectionsStatus, DirectMarketplace, MarketplaceSale, MarketplaceSaleState, SaleDetectionStatus,
   SaleSyncOutcome, SaleTrackerResponse, StillListedResponse,
@@ -150,6 +151,8 @@ export function errorMessage(body: ErrorBody, fallback: string): string {
 
 /** What a plain read accepts: React Query's signal, so a cancelled query stops its request. */
 export interface ReadOptions { signal?: AbortSignal }
+
+export interface ListingQualityConsent { enabled: boolean }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!options) return read<T>(path);
@@ -858,10 +861,10 @@ export const api = {
         method: "PUT",
         body: JSON.stringify({ ready_to_list: readyToList } satisfies ReadyToListInput),
       }),
-    schedule: (convId: string, publishAt: string, marketplaces: string[]) =>
+    schedule: (convId: string, publishAt: string, marketplaces: string[], confirmedEbayAdRate?: string) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, {
         method: "POST",
-        body: JSON.stringify({ publish_at: publishAt, marketplaces, confirm: true } satisfies DraftScheduleInput),
+        body: JSON.stringify({ publish_at: publishAt, marketplaces, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies DraftScheduleInput),
       }),
     unschedule: (convId: string) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, { method: "DELETE" }),
@@ -1034,13 +1037,13 @@ export const api = {
       request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/draft`, {
         method: "POST", body: JSON.stringify({ revision_id: revisionId }),
       }),
-    list: (convId: string, marketplace: NativeMarketplace, revisionId: string) =>
+    list: (convId: string, marketplace: NativeMarketplace, revisionId: string, confirmedEbayAdRate?: string) =>
       request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/list`, {
-        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true }),
+        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
       }),
-    update: (convId: string, marketplace: NativeMarketplace, revisionId: string) =>
+    update: (convId: string, marketplace: NativeMarketplace, revisionId: string, confirmedEbayAdRate?: string) =>
       request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/update`, {
-        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true }),
+        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
       }),
     cancel: (convId: string, marketplace: NativeMarketplace) =>
       request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/cancel`, { method: "POST" }),
@@ -1551,6 +1554,12 @@ export const api = {
         method: "PUT",
         body: JSON.stringify(models),
       }),
+    /** Hosted only: whether this seller shares listing-quality counts. Off until they turn it on. */
+    listingQualityConsent: (options?: ReadOptions) =>
+      read<ListingQualityConsent>("/listing-quality/consent", options),
+    setListingQualityConsent: (enabled: boolean) => request<ListingQualityConsent>("/listing-quality/consent", {
+      method: "PUT", body: JSON.stringify({ enabled }),
+    }),
     sellerRegion: () => read<SellerRegion>("/settings/seller-region"),
     setSellerRegion: (country: SellerCountry) => request<SellerRegion>("/settings/seller-region", {
       method: "PUT", body: JSON.stringify({ country }),
@@ -1903,7 +1912,7 @@ export const api = {
     summary: (timezone = browserTimeZone()) =>
       request<HomeSummaryResponse>(`/home?timezone=${encodeURIComponent(timezone)}`),
     upsertGoal: (
-      body: { period: GoalPeriod; metric: GoalMetric; target: number; label?: string | null },
+      body: GoalInput,
       timezone = browserTimeZone(),
     ) =>
       request<HomeMutationResponse>(`/home/goals?timezone=${encodeURIComponent(timezone)}`, {
@@ -1912,7 +1921,7 @@ export const api = {
       }),
     updateGoal: (
       goalId: string,
-      body: { period?: GoalPeriod; metric?: GoalMetric; target?: number; label?: string | null },
+      body: GoalUpdate,
       timezone = browserTimeZone(),
     ) =>
       request<HomeMutationResponse>(

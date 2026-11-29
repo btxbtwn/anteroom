@@ -10,7 +10,9 @@ import type { PreflightGap } from "../api/nativeMarketplaces";
 const ROW_ALIASES: Record<string, Record<string, string>> = Object.fromEntries(
   ["ebay", "etsy", "poshmark", "mercari", "depop"].map((marketplace) => [marketplace, {
     photos: `marketplace_photos.${marketplace}`,
+    category: `direct_category_ids.${marketplace}`,
     [`marketplace_category_ids.${marketplace}`]: `direct_category_ids.${marketplace}`,
+    [`${marketplace}_specifics.price`]: "price",
   }]),
 ) as Record<string, Record<string, string>>;
 
@@ -19,9 +21,19 @@ Object.assign(ROW_ALIASES.ebay, {
 });
 Object.assign(ROW_ALIASES.poshmark, {
   price: "poshmark_specifics.poshmarkPrice",
+  "poshmark_specifics.price": "poshmark_specifics.poshmarkPrice",
+  sku: "poshmark_specifics.poshmarkSku",
   primaryColor: "poshmark_specifics.colors",
   secondaryColor: "poshmark_specifics.colors",
   size: "poshmark_specifics.inventoryRows",
+});
+Object.assign(ROW_ALIASES.depop, {
+  sku: "depop_specifics.sku",
+  size: "depop_specifics.size",
+  parcel_size: "depop_specifics.parcelSize",
+  national_shipping: "depop_specifics.parcelSize",
+  shipping_methods: "depop_specifics.parcelSize",
+  product_type: "direct_category_ids.depop",
 });
 Object.assign(ROW_ALIASES.mercari, {
   name: "mercari_specifics.title",

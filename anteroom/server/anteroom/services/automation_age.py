@@ -10,8 +10,11 @@ Vendoo job carried, then the item's own listed timestamp.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
+from itertools import batched
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, load_only
 
 from anteroom.models.conversation import Conversation
@@ -24,37 +27,54 @@ from anteroom.services.vendoo_import import VENDOO_MARKETPLACE_ALIASES, parse_no
 PUBLISH_ACTIONS = frozenset({"publish", "list"})
 LIVE_STATES = frozenset({"published", "pending_review"})
 _NOT_A_LISTING = frozenset({"fields_applied", "filling_fields", "queued", "automation", "imported"})
+_NATIVE_PUBLISH_STEPS = {f"native_{market}_{action}": market for market in MARKETPLACES for action in PUBLISH_ACTIONS}
 
 
 class ListedIndex:
-    """Publish successes and Vendoo jobs, loaded once per preview."""
+    """Earliest publish and import dates, batched once per item in a seller's pass."""
 
     def __init__(self) -> None:
-        self.publishes: dict[str, list[tuple[datetime, str]]] = {}
-        self.vendoo_jobs: dict[str, list[datetime]] = {}
+        self.publishes: dict[str, dict[str, datetime]] = {}
+        self.vendoo_jobs: dict[str, datetime] = {}
+        self._loaded: set[str] = set()
 
+    def load(self, db: Session, conversation_ids: Iterable[str]) -> None:
+        # Keep IN parameters bounded for large inventories on both databases.
+        for ids in batched(set(conversation_ids) - self._loaded, 900):
+            self._load_batch(db, ids)
+            self._loaded.update(ids)
 
-def load_listed_index(db: Session) -> ListedIndex:
-    index = ListedIndex()
-    # Only the columns read below: each job's listing snapshot is a whole listing.
-    jobs = db.query(Job).options(load_only(Job.id, Job.conversation_id, Job.status, Job.current_step, Job.vendoo_item_id,
-                                           Job.created_at, Job.updated_at)).all()
-    by_id = {job.id: job for job in jobs}
-    events = db.query(JobEvent).options(load_only(JobEvent.job_id, JobEvent.payload, JobEvent.created_at))
-    for event in events.filter(JobEvent.event_type == "native_result").all():
-        job = by_id.get(event.job_id)
-        found = _publish_event(job, event)
-        if found is not None and job is not None:
-            when, market = found
-            index.publishes.setdefault(job.conversation_id, []).append((when, market))
-    for job in jobs:
-        found = _publish_step(job)
-        if found is not None:
-            when, market = found
-            index.publishes.setdefault(job.conversation_id, []).append((when, market))
-        if _is_vendoo_job(job) and job.created_at is not None:
-            index.vendoo_jobs.setdefault(job.conversation_id, []).append(as_utc(job.created_at))
-    return index
+    def _load_batch(self, db: Session, ids: tuple[str, ...]) -> None:
+        completed = Job.status == "completed"
+        selected = Job.conversation_id.in_(ids)
+        events = db.query(Job.conversation_id, JobEvent.payload, JobEvent.created_at).select_from(JobEvent).join(
+            Job, (Job.id == JobEvent.job_id) & (Job.user_id == JobEvent.user_id),
+        ).filter(selected, completed, JobEvent.event_type == "native_result")
+        for conv_id, payload, created_at in events:
+            found = _publish_event(payload, created_at)
+            if found is not None:
+                self._record_publish(conv_id, *found)
+
+        # A job's snapshot is a whole listing. Read only the age inputs from
+        # jobs that may represent a successful native publish or Vendoo listing.
+        jobs = db.query(Job).options(load_only(Job.conversation_id, Job.status, Job.current_step, Job.vendoo_item_id,
+                                               Job.created_at, Job.updated_at)).filter(
+            selected, Job.created_at.is_not(None),
+            or_(Job.status == "imported", Job.current_step == "imported",
+                completed & or_(Job.current_step.in_(_NATIVE_PUBLISH_STEPS), Job.current_step.startswith("vendoo"),
+                                Job.vendoo_item_id != "")),
+        )
+        for job in jobs:
+            found = _publish_step(job)
+            if found is not None:
+                self._record_publish(job.conversation_id, *found)
+            if _is_vendoo_job(job) and job.created_at is not None:
+                when = as_utc(job.created_at)
+                self.vendoo_jobs[job.conversation_id] = min(self.vendoo_jobs.get(job.conversation_id, when), when)
+
+    def _record_publish(self, conv_id: str, when: datetime, market: str) -> None:
+        dates = self.publishes.setdefault(conv_id, {})
+        dates[market] = min(dates.get(market, when), when)
 
 
 def listed_markets(notes: dict, rows: list[MarketplaceListing]) -> set[str]:
@@ -72,20 +92,20 @@ def resolve_listed_at(
     """``(when, source)`` for this item. ``source`` is what the preview shows."""
     notes = parse_notes(conv.notes)
     candidates: list[tuple[datetime, str]] = []
-    for when, market in index.publishes.get(conv.id, []):
+    for market, when in index.publishes.get(conv.id, {}).items():
         if not wanted or market in wanted:
             candidates.append((when, "publish_job"))
     note_times = _note_times(notes, wanted)
-    vendoo_jobs = index.vendoo_jobs.get(conv.id, [])
+    vendoo_job = index.vendoo_jobs.get(conv.id)
     # An import job's own timestamp is the day it was copied in. Use it only
     # when Vendoo recorded no listed date at all. A date for some other
     # marketplace is not a listed date for the ones this rule names.
-    if note_times and vendoo_jobs:
+    if note_times and vendoo_job is not None:
         candidates.extend((when, "vendoo_job") for when in note_times)
     elif note_times:
         candidates.extend((when, "item_listed") for when in note_times)
-    elif vendoo_jobs and not _note_times(notes, set()):
-        candidates.append((min(vendoo_jobs), "vendoo_job"))
+    elif vendoo_job is not None and not _note_times(notes, set()):
+        candidates.append((vendoo_job, "vendoo_job"))
     row_when = _row_created(rows, wanted)
     if row_when is not None and not any(when < row_when for when, _source in candidates):
         candidates.append((row_when, "marketplace_listing"))
@@ -95,36 +115,24 @@ def resolve_listed_at(
     return when, source
 
 
-def _publish_event(job: Job | None, event: JobEvent) -> tuple[datetime, str] | None:
-    if job is None or job.status != "completed" or event.created_at is None:
+def _publish_event(payload: object, created_at: datetime | None) -> tuple[datetime, str] | None:
+    if not isinstance(payload, dict) or created_at is None:
         return None
-    payload = event.payload if isinstance(event.payload, dict) else {}
     action = str(payload.get("action") or "")
     state = str(payload.get("state") or "")
     market = _market(str(payload.get("marketplace") or ""))
     if payload.get("ok") is not True or action not in PUBLISH_ACTIONS or state not in LIVE_STATES or not market:
         return None
-    return as_utc(event.created_at), market
+    return as_utc(created_at), market
 
 
 def _publish_step(job: Job) -> tuple[datetime, str] | None:
     if job.status != "completed" or job.created_at is None:
         return None
-    market = _native_market(job.current_step or "")
+    market = _NATIVE_PUBLISH_STEPS.get(job.current_step or "")
     if market is None:
         return None
     return as_utc(job.updated_at or job.created_at), market
-
-
-def _native_market(step: str) -> str | None:
-    if not step.startswith("native_"):
-        return None
-    rest = step[len("native_"):]
-    for market in sorted(MARKETPLACES, key=len, reverse=True):
-        prefix = f"{market}_"
-        if rest.startswith(prefix) and rest[len(prefix):] in PUBLISH_ACTIONS:
-            return market
-    return None
 
 
 def _is_vendoo_job(job: Job) -> bool:

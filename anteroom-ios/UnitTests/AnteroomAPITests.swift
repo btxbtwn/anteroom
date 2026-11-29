@@ -192,6 +192,22 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertEqual(sent.json?["confirm"] as? Bool, true)
     }
 
+    func testScheduleSendsTheConfirmedEbayRateOnlyWithEbay() async throws {
+        let answer = #"{"ready_to_list":true,"scheduled_marketplaces":["ebay"]}"#
+        StubProtocol.answer(.init(status: 200, body: answer), .init(status: 200, body: answer))
+        let at = Date(timeIntervalSinceNow: 3600)
+        _ = try await api.scheduleDraft("a", at: at, marketplaces: ["ebay"],
+                                        confirmation: .unitTestOnly(.schedule, ["ebay"], ebayAdRate: "7.5"))
+        _ = try await api.scheduleDraft("a", at: at, marketplaces: ["poshmark"],
+                                        confirmation: .unitTestOnly(.schedule, ["poshmark", "ebay"], ebayAdRate: "7.5"))
+        let sent = StubProtocol.requests
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first?.url?.path, "/api/conversations/a/schedule")
+        XCTAssertEqual(sent.first?.json?["confirm"] as? Bool, true)
+        XCTAssertEqual(sent.first?.json?["confirmed_ebay_ad_rate"] as? String, "7.5")
+        XCTAssertNil(sent.last?.json?["confirmed_ebay_ad_rate"] as? String, "A schedule without eBay sends no rate")
+    }
+
     func testConfirmationCoversOnlyWhatWasConfirmed() {
         let confirmed = SellerConfirmation.unitTestOnly(.delist, ["ebay", "depop"])
         XCTAssertTrue(confirmed.covers(.delist, ["depop"]))

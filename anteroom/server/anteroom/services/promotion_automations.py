@@ -39,7 +39,7 @@ from anteroom.models.promotion_automation import PromotionAutomation, PromotionR
 from anteroom.repositories.queries import JobRepo
 from anteroom.services import listing_promotions as promotions
 from anteroom.services import offer_preview_refusals
-from anteroom.services.automation_age import load_listed_index, resolve_listed_at
+from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.automation_schedule import (
     ScheduleError,
     as_utc,
@@ -457,8 +457,8 @@ def listing(db: Session) -> dict:
     }
 
 
-def _covered(db: Session, row: PromotionAutomation, everything: bool = False) -> list[tuple[Conversation, str, datetime | None]]:
-    """Live listings this automation covers (or every live one), with when each was listed."""
+def _live_targets(db: Session, row: PromotionAutomation, everything: bool) -> list[tuple[Conversation, str]]:
+    """Live listings this automation covers (or every live one)."""
     excluded = set() if everything else set(row.excluded_ids or [])
     if row.scope == "items" and not everything:
         # Query rather than db.get: a draft deleted while the like feed was read may still be cached here.
@@ -466,21 +466,37 @@ def _covered(db: Session, row: PromotionAutomation, everything: bool = False) ->
         convs = [found[conv_id] for conv_id in row.conversation_ids or [] if conv_id in found]
     else:
         convs = db.query(Conversation).filter(Conversation.status != "sold").all()
-    rows_by_item: dict[str, list[MarketplaceListing]] = {}
-    for listing_row in db.query(MarketplaceListing).filter_by(marketplace=row.marketplace).all():
-        rows_by_item.setdefault(listing_row.conversation_id, []).append(listing_row)
-    index = load_listed_index(db)
-    convs = [conv for conv in convs if conv.id not in excluded]
-    known = listings_for(db, [conv for conv in convs if conv.status != "sold"])
+    convs = [conv for conv in convs if conv.id not in excluded and conv.status != "sold"]
+    known = listings_for(db, convs)
     result = []
     for conv in convs:
-        if conv.status == "sold":
-            continue
-        listing_id, reason = promotions.live_entry(known[conv.id].get(row.marketplace) or {}, row.marketplace)
-        if reason:
-            continue
-        listed_at = resolve_listed_at(index, conv, rows_by_item.get(conv.id, []), {row.marketplace})[0]
-        result.append((conv, listing_id, as_utc(listed_at).replace(tzinfo=None) if listed_at else None))
+        listing_id, _ = promotions.live_entry(known[conv.id].get(row.marketplace) or {}, row.marketplace)
+        if listing_id is not None:
+            result.append((conv, listing_id))
+    return result
+
+
+def _with_listing_age(
+    db: Session,
+    marketplace: str,
+    targets: list[tuple[Conversation, str]],
+    index: ListedIndex,
+) -> list[tuple[Conversation, str, datetime | None]]:
+    if not targets:
+        return []
+
+    conv_ids = {conv.id for conv, _ in targets}
+    index.load(db, conv_ids)
+    rows_by_item: dict[str, list[MarketplaceListing]] = {}
+    for listing_row in db.query(MarketplaceListing).filter(
+        MarketplaceListing.marketplace == marketplace,
+        MarketplaceListing.conversation_id.in_(conv_ids),
+    ):
+        rows_by_item.setdefault(listing_row.conversation_id, []).append(listing_row)
+    result = []
+    for conv, listing_id in targets:
+        listed_at, _ = resolve_listed_at(index, conv, rows_by_item.get(conv.id, []), {marketplace})
+        result.append((conv, listing_id, listed_at.replace(tzinfo=None) if listed_at else None))
     return result
 
 
@@ -491,7 +507,8 @@ def coverage(db: Session, automation_id: str) -> dict:
     chosen, excluded = set(row.conversation_ids or []), set(row.excluded_ids or [])
     now = _now()
     items = []
-    for conv, listing_id, listed_at in _covered(db, row, everything=True)[:MAX_LISTED_ITEMS]:
+    targets = _live_targets(db, row, everything=True)[:MAX_LISTED_ITEMS]
+    for conv, listing_id, listed_at in _with_listing_age(db, row.marketplace, targets, ListedIndex()):
         days = (now - listed_at).days if listed_at else None
         items.append({"conversation_id": conv.id, "title": conv.title, "listing_id": listing_id, "listed_days": days,
                       "floor": dollars(floors[listing_id]) if listing_id in floors else None,
@@ -692,15 +709,19 @@ def _prepare_round(
     automation_id: str,
     now: datetime,
     like_events: dict[str, datetime] | None,
+    listed_index: ListedIndex,
 ) -> tuple[list[tuple[str, str, str]], int | None, set[str], dict[str, datetime]]:
     row = db.get(PromotionAutomation, automation_id)
     if row is None:
         return [], None, set(), {}
-    covered = _covered(db, row)
+    covered = _live_targets(db, row, everything=False)
+    candidates = covered if like_events is None else [
+        (conv, listing_id) for conv, listing_id in covered if listing_id in like_events
+    ]
+    dated = _with_listing_age(db, row.marketplace, candidates, listed_index)
     targets = [
         (conv.id, getattr(conv, "title", "") or "", listing_id)
-        for conv, listing_id, listed_at in _order(db, row, covered)
-        if (like_events is None or listing_id in like_events)
+        for conv, listing_id, listed_at in _order(db, row, dated)
         if not row.min_days_listed or (listed_at and (now - listed_at).days >= row.min_days_listed)
     ]
     remaining = (row.daily_cap or 0) - _shares_today(db, row.marketplace, now) if row.action == "share" else None
@@ -820,7 +841,8 @@ def _abandon_round(db: Session, started: _StartedRound, now: datetime) -> None:
 
 
 async def run_round(automation_id: str, *, expected_next_run_at: datetime | None = None,
-                    sleep=asyncio.sleep, like_events: dict[str, datetime] | None = None) -> PromotionRun | None:
+                    sleep=asyncio.sleep, like_events: dict[str, datetime] | None = None,
+                    listed_index: ListedIndex | None = None) -> PromotionRun | None:
     """One round: share listings, run follow/unfollow, or send offers/bundles. Stops at the first limit."""
     now = _now()
     async def abandon(started: _StartedRound | None) -> None:
@@ -872,7 +894,9 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
             stop_note = "Current hour is set to none in the 24-hour sharing schedule."
             return await in_worker_session(_finish_round, run_id, counts, stop_note, reasons)
 
-        targets, remaining, waiting, held = await in_worker_session(_prepare_round, automation_id, now, like_events)
+        targets, remaining, waiting, held = await in_worker_session(
+            _prepare_round, automation_id, now, like_events, listed_index or ListedIndex(),
+        )
         reads = 0
         for conv_id, conv_title, listing_id in targets:
             new_like_at = like_events.get(listing_id) if like_events is not None else None
@@ -1157,6 +1181,7 @@ async def tick(
     sleep=asyncio.sleep,
     marketplaces: tuple[str, ...] | None = None,
     skip_cloud: bool = False,
+    listed_index: ListedIndex | None = None,
 ) -> int:
     """Run every due automation, one at a time. A busy slot waits for the next tick."""
     moment = now or _now()
@@ -1165,6 +1190,7 @@ async def tick(
     )
     lane = "cloud" if marketplaces is not None else "chrome" if skip_cloud else "desktop"
     history = tick_history(lane)
+    listed_index = listed_index or ListedIndex()
     ran = 0
     blocked = {}
     for index, row in enumerate(due):
@@ -1177,7 +1203,7 @@ async def tick(
             if await run_worker_db_step(_awaiting_chrome_at, next_run_at, moment, marketplace):
                 blocked[row] = "chrome_disconnected"
                 continue
-            if await run_round(automation_id, expected_next_run_at=next_run_at, sleep=sleep) is not None:
+            if await run_round(automation_id, expected_next_run_at=next_run_at, sleep=sleep, listed_index=listed_index) is not None:
                 ran += 1
                 blocked[row] = "started_late"
             else:
@@ -1246,7 +1272,7 @@ def _filter_like_events(
     row = db.get(PromotionAutomation, automation_id)
     if row is None or not row.enabled:
         return {}
-    covered = {target[1] for target in _covered(db, row)}
+    covered = {listing_id for _, listing_id in _live_targets(db, row, everything=False)}
     # The feed is re-read from the same start every minute, so a like this
     # rule has already checked the listing for would otherwise read it again
     # on every tick. Failed reads must retry. The Bridge truncates events to
@@ -1261,7 +1287,7 @@ def _filter_like_events(
         or_(ListingPromotion.state != "skipped", ListingPromotion.sent_at.is_not(None),
             ListingPromotion.note.is_(None),
             ~ListingPromotion.note.startswith("no new likers since the last offer")),
-    ).group_by(ListingPromotion.listing_id).all()) if events else {}
+    ).group_by(ListingPromotion.listing_id).all())
     return {
         key: at for key, at in events.items()
         if key in covered
@@ -1275,6 +1301,7 @@ async def check_new_likes(
     sleep=asyncio.sleep,
     marketplaces: tuple[str, ...] | None = None,
     skip_cloud: bool = False,
+    listed_index: ListedIndex | None = None,
 ) -> int:
     """Check bounded recent-like feeds once per minute, only for approved rules.
 
@@ -1288,6 +1315,7 @@ async def check_new_likes(
         lambda db: _offer_automations(db, marketplaces=marketplaces, skip_cloud=skip_cloud)
     )
     feeds: dict[str, tuple[datetime, dict, bool]] = {}
+    index = listed_index or ListedIndex()
     ran = 0
     for automation_id, marketplace in rules:
         state, since = await in_worker_session(_check_like_rule_state, automation_id)
@@ -1349,9 +1377,11 @@ async def check_new_likes(
         except (ValueError, KeyError, TypeError, AttributeError):
             await in_worker_session(_pause_by_id, automation_id, "The recent-like feed changed. Anteroom needs an update.")
             continue
+        if not events:
+            continue
         filtered = await in_worker_session(_filter_like_events, automation_id, marketplace, events)
         if filtered:
-            await run_round(automation_id, sleep=sleep, like_events=filtered)
+            await run_round(automation_id, sleep=sleep, like_events=filtered, listed_index=index)
             ran += 1
     return ran
 
@@ -1379,8 +1409,9 @@ async def _timer() -> None:
         if account_shown():
             continue
         try:
-            await check_new_likes()
-            await tick()
+            index = ListedIndex()
+            await check_new_likes(listed_index=index)
+            await tick(listed_index=index)
         except Exception:  # noqa: BLE001 - one bad round must not stop the clock
             log_pass_failure("local", "desktop")
 

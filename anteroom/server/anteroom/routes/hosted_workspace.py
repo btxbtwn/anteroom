@@ -24,7 +24,7 @@ from anteroom.routes import api_contract as contract
 from anteroom.routes.api_contract import CONFLICT, NOT_FOUND, REFUSED
 from anteroom.routes.hosted_direct_listing import ACTION_MARKETPLACES
 from anteroom.routes.suggestions import SuggestionsResponse
-from anteroom.services import generation_feedback, user_settings
+from anteroom.services import generation_feedback, listing_quality, user_settings
 from anteroom.services.hosted_database import get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.hosted_listing_contract import editable_listing, stored_listing_fields
@@ -372,6 +372,10 @@ def get_listing(identity: str, db=Depends(get_seller_db, scope="function")):
 
 @router.put('/conversations/{identity}/listing', response_model=contract.ListingSaveResult, responses={**NOT_FOUND, **CONFLICT})
 def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_seller_db, scope="function")):
+    return _save_listing(identity, body, db)
+
+
+def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: bool = False):
     import copy
     payload = copy.deepcopy(editable_listing(body.listing))
     conv = conversation(db, identity, lock=True)
@@ -394,6 +398,13 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
     previous = before.listing_json if before else {}
     preserve_smart_pricing_toggle(previous, payload)
     prepare_user_listing(previous, payload)
+    from anteroom.services.ebay_listing_promotion import selection
+    from anteroom.services.listing_result import ListingProblem
+
+    try:
+        selection(payload)
+    except ListingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
     match_general_category(db, previous, payload)
     from anteroom.services.unsent_edits import normalized_listing_hash
 
@@ -424,6 +435,7 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
         stored['title'] = title or ''
     validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
     revision_id = revision.id
+    listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
@@ -583,24 +595,28 @@ def photos(identity: str, marketplace: str | None = None, db=Depends(get_seller_
 
 
 @router.get('/conversations/{identity}/photos/{photo_id}/bytes')
-def photo_bytes(identity: str, photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
+                db=Depends(get_seller_db, scope="function")):
     from anteroom.services.hosted_photos import storage_call
     row = owned_photo(db, identity, photo_id)
-    key = row.stored_filename
+    key, version = row.stored_filename, row.checksum
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
     data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
                         owner=request.state.seller.user_id)
-    return Response(data, media_type='image/jpeg')
+    # The URL names this version of the photo, so the browser keeps it for this sign-in.
+    kept = bool(v) and v == (version or '')[:12]
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
+                                                           'Vary': 'Authorization'} if kept else None)
 
 
 @router.get('/photos/{photo_id}')
-def photo_by_id(photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
         raise HTTPException(404, 'Photo not found')
-    return photo_bytes(row.conversation_id, photo_id, request, db)
+    return photo_bytes(row.conversation_id, photo_id, request, v=v, db=db)
 
 
 @router.delete('/conversations/{identity}/photos/{photo_id}')
@@ -707,7 +723,8 @@ class RestoreInput(BaseModel):
 @router.post('/conversations/{identity}/revisions/{revision_id}/restore')
 def restore_revision(identity: str, revision_id: str, body: RestoreInput, db=Depends(get_seller_db, scope="function")):
     earlier = get_revision(identity, revision_id, db)
-    result = save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id), db)
+    result = _save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id),
+                           db, restore=True)
     return {'ok': True, 'revision_id': result['revision_id']}
 
 

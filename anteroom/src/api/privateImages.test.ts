@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PhotoLoadError, cachedPrivateImage, forgetDeviceImages, loadPrivateImage } from "./privateImages";
+import { PhotoLoadError, cachedPrivateImage, forgetDeviceImages, forgetPrivateImage, loadPrivateImage } from "./privateImages";
 import { installHostedApiSession } from "./transport";
 
 let uninstall: () => void = () => {};
@@ -28,14 +28,19 @@ afterEach(() => { uninstall(); vi.unstubAllGlobals(); });
 /** Cache Storage as the browser has it: named caches of request URL to response. */
 function deviceCaches() {
   const stores = new Map<string, Map<string, Response>>();
+  const keyOf = (request: RequestInfo | URL) => {
+    if (typeof request === "string") return request;
+    const parsed = request instanceof URL ? request : new URL(request.url);
+    return parsed.pathname + parsed.search;
+  };
   const open = async (name: string) => {
     if (!stores.has(name)) stores.set(name, new Map());
     const store = stores.get(name)!;
     return {
-      match: async (url: string) => store.get(url)?.clone(),
-      put: async (url: string, response: Response) => { store.set(url, response); },
+      match: async (url: RequestInfo | URL) => store.get(keyOf(url))?.clone(),
+      put: async (url: RequestInfo | URL, response: Response) => { store.set(keyOf(url), response); },
       keys: async () => [...store.keys()].map(url => new Request(new URL(url, "https://anteroom.test"))),
-      delete: async (url: string) => store.delete(url),
+      delete: async (url: RequestInfo | URL) => store.delete(keyOf(url)),
     };
   };
   return { stores, api: { open, keys: async () => [...stores.keys()], delete: async (name: string) => stores.delete(name) } };
@@ -106,12 +111,83 @@ it("lets a sign-in prune supersede an earlier signed-out clear without deleting 
   expect([...device.stores.keys()]).toEqual(["anteroom-thumbnails:bob"]);
 });
 
-it("does not keep full-size photos on the device", async () => {
+it("keeps versioned full-size photos on the device and fetches a new version again", async () => {
   const device = deviceCaches();
   vi.stubGlobal("caches", device.api);
-  await loadPrivateImage("/api/photos/full?v=abc");
+  const v1 = "/api/conversations/c1/photos/p1/bytes?v=abc123";
+  const v2 = "/api/conversations/c1/photos/p1/bytes?v=def456";
+
+  await loadPrivateImage(v1);
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.has(v1)).toBe(true));
+
+  // A reload starts with an empty page cache and a new sign-in token; opening again makes no network request.
+  signIn("bob");
+  signIn("alice");
+  expect(cachedPrivateImage(v1)).toBeUndefined();
+  expect(await loadPrivateImage(v1)).toMatch(/^blob:/);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // A replaced/edited photo carries a new version and is fetched again.
+  expect(await loadPrivateImage(v2)).toMatch(/^blob:/);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.has(v2)).toBe(true));
+});
+
+it("does not keep unversioned full-size photos on the device", async () => {
+  const device = deviceCaches();
+  vi.stubGlobal("caches", device.api);
+  await loadPrivateImage("/api/conversations/c1/photos/p1/bytes");
+  await loadPrivateImage("/api/conversations/c1/photos/p1/bytes?v=");
   await Promise.resolve();
   expect(device.stores.size).toBe(0);
+});
+
+it("keeps each seller's full-size photos apart and clears them on sign-out or prune", async () => {
+  const device = deviceCaches();
+  vi.stubGlobal("caches", device.api);
+  const src = "/api/conversations/c1/photos/p1/bytes?v=abc";
+  await loadPrivateImage(src);
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.has(src)).toBe(true));
+
+  // Another seller signing in on the same device cannot read Alice's cached photo.
+  signIn("bob");
+  await loadPrivateImage(src);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:bob")?.has(src)).toBe(true));
+
+  // Sign-in prune removes Alice's full-size cache while keeping Bob's.
+  await forgetDeviceImages("bob");
+  expect([...device.stores.keys()]).toEqual(["anteroom-photos:bob"]);
+
+  // Sign-out clears Bob's full-size cache too.
+  await forgetDeviceImages();
+  expect([...device.stores.keys()]).toEqual([]);
+});
+
+it("bounds full-size photos kept on the device by dropping the oldest entries", async () => {
+  const device = deviceCaches();
+  vi.stubGlobal("caches", device.api);
+  for (let i = 0; i < 105; i += 1) {
+    await loadPrivateImage(`/api/conversations/c1/photos/p${i}/bytes?v=v${i}`);
+  }
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.size).toBe(100));
+  const kept = device.stores.get("anteroom-photos:alice")!;
+  expect(kept.has("/api/conversations/c1/photos/p0/bytes?v=v0")).toBe(false);
+  expect(kept.has("/api/conversations/c1/photos/p4/bytes?v=v4")).toBe(false);
+  expect(kept.has("/api/conversations/c1/photos/p5/bytes?v=v5")).toBe(true);
+  expect(kept.has("/api/conversations/c1/photos/p104/bytes?v=v104")).toBe(true);
+});
+
+it("drops a full-size photo from the device cache on forgetPrivateImage so Retry fetches again", async () => {
+  const device = deviceCaches();
+  vi.stubGlobal("caches", device.api);
+  const src = "/api/conversations/c1/photos/unreadable/bytes?v=1";
+  await loadPrivateImage(src);
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.has(src)).toBe(true));
+
+  forgetPrivateImage(src);
+  await loadPrivateImage(src);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("loads a cover once and shows it again without downloading it", async () => {

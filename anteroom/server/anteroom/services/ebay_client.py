@@ -39,12 +39,14 @@ class EbayFailure(RuntimeError):
     """eBay's answer, in plain words, with eBay's own message kept beside it."""
 
     def __init__(self, message: str, status: int = 502, *, code: str | None = None,
-                 marketplace_message: str | None = None, retry_after_s: int | None = None):
+                 marketplace_message: str | None = None, retry_after_s: int | None = None,
+                 fields: list[dict] | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.marketplace_message = marketplace_message
         self.retry_after_s = retry_after_s
+        self.fields = fields
 
 
 def ebay_message(response) -> str | None:
@@ -75,6 +77,59 @@ def ebay_message(response) -> str | None:
 # What an eBay outage says, so a caller can tell it from a failure raised by hand.
 EBAY_DOWN = "eBay is having trouble right now. Try again in a few minutes."
 
+_EBAY_FIELD_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
+    (re.compile(r"merchantLocationKey|inventory location|item location", re.I),
+     "eBay needs an inventory location. Set your Ships From ZIP in Settings.",
+     "missing_fields", "settings.ebay.merchant_location_key"),
+    (re.compile(r"fulfillmentPolicyId|paymentPolicyId|returnPolicyId|business polic|listingPolicies", re.I),
+     "eBay needs valid shipping, payment, and return policies. Check your eBay settings in Settings → Connections.",
+     "rejected", "settings.ebay.policies"),
+    (re.compile(r"\bcategoryId\b|leaf category|invalid category|primary category", re.I),
+     "eBay needs a specific leaf category for this item.",
+     "missing_fields", "direct_category_ids.ebay"),
+    (re.compile(r"\bcondition\b.*(?:invalid|not supported|not allowed|required|missing)", re.I),
+     "eBay doesn't accept this condition for the chosen category. Choose another condition.",
+     "missing_fields", "ebay_specifics.condition"),
+    (re.compile(r"\btitle\b.*(?:required|missing|too long|exceed|invalid|character)", re.I),
+     "eBay didn't accept the title. Shorten or adjust the title and try again.",
+     "missing_fields", "ebay_specifics.title"),
+    (re.compile(r"\bdescription\b.*(?:required|missing|invalid|too long)", re.I),
+     "eBay didn't accept the description. Review the description and try again.",
+     "missing_fields", "ebay_specifics.description"),
+    (re.compile(r"\b(?:price|pricingSummary)\b.*(?:required|missing|invalid|positive|minimum|greater than)", re.I),
+     "eBay didn't accept the price. Check the price and try again.",
+     "missing_fields", "price"),
+    (re.compile(r"\b(?:imageUrls|picture|photo)\b.*(?:required|missing|invalid|at least|minimum)", re.I),
+     "eBay didn't accept the listing photos. Check your photos and try again.",
+     "missing_fields", "photos"),
+    (re.compile(r"\bsku\b.*(?:already exists|duplicate|in use)", re.I),
+     "eBay already has a listing with this SKU. Change the SKU and try again.",
+     "missing_fields", "sku"),
+    (re.compile(r"packageWeightAndSize|package weight|shipping weight", re.I),
+     "eBay needs valid package weight and dimensions for shipping.",
+     "missing_fields", "weight_oz"),
+)
+
+
+def _classify_ebay_400(message: str | None) -> tuple[str, str, list[dict] | None]:
+    """Turn a 400 eBay error body into plain English and editable field targets when recognizable."""
+    text = message or ""
+    aspects: list[str] = []
+    for match in re.finditer(r"(?:The\s+)?[Ii]tem specific\s+([A-Za-z0-9 /&-]{2,40}?)\s+is missing", text):
+        aspect = match.group(1).strip()
+        if aspect and aspect not in aspects:
+            aspects.append(aspect)
+    if aspects:
+        summary = f"eBay needs {', '.join(aspects)}."
+        return summary, "missing_fields", [
+            {"field": f"ebay_specifics.category_specifics.{aspect}", "message": f"eBay needs {aspect}."}
+            for aspect in aspects
+        ]
+    for pattern, plain, code, field in _EBAY_FIELD_RULES:
+        if pattern.search(text):
+            return plain, code, [{"field": field, "message": plain}]
+    return "eBay did not accept some of this listing's details.", "rejected", None
+
 
 def _failure_for(response) -> EbayFailure:
     from anteroom.services.listing_result import retry_after_seconds
@@ -99,9 +154,13 @@ def _failure_for(response) -> EbayFailure:
     # Plain words for the seller; eBay's own reason, codes included, goes beside them.
     if status >= 500:
         return EbayFailure(EBAY_DOWN, status, marketplace_message=message)
-    text = "eBay could not find this listing. It may have ended or been removed in eBay." if status == 404 \
-        else "eBay did not accept some of this listing's details."
-    return EbayFailure(text, status, code="rejected" if 400 <= status < 500 else None, marketplace_message=message)
+    if status == 404:
+        return EbayFailure("eBay could not find this listing. It may have ended or been removed in eBay.", 404,
+                           code="rejected", marketplace_message=message)
+    if 400 <= status < 500:
+        text, code, fields = _classify_ebay_400(message)
+        return EbayFailure(text, status, code=code, marketplace_message=message, fields=fields)
+    return EbayFailure("eBay did not accept some of this listing's details.", status, code=None, marketplace_message=message)
 
 
 def segment(value: str) -> str:
@@ -264,7 +323,6 @@ class EbayClient:
             if root.findtext("e:Ack", namespaces=NS) not in ("Success", "Warning"):
                 from anteroom.services.listing_result import scrub
 
-                codes = [e.text for e in root.findall("e:Errors/e:ErrorCode", NS) if e.text and e.text.isdigit()]
                 short = ""
                 for err in root.findall("e:Errors", NS):
                     text = " ".join((err.findtext("e:ShortMessage", namespaces=NS) or "").split())
@@ -275,7 +333,7 @@ class EbayClient:
                 said = " | ".join(f"{e.findtext('e:ErrorCode', namespaces=NS) or ''}: "
                                   f"{e.findtext('e:LongMessage', namespaces=NS) or e.findtext('e:ShortMessage', namespaces=NS) or ''}"
                                   for e in root.findall("e:Errors", NS)[:5])
-                raise EbayFailure(f"eBay rejected the listing request.{detail} Error code: {', '.join(codes) or 'unknown'}.",
+                raise EbayFailure(f"eBay rejected the listing request.{detail}",
                                   code="rejected", marketplace_message=scrub(said))
             return {"xml": root}
         result = response.json() if response.content else {}

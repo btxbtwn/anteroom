@@ -63,6 +63,82 @@ final class FastLoadingTests: XCTestCase {
         XCTAssertEqual(stored, Data("new".utf8))
     }
 
+    // MARK: Full-size photos
+
+    func testFullSizePhotoWithVersionIsKeptOnDiskAndNewVersionFetchesAgain() async throws {
+        StubProtocol.answer([
+            { request in
+                let version = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "v" })?.value ?? "none"
+                return .init(status: 200, body: "full-\(version)")
+            }
+        ])
+        let first = try await api.photoData(listingID: "c1", photoID: "p1", version: "abc123")
+        XCTAssertEqual(first, Data("full-abc123".utf8))
+        let sent = try XCTUnwrap(StubProtocol.requests.first?.url)
+        XCTAssertEqual(sent.path, "/api/conversations/c1/photos/p1/bytes")
+        let query = URLComponents(url: sent, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query, [URLQueryItem(name: "v", value: "abc123")])
+
+        // Opening the same photo again — even on a reopened client — reads from disk with no network call.
+        let again = try await api.photoData(listingID: "c1", photoID: "p1", version: "abc123")
+        let reopened = try await signIn.api(cache: cache).photoData(listingID: "c1", photoID: "p1", version: "abc123")
+        XCTAssertEqual(again, first)
+        XCTAssertEqual(reopened, first)
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+
+        // A replaced or edited photo carries a new version and is fetched again.
+        let replaced = try await api.photoData(listingID: "c1", photoID: "p1", version: "def456")
+        XCTAssertEqual(replaced, Data("full-def456".utf8))
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+    }
+
+    func testFullSizePhotoWithoutVersionIsNotKept() async throws {
+        StubProtocol.answer(.init(status: 200, body: "full-bytes"))
+        _ = try await api.photoData(listingID: "c1", photoID: "p1")
+        _ = try await api.photoData(listingID: "c1", photoID: "p1")
+        _ = try await api.photoData(listingID: "c1", photoID: "p1", version: "")
+        XCTAssertEqual(StubProtocol.requests.count, 3)
+        let query = URLComponents(url: try XCTUnwrap(StubProtocol.requests.first?.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertNil(query)
+    }
+
+    func testSignOutEmptiesKeptFullSizePhotos() async throws {
+        StubProtocol.answer(.init(status: 200, body: "full-bytes"))
+        _ = try await api.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        await api.forgetSeller()
+        _ = try await api.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+    }
+
+    func testFullSizePhotoRespectsCacheSizeLimit() async throws {
+        let smallCache = ImmutableReadCache(directory: StubSignIn.temporaryFolder(), limit: 16)
+        let smallAPI = signIn.api(cache: smallCache)
+        StubProtocol.answer([
+            { request in
+                let path = request.url?.path ?? ""
+                if path.contains("/oversized/") { return .init(status: 200, body: String(repeating: "x", count: 20)) }
+                return .init(status: 200, body: String(repeating: "a", count: 10))
+            }
+        ])
+        // A single photo larger than the cache limit is not kept on disk.
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "oversized", version: "v1")
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "oversized", version: "v1")
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+
+        // Two 10-byte photos exceed the 16-byte limit, so the oldest is trimmed.
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        try await Task.sleep(nanoseconds: 10_000_000)
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "p2", version: "v1")
+        XCTAssertEqual(StubProtocol.requests.count, 4)
+
+        // p2 stays cached; p1 was trimmed and fetches again.
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "p2", version: "v1")
+        XCTAssertEqual(StubProtocol.requests.count, 4)
+        _ = try await smallAPI.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        XCTAssertEqual(StubProtocol.requests.count, 5)
+    }
+
     // MARK: Thumbnail queue
 
     func testUrgentCallersGoAheadOfWaitingOnes() async throws {

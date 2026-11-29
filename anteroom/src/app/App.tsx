@@ -7,7 +7,6 @@ import { api } from "../api/client";
 import { refreshInventory, refreshInventoryNow } from "../api/inventoryRefresh";
 import { BUSY_POLL_MS, IDLE_POLL_MS, hasOpenJob, inventoryPollMs, pollMs } from "../api/polling";
 import { useReloadStaleFrontend } from "../components/BuildVersion";
-import { isChatToggleShortcut } from "../components/ListingChatPopup";
 import { AntAvatar } from "../components/AntAvatar";
 import { ListingSession } from "../components/listingSession";
 import { HostedSetupChecklist, SetupChecklist } from "../components/SetupChecklist";
@@ -146,6 +145,7 @@ export function App() {
   const [threadsWidth, setThreadsWidth] = usePanelWidth("threads");
   const [sidebarCollapsed, setSidebarCollapsed] = usePanelCollapsed("sidebar");
   // On desktop the listing's chat is a column beside the form, or a pop-up over it when narrow; minimized, it is a pill.
+  // Minimizing is remembered; ListingPanes decides per listing whether it opens (and handles ⌘J).
   const [chatMinimized, setChatMinimized] = usePanelCollapsed("listing-chat");
   const setChatOpen = useCallback((open: boolean) => setChatMinimized(!open), [setChatMinimized]);
   // Chat history opens from the History button and starts closed, as a side sheet does.
@@ -397,11 +397,11 @@ export function App() {
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
   };
-  const openConnections = () => {
+  const openConnections = (targetId?: string) => {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     setSettingsSection("connections");
-    setSettingsTargetId(null);
+    setSettingsTargetId(typeof targetId === "string" ? targetId : null);
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
@@ -522,17 +522,6 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeView, isMobile, mobileSidebarOpen]);
-
-  useEffect(() => {
-    if (isMobile || activeView !== "listings" || !selectedConvId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isChatToggleShortcut(event) || isConfirmDialogOpen()) return;
-      event.preventDefault();
-      setChatMinimized(!chatMinimized);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMobile, activeView, selectedConvId, chatMinimized, setChatMinimized]);
 
   const showMailToolbar = activeView === "listings" && mobileListOpen;
 
@@ -779,6 +768,7 @@ export function App() {
       },
       cleared: clearListingWorkspace,
       editInventoryLocation: openShipsFromZip,
+      openConnections: (targetId) => openConnections(targetId),
       bulkCreated: (listings, generate) => {
         if (generate) void generateBatch(listings);
         const first = listings.find((listing) => listing.convId)?.convId;
@@ -795,6 +785,7 @@ export function App() {
     askChat: (id, text) => paneHandlers.current?.askChat(id, text),
     cleared: (id) => paneHandlers.current?.cleared(id),
     editInventoryLocation: () => paneHandlers.current?.editInventoryLocation(),
+    openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
     bulkCreated: (listings, generate) => paneHandlers.current?.bulkCreated(listings, generate),
   }), []);
   const generation = runtime.features.has("generation");

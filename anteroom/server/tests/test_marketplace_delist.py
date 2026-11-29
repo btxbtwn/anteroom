@@ -194,6 +194,19 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertEqual(self.client.get(self.base).json()["mercari"]["state"], "live")
         self.ebay.assert_not_called()
 
+    def test_depop_app_share_page_links_to_the_canonical_product(self):
+        share = "https://depop.app.link/example"
+        def answer(request):
+            self.assertEqual(str(request.url), share)
+            return httpx.Response(200, text='<meta property="og:url" content="https://www.depop.com/products/shop-jeans/?utm_source=share">')
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        with patch("anteroom.services.depop_share_link.httpx.AsyncClient", return_value=client):
+            result = self.client.post(f"{self.base}/depop/mark", json={"state": "listed", "url": share})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["depop"]["url"], "https://www.depop.com/products/shop-jeans/")
+        self.assertEqual(result.json()["depop"]["listing_id"], "shop-jeans")
+
     def test_marking_listed_with_the_link_anteroom_deleted_needs_confirmation(self):
         self.client.post(f"{self.base}/mercari/mark", json={"state": "listed", "url": URLS["mercari"]})
         self.assertEqual(self.client.post(f"{self.base}/delist", json={"marketplaces": ["mercari"], "confirm": True}).json()["mercari"]["state"], "deleted")
@@ -707,6 +720,14 @@ class MarketplaceStepsTest(unittest.IsolatedAsyncioTestCase):
             client.trading.assert_awaited_once_with("EndFixedPriceItem", {"ItemID": "377507697747", "EndingReason": "NotAvailable"})
             client.trading.side_effect = EbayFailure("eBay rejected the listing request. Error code: 1047.")
             self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.", marketplace_message="1047: Listing has ended.")
+            self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.", marketplace_message="17: Notice | 1047: Listing has ended.")
+            self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.",
+                                                     marketplace_message="21047: Item 123410475512 cannot be ended right now.")
+            with self.assertRaises(EbayFailure):
+                await d._delete_ebay("123410475512")
             client.trading.side_effect = EbayFailure("eBay rejected the listing request. Error code: 17.")
             with self.assertRaises(EbayFailure):
                 await d._delete_ebay("377507697747")

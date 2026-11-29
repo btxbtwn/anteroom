@@ -142,14 +142,14 @@ private struct FullPhoto: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: photo.version ?? photo.id) {
             do {
-                let data = try await api.photoData(listingID: listingID, photoID: photo.id)
+                let data = try await api.photoData(listingID: listingID, photoID: photo.id, version: photo.version)
                 let decoded = await Task.detached(priority: .userInitiated) {
                     PhotoPreparer.thumbnail(from: data, maxPixels: 2400)
                 }.value
                 image = decoded
                 failed = decoded == nil
             } catch {
-                failed = true
+                if !error.isCancellation { failed = true }
             }
         }
     }
