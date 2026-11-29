@@ -211,7 +211,7 @@ async def run_claimed(task_id, owner, token, *, heartbeat_loop: BackgroundLoop):
 
 
 async def serve(engine, stopping, *, max_concurrency: int | None = None):
-    from anteroom.services import shared_http
+    from anteroom.services import shared_http, worker_pressure
 
     shared_http.keep_connection_on_this_loop()
     limit = _worker_concurrency(max_concurrency)
@@ -221,6 +221,7 @@ async def serve(engine, stopping, *, max_concurrency: int | None = None):
 
     def settled(task):
         active.discard(task)
+        worker_pressure.set_gauge('drafts', len(active))
         slots.release()
         if not task.cancelled() and task.exception() is not None:
             # Exception text can contain private database parameters.
@@ -257,6 +258,7 @@ async def serve(engine, stopping, *, max_concurrency: int | None = None):
                 else:
                     task = asyncio.create_task(run_claimed(*claimed, heartbeat_loop=heartbeats))
                     active.add(task)
+                    worker_pressure.set_gauge('drafts', len(active))
                     task.add_done_callback(settled)
                     handed_off = True
             finally:

@@ -786,7 +786,7 @@ async function runMercariNative(msg, recovery = false) {
       const id = mercariDraftId(payload.draft_url);
       if (!id || payload.confirm !== true || !/^m\d{6,}$/.test(payload.listing_id)) return nativeRefusal('Confirm the original listing and replacement draft.');
       const common = await mercariExpected(payload.listing, payload.deadline);
-      return await deleteMercari(payload.listing_id, payload.deadline, async () => {
+      return await deleteMercari(payload.listing_id, payload.deadline, undefined, false, async () => {
         verifyMercariReplacement(await readMercariDraft(id, payload.deadline), id, common, payload.expected_photo_ids);
         stage = 'writing';
       });

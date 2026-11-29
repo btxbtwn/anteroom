@@ -419,6 +419,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         watching_chrome_waits = chrome_wait_connections.watch(database_engine)
         from anteroom.services import process_handoff
         process_handoff.reset()
+        from anteroom.services import worker_pressure
+        worker_pressure.install()
+        # Memory, children and runner queues once a minute, for #2358.
+        stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
         if app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
             # Open draft and assistant streams wait for Postgres to announce new progress.
@@ -564,6 +568,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 await asyncio.gather(handoff_done(), worker_done())
             finally:
                 await asyncio.gather(*(asyncio.to_thread(background.stop) for background in backgrounds))
+                await asyncio.to_thread(stop_pressure)
                 await asyncio.to_thread(task_signals.stop)
                 if stop_database_watch is not None:
                     await asyncio.to_thread(stop_database_watch)
@@ -726,10 +731,11 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     from anteroom.routes.listings import (
         get_draft_schedule, schedule_draft_publish, set_draft_ready_to_list, unschedule_draft_publish,
     )
-    app.add_api_route('/api/conversations/{conv_id}/schedule', get_draft_schedule, methods=['GET'])
-    app.add_api_route('/api/conversations/{conv_id}/schedule/ready', set_draft_ready_to_list, methods=['PUT'])
-    app.add_api_route('/api/conversations/{conv_id}/schedule', schedule_draft_publish, methods=['POST'])
-    app.add_api_route('/api/conversations/{conv_id}/schedule', unschedule_draft_publish, methods=['DELETE'])
+    from anteroom.routes.api_contract import SCHEDULE_REFUSED, DraftSchedule
+    for method, path, handler in (('GET', '', get_draft_schedule), ('PUT', '/ready', set_draft_ready_to_list),
+                                  ('POST', '', schedule_draft_publish), ('DELETE', '', unschedule_draft_publish)):
+        app.add_api_route('/api/conversations/{conv_id}/schedule' + path, handler, methods=[method],
+                          response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
     from anteroom.routes.catalog import categories as catalog_categories, choice_list, dropdown_options, search as catalog_search
     app.add_api_route('/api/catalog/choice-lists/{name}', choice_list, methods=['GET'])
     app.add_api_route('/api/catalog/dropdown-options', dropdown_options, methods=['GET'])

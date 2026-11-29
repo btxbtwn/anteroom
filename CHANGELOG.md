@@ -6,6 +6,51 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1324 — 2026-11-29
+
+- Catch a missing release note in a pull request's first checks, before the long test run.
+
+## 0.1.1323 — 2026-11-29
+
+- Show a package's pounds next to its ounces in Item Details on the web and iPhone, so a 1 lb 2 oz package no longer reads as 2 oz and matches the Mercari package.
+
+## 0.1.1322 — 2026-11-29
+
+- Record how much memory the hosted background worker uses and what it is running, so the cause of its restarts can be found.
+
+## 0.1.1321 — 2026-11-29
+
+- Inventory: show the load failure reason and a Retry button when listings fail to load, stack the Overview list cleanly on phones without horizontal scrolling, and open Price inconsistency details in a tap-accessible popover.
+
+## 0.1.1320 — 2026-11-29
+
+- The privacy policy now says what happens to feedback your AI app sends to Anteroom: it is kept with your account, and on myanteroom.com it is also emailed to the Anteroom team.
+
+## 0.1.1319 — 2026-11-29
+
+- New listings now check every photo for flaws, including back, inside and tag photos and the area around the buttons. Each stain, mark or fray goes on its own line in the description, with where it is and how many marks there are, instead of being skipped or merged into "one spot".
+
+## 0.1.1318 — 2026-11-29
+
+- Anteroom checks unconfirmed listing actions in the background and shows when it needs Chrome or your help. A lost delist reply triggers a read of the original listing.
+
+## 0.1.1317 — 2026-11-29
+
+- Anteroom opens on Today so you can see what needs attention before the daily numbers. Failed alert actions and goal deletions show an error, and deleting a goal asks you to confirm.
+
+## 0.1.1316 — 2026-11-29
+
+- On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
+- Editing a scheduled draft on the web or iPhone now unschedules it right away.
+
+## 0.1.1315 — 2026-11-29
+
+- Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
+
+## 0.1.1314 — 2026-11-29
+
+- See what connecting eBay unlocks, with quieter calendar and template actions and clearer marketplace loading states.
+
 ## 0.1.1313 — 2026-11-29
 
 - Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.

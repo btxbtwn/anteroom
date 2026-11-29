@@ -156,7 +156,8 @@ The configuration runs two process groups from one image. `app` (role `web`,
 one performance CPU, 4 GB — raised from 2 GB as an incident mitigation on
 2026-11-22, #1816) serves HTTPS with a health check and is kept running
 (`auto_stop_machines = 'off'`, `min_machines_running = 1`). `worker` (role
-`worker`, one shared CPU, 2 GB) has no public service and runs the draft worker,
+`worker`, two shared CPUs, 4 GB (Fly caps a shared Machine at 2 GB per CPU) — raised from one CPU and 2 GB as an incident mitigation on
+2026-11-29, #2377, pending the root cause in #2358) has no public service and runs the draft worker,
 scheduled automations, offer checks, the job watchdog, sales sync, Plaid expense
 sync, and cloud marketplace sale checks and promotions. Machines without
 a service are never auto-stopped. Supabase's project URL is
@@ -217,8 +218,8 @@ pickers only once all six trees are complete.
 
 Each seller's category search index is built in the background on first use and
 kept in memory (about 250 MB on disk and up to roughly 575 MB while building).
-Until it is ready, search uses the verified whole-word fallback. The Machine has
-2 GB for this. One shared category index is needed before many sellers use the
+Until it is ready, search uses the verified whole-word fallback. The worker
+Machine that builds it has 4 GB (temporarily, #2377). One shared category index is needed before many sellers use the
 web app at once.
 
 ## Postgres connection

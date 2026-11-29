@@ -64,7 +64,8 @@ struct ListingEditorView: View {
             }
             .sheet(isPresented: $showingDraftRecovery) {
                 if let draft = model.recoveryDraft {
-                    DraftRecoveryView(current: model.form, draft: draft, useKeptCopy: {
+                    DraftRecoveryView(current: model.form, draft: draft,
+                                      recovered: model.recoveredForm(draft), useKeptCopy: {
                         model.recoverKeptDraft()
                         showingDraftRecovery = false
                     }, discardKeptCopy: {
@@ -246,8 +247,12 @@ struct ListingEditorView: View {
             ListingHistoryView(api: model.api, listingID: model.listingID)
         }
         .sheet(isPresented: $showingMarketplaces, onDismiss: {
-            // Listing, updating and delisting change the tabs' readiness and the inventory row.
-            Task { await model.loadReadiness() }
+            // Listing, updating, delisting, a sale or a schedule change the tabs'
+            // readiness, the status and schedule shown here, and the inventory row.
+            Task {
+                if !model.hasChanges { await model.load() }
+                await model.loadReadiness()
+            }
             onSaved()
             if let prompt = assistantPrompt {
                 assistantPrompt = nil
@@ -255,7 +260,8 @@ struct ListingEditorView: View {
             }
         }) {
             MarketplaceActionsView(api: model.api, listingID: model.listingID,
-                                   revisionID: model.revisionID, title: model.title) { prompt in
+                                   revisionID: model.revisionID, title: model.title, isDraft: model.isDraft,
+                                   hasUnsavedChanges: model.hasChanges) { prompt in
                 assistantPrompt = prompt
                 showingMarketplaces = false
             }
