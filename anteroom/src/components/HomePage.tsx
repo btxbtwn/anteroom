@@ -25,14 +25,13 @@ import {
   type AttentionKind,
   type AttentionTarget,
   type GoalMetric,
-  type GoalPace,
   type GoalPeriod,
   type HomeSummaryResponse,
   type SellerGoalProgress,
 } from "../api/home";
 import { homeQuery } from "../api/pageQueries";
-import { cn } from "../lib/utils";
 import { Stat, StatGrid } from "./AnalyticsStat";
+import { GoalPaceBadge, GoalPaceBar, hasPaceLine, paceSummary } from "./GoalPace";
 import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -79,13 +78,6 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   duplicate_listing: "Duplicate",
 };
 
-const PACE_LABELS: Record<GoalPace, string> = {
-  achieved: "Achieved",
-  ahead: "Ahead",
-  on_track: "On track",
-  behind: "Behind pace",
-};
-
 function formatCurrency(value: number | null): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const sign = value < 0 ? "-" : "";
@@ -124,12 +116,6 @@ function formatRelativeTime(iso: string | null | undefined): string | null {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function paceBadgeVariant(pace: GoalPace): "success" | "secondary" | "warning" {
-  if (pace === "achieved" || pace === "ahead") return "success";
-  if (pace === "behind") return "warning";
-  return "secondary";
 }
 
 function priorityBadgeVariant(priority: AttentionItem["priority"]): "error" | "warning" | "outline" {
@@ -524,7 +510,6 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
         ) : (
           <div className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2">
             {goals.map((goal) => {
-              const clampedWidth = Math.max(0, Math.min(100, goal.progress_percent));
               const remainingText =
                 goal.remaining <= 0
                   ? "Target reached"
@@ -535,9 +520,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">{goal.label}</span>
-                        <Badge variant={paceBadgeVariant(goal.pace)} size="sm">
-                          {PACE_LABELS[goal.pace]}
-                        </Badge>
+                        <GoalPaceBadge goal={goal} format={formatGoalValue} />
                       </div>
                       <span className="text-xs text-muted-foreground tabular-nums">
                         {formatWindow(goal.window_start, goal.window_end)} · {goal.days_remaining}{" "}
@@ -580,29 +563,12 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                      role="progressbar"
-                      aria-label={goal.label}
-                      aria-valuenow={Math.round(clampedWidth)}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                    >
-                      <div
-                        className={cn(
-                          "h-full rounded-full transition-[width]",
-                          goal.pace === "achieved" ? "bg-success" : "bg-foreground",
-                        )}
-                        style={{ width: `${clampedWidth}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-                      <span>{Math.round(goal.progress_percent)}% of target</span>
-                      <span>
-                        {goal.metric === "sell_through_rate"
-                          ? goal.note ?? `Window ${goal.days_elapsed}/${goal.days_total}d`
-                          : `Pace target ${Math.round(goal.expected_percent)}%`}
-                      </span>
+                    <GoalPaceBar goal={goal} />
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                      <span>{paceSummary(goal)}</span>
+                      {hasPaceLine(goal) ? null : (
+                        <span>{goal.note ?? `Window ${goal.days_elapsed}/${goal.days_total}d`}</span>
+                      )}
                     </div>
                   </div>
                 </Panel>

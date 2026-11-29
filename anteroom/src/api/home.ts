@@ -2,7 +2,7 @@ import type { AttentionInbox, AttentionItem, AttentionResolution, AttentionSnooz
 
 export type GoalPeriod = "weekly" | "monthly" | "quarterly" | "yearly";
 export type GoalMetric = "profit" | "sales" | "listings" | "sell_through_rate";
-export type GoalPace = "achieved" | "ahead" | "on_track" | "behind";
+export type GoalPace = "achieved" | "ahead" | "on" | "under";
 
 export interface HomeTodaySummary {
   date: string;

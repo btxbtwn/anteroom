@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Proof that the seller just confirmed one List, Update or Delist naming these
-/// marketplaces. Only the confirmation dialog in this file can make one, so the
-/// API calls that require it (`listOnMarketplace`, `updateOnMarketplace`,
-/// `delist`) cannot be reached from any other code path.
+/// Proof that the seller just confirmed one List, Update, Delist or scheduled
+/// publish naming these marketplaces. Only the confirmation dialog in this file
+/// can make one, so the API calls that require it (`listOnMarketplace`,
+/// `updateOnMarketplace`, `delist`, `scheduleDraft`) cannot be reached from
+/// any other code path.
 struct SellerConfirmation: Sendable, Equatable {
     enum Action: String, Sendable {
-        case list, update, delist
+        case list, update, delist, schedule
     }
 
     let action: Action
@@ -27,8 +28,8 @@ struct SellerConfirmation: Sendable, Equatable {
 
 #if DEBUG
     /// For unit tests of the API client only. CI fails when app sources call it.
-    static func unitTestOnly(_ action: Action, _ marketplaces: [String]) -> SellerConfirmation {
-        SellerConfirmation(action: action, marketplaces: marketplaces)
+    static func unitTestOnly(_ action: Action, _ marketplaces: [String], ebayAdRate: String? = nil) -> SellerConfirmation {
+        SellerConfirmation(action: action, marketplaces: marketplaces, ebayAdRate: ebayAdRate)
     }
 #endif
 }
@@ -75,6 +76,14 @@ struct SellerConfirmationRequest: Identifiable, Equatable {
         return Self(action: .update, marketplaces: [marketplace], title: question.title,
                     message: addingPromotion(question.message, [marketplace], ebayPromotion), button: question.button,
                     ebayAdRate: marketplace == "ebay" ? ebayPromotion : nil)
+    }
+
+    /// Publishing later, at `at`, on the named marketplaces (Scheduled Draft Publishing).
+    static func schedule(title: String, marketplaces: [String], at: String, ebayPromotion: String? = nil) -> Self {
+        let question = DraftScheduling.question(title: title, marketplaces: marketplaces, at: at)
+        return Self(action: .schedule, marketplaces: marketplaces, title: question.title,
+                    message: addingPromotion(question.message, marketplaces, ebayPromotion), button: question.button,
+                    ebayAdRate: marketplaces.contains("ebay") ? ebayPromotion : nil)
     }
 
     static func delist(title: String, marketplaces: [String]) -> Self {

@@ -2,7 +2,7 @@ import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { VendooDraft } from "./vendooDraft";
 import type { ListRequest } from "./contract.gen";
-import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, Expense, ExpenseInput, ExpenseUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput } from "./contract.gen";
+import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, Expense, ExpenseInput, ExpenseUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
@@ -857,12 +857,12 @@ export const api = {
     setReady: (convId: string, readyToList: boolean) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule/ready`, {
         method: "PUT",
-        body: JSON.stringify({ ready_to_list: readyToList }),
+        body: JSON.stringify({ ready_to_list: readyToList } satisfies ReadyToListInput),
       }),
     schedule: (convId: string, publishAt: string, marketplaces: string[], confirmedEbayAdRate?: string) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, {
         method: "POST",
-        body: JSON.stringify({ publish_at: publishAt, marketplaces, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate }),
+        body: JSON.stringify({ publish_at: publishAt, marketplaces, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies DraftScheduleInput),
       }),
     unschedule: (convId: string) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, { method: "DELETE" }),
@@ -1665,6 +1665,7 @@ export const api = {
         hidden_vendoo_labels: string[];
         theme: "dark" | "light" | "system";
         listing_mode: "direct" | "vendoo";
+        jev_field_review: boolean;
         listing_names: ListingNames;
         model_favorites: ModelFavorite[];
         stale_listing_days: number;
@@ -1675,6 +1676,7 @@ export const api = {
       settled_shelf_expanded?: boolean;
       theme?: "dark" | "light" | "system";
       listing_mode?: "direct" | "vendoo";
+      jev_field_review?: boolean;
       listing_names?: ListingNames;
       remember_labels?: string | string[];
       restore_labels?: string[];
@@ -1690,6 +1692,7 @@ export const api = {
         hidden_vendoo_labels: string[];
         theme: "dark" | "light" | "system";
         listing_mode: "direct" | "vendoo";
+        jev_field_review: boolean;
         listing_names: ListingNames;
         model_favorites: ModelFavorite[];
         stale_listing_days: number;

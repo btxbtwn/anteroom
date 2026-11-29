@@ -6,6 +6,32 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1316 — 2026-11-29
+
+- On iPhone, you can mark an item sold and set, change or cancel a draft's scheduled publish from Manage marketplaces.
+- Editing a scheduled draft on the web or iPhone now unschedules it right away.
+
+## 0.1.1315 — 2026-11-29
+
+- Checking marketplace connections with Chrome disconnected no longer sends an operator error email.
+
+## 0.1.1314 — 2026-11-29
+
+- See what connecting eBay unlocks, with quieter calendar and template actions and clearer marketplace loading states.
+
+## 0.1.1313 — 2026-11-29
+
+- Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.
+- Retry Mercari offer-preview checks when Mercari returns a temporary error.
+
+## 0.1.1312 — 2026-11-29
+
+- Turn on Check draft fields with Jev in Settings → Experimental to catch and correct evidence-backed mistakes in generated marketplace fields.
+
+## 0.1.1311 — 2026-11-29
+
+- Goals on Home now show a pace line on each progress bar where an even pace would put you, and say whether you're ahead of pace, on pace or under pace. Hover the badge to see how far ahead or short you are.
+
 ## 0.1.1310 — 2026-11-29
 
 - eBay Collar Style is read from the collar in your photos, so point-collar and snap shirts are no longer marked "Button-Down" just because they are button-down shirts.
