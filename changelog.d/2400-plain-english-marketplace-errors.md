@@ -1,2 +1,0 @@
-- Show marketplace listing, update, and delist errors in plain English instead of raw JSON payloads, API error codes, or internal field names.
-- Add direct action buttons on marketplace errors so you can jump straight to the field to edit, open Settings → Connections, reconnect, check unconfirmed results, or retry from Anteroom.
