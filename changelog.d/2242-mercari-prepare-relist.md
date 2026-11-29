@@ -1,2 +1,0 @@
-- Mercari Auto-Relist checks that each replacement draft is ready before taking down the original. If Mercari refuses a draft, the original stays up and other eligible listings can still relist.
-- If a marketplace never confirms an Auto-Relist delete, Anteroom checks the old listing before reporting anything. It no longer reports the listing as left up while that check runs. If Mercari shows the original is gone, Auto-Relist keeps the saved replacement draft for you to publish.

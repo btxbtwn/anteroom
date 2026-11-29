@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1342 — 2026-11-29
+
+- Mercari Auto-Relist checks that each replacement draft is ready before taking down the original. If Mercari refuses a draft, the original stays up and other eligible listings can still relist.
+- If a marketplace never confirms an Auto-Relist delete, Anteroom checks the old listing before reporting anything. It no longer reports the listing as left up while that check runs. If Mercari shows the original is gone, Auto-Relist keeps the saved replacement draft for you to publish.
+
 ## 0.1.1341 — 2026-11-29
 
 - Record which verified eBay or Etsy account owns each listing and sale, retain ended listing IDs after delist or relist, and refuse signing in as a different seller while an account is connected.
