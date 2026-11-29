@@ -12,14 +12,14 @@ def upgrade() -> None:
     db = op.get_bind()
     table = 'error_email_occurrences'
     if not sa.inspect(db).has_table(table):
-        op.create_table(table,
+        op.create_table('error_email_occurrences',
                         sa.Column('id', sa.Integer, primary_key=True),
                         sa.Column('fingerprint', sa.String, nullable=False),
                         sa.Column('occurred_at', sa.Float, nullable=False),
                         sa.Column('seller_digest', sa.String(64)),
                         sa.Column('release', sa.String(255)), sa.Column('stack', sa.String))
-        op.create_index('ix_error_email_occurrences_group_time', table, ['fingerprint', 'occurred_at', 'id'])
-        op.create_index('ix_error_email_occurrences_occurred_at', table, ['occurred_at'])
+        op.create_index('ix_error_email_occurrences_group_time', 'error_email_occurrences', ['fingerprint', 'occurred_at', 'id'])
+        op.create_index('ix_error_email_occurrences_occurred_at', 'error_email_occurrences', ['occurred_at'])
     if db.dialect.name == 'postgresql':
         op.execute(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
         # Default privileges can include direct grants (including to roles
