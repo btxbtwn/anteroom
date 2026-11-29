@@ -384,6 +384,45 @@ human reviewers can use them too.
   - **`webhook-relay/` on Cloudflare Workers**, as below.
 - `webhook-relay/` on Cloudflare Workers It never calls Studio and never acts on a listing. It stores only device IDs, token hashes, linked marketplace account IDs and event IDs, plus sign-in tokens for at most 15 minutes until the device collects them: no buyer names, addresses, prices or listing text. Etsy API calls pass through it unstored. Studio reaches it outbound only, so the loopback-only rule still holds.
 
+## Using the Anteroom MCP connector
+
+Sellers connect their own AI agents (Claude, ChatGPT, Gemini, Codex, Cursor and
+others) to Anteroom's MCP connector. Do not assume any one seller's machine or
+setup; these rules hold for every agent and every seller.
+
+- **"The Anteroom MCP" means the seller's hosted connector,
+  `https://myanteroom.com/api/mcp`.** The Mac app's loopback MCP
+  (`http://127.0.0.1:4318/api/mcp`) reads that Mac's own database, not the
+  seller's hosted account, and reading the production database directly skips
+  the connector entirely. Neither is a substitute when the seller asks for the
+  Anteroom MCP; use one only when the seller asks for it by name.
+- **Use the connection the seller already set up before asking for a new one.**
+  Look, in order: your own connected MCP servers (a server named `anteroom`);
+  your client's MCP config, by the server name `anteroom` or the URL above
+  (Settings → Agents gives every client that name, e.g. `~/.claude.json`
+  `mcpServers.anteroom`, `~/.codex/config.toml` `[mcp_servers.anteroom]`); then
+  the `ANTEROOM_MCP_TOKEN` environment variable. The connection may live on
+  another machine the seller works from; use it there rather than copying its
+  token. Only when none of these works, ask the seller to connect in
+  **Settings → Agents** (app sign-in, or an access token for clients without
+  it) through a private secret prompt, never in chat.
+- **A token never leaves where it is stored.** Do not print, log, copy into
+  files, commit, or put an access token in an issue, PR or message. Pass it to
+  the request from where it is kept.
+- **The connector's permissions are the seller's.** Read tools are always
+  safe. Marketplace tools work only as far as the seller granted that
+  connection (see **Invariant**, exception 4); never ask the seller to widen a
+  permission to finish a task they did not ask for.
+- **File an issue for every problem you hit with the connector.** An error, a
+  timeout, a missing tool, a result that is wrong, confusing or truncated
+  without saying so, a tool that does not do what its description says, or a
+  setup step that made you guess. Search open issues first
+  (`gh issue list --search "mcp <words>"`) and add to a match; otherwise file
+  one from the Bug or Feature form, titled with what went wrong in the
+  seller's words, with the tool name, the arguments (without tokens or buyer
+  details) and what came back. Do this even when you found a way around it,
+  so the connector keeps improving.
+
 ## Linux and cloud agents
 
 - Prefer `./sandbox.sh` (UI http://127.0.0.1:5174, API 4319) for trying changes: it needs no provider, keys or Chrome, and it cannot publish. `./start.sh` runs the real app on 5173/4318, loopback only.
