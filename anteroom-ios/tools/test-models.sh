@@ -31,6 +31,10 @@ echo "Test thumbnail sizes and cache keys"
 xcrun swiftc Sources/Photos/ThumbnailSize.swift Tests/ThumbnailSizeTests.swift -o "$RUNNER_TEMP/thumbnail-size-tests"
 "$RUNNER_TEMP/thumbnail-size-tests"
 
+echo "Test immutable on-disk read cache"
+xcrun swiftc Sources/API/ImmutableReadCache.swift Tests/ImmutableReadCacheTests.swift -o "$RUNNER_TEMP/immutable-read-cache-tests"
+"$RUNNER_TEMP/immutable-read-cache-tests"
+
 echo "Test native marketplace forms"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/NativeFormModels.swift Sources/API/EbayFormModels.swift Tests/NativeFormTests.swift -o "$RUNNER_TEMP/native-form-tests"
 "$RUNNER_TEMP/native-form-tests"

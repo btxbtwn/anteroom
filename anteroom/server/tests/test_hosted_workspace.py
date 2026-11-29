@@ -635,6 +635,67 @@ def test_thumbnails_are_kept_by_the_browser_and_read_one_row(cloud, signing_keys
     assert client.get(cover, headers=bob).status_code == 404
 
 
+def test_full_size_photo_bytes_cache_headers_require_matching_version(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """Full-size photo reads are immutable only when `?v=` matches the photo's current version."""
+    client, _engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+
+    def storage(method, key, token, data=None):
+        if method == 'POST':
+            stored[key] = data
+        return stored.get(key, b'')
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+    assert uploaded.status_code == 201, uploaded.text
+    photo = uploaded.json()
+    versioned_url = photo['url']
+    base_url, _, query = versioned_url.partition('?')
+    assert query.startswith('v=') and len(query) > 2
+
+    # Matching version: immutable private cache scoped by Authorization.
+    matching = client.get(versioned_url, headers=alice)
+    assert matching.status_code == 200
+    assert matching.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert matching.headers.get('vary') == 'Authorization'
+
+    # Stale, missing or empty version: must fall back to no-store.
+    for uncached_url in (base_url + '?v=staleversion', base_url, base_url + '?v='):
+        response = client.get(uncached_url, headers=alice)
+        assert response.status_code == 200
+        assert response.headers['cache-control'] == 'no-store'
+        assert 'Authorization' not in response.headers.get('vary', '')
+
+    # Direct /api/photos/{id} delegates to photo_bytes and follows the same rule.
+    by_id_matching = client.get(f"/api/photos/{photo['id']}?{query}", headers=alice)
+    assert by_id_matching.status_code == 200
+    assert by_id_matching.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert by_id_matching.headers.get('vary') == 'Authorization'
+    by_id_missing = client.get(f"/api/photos/{photo['id']}", headers=alice)
+    assert by_id_missing.status_code == 200
+    assert by_id_missing.headers['cache-control'] == 'no-store'
+
+    # Another seller cannot read Alice's photo even with the matching version URL.
+    assert client.get(versioned_url, headers=bob).status_code == 404
+
+    # After editing/rotating, the old version URL is stale (no-store) and the new URL is immutable.
+    rotated = client.post(f"/api/conversations/{identity}/photos/{photo['id']}/rotate",
+                          headers=alice, json={'degrees': 90})
+    assert rotated.status_code == 200, rotated.text
+    new_url = rotated.json()['url']
+    assert new_url != versioned_url
+    stale_after_edit = client.get(versioned_url, headers=alice)
+    assert stale_after_edit.status_code == 200
+    assert stale_after_edit.headers['cache-control'] == 'no-store'
+    fresh_after_edit = client.get(new_url, headers=alice)
+    assert fresh_after_edit.status_code == 200
+    assert fresh_after_edit.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert fresh_after_edit.headers.get('vary') == 'Authorization'
+
+
 def test_activity_names_a_running_marketplace_action_for_the_seller(cloud, signing_keys):  # noqa: F811
     from anteroom.models.job import Job
 
