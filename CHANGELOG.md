@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1302 — 2026-11-29
+
+- See your automations and approvals before offer activity, with readable dates and approval instructions on phones.
+
+## 0.1.1301 — 2026-11-29
+
+- Overdue promotion rounds report the observed blocker and last successful scheduler tick when the blocker changes.
+
 ## 0.1.1300 — 2026-11-29
 
 - Listing generation now always writes a new title instead of sometimes leaving the starting "Draft listing" title.
