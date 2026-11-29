@@ -72,7 +72,8 @@ describe("Connections settings", () => {
     for (const name of ["eBay", "Etsy", "Poshmark", "Mercari", "Depop"]) {
       expect(section).toContain(`Sale detection for ${name}`);
     }
-    expect(section).toContain("Poshmark closet");
+    expect(section).toContain(">After a sale<");
+    expect(section.indexOf('id="sale-detection"')).toBeGreaterThan(section.indexOf('id="after-sale"'));
     expect(section).toContain("Detect sales");
     expect(section).toContain("Where the sign-in lives");
     expect(html).toContain("Marketplaces → eBay → Offers");
@@ -183,7 +184,7 @@ describe("Connections settings", () => {
     expect(html).not.toContain('aria-label="Sign in to Mercari in Cloud"');
     expect(html).toContain("Keep your sign-in in your browser. Leave Chrome open for listing actions and sales checks.");
     expect(html).toContain("Anteroom saves an encrypted sign-in so listing actions, sales checks, and enabled automations can run with Chrome closed.");
-    expect(html).toContain("One connection per marketplace is enough.");
+    expect(html).toContain("Keep Chrome connected for drafts, publishing, edits, relists, and offers.");
     expect(html).not.toContain("old-cloud-account");
   });
 
