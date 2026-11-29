@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1322 — 2026-11-29
+
+- Record how much memory the hosted background worker uses and what it is running, so the cause of its restarts can be found.
+
 ## 0.1.1321 — 2026-11-29
 
 - Inventory: show the load failure reason and a Retry button when listings fail to load, stack the Overview list cleanly on phones without horizontal scrolling, and open Price inconsistency details in a tap-accessible popover.
