@@ -247,7 +247,7 @@ def test_shared_photo_contract_remains_private(cloud, signing_keys, monkeypatch)
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored = {}
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(USER_ID + '/' + identity + '/')
         assert token == alice['Authorization'].partition(' ')[2]
         if method == 'POST':
@@ -303,7 +303,7 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Photo editing'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/{identity}/')
         assert token == alice['Authorization'].partition(' ')[2]
         if method == 'POST':
@@ -354,7 +354,7 @@ def test_heic_and_marketplace_photos_keep_the_desktop_limits_independent(cloud, 
                    for index in range(hosted_photos.MAX_PHOTOS))
         db.commit()
     stored = {}
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/{identity}/')
         assert token == alice['Authorization'].partition(' ')[2]
         if method == 'POST':
@@ -398,7 +398,7 @@ def test_cover_thumbnails_are_made_once(cloud, signing_keys, monkeypatch):  # no
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored, reads = {}, []
 
-    def storage(method, key, _token, data=None):
+    def storage(method, key, _token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         if method == 'GET' and not key.endswith(('.t96.jpg', '.t192.jpg')):
@@ -433,7 +433,7 @@ def test_cover_thumbnails_survive_a_new_server_process(cloud, signing_keys, monk
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored, reads, deletes = {}, [], []
 
-    def storage(method, key, _token, data=None):
+    def storage(method, key, _token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         if method == 'GET':
@@ -474,7 +474,7 @@ def test_phone_photo_tiles_are_kept_like_covers(cloud, signing_keys, monkeypatch
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored, reads = {}, []
 
-    def storage(method, key, _token, data=None):
+    def storage(method, key, _token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         if method == 'GET':
@@ -609,7 +609,7 @@ def test_thumbnails_are_kept_by_the_browser_and_read_one_row(cloud, signing_keys
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')
@@ -780,7 +780,7 @@ def test_delete_draft_photo_removes_source_object_too(monkeypatch):
 
     deleted: list[str] = []
 
-    def fake_storage_call(method, key, token, data=None):
+    def fake_storage_call(method, key, token, data=None, **_kw):
         assert method == 'DELETE' and token == 'tok-123'
         deleted.append(key)
         if len(deleted) == 1:

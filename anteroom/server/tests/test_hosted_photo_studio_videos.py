@@ -36,7 +36,7 @@ def test_hosted_ai_studio_keeps_the_private_original_and_resets(cloud, signing_k
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Studio'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/{identity}/')
         if method == 'POST':
             stored[key] = data
@@ -84,7 +84,7 @@ def test_hosted_ai_studio_result_is_deleted_with_its_photo(cloud, signing_keys, 
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Studio delete'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         if method == 'DELETE':

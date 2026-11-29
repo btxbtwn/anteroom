@@ -24,7 +24,7 @@ def test_copy_and_template_make_private_independent_drafts_with_no_marketplace_j
                       json={'listing': fields, 'expected_revision_id': ''}).status_code == 200
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(USER_ID + '/')
         assert token == alice['Authorization'].partition(' ')[2]
         if method == 'POST':

@@ -1113,7 +1113,7 @@ def read_photo(key: str, *, timeout: float) -> bytes:
     # on the server key, which checks the key belongs to this seller.
     if token is None:
         return hosted_storage.photo_call("GET", key, timeout=min(timeout, 30.0))
-    return hosted_photos.storage_call("GET", key, token, timeout=min(timeout, 20.0))
+    return hosted_photos.storage_call("GET", key, token, owner=store.owner, timeout=min(timeout, 20.0))
 
 
 def _tool_get_sales_analytics(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:

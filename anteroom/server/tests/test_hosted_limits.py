@@ -97,7 +97,7 @@ def test_image_upload_holds_no_draft_lock_and_does_not_block_other_sellers(
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
     objects = {}
 
-    def storage(method, key, token=None, data=None):
+    def storage(method, key, token=None, data=None, **_kw):
         if method == 'POST':
             objects[key] = data
         elif method == 'DELETE':
@@ -298,7 +298,7 @@ def test_draft_photo_upload_uses_per_seller_upload_slots(migration_engine, jwks,
 
     objects = {}
 
-    def storage(method, key, token=None, data=None):
+    def storage(method, key, token=None, data=None, **_kw):
         if method == 'POST':
             objects[key] = data
         elif method == 'DELETE':

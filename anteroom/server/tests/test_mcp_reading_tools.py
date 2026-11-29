@@ -438,7 +438,8 @@ def test_hosted_reads_the_sellers_own_photos_and_saves_to_their_item_details(  #
     assert (read["size"], read["saved"], read["photos_read"]) == ("M", True, 2)
     assert _notes(conv_id, engine)["size"] == "M"
     # An MCP token never reaches Storage: photos are read on the server key, scoped to this seller.
-    assert [method for method, _url, _auth in calls].count("GET") == 2
+    # This process kept both photos when they were uploaded, so the reading downloads neither (#2389).
+    assert [method for method, _url, _auth in calls].count("GET") == 0
     assert all(auth is None for _method, _url, auth in calls)
 
 

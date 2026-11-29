@@ -41,7 +41,7 @@ def test_similar_photos_reviews_and_merges_stay_with_the_owner(cloud, signing_ke
     owners = {alice['Authorization'].split()[1]: USER_ID, bob['Authorization'].split()[1]: BOB}
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(owners[token] + '/')
         if method == 'POST':
             stored[key] = data

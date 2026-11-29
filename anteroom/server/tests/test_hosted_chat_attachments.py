@@ -30,7 +30,7 @@ def test_private_images_survive_queue_reload_and_delete_without_leaking_to_anoth
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
     objects, reads = {}, []
 
-    def storage(method, key, token=None, data=None):
+    def storage(method, key, token=None, data=None, **_kw):
         assert key.startswith(USER_ID + '/')
         if method == 'POST':
             objects[key] = data

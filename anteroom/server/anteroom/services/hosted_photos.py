@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from PIL import Image
 
 from anteroom.config import MAX_PHOTO_COUNT, MAX_PHOTO_SIZE_MB
-from anteroom.services import image_decode
+from anteroom.services import hosted_photo_cache, image_decode
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +86,18 @@ def _request(method: str, url: str, *, headers: dict, timeout: float,
     raise last
 
 
-def storage_call(method: str, key: str, token: str, data: bytes | None = None, *, timeout: float = 20) -> bytes:
+def storage_call(method: str, key: str, token: str, data: bytes | None = None, *,
+                 owner: str | None = None, timeout: float = 20) -> bytes:
+    """One Storage call with the seller's session token. HEAD asks whether it exists, moving no bytes.
+
+    ``owner`` is the verified seller the caller already checked ``key`` against.
+    A GET that names it is answered from this process's photo cache when it
+    holds the object; without it every GET goes to Storage, which applies RLS.
+    """
+    if method == 'GET' and owner is not None:
+        kept = hosted_photo_cache.cache().read(key, owner)
+        if kept is not None:
+            return kept
     public_key = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
     if not public_key:
         raise HTTPException(503, 'Photo storage is not configured')
@@ -100,16 +111,26 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
                'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
                'Cache-Control': 'no-store',
                **({'x-upsert': 'true'} if method == 'POST' else {})}
+    if method == 'DELETE':
+        hosted_photo_cache.cache().drop(with_renditions(key))
     try:
         response = _request(method, url, headers=headers, timeout=timeout,
                             json={'prefixes': with_renditions(key)} if method == 'DELETE' else None,
                             content=None if method == 'DELETE' else data)
     except httpx.HTTPError:
         raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
-    if method == 'DELETE' and response.status_code == 404:
-        return b''
+    if method == 'DELETE':
+        # Again after the answer, in case a GET in flight kept it meanwhile.
+        hosted_photo_cache.cache().drop(with_renditions(key))
+        if response.status_code == 404:
+            return b''
+    if method == 'HEAD' and response.status_code in {400, 404}:
+        # Storage answers a missing or unreadable object with 400 or 404.
+        raise HTTPException(404, 'Photo not found')
     if not response.is_success:
         raise HTTPException(503, 'Could not upload or load the photo. Please try again.')
+    if method in {'GET', 'POST'}:
+        hosted_photo_cache.cache().keep(key, (data or b'') if method == 'POST' else response.content)
     return response.content
 
 
@@ -127,6 +148,7 @@ def remove_objects(keys: list[str], token: str) -> None:
                 timeout=60, json={'prefixes': keys[start:start + 1000]})
         except httpx.HTTPError:
             raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
+        hosted_photo_cache.cache().drop(keys[start:start + 1000])
         if not response.is_success and response.status_code != 404:
             raise HTTPException(503, 'Could not delete your photos. Please try again.')
 
@@ -140,7 +162,7 @@ _thumbs_bytes = 0
 _thumbs_lock = threading.Lock()
 
 
-def thumbnail(key: str, version: str | None, size: int, token: str) -> bytes:
+def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: str | None = None) -> bytes:
     """A JPEG at most ``size`` px on a side, made once per stored photo.
 
     Kept in memory for repeat requests, and for the sizes the apps use, in
@@ -156,7 +178,7 @@ def thumbnail(key: str, version: str | None, size: int, token: str) -> bytes:
     stored = size in KEPT_THUMB_SIZES
     made = _stored_thumbnail(rendition_key(key, size), token) if stored else None
     if made is None:
-        made = _make_thumbnail(storage_call('GET', key, token), size)
+        made = _make_thumbnail(storage_call('GET', key, token, owner=owner), size)
         if stored:
             _store_thumbnail(rendition_key(key, size), made, token)
     _keep(entry, made)

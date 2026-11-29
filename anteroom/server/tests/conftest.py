@@ -86,6 +86,14 @@ def _chrome_wait_check_stays_on(_no_connection_held_during_chrome_waits):
 
 
 @pytest.fixture(autouse=True)
+def _empty_photo_cache(tmp_path_factory):
+    """The hosted photo cache lives for a process; every test starts with an empty one of its own."""
+    from anteroom.services import hosted_photo_cache
+
+    hosted_photo_cache.configure(tmp_path_factory.mktemp("photo-cache"))
+
+
+@pytest.fixture(autouse=True)
 def _not_draining():
     """A hosted app's shutdown leaves the process draining; every test starts as a fresh process."""
     from anteroom.services import process_handoff

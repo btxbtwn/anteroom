@@ -19,7 +19,7 @@ from anteroom.services.service_context import use
 def _fake_storage(monkeypatch) -> dict:
     objects: dict = {}
 
-    def storage(method, key, token=None, data=None):
+    def storage(method, key, token=None, data=None, **_kw):
         if method == 'POST':
             objects[key] = data
         elif method == 'DELETE':

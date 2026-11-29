@@ -18,7 +18,7 @@ def test_upload_answers_the_listed_photo(cloud, signing_keys, monkeypatch):  # n
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Wool coat'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')
