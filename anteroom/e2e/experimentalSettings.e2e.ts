@@ -39,6 +39,9 @@ test("Experimental preserves saved settings and omits the disabled hosted browse
     await page.getByRole("combobox", { name: "Search settings" }).fill("hosted marketplace browser");
     await expect(page.getByRole("option", { name: "Hosted marketplace browser Experimental" })).toHaveCount(0);
     expect(writes).toEqual([]);
+    // The search result opens the Experimental panel, which on a phone sits behind the section list.
+    await page.getByRole("combobox", { name: "Search settings" }).fill("draft fields with jev");
+    await page.getByRole("option", { name: "Check draft fields with Jev Experimental" }).click();
     const jev = page.getByRole("switch", { name: "Check draft fields with Jev" });
     await jev.click();
     await expect(jev).toHaveAttribute("aria-checked", String(!original.jev_field_review));
