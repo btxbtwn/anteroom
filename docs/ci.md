@@ -30,31 +30,30 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
-Merging and releasing to production are separate steps. `Deploy hosted` and the
-Chrome Web Store upload run in the `production` environment, which requires the
-owner's approval before the job starts (set 2026-11-29). The approved deploy
-ships the newest commit on `main` that passed CI, so one approval covers every
-merge since the last one. To hold production, the owner leaves the deployment
-unapproved; do not disable auto-merge on PRs for that. The Version workflow and
-the macOS release build use the `release` environment and still start on merge.
+Merging and releasing to production are separate steps. `Deploy hosted` ships
+the newest commit on `main` that passed CI, and its first step
+(`.github/scripts/deploy-gate.py`) skips the run while an open issue carries
+the `production-hold` label: nothing is built, migrated or rolled out, and the
+run's summary names the issue. To hold production, open an issue with that
+label and say why; do not disable auto-merge on PRs for it. Closing the issue
+lifts the hold. The run that found the hold has already finished, so the next
+merge's CI deploys, or run **Deploy hosted** by hand to ship at once. If the
+hold cannot be read, the run fails instead of deploying. A label on a pull
+request is not a hold.
 
-The owner may approve a waiting deployment by hand at any time. A scheduled
-deploy approver (a T3 Code task on the owner's Mac, at most one approval every
-30 minutes) approves for the owner only when all of these hold, and otherwise
-leaves the deployment waiting and reports which one failed:
+The hold covers the hosted deploy only. The Chrome Web Store upload, the
+Version workflow and the macOS release build still start on merge. The
+`production` environment keeps its secrets and its `main`-only branch rule and
+has no required reviewer: an approval step was tried on 2026-11-29 with a
+scheduled approver on the owner's Mac and removed, because it stalled whenever
+that Mac or its permission prompts did.
 
-- No open issue carries the `production-hold` label.
-- `https://myanteroom.com/api/health` and `/api/ready` pass on the live version.
-- Every Fly `app` and `worker` Machine is `started`, read with a read-only Fly
-  token kept in the Mac's Keychain.
+A deploy that Fly would refuse should fail on the pull request, not at
+rollout: `test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu` checks
+`deploy/fly/fly.toml` against the limit that failed three rollouts in #2396.
+`fly config validate` does not check Machine sizes.
 
-It approves only `Deploy hosted` and Chrome Web Store runs waiting on
-`production`, never changes Fly, the database or a workflow, and after an
-approved hosted deploy confirms the new version is live. Worker memory and
-recent OOM exits are reported with each approval but do not block it (owner's
-decision, 2026-11-29; see #2358).
-
-A second scheduled task, the merge lane keeper, runs every 15 minutes on the
+A scheduled task, the merge lane keeper, runs every 15 minutes on the
 owner's Mac and queues open PRs so that nobody has to remember to. It queues a
 PR (`gh pr merge <n> --auto --merge`) when it is not a draft, has no conflict,
 its **Quick checks** and **Claude review** passed on the current head, no review
@@ -327,8 +326,9 @@ concurrency group:
   `sha256:169925b25de2919256f7bb23e7dec2495b727daecb6b60417929cb69de4d241c`, and
   the live Postgres Alembic revision (`python -m alembic current` over
   `verify-full` TLS) is still `f1b4c8d2e930`.
-- Workflow permissions remain unchanged (`contents: read`, `actions: read`,
-  `checks: read`); no new environments, rulesets, or tokens are added.
+- Workflow permissions stay read-only (`contents: read`, `actions: read`,
+  `checks: read`, and `issues: read` for the production hold); no new
+  environments, rulesets, or tokens are added.
 
 Once a deploy mutates the database past `f1b4c8d2e930`, moves either
 Fly `app` or `worker` Machine off `v0.1.1286-2334fe2f`, or records a newer

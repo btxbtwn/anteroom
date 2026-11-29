@@ -409,9 +409,15 @@ def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) ->
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     ci_status = tmp_path / "ci-status"
-    # Answers each commit's CI query from {sha: "status conclusion"}.
+    holds = tmp_path / "holds"
+    holds.write_text("[]")
+    # Answers the hold lookup from `holds`, and each commit's CI query from {sha: "status conclusion"}.
     (bin_dir / "gh").write_text(
         f"#!{sys.executable}\nimport json, pathlib, re, sys\n"
+        "if '/issues?' in sys.argv[2]:\n"
+        "    assert 'state=open' in sys.argv[2] and 'labels=production-hold' in sys.argv[2], sys.argv[2]\n"
+        f"    print(pathlib.Path({str(holds)!r}).read_text())\n"
+        "    raise SystemExit(0)\n"
         "sha = re.search('head_sha=([0-9a-f]+)', sys.argv[2]).group(1)\n"
         f"status, conclusion = json.loads(pathlib.Path({str(ci_status)!r}).read_text())[sha].split()\n"
         "print(json.dumps({'workflow_runs': [{'status': status, 'conclusion': conclusion}]}))\n"
@@ -435,6 +441,29 @@ def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) ->
     assert run("queued none") == ("skip=false\nversion=1.0.0\n", trigger)
     # A manual run is not proof that CI passed: nothing tested ships nothing.
     assert run("queued none", "completed failure") == ("skip=true\n", release)
+    # An open issue with the hold label stops a deploy that would otherwise ship;
+    # a pull request carrying the label is not a hold.
+    holds.write_text(json.dumps([{"number": 7}]))
+    assert run("completed success") == ("skip=true\n", release)
+    holds.write_text(json.dumps([{"number": 8, "pull_request": {}}]))
+    assert run("completed success") == ("skip=false\nversion=1.0.1\n", release)
+
+
+def test_deploy_can_read_issues_for_the_production_hold() -> None:
+    assert workflow("deploy-hosted.yml")["permissions"]["issues"] == "read"
+
+
+def test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu() -> None:
+    """Fly refuses a bigger one at rollout ("cannot exceed 2048 MiB", #2396); `fly config validate` does not."""
+    import tomllib
+
+    config = tomllib.loads((ROOT / "deploy" / "fly" / "fly.toml").read_text())
+    sizes = config["vm"]
+    assert {group for vm in sizes for group in vm["processes"]} == {"app", "worker"}
+    for vm in sizes:
+        assert vm["memory"] == f"{vm['memory_mb'] // 1024}gb", vm
+        if vm["cpu_kind"] == "shared":
+            assert vm["memory_mb"] <= 2048 * vm["cpus"], vm
 
 
 def _machine(group: str | None, tag: str, state: str = "started", **config) -> dict:
