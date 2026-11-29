@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1326 — 2026-11-29
+
+- On iPhone, a new Today tab shows what needs attention, with a badge counting it, plus today's summary and your goals.
+
 ## 0.1.1325 — 2026-11-29
 
 - The listing form gets more room: Ant waits as an "Ask Ant" button on a listing you haven't chatted in, opens at once, and stays minimized once you minimize it.
