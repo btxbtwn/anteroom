@@ -416,7 +416,9 @@ def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) ->
         f"#!{sys.executable}\nimport json, pathlib, re, sys\n"
         "if '/issues?' in sys.argv[2]:\n"
         "    assert 'state=open' in sys.argv[2] and 'labels=production-hold' in sys.argv[2], sys.argv[2]\n"
-        f"    print(pathlib.Path({str(holds)!r}).read_text())\n"
+        "    size = int(re.search('per_page=([0-9]+)', sys.argv[2]).group(1))\n"
+        "    start = (int(re.search('[?&]page=([0-9]+)', sys.argv[2]).group(1)) - 1) * size\n"
+        f"    print(json.dumps(json.loads(pathlib.Path({str(holds)!r}).read_text())[start:start + size]))\n"
         "    raise SystemExit(0)\n"
         "sha = re.search('head_sha=([0-9a-f]+)', sys.argv[2]).group(1)\n"
         f"status, conclusion = json.loads(pathlib.Path({str(ci_status)!r}).read_text())[sha].split()\n"
@@ -447,6 +449,9 @@ def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) ->
     assert run("completed success") == ("skip=true\n", release)
     holds.write_text(json.dumps([{"number": 8, "pull_request": {}}]))
     assert run("completed success") == ("skip=false\nversion=1.0.1\n", release)
+    # A hold behind a full page of labelled pull requests is still found.
+    holds.write_text(json.dumps([{"number": n, "pull_request": {}} for n in range(100, 200)] + [{"number": 9}]))
+    assert run("completed success") == ("skip=true\n", release)
 
 
 def test_deploy_can_read_issues_for_the_production_hold() -> None:

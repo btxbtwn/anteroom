@@ -66,16 +66,27 @@ def ci_state(repo: str, sha: str) -> tuple[str, str]:
     return runs[0]["status"], runs[0]["conclusion"] or ""
 
 
+HOLD_PAGE = 100
+
+
 def open_holds(repo: str, label: str) -> list[int]:
     """Numbers of the open issues carrying the hold label."""
-    out = subprocess.run(
-        ["gh", "api", f"repos/{repo}/issues?state=open&labels={label}&per_page=20"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    # The issues API lists pull requests too; a label on one is not a hold.
-    return [item["number"] for item in json.loads(out) if "pull_request" not in item]
+    holds: list[int] = []
+    page = 1
+    while True:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/issues?state=open&labels={label}&per_page={HOLD_PAGE}&page={page}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        items = json.loads(out)
+        # The issues API lists pull requests too; a label on one is not a hold.
+        holds += [item["number"] for item in items if "pull_request" not in item]
+        # Read every page: labelled pull requests must not push a hold out of sight.
+        if len(items) < HOLD_PAGE:
+            return holds
+        page += 1
 
 
 def candidates(trigger: str, limit: int = 200) -> list[str]:
