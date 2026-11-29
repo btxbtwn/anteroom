@@ -397,11 +397,11 @@ export function App() {
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
   };
-  const openConnections = () => {
+  const openConnections = (targetId?: string) => {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     setSettingsSection("connections");
-    setSettingsTargetId(null);
+    setSettingsTargetId(typeof targetId === "string" ? targetId : null);
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
@@ -768,6 +768,7 @@ export function App() {
       },
       cleared: clearListingWorkspace,
       editInventoryLocation: openShipsFromZip,
+      openConnections: (targetId) => openConnections(targetId),
       bulkCreated: (listings, generate) => {
         if (generate) void generateBatch(listings);
         const first = listings.find((listing) => listing.convId)?.convId;
@@ -784,6 +785,7 @@ export function App() {
     askChat: (id, text) => paneHandlers.current?.askChat(id, text),
     cleared: (id) => paneHandlers.current?.cleared(id),
     editInventoryLocation: () => paneHandlers.current?.editInventoryLocation(),
+    openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
     bulkCreated: (listings, generate) => paneHandlers.current?.bulkCreated(listings, generate),
   }), []);
   const generation = runtime.features.has("generation");

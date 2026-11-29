@@ -275,6 +275,27 @@ def downgrade() -> None:
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())
 
+    # Refuse before running any DDL if multi-connection rows or retained listing history
+    # would be lost or prevent restoring uq_marketplace_listings_item (critical on SQLite,
+    # where DDL is not transactional).
+    if "marketplace_listings" in tables:
+        has_duplicate = bind.scalar(
+            sa.text(
+                "SELECT 1 FROM marketplace_listings "
+                "GROUP BY conversation_id, marketplace HAVING COUNT(*) > 1 LIMIT 1"
+            )
+        )
+        if has_duplicate is not None:
+            raise RuntimeError(
+                "Marketplace connection schema cannot be downgraded without data loss; restore a pre-upgrade backup"
+            )
+    if "marketplace_listing_history" in tables:
+        has_history = bind.scalar(sa.text("SELECT 1 FROM marketplace_listing_history LIMIT 1"))
+        if has_history is not None:
+            raise RuntimeError(
+                "Marketplace connection schema cannot be downgraded without data loss; restore a pre-upgrade backup"
+            )
+
     if "marketplace_sales" in tables:
         if _has_index(inspector, "marketplace_sales", "ix_marketplace_sales_connection_id"):
             op.drop_index("ix_marketplace_sales_connection_id", table_name="marketplace_sales")

@@ -6,6 +6,7 @@ export interface MarketplaceListing {
   sold_here: boolean;
   state: "live" | "deleting" | "deleted" | "failed";
   error?: string | null;
+  error_code?: string | null;
   /** The marketplace's own words when a delist failed. */
   marketplace_message?: string | null;
   at?: string | null;

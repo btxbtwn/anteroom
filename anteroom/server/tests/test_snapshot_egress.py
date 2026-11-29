@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.seller_change import SellerChange, TOPIC_BY_TABLE
-from anteroom.services import hosted_read_snapshots, suggestions
+from anteroom.services import hosted_read_snapshots, inventory_analytics, suggestions
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
@@ -21,8 +21,8 @@ def test_unrelated_feed_write_skips_whole_shop_queries(cloud, signing_keys):  # 
     with Session(engine) as db:
         db.add_all(Conversation(user_id=USER_ID, id=f'i{i}', title='Sample', notes='x' * 1440)
                    for i in range(1400))
-        db.add_all(MarketplaceSale(user_id=USER_ID, marketplace='ebay', order_id=str(i),
-                                   line_id='1', state='unmatched') for i in range(730))
+        db.add_all(MarketplaceSale(user_id=USER_ID, marketplace='ebay', order_id=str(i), line_id='1',
+                                   conversation_id=f'i{i}', state='matched') for i in range(730))
         db.commit()
 
     def poll():
@@ -33,9 +33,8 @@ def test_unrelated_feed_write_skips_whole_shop_queries(cloud, signing_keys):  # 
     rows = []
 
     def count(_conn, cursor, statement, *_args):
-        if ('conversations.notes AS conversations_notes' in statement
-                or ('FROM marketplace_sales LEFT OUTER JOIN conversations' in statement)
-                or ('conversations.notes,' in statement and 'FROM conversations' in statement)):
+        # Every item's notes (only the keys these screens read), or every sale.
+        if 'conversations.notes' in statement or 'FROM marketplace_sales' in statement:
             rows.append(cursor.rowcount)
 
     event.listen(engine, 'after_cursor_execute', count)
@@ -66,6 +65,7 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
     for name, path in [('inventory', '/api/conversations'), ('suggestions', '/api/suggestions')]:
         client.get(path, headers=alice)
         client.app.state.seller_reads.completed.clear()
+        inventory_analytics._inputs_cache.clear()  # Observe the full read, not the kept one.
         statements.clear()
         event.listen(engine, 'before_cursor_execute', listener)
         try:
@@ -110,3 +110,305 @@ def test_cached_suggestions_age_and_remain_private(cloud, signing_keys, monkeypa
     clock[0] += timedelta(days=1)
     assert [(card['title'], card['age_days']) for card in cards(USER_ID)] == [('Coat', 60)]
     assert cards(BOB) == []
+
+
+# A shop the size the hosting audit measured: 1,400 items whose notes carry
+# measurements and the seller's own text (about 1.4 KB each) beside the short
+# keys the sidebar reads, and 730 sales.
+SHOP_ITEMS, SHOP_SALES = 1400, 730
+# Bytes Postgres sent for one cold build of /api/conversations plus
+# /api/suggestions on origin/main at d6e600be1, before the reads were narrowed
+# (11,322 rows; measured with this test's shop on local Postgres 16).
+MAIN_COLD_BUILD_BYTES = 6_296_235
+
+
+def _seed_shop(engine):
+    from anteroom.models.listing import Listing, ListingRevision
+
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+    with Session(engine) as db:
+        for i in range(SHOP_ITEMS):
+            sold = i < SHOP_SALES
+            notes = {
+                'sellerNotes': f'Bin {i % 40}. ' + 'Small mark near the hem, see photo 4. ' * 24,
+                'measurements': {'pit_to_pit': '21', 'length': '28', 'sleeve': '24', 'shoulder': '18', 'waist': '16'},
+                'descriptionMeasurements': 'Pit to pit 21 in, length 28 in, sleeve 24 in, shoulder 18 in.',
+                'packageDimensions': {'length': 12, 'width': 10, 'height': 3, 'weight_oz': 14},
+                'nativeMarketplaceDrafts': {'poshmark': {'saved_at': start.isoformat(), 'fields': ['size', 'brand']}},
+                'vendooStatus': 'sold' if sold else 'active',
+                'vendooMarketplaces': ['ebay', 'poshmark'],
+                'vendooLabels': f'Bin {i % 40}',
+                'vendooDates': {'listed': (start - timedelta(days=i % 90)).isoformat(),
+                                **({'sold': (start + timedelta(days=i % 120)).isoformat()} if sold else {})},
+                'vendooListingUrls': {'ebay': f'https://www.ebay.com/itm/{100000 + i}'},
+                'marketplaceMarks': {'poshmark': {'state': 'sold', 'at': start.isoformat()}} if i % 50 == 0 else {},
+            }
+            db.add(Conversation(user_id=USER_ID, id=f'item-{i}', title=f'Vintage jacket {i}',
+                                status='sold' if sold else 'active', notes=json.dumps(notes)))
+            db.add(ListingRevision(user_id=USER_ID, id=f'rev-{i}', conversation_id=f'item-{i}', source='import',
+                                   listing_json={'title': f'Vintage jacket {i}', 'price': 40 + i % 30, 'cost': 8,
+                                                     'brand': ('Levi', 'Carhartt', 'Patagonia')[i % 3],
+                                                     'category_path': 'Men > Coats & Jackets'}))
+            db.add(Listing(user_id=USER_ID, conversation_id=f'item-{i}', current_revision_id=f'rev-{i}'))
+        db.flush()
+        for i in range(SHOP_SALES):
+            # A mix the missing-sale-data check reads differently: complete,
+            # partial, none recorded, a Vendoo copy beside its order, a
+            # refund, and an order no item is linked to.
+            financials = ({'currency': 'USD', 'item_revenue': '45', 'fees': '6.1', 'shipping_cost': '0',
+                           'shipping_credit': '0', 'item_cost': '8', 'refunds': None} if i % 3 == 0 else
+                          {'currency': 'USD', 'item_revenue': '45', 'source': 'vendoo'} if i % 3 == 1 else None)
+            db.add(MarketplaceSale(user_id=USER_ID, marketplace=('ebay', 'poshmark', 'depop')[i % 3],
+                                   order_id=f'order-{i}', line_id=f'line-{i}', listing_id=str(100000 + i),
+                                   conversation_id=None if i % 97 == 0 else f'item-{i}',
+                                   source='vendoo' if i % 3 == 1 else 'marketplace', quantity=1,
+                                   order_status='refunded' if i % 41 == 0 else 'paid', financials=financials,
+                                   sold_at=start + timedelta(days=i % 120), state='matched'))
+        db.commit()
+
+
+def _bytes_sent(engine, read):
+    """What ``read`` pulled from Postgres: result rows and the bytes of their values."""
+    sent = {'rows': 0, 'bytes': 0}
+
+    def count(_conn, cursor, *_args):
+        result = getattr(cursor, 'pgresult', None)
+        if result is None or not result.ntuples:
+            return
+        sent['rows'] += result.ntuples
+        sent['bytes'] += sum(len(result.get_value(row, column) or b'')
+                             for row in range(result.ntuples) for column in range(result.nfields))
+
+    event.listen(engine, 'after_cursor_execute', count)
+    try:
+        value = read()
+    finally:
+        event.remove(engine, 'after_cursor_execute', count)
+    return sent, value
+
+
+def _cold_build(client, auth):
+    client.app.state.seller_reads.completed.clear()
+    inventory_analytics._inputs_cache.clear()
+    responses = [client.get(path, headers=auth) for path in ('/api/conversations', '/api/suggestions')]
+    assert all(response.status_code == 200 for response in responses)
+    return [response.json() for response in responses]
+
+
+def test_a_cold_sidebar_build_sends_a_fraction_of_the_shop(cloud, signing_keys, monkeypatch):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    _seed_shop(engine)
+    _cold_build(client, auth)  # Settings, archive marker and pool warm-up are not part of the comparison.
+    sent, narrowed = _bytes_sent(engine, lambda: _cold_build(client, auth))
+    print(f'cold build: {sent["rows"]} rows, {sent["bytes"]} bytes')
+    assert len(narrowed[0]) == SHOP_ITEMS
+    assert sent['bytes'] <= 0.3 * MAIN_COLD_BUILD_BYTES
+
+    # The same build reading every item's whole notes answers the same.
+    from anteroom.repositories import note_fields as module
+    from anteroom.services import suggestions as suggestions_module
+
+    whole = lambda notes, _bind, *_keys: notes  # noqa: E731
+    monkeypatch.setattr(module, 'note_fields', whole)
+    monkeypatch.setattr(suggestions_module, 'note_fields', whole)
+    full, whole_notes = _bytes_sent(engine, lambda: _cold_build(client, auth))
+    assert whole_notes == narrowed
+    assert full['bytes'] > 2 * sent['bytes']
+
+
+def test_missing_sale_data_from_paid_lines_matches_the_whole_ledger(cloud):  # noqa: F811
+    from anteroom.services.hosted_database import SellerDatabaseSession
+    from anteroom.services.inventory_analytics import _read_analytics_inputs, rows_from_inputs
+    from anteroom.services.sales_records import (
+        missing_from_paid_lines, missing_from_records, read_sale_lines, records_from_lines)
+
+    _client, engine = cloud
+    _seed_shop(engine)
+    with SellerDatabaseSession(user_id=USER_ID, bind=engine) as db:
+        inputs = _read_analytics_inputs(db, None)
+        rows = rows_from_inputs(inputs)
+        whole = missing_from_records(records_from_lines(read_sale_lines(db), rows))
+        assert whole and missing_from_paid_lines(inputs.paid, rows) == whole
+
+
+# The whole-shop analytics read is kept per hosted seller and versioned by the
+# change feed its seller session writes with every commit.
+
+def _seller_shop(engine):
+    from anteroom.services.hosted_context import for_seller
+    from anteroom.services.hosted_database import SellerDatabaseSession
+    from anteroom.services.service_context import use
+
+    context = use(for_seller(USER_ID))
+    context.__enter__()
+    db = SellerDatabaseSession(user_id=USER_ID, bind=engine)
+    sold = Conversation(title='Imported tee', status='sold', notes=json.dumps({
+        'vendooStatus': 'sold', 'vendooLabels': 'Shelf 1', 'sellerNotes': 'Long text ' * 50}))
+    db.add(sold)
+    db.flush()
+    db.add(MarketplaceSale(marketplace='depop', order_id='cache-1', line_id='l1', listing_id='shop-tee',
+                           conversation_id=sold.id, quantity=1, order_status='paid'))
+    db.commit()
+    return context, db, sold
+
+
+def _statements(engine, read):
+    statements = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        value = read()
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    return statements, value
+
+
+def _other_session(engine):
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    return SellerDatabaseSession(user_id=USER_ID, bind=engine)
+
+
+def test_an_unchanged_shop_is_not_read_again_and_any_change_is(cloud):  # noqa: F811
+    from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
+
+    _client, engine = cloud
+    context, db, sold = _seller_shop(engine)
+    try:
+        first = read_analytics_inputs(db)
+        again, kept = _statements(engine, lambda: read_analytics_inputs(db))
+        assert not [statement for statement in again
+                    if 'FROM conversations' in statement or 'FROM marketplace_sales' in statement]
+        assert kept.conversations is first.conversations
+        # Only the feed and the busy items are asked; no table is hashed.
+        assert not [statement for statement in again if 'hashtext' in statement]
+
+        # A changed note, a new sale and a removed sale each read the shop again.
+        notes = json.loads(sold.notes)
+        notes['vendooLabels'] = 'Shelf 2'
+        sold.notes = json.dumps(notes)
+        db.commit()
+        changed = read_analytics_inputs(db)
+        assert changed.conversations is not first.conversations
+        rows = {row.conversation_id: row for row in rows_from_inputs(changed)}
+        assert rows[sold.id].labels == ('Shelf 2',)
+        assert 'sellerNotes' not in dict((row[0], row[3]) for row in changed.conversations)[sold.id]
+
+        sale = db.query(MarketplaceSale).filter_by(order_id='cache-1').one()
+        db.delete(sale)
+        db.commit()
+        removed = read_analytics_inputs(db)
+        assert removed.conversations is not changed.conversations
+        assert sale.id not in [line.id for line in removed.sales.get(sold.id, [])]
+        # A topic these inputs do not read keeps them.
+        db.add(SellerChange(topic='assistant', changed_at=datetime.now(UTC)))
+        db.commit()
+        assert read_analytics_inputs(db).conversations is removed.conversations
+    finally:
+        db.close()
+        context.__exit__(None, None, None)
+
+
+def test_a_sessions_uncommitted_writes_are_never_kept(cloud):  # noqa: F811
+    from anteroom.services.inventory_analytics import read_analytics_inputs
+
+    _client, engine = cloud
+    context, db, sold = _seller_shop(engine)
+    try:
+        read_analytics_inputs(db)
+        db.commit()
+        sale = db.query(MarketplaceSale).filter_by(conversation_id=sold.id).first()
+        sale_id = sale.id
+        db.delete(sale)
+        db.flush()
+        assert sale_id not in [line.id for line in read_analytics_inputs(db).sales.get(sold.id, [])]
+        db.rollback()
+        assert sale_id in [line.id for line in read_analytics_inputs(db).sales.get(sold.id, [])]
+    finally:
+        db.close()
+        context.__exit__(None, None, None)
+
+
+def test_a_sale_this_session_loaded_earlier_is_never_kept(cloud):  # noqa: F811
+    from anteroom.services.inventory_analytics import read_analytics_inputs
+
+    _client, engine = cloud
+    context, db, sold = _seller_shop(engine)
+    try:
+        read_analytics_inputs(db)
+        db.commit()
+        held = db.query(MarketplaceSale).filter_by(order_id='cache-1').one()
+        with _other_session(engine) as other:
+            other.query(MarketplaceSale).filter_by(id=held.id).one().quantity = 3
+            other.commit()
+        # This session's copy still says 1; what it reads must not reach anyone else.
+        read_analytics_inputs(db)
+        with _other_session(engine) as fresh:
+            lines = read_analytics_inputs(fresh).sales[sold.id]
+        assert next(line.quantity for line in lines if line.id == held.id) == 3
+    finally:
+        db.close()
+        context.__exit__(None, None, None)
+
+
+def test_kept_sales_are_attached_to_no_session_and_wrappers_are_the_callers(cloud):  # noqa: F811
+    from anteroom.services.inventory_analytics import read_analytics_inputs
+
+    _client, engine = cloud
+    context, db, sold = _seller_shop(engine)
+    try:
+        inputs = read_analytics_inputs(db)
+        lines = inputs.sales[sold.id]
+        assert lines and not any(line in db for line in lines) and not any(line in db for line in inputs.paid)
+        assert {line.id for line in inputs.paid} >= {line.id for line in lines}
+        original = inputs.conversations
+        inputs.conversations = []
+        assert read_analytics_inputs(db).conversations == original
+        db.close()
+        assert lines[0].order_id == 'cache-1' and isinstance(lines[0].is_order_backed, bool)
+    finally:
+        db.close()
+        context.__exit__(None, None, None)
+
+
+def test_a_row_written_twice_in_one_transaction_is_read_as_committed(cloud):  # noqa: F811
+    from anteroom.services.inventory_analytics import read_analytics_inputs
+
+    _client, engine = cloud
+    context, db, sold = _seller_shop(engine)
+    try:
+        db.autoflush = True
+        sold.notes = json.dumps({'vendooLabels': 'First'})
+        db.flush()
+        read_analytics_inputs(db)
+        sold.notes = json.dumps({'vendooLabels': 'Second'})
+        db.commit()
+        with _other_session(engine) as fresh:
+            notes = {row[0]: row[3] for row in read_analytics_inputs(fresh).conversations}
+        assert notes[sold.id].get('vendooLabels') == 'Second'
+    finally:
+        db.close()
+        context.__exit__(None, None, None)
+
+
+def test_the_inventory_build_uses_its_own_version_for_the_analytics_read(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    assert client.post('/api/drafts', headers=auth, json={'title': 'Probe tee'}).status_code == 201
+    client.get('/api/conversations', headers=auth)
+    client.app.state.seller_reads.completed.clear()
+    inventory_analytics._inputs_cache.clear()
+    statements, response = _statements(engine, lambda: client.get('/api/conversations', headers=auth))
+    assert response.status_code == 200
+    # The snapshot's version check and its recheck; the analytics read inside asks nothing more.
+    assert len([statement for statement in statements if 'FROM seller_changes' in statement]) == 2
+    # And no second read of the sales ledger with item titles.
+    assert not [statement for statement in statements if 'FROM marketplace_sales LEFT OUTER JOIN' in statement]
+    client.app.state.seller_reads.completed.clear()
+    again, response = _statements(engine, lambda: client.get('/api/conversations', headers=auth))
+    assert response.status_code == 200
+    assert not [statement for statement in again if 'pg_input_is_valid(conversations.notes' in statement]

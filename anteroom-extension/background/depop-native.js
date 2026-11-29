@@ -1125,6 +1125,32 @@ function depopLiveMismatch(state, wanted) {
   return parts;
 }
 
+const DEPOP_MISMATCH_FIELD_MAP = {
+  price: ['price', 'Check or adjust the Depop price.'],
+  category: ['direct_category_ids.depop', 'Check the Depop category.'],
+  size: ['depop_specifics.size', 'Check the Depop size.'],
+  description: ['depop_specifics.description', 'Check the Depop description.'],
+  photos: ['photos', 'Check the listing photos.'],
+  brand: ['depop_specifics.brand', 'Check the Depop brand.'],
+  condition: ['depop_specifics.condition', 'Check the Depop condition.'],
+  colour: ['depop_specifics.colour', 'Check the Depop color.'],
+  color: ['depop_specifics.colour', 'Check the Depop color.'],
+  shipping: ['depop_specifics.parcelSize', 'Check the Depop package size.'],
+  'package size': ['depop_specifics.parcelSize', 'Check the Depop package size.'],
+};
+
+function depopMismatchFields(parts) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of parts || []) {
+    const entry = DEPOP_MISMATCH_FIELD_MAP[String(raw || '').trim().toLowerCase()];
+    if (!entry || seen.has(entry[0])) continue;
+    seen.add(entry[0]);
+    out.push({ field: entry[0], message: entry[1] });
+  }
+  return out.length ? out : null;
+}
+
 function depopLiveDigest(state) {
   return `price=${state.price ?? '?'} product_type=${state.product_type || '?'} variant_set=${state.variant_set || '?'} sizes=${state.sizes?.join('/') || '?'}`;
 }
@@ -1259,6 +1285,8 @@ async function depopApiAction(action, payload) {
       const answered = reply && typeof reply === 'object' && Object.keys(reply).length ? `write reply: ${depopSanitizedBody(reply)}` : '';
       const detail = [depopReadDigest(body), answered, depopSanitizedBody(body)].filter(Boolean).join(' ');
       if (detail) error.marketplace_message = detail;
+      const fields = depopMismatchFields(parts);
+      if (fields) error.fields = fields;
       marketplaceLog('depop', 'read-back', { body: detail || null });
       return error;
     };
@@ -1385,7 +1413,10 @@ async function depopApiAction(action, payload) {
         if (stored) {
           // A save never clears a SKU once Depop holds it, so the draft has to be fixed on Depop.
           throw marketplaceError(`Depop already has a listing with the SKU ${draft.sku}. Clear this draft's SKU `
-            + 'on Depop or give it a new SKU.', { marketplace_message: error.marketplace_message });
+            + 'on Depop or give it a new SKU.', {
+            marketplace_message: error.marketplace_message,
+            fields: [{ field: 'depop_specifics.sku', message: 'Choose a different SKU for Depop.' }],
+          });
         }
         delete draft.sku;
         delete fields.sku;
@@ -1441,7 +1472,7 @@ async function depopApiAction(action, payload) {
       const wrong = depopDraftMismatch(needsMeasurements || (Array.isArray(payload.depop_fields?.shipping_methods) && !reported)
         ? await readDraft(null, draft) : draft, payload.listing, payload.depop_fields);
       if (wrong.length) throw marketplaceError(`Depop's draft has a different ${wrong.join(', ')} than this revision. List again.`,
-        { code: 'rejected', marketplace_message: `fields: ${wrong.join(', ')}` });
+        { code: 'rejected', marketplace_message: `fields: ${wrong.join(', ')}`, fields: depopMismatchFields(wrong) });
       if (action === 'prepare_publish') return { ok: true };
       const job = await request('POST', '/presentation/api/v1/drafts/products/', { draft_ids: [id] });
       if (!/^[A-Za-z0-9_-]+$/.test(String(job.id))) throw marketplaceError('Depop did not confirm the publish result. Check its result before trying again.', { code: 'schema_drift', rejected: false });
@@ -1493,7 +1524,8 @@ async function depopApiAction(action, payload) {
       }
       if (wrong.length) {
         throw marketplaceError(`Depop did not keep this listing's ${wrong.join(', ')}. Check the live listing.`, { code: 'schema_drift', rejected: false,
-          marketplace_message: `read back: ${depopLiveDigest(state)} | wanted: ${depopLiveDigest(wanted)} | ${depopSanitizedBody(read)}` });
+          marketplace_message: `read back: ${depopLiveDigest(state)} | wanted: ${depopLiveDigest(wanted)} | ${depopSanitizedBody(read)}`,
+          fields: depopMismatchFields(wrong) });
       }
       const unconfirmed = ['price', 'product_type', 'measurements'].filter(key => wanted[key] != null && wanted[key] !== '' && (state[key] == null || state[key] === ''));
       if (action === 'check_update' && unconfirmed.length) throw marketplaceError('Depop has not confirmed every changed field.');
@@ -1819,6 +1851,8 @@ async function runDepopNative(msg, recovery = false) {
       const parts = [...wrong, ...(photos ? ['photos'] : [])];
       const error = new Error(`Depop did not keep this listing's ${parts.join(', ')}. List again.`);
       if (draft.read_back) error.marketplace_message = draft.read_back;
+      const fields = depopMismatchFields(parts);
+      if (fields) error.fields = fields;
       throw error;
     }
     return { ok: true, state: 'draft', draft_url: payload.draft_url, ...(replacedDraft ? { draft_replaced: true } : {}) };
@@ -1937,10 +1971,12 @@ async function runDepopNative(msg, recovery = false) {
         || (status.draft_posted ? (postedPolls += 1) >= 2 : (queuedPolls += 1) >= DEPOP_UNAVAILABLE_STATUS_POLLS))) break;
       if (status.failed) {
         // Depop's job ended without posting this draft. The draft is untouched, so List can run again.
-        const message = depopSkuTaken(status.reason) ? DEPOP_DUPLICATE_SKU_MESSAGE
+        const duplicateSku = depopSkuTaken(status.reason);
+        const message = duplicateSku ? DEPOP_DUPLICATE_SKU_MESSAGE
           : `Depop could not publish this listing.${status.reason ? ` ${status.reason}` : ''}`;
         return marketplaceFailure(marketplaceError(message,
-          { code: 'rejected', marketplace_message: status.reason || `counts: ${JSON.stringify(status.counts || {})}` }), true,
+          { code: 'rejected', marketplace_message: status.reason || `counts: ${JSON.stringify(status.counts || {})}`,
+            ...(duplicateSku ? { fields: [{ field: 'depop_specifics.sku', message: 'Choose a different SKU for Depop.' }] } : {}) }), true,
         { draft_url: payload.draft_url });
       }
       // Depop publishes in a queue of its own. Until it reports the job complete,

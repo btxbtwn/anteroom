@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from collections.abc import Collection
 from typing import cast
 
 from sqlalchemy import case, select
@@ -199,12 +200,13 @@ class MarketplaceListingRepo:
         self.db.commit()
         return as_dict(row)
 
-    def summaries(self, conv_id: str | None = None) -> dict[str, dict[str, dict]]:
+    def summaries(self, conv_ids: str | Collection[str] | None = None) -> dict[str, dict[str, dict]]:
         """Each item's direct listing per marketplace, as the inventory table shows it.
 
-        One small query over every record: its state, live link, whether the
-        last action failed, how many fields the marketplace sent back, the
-        live listing's price when it is known, and when Anteroom listed it.
+        One small query over every record (or only the items named): its state,
+        live link, whether the last action failed, how many fields the
+        marketplace sent back, the live listing's price when it is known, and
+        when Anteroom listed it.
         """
         query = select(MarketplaceListing.conversation_id, MarketplaceListing.marketplace,
                        MarketplaceListing.state, MarketplaceListing.listing_url,
@@ -213,8 +215,10 @@ class MarketplaceListingRepo:
                        MarketplaceListing.inventory_observation).order_by(
                            _active_rank().asc(), MarketplaceListing.updated_at.asc(),
                        )
-        if conv_id:
-            query = query.where(MarketplaceListing.conversation_id == conv_id)
+        if isinstance(conv_ids, str):
+            query = query.where(MarketplaceListing.conversation_id == conv_ids)
+        elif conv_ids is not None:
+            query = query.where(MarketplaceListing.conversation_id.in_(list(conv_ids)))
         grouped: dict[str, dict[str, dict]] = {}
         for (conversation_id, marketplace, state, url, error, fields, price, listed_at, listing_id,
              observation) in self.db.execute(query):

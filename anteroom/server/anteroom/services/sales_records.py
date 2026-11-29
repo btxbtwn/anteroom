@@ -39,6 +39,16 @@ def missing_from_records(records: list[dict]) -> dict[str, list[str]]:
     return result
 
 
+def missing_from_paid_lines(paid: list, analytics_rows: list[AnalyticsItem]) -> dict[str, list[str]]:
+    """``missing_from_records`` from the paid lines the analytics inputs already hold (``AnalyticsInputs.paid``).
+
+    It reads only paid lines linked to an item, so the rest of the ledger and
+    the item titles need not be read again. In ledger order, as ``records``.
+    """
+    lines = [(line, None) for line in sorted(paid, key=lambda line: (line.received_at, line.id))]
+    return missing_from_records(records_from_lines(lines, analytics_rows))
+
+
 def _amount(value) -> str | None:
     if value is None or isinstance(value, bool):
         return None

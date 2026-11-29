@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import {
+  delistErrorKind,
+  humanizeMarketplaceDetail,
+  humanizeMarketplaceError,
+  inferSettingsTarget,
+  isDeletedDraftError,
+  marketplaceFieldLabel,
+  recoveryFields,
+} from "./marketplaceErrors";
+
+describe("marketplaceErrors", () => {
+  it("hides raw Depop product JSON dumps like listing 9d769297dc01 and infers Edit Price", () => {
+    const rawProductJson = JSON.stringify({
+      active_status: "active",
+      attributes: { condition: "used_good", colour: ["grey"], product_type: "jumpers" },
+      brand_id: 655,
+      id: 971837666,
+      pictures: [{ id: 5049885141 }],
+      seller: { id: 439456208, username: "betwixtandbetweenco" },
+      shipping_method: { shipping_id: "USPS", parcel_size: "medium" },
+      variants_all: [{ id: 19, quantity: 1, variant: "XL" }],
+    });
+    const primary = "Depop did not keep the updated price. Check the live listing.";
+    expect(humanizeMarketplaceError(primary, "depop")).toBe(primary);
+    expect(humanizeMarketplaceDetail(rawProductJson, "depop", primary)).toBeNull();
+    expect(recoveryFields("depop", { state: "published", error: primary, error_code: "schema_drift", marketplace_message: rawProductJson }))
+      .toEqual([{ field: "price", message: "Review the price." }]);
+  });
+
+  it("turns Depop read-back price mismatches into a plain-English comparison without raw JSON", () => {
+    const raw = 'read back: price=12 product_type=jumpers variant_set=4 sizes=19 | wanted: price=10 product_type=jumpers variant_set=4 sizes=19 | {"active_status":"active"}';
+    expect(humanizeMarketplaceDetail(raw, "depop", "Depop did not keep this listing's price. Check the live listing."))
+      .toBe("Depop still shows $12 instead of $10.");
+  });
+
+  it("strips HTTP status codes, eBay numeric error codes, and raw wire enums into regular English", () => {
+    expect(humanizeMarketplaceError("Depop refused the request (HTTP 400).", "depop"))
+      .toBe("Depop didn't accept this listing.");
+    expect(humanizeMarketplaceError("Mercari had a problem answering (HTTP 502).", "mercari"))
+      .toBe("Mercari is having trouble right now. Try again in a moment.");
+    expect(humanizeMarketplaceError("eBay rejected the listing request. Invalid category. Error code: 25002.", "ebay"))
+      .toBe("eBay rejected the listing request. Invalid category.");
+    expect(humanizeMarketplaceError("This Mercari listing is not on sale (ITEM_STATUS_TRADING). It was not deleted.", "mercari"))
+      .toBe("This Mercari listing has a pending order, so it wasn't deleted.");
+
+    expect(humanizeMarketplaceDetail("25002: A user error has occurred. (0=Item specific Color is missing.)", "ebay",
+      "eBay didn't accept some of this listing's details.")).toBe("Color is missing.");
+    expect(humanizeMarketplaceDetail("HTTP 503 Service Unavailable", "ebay", "eBay is having trouble right now.")).toBeNull();
+    expect(humanizeMarketplaceDetail('Field "x" is not defined by type "Y"', "mercari",
+      "Mercari changed its listing form.")).toBeNull();
+    expect(humanizeMarketplaceDetail("Invalid value () for enum(i_did, someone_else, collective)", "etsy",
+      "Etsy needs to know who made this item. Choose it under Who made it?")).toBeNull();
+    expect(humanizeMarketplaceDetail("Invalid value () for enum(i_did, someone_else, collective)", "etsy",
+      "Etsy didn't accept some of this listing's details.")).toBe("Choose who made this item under Who made it.");
+    expect(humanizeMarketplaceDetail("missing_fields: national_shipping", "depop", "Depop needs shipping.")).toBeNull();
+    expect(humanizeMarketplaceDetail("missing_fields: brand, parcel_size", "depop", "Depop didn't accept this listing."))
+      .toBe("Depop needs Brand, Package size.");
+    expect(humanizeMarketplaceDetail("Item is in a transaction. token=[redacted]", "mercari", "Mercari didn't delete it."))
+      .toBe("Item is in a transaction.");
+    expect(humanizeMarketplaceDetail("Your minimum price is too low", "poshmark", "Poshmark won't turn on Smart Sell at this Lowest Price."))
+      .toBe("Your minimum price is too low.");
+  });
+
+  it("identifies deleted drafts, settings targets, field labels, and delist error kinds", () => {
+    expect(isDeletedDraftError({ state: "draft", error: "Depop refused the request (HTTP 404).", marketplace_message: "Could not find draft with id: [hidden]" })).toBe(true);
+    expect(inferSettingsTarget("etsy", "Etsy needs a shipping profile. Choose one in Settings → Connections.", "missing_fields", []))
+      .toEqual({ targetId: "direct-etsy", label: "Open Etsy settings" });
+    expect(inferSettingsTarget("ebay", "eBay has not given Anteroom access to your shipping, payment, and return policies.", "rejected", []))
+      .toEqual({ targetId: "direct-ebay", label: "Open eBay settings" });
+    expect(inferSettingsTarget("depop", "Open Chrome and connect Anteroom Bridge first.", "chrome_unavailable", []))
+      .toEqual({ targetId: "connections", label: "Open Connections" });
+    expect(marketplaceFieldLabel("depop_specifics.parcelSize")).toBe("Package size");
+    expect(marketplaceFieldLabel("poshmark_specifics.smartSell.minimumPrice")).toBe("Lowest Price");
+    expect(delistErrorKind({ state: "failed", error_code: "signed_out", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("reconnect");
+    expect(delistErrorKind({ state: "failed", error_code: "chrome_unavailable", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("connections");
+    expect(delistErrorKind({ state: "failed", error_code: "rejected", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("retry");
+  });
+});

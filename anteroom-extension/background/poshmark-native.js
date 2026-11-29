@@ -124,6 +124,24 @@ async function poshmarkCsrf(deadline, origin = POSHMARK) {
   return typeof state.csrftoken === 'string' ? state.csrftoken : '';
 }
 
+const POSHMARK_WIRE_FIELDS = {
+  price_amount: 'poshmark_specifics.poshmarkPrice',
+  price: 'poshmark_specifics.poshmarkPrice',
+  original_price_amount: 'poshmark_specifics.originalPrice',
+  department: 'direct_category_ids.poshmark',
+  category: 'direct_category_ids.poshmark',
+  category_v2: 'direct_category_ids.poshmark',
+  colors: 'poshmark_specifics.colors',
+  color: 'poshmark_specifics.colors',
+  size: 'poshmark_specifics.inventoryRows',
+  inventory: 'poshmark_specifics.inventoryRows',
+  title: 'poshmark_specifics.title',
+  description: 'poshmark_specifics.description',
+  brand: 'poshmark_specifics.brand',
+  photos: 'photos',
+  cover_shot: 'photos',
+};
+
 // Poshmark answers most refusals with HTTP 200 and an error body.
 function poshmarkRefusal(error, what) {
   const type = String(error?.errorType || '');
@@ -135,7 +153,8 @@ function poshmarkRefusal(error, what) {
   // refusal without a field gets none (its error type is not a field).
   const said = marketplaceScrub(own);
   const smartSell = /smart\s*sell/i.test(own);
-  const field = smartSell ? 'poshmark_specifics.smartSell.minimumPrice' : String(error.field || error.param || '');
+  const rawField = String(error.field || error.param || '');
+  const field = smartSell ? 'poshmark_specifics.smartSell.minimumPrice' : (POSHMARK_WIRE_FIELDS[rawField] || rawField);
   const refusal = /validation|missing|invalid(?:input|param|field)/i.test(type)
     ? marketplaceError(smartSell
       ? 'Poshmark won\'t turn on Smart Sell at this Lowest Price: it has to cover Poshmark\'s fee and shipping. Raise the Lowest Price, or turn Smart Sell off.'

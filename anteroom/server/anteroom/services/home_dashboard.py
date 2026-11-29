@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -472,38 +472,64 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
     except Exception:
         pass
 
-    conversations = db.query(Conversation).all()
+    conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at).all()
     conv_by_id = {conv.id: conv for conv in conversations}
 
-    # 3. Failed jobs / listing publish errors. Read job metadata only because
-    # listing snapshots can be megabytes each.
+    # 3. Failed jobs / listing publish errors. Select only the latest job per
+    # item in SQL and return only failed ones, never reading listing_snapshot or
+    # historical jobs.
     seen_failed_convs: set[str] = set()
-    latest_jobs = (
-        db.query(Job.id, Job.conversation_id, Job.status, Job.current_step, Job.last_error, Job.updated_at, Job.created_at)
-        .order_by(Job.created_at.desc())
+    ranked_jobs = (
+        select(
+            Job.id,
+            Job.conversation_id,
+            Job.status,
+            Job.current_step,
+            Job.last_error,
+            Job.updated_at,
+            Job.created_at,
+            func.row_number()
+            .over(
+                partition_by=Job.conversation_id,
+                order_by=(Job.created_at.desc().nulls_last(), Job.id.desc()),
+            )
+            .label("position"),
+        )
+        .subquery()
     )
-    latest_job_by_conv = {}
-    for job in latest_jobs:
-        if job.conversation_id not in latest_job_by_conv:
-            latest_job_by_conv[job.conversation_id] = job
-    for conv_id, job in latest_job_by_conv.items():
-        if job.status == "failed" and conv_id in conv_by_id:
-            conv = conv_by_id[conv_id]
-            if _delist_resolved(job.current_step, job.last_error, conv.notes):
-                continue
-            seen_failed_convs.add(conv_id)
-            detail = (job.last_error or "A recent listing job failed.").strip()
-            items.append({
-                "key": f"failed-job:{conv_id}:{job.id}",
-                "kind": "failed_job",
-                "priority": "high",
-                "title": conv.title or "Untitled listing",
-                "detail": detail[:200],
-                "action_label": "Inspect listing",
-                "target": {"view": "listings", "conversation_id": conv_id},
-                "occurred_at": _iso(job.updated_at or job.created_at),
-                "fingerprint": _fingerprint(job.id, job.current_step, job.last_error),
-            })
+    failed_latest_jobs = db.execute(
+        select(
+            ranked_jobs.c.id,
+            ranked_jobs.c.conversation_id,
+            ranked_jobs.c.current_step,
+            ranked_jobs.c.last_error,
+            ranked_jobs.c.updated_at,
+            ranked_jobs.c.created_at,
+            Conversation.notes,
+        )
+        .join(Conversation, Conversation.id == ranked_jobs.c.conversation_id)
+        .where(ranked_jobs.c.position == 1, ranked_jobs.c.status == "failed")
+    ).all()
+    for job in failed_latest_jobs:
+        conv_id = job.conversation_id
+        conv = conv_by_id.get(conv_id)
+        if conv is None:
+            continue
+        if _delist_resolved(job.current_step, job.last_error, job.notes):
+            continue
+        seen_failed_convs.add(conv_id)
+        detail = (job.last_error or "A recent listing job failed.").strip()
+        items.append({
+            "key": f"failed-job:{conv_id}:{job.id}",
+            "kind": "failed_job",
+            "priority": "high",
+            "title": conv.title or "Untitled listing",
+            "detail": detail[:200],
+            "action_label": "Inspect listing",
+            "target": {"view": "listings", "conversation_id": conv_id},
+            "occurred_at": _iso(job.updated_at or job.created_at),
+            "fingerprint": _fingerprint(job.id, job.current_step, job.last_error),
+        })
 
     failed_listings = (
         db.query(MarketplaceListing)

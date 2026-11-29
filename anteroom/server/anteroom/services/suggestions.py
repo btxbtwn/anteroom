@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.services.ebay_fields import (
@@ -30,6 +30,7 @@ from anteroom.services.ebay_fields import (
 )
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.note_fields import note_fields
 from anteroom.repositories.queries import BUSY_LISTING_STATUSES, ConversationRepo
 from anteroom.services.photos import cover_thumb_url
 from anteroom.services.sell_through import _parse_moment
@@ -140,13 +141,11 @@ def read_suggestion_inputs(db: Session) -> SuggestionInputs:
     with snapshot_step(db, 'direct'):
         direct = MarketplaceListingRepo(db).summaries()
     with snapshot_step(db, 'conversations'):
-        conversations = list(db.scalars(select(Conversation).options(load_only(
-            Conversation.id,
-            Conversation.title,
-            Conversation.status,
-            Conversation.settled_at,
-            Conversation.notes,
-        ))).all())
+        # Only the notes keys ranking reads: whole notes average over a kilobyte an item.
+        conversations = db.execute(select(
+            Conversation.id, Conversation.title, Conversation.status, Conversation.settled_at,
+            note_fields(Conversation.notes, db.get_bind()),
+        )).all()
     from anteroom.models.background_task import BackgroundTask
 
     with snapshot_step(db, 'busy'):
@@ -159,23 +158,23 @@ def read_suggestion_inputs(db: Session) -> SuggestionInputs:
         listings = _listing_state(listing_rows)
         items = []
         sales = []
-        for conv in conversations:
-            notes = parse_notes(conv.notes)
-            status = str(conv.status or "draft")
-            listing = listings.get(conv.id)
+        for conv_id, title, conv_status, settled_at, notes_raw in conversations:
+            notes = parse_notes(notes_raw)
+            status = str(conv_status or "draft")
+            listing = listings.get(conv_id)
             if listing and (status == "sold" or notes.get("vendooStatus") == "sold"):
                 sold_at = _sale_date(notes)
                 if sold_at and (listing["brand"] or listing["category"]):
                     sales.append((sold_at, listing["brand"], listing["category"]))
-            if conv.settled_at is not None or conv.id in busy or status == "sold" or status in BUSY_LISTING_STATUSES:
+            if settled_at is not None or conv_id in busy or status == "sold" or status in BUSY_LISTING_STATUSES:
                 continue
-            cover = covers.get(conv.id)
+            cover = covers.get(conv_id)
             invalid = listing and listing.get("revision_id") and listing.get("validation_status") == "error"
             items.append(SuggestionItem(
-                id=conv.id, title=(conv.title or "").strip() or "Untitled", status=status,
-                photo_count=photo_counts.get(conv.id, 0), listing=listing, marketplaces=_marketplaces(notes),
+                id=conv_id, title=(title or "").strip() or "Untitled", status=status,
+                photo_count=photo_counts.get(conv_id, 0), listing=listing, marketplaces=_marketplaces(notes),
                 cover_url=cover_thumb_url(*cover) if cover else (str(notes.get("vendooCoverUrl") or "") or None),
-                listed_at=_listed_at(notes, direct.get(conv.id, {})) if status == "active" and not invalid else None,
+                listed_at=_listed_at(notes, direct.get(conv_id, {})) if status == "active" and not invalid else None,
             ))
         return SuggestionInputs(items, sales, stale_days)
 
@@ -216,12 +215,14 @@ def _photo_counts(db: Session) -> dict[str, int]:
 
 def _listing_rows(db: Session):
     """Read the current revision facets without ranking them in the transaction."""
+    fields = ListingRevision.inventory_fields
     rows = (
         db.query(
             Listing.conversation_id,
             Listing.current_revision_id,
             Listing.validation_status,
-            ListingRevision.inventory_fields,
+            # Each facet on its own: the rest of the stored inventory fields are never read here.
+            *(fields[key] for key in ("brand", "category_path", "season", "title", "type", "material")),
         )
         .outerjoin(
             ListingRevision,
@@ -231,21 +232,7 @@ def _listing_rows(db: Session):
         )
         .all()
     )
-    result = []
-    for conv_id, revision_id, validation_status, fields in rows:
-        doc = fields if isinstance(fields, dict) else {}
-        result.append((
-            conv_id,
-            revision_id,
-            validation_status,
-            doc.get("brand"),
-            doc.get("category_path"),
-            doc.get("season"),
-            doc.get("title"),
-            doc.get("type"),
-            doc.get("material"),
-        ))
-    return result
+    return [tuple(row) for row in rows]
 
 
 def _listing_state(rows) -> dict[str, dict[str, Any]]:

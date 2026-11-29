@@ -6,6 +6,24 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1339 — 2026-11-29
+
+- The inventory list, Suggestions and sales figures load faster and use less cloud data: they no longer download every item's full notes and the whole sales ledger each time they refresh, and the sales figures are reused until your listings or sales actually change.
+
+## 0.1.1338 — 2026-11-29
+
+- Speed up connected AI agent inventory searches by reading compact stored item fields instead of every listing's full document.
+- Speed up the Home page and Needs Attention inbox by checking only each item's latest failed job and avoiding full-table photo and listing scans during duplicate detection.
+
+## 0.1.1337 — 2026-11-29
+
+- Saving an unchanged listing reuses its current revision. Opening revision history loads only what the list shows.
+
+## 0.1.1336 — 2026-11-29
+
+- Show marketplace listing, update, and delist errors in plain English instead of raw JSON payloads, API error codes, or internal field names.
+- Add direct action buttons on marketplace errors so you can jump straight to the field to edit, open Settings → Connections, reconnect, check unconfirmed results, or retry from Anteroom.
+
 ## 0.1.1335 — 2026-11-29
 
 - Operator error groups now show observed seven-day occurrences, affected seller counts, releases and a code-only stack sample even after email delivery.

@@ -1401,3 +1401,36 @@ class EbayVideoTest(unittest.IsolatedAsyncioTestCase):
         varied = {**self.listing, "ebay_specifics": {**self.listing["ebay_specifics"], "variations": {
             "aspects": ["Size"], "rows": [{"values": {"Size": "M"}, "quantity": 1}, {"values": {"Size": "L"}, "quantity": 1}]}}}
         self.assertIsInstance(ebay_listings._listing_fields(varied, varied["form"]), dict)
+
+
+class EbayErrorClassificationTest(unittest.TestCase):
+    def test_ebay_400_classifies_missing_aspects_and_settings_into_plain_english_and_fields(self):
+        from anteroom.services.ebay_client import _failure_for
+
+        class FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self.reason_phrase = "Bad Request"
+                self.headers = {}
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        aspect = _failure_for(FakeResp(400, {"errors": [{"errorId": 25002, "message": "A user error has occurred.",
+                                                         "parameters": [{"name": "0", "value": "Item specific Color is missing."}]}]}))
+        self.assertEqual(str(aspect), "eBay needs Color.")
+        self.assertEqual(aspect.code, "missing_fields")
+        self.assertEqual(aspect.fields, [{"field": "ebay_specifics.category_specifics.Color", "message": "eBay needs Color."}])
+
+        policies = _failure_for(FakeResp(400, {"errors": [{"errorId": 25007, "message": "Invalid fulfillmentPolicyId."}]}))
+        self.assertIn("shipping, payment, and return policies", str(policies))
+        self.assertEqual(policies.fields[0]["field"], "settings.ebay.policies")
+
+        price = _failure_for(FakeResp(400, {"errors": [{"errorId": 25004, "message": "Invalid price: must be greater than 0."}]}))
+        self.assertIn("price", str(price))
+        self.assertEqual(price.fields[0]["field"], "price")
+
+        result = ebay_listings._failure(aspect, None)
+        self.assertEqual(result["error"], "eBay needs Color.")
+        self.assertEqual(result["fields"], aspect.fields)

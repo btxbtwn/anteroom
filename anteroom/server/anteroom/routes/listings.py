@@ -118,14 +118,14 @@ def validate(conv_id: str, db: Session = Depends(get_db)):
 @router.get("/api/conversations/{conv_id}/revisions")
 def get_revisions(conv_id: str, db: Session = Depends(get_db)):
     listing_repo = ListingRepo(db)
-    revisions = listing_repo.get_revisions(conv_id)
+    revisions = listing_repo.revision_summaries(conv_id)
     return [
         {
             "id": r.id,
             "source": r.source,
             "created_at": r.created_at.isoformat() if r.created_at else "",
             "parent_revision_id": r.parent_revision_id,
-            "title": r.listing_json.get("title", ""),
+            "title": r.title if r.title is not None else "",
         }
         for r in revisions
     ]
@@ -157,6 +157,8 @@ def restore_revision(conv_id: str, revision_id: str, body: RevisionRestoreReques
         raise HTTPException(409, "Wait for generation or sending to finish before restoring a revision.")
     result = update_listing(conv_id, ListingSave(listing=copy.deepcopy(target.listing_json),
                                                  expected_revision_id=body.expected_revision_id), db)
+    if result["revision_id"] == body.expected_revision_id:
+        return result
     restored_revision = listing_repo.get_revision(result["revision_id"])
     assert restored_revision is not None
     restored_revision.source = "restore"

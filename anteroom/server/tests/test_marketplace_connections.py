@@ -637,3 +637,51 @@ def test_auto_relist_reconcile_and_swap_prefer_job_and_live_row_over_retained_dr
         assert db.get(MarketplaceListing, draft_a.id).state == "draft"
         updated_b = db.get(MarketplaceListing, live_b.id)
         assert updated_b is not None and updated_b.state == "published" and updated_b.listing_id == "999003"
+
+
+def test_downgrade_refuses_before_ddl_when_multi_connection_or_history_exists(migration_engine):  # noqa: F811
+    engine = migration_engine
+    config = migration_config(engine)
+    command.upgrade(config, "head")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with engine.begin() as conn:
+        conn.execute(sa.text("INSERT INTO conversations (id, title) VALUES ('dg-item', 'Wool Hat')"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO marketplace_connections (id, marketplace, account_id, status, connected_at, created_at, updated_at) "
+                "VALUES ('c1', 'ebay', 'acct-1', 'active', :now, :now, :now), "
+                "('c2', 'ebay', 'acct-2', 'disconnected', :now, :now, :now)"
+            ),
+            {"now": now},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO marketplace_listings (id, conversation_id, marketplace, connection_id, state, created_at, updated_at) "
+                "VALUES ('m1', 'dg-item', 'ebay', 'c1', 'published', :now, :now), "
+                "('m2', 'dg-item', 'ebay', 'c2', 'draft', :now, :now)"
+            ),
+            {"now": now},
+        )
+
+    with pytest.raises(RuntimeError, match="without data loss"):
+        command.downgrade(config, "8afbfbc151dd")
+
+    # No DDL ran: marketplace_sales.connection_id and the partial indexes remain intact.
+    inspector = sa.inspect(engine)
+    assert "connection_id" in {col["name"] for col in inspector.get_columns("marketplace_sales")}
+    assert "uq_marketplace_listings_active_item" in {idx["name"] for idx in inspector.get_indexes("marketplace_listings")}
+
+    # Even with only one listing row, retained history blocks downgrade before DDL.
+    with engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM marketplace_listings WHERE id = 'm2'"))
+        conn.execute(
+            sa.text(
+                "INSERT INTO marketplace_listing_history (id, conversation_id, marketplace, connection_id, listing_id, ended_at, end_reason) "
+                "VALUES ('h1', 'dg-item', 'ebay', 'c1', '555666', :now, 'delisted')"
+            ),
+            {"now": now},
+        )
+    with pytest.raises(RuntimeError, match="without data loss"):
+        command.downgrade(config, "8afbfbc151dd")
+    inspector = sa.inspect(engine)
+    assert "connection_id" in {col["name"] for col in inspector.get_columns("marketplace_sales")}
