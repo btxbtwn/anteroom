@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1313 — 2026-11-29
+
+- Catch Mercari Smart Pricing minimums that meet or exceed the listing price before listing, and turn Smart Pricing off when an auto-relist price drop reaches its floor.
+- Retry Mercari offer-preview checks when Mercari returns a temporary error.
+
 ## 0.1.1312 — 2026-11-29
 
 - Turn on Check draft fields with Jev in Settings → Experimental to catch and correct evidence-backed mistakes in generated marketplace fields.
