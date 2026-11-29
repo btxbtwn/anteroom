@@ -6,6 +6,41 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1305 — 2026-11-29
+
+- Auto-Relist now shows when settings are loading and lets you retry if they fail to load. Choose conditions and labels from searchable lists, and read clearer activity updates.
+- Mercari Auto-Relist shows why it’s paused and whether it’s set to resume when available.
+
+## 0.1.1304 — 2026-11-29
+
+- A failed-listing alert you resolve in Needs attention stays resolved after Anteroom's next inventory check, and comes back only when a new attempt fails.
+
+## 0.1.1303 — 2026-11-29
+
+- Turning on Delist the other marketplaces or Auto-adjust quantity now asks first and says what will happen; turning them off doesn't ask.
+- Disconnecting a marketplace account now asks first and says what stops working.
+- Settings → Connections groups sale detection and the post-sale settings under After a sale, uses plainer descriptions, and keeps the extension folder and Tailscale under Advanced.
+
+## 0.1.1302 — 2026-11-29
+
+- See your automations and approvals before offer activity, with readable dates and approval instructions on phones.
+
+## 0.1.1301 — 2026-11-29
+
+- Overdue promotion rounds report the observed blocker and last successful scheduler tick when the blocker changes.
+
+## 0.1.1300 — 2026-11-29
+
+- Listing generation now always writes a new title instead of sometimes leaving the starting "Draft listing" title.
+
+## 0.1.1299 — 2026-11-29
+
+- If finishing an eBay or Etsy sign-in is interrupted, you can open the same approval link again instead of starting over from Connections.
+
+## 0.1.1298 — 2026-11-29
+
+- Mercari no longer asks you to fix a saved shipping label while it waits for package-specific rates.
+
 ## 0.1.1297 — 2026-11-29
 
 - Large category pickers release their database connection before preparing the response, leaving it available for other requests.
