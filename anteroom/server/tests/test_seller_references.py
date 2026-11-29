@@ -11,7 +11,17 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import CONVERSATION_SETTLEMENT_DEFAULTS, JOB_LEASE_DEFAULTS, LISTING_SCHEDULE_DEFAULTS, MESSAGE_NOTES_DEFAULTS, migration_engine, migration_config, read_rows, seed_previous_release  # noqa: F401
+from test_seller_ownership import (  # noqa: F401
+    CONVERSATION_SETTLEMENT_DEFAULTS,
+    JOB_LEASE_DEFAULTS,
+    LISTING_SCHEDULE_DEFAULTS,
+    MARKETPLACE_SALE_CONNECTION_DEFAULTS,
+    MESSAGE_NOTES_DEFAULTS,
+    migration_config,
+    migration_engine,
+    read_rows,
+    seed_previous_release,
+)
 from anteroom.database import Base, load_models
 from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.services import schema_migrations
@@ -19,7 +29,7 @@ from anteroom.services.hosted_database import SellerDatabaseSession
 
 ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
 PREVIOUS_REVISION = "a4a9eee52599"
-PARENTS = ("source_boxes", "conversations", "automations", "promotion_automations", "jobs", "diagnostic_runs", "ebay_offer_rules")
+PARENTS = ("source_boxes", "conversations", "automations", "promotion_automations", "jobs", "diagnostic_runs", "ebay_offer_rules", "marketplace_connections")
 
 
 def references():
@@ -168,6 +178,8 @@ def test_populated_previous_release_upgrade_preserves_records_and_old_foreign_ke
         row.update(LISTING_SCHEDULE_DEFAULTS)
     for row in before.get("messages", []):
         row.update(MESSAGE_NOTES_DEFAULTS)
+    for row in before.get("marketplace_sales", []):
+        row.update(MARKETPLACE_SALE_CONNECTION_DEFAULTS)
     assert read_rows(engine, names) == before
     with engine.connect() as connection:
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []

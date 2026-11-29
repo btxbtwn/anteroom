@@ -20,6 +20,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
+from sqlalchemy import case, or_
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
@@ -28,8 +29,9 @@ from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.ebay_offer import EbayOfferRule
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
-from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
+from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.services import listing_mode, listing_persistence
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
@@ -405,12 +407,57 @@ def swap_tracked_listing_id(
     new_listing_url: str | None = None,
     new_price: float | None = None,
     now: datetime,
+    connection_id: str | None = None,
+    job_id: str | None = None,
 ) -> None:
     """Atomically replace old_listing_id with new_listing_id so post-sale auto-delisting stays pinned."""
-    row = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace=marketplace).first()
+    from anteroom.services import marketplace_connections
+
+    repo = MarketplaceListingRepo(db)
+    row = repo.row(conv_id, marketplace, job_id=job_id) if job_id else None
+    if row is None and connection_id is not None:
+        row = repo.row(conv_id, marketplace, connection_id=connection_id)
+    if row is None and old_listing_id:
+        active_rank = case(
+            (MarketplaceListing.state.in_(LIVE_STATES), 2),
+            (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
+            else_=0,
+        )
+        row = (
+            db.query(MarketplaceListing)
+            .filter(
+                MarketplaceListing.conversation_id == conv_id,
+                MarketplaceListing.marketplace == marketplace,
+                or_(
+                    MarketplaceListing.listing_id == old_listing_id,
+                    MarketplaceListing.ebay_listing_id == old_listing_id,
+                ),
+            )
+            .order_by(active_rank.desc(), MarketplaceListing.updated_at.desc())
+            .first()
+        )
     if row is None:
-        row = MarketplaceListing(id=new_id(), conversation_id=conv_id, marketplace=marketplace)
+        candidate = repo.row(conv_id, marketplace)
+        if candidate is not None:
+            if candidate.state in (*LIVE_STATES, *UNSETTLED_STATES) or marketplace not in {"ebay", "etsy"}:
+                row = candidate
+            else:
+                active_conn = marketplace_connections.active_connection_id(db, marketplace)
+                if active_conn is None or candidate.connection_id in (None, active_conn):
+                    row = candidate
+    if row is None:
+        target_conn = connection_id
+        if target_conn is None and marketplace in {"ebay", "etsy"}:
+            target_conn = marketplace_connections.active_connection_id(db, marketplace)
+        row = MarketplaceListing(
+            id=new_id(),
+            conversation_id=conv_id,
+            marketplace=marketplace,
+            connection_id=target_conn,
+        )
         db.add(row)
+    elif old_listing_id and old_listing_id != new_listing_id:
+        marketplace_connections.archive_listing(db, row, end_reason="relisted", deleted_id=old_listing_id)
     row.state = "published"
     row.listing_id = new_listing_id
     if new_listing_url:
@@ -561,7 +608,23 @@ def _eligible_candidates(
             if (excluded_id := row[0]) is not None
         )
 
-    eligible_rows = [(ml, conv) for ml, conv in rows if conv.id not in excluded_convs]
+    def _row_rank(ml: MarketplaceListing | None) -> tuple[int, int, int, datetime]:
+        if ml is None:
+            return (0, 0, 0, datetime.min)
+        has_live = 1 if ml.state in LIVE_STATES else 0
+        has_ref = 1 if (has_live and (ml.listing_id or ml.listing_url)) else 0
+        has_unsettled = 1 if ml.state in UNSETTLED_STATES else 0
+        updated = _as_naive_utc(ml.updated_at) or datetime.min
+        return (has_ref, has_live, has_unsettled, updated)
+
+    best_by_conv: dict[str, tuple[MarketplaceListing | None, Conversation]] = {}
+    for ml, conv in rows:
+        if conv.id in excluded_convs:
+            continue
+        existing = best_by_conv.get(conv.id)
+        if existing is None or _row_rank(ml) > _row_rank(existing[0]):
+            best_by_conv[conv.id] = (ml, conv)
+    eligible_rows = list(best_by_conv.values())
     if not eligible_rows:
         return []
     eligible_convs = [conv for _ml, conv in eligible_rows]
@@ -930,12 +993,15 @@ def _reconcile_pending_relists(
     still_pending: set[tuple[str, str]] = set()
     changed = False
     job_repo = JobRepo(db)
+    ml_repo = MarketplaceListingRepo(db)
     for row in pending_rows:
-        ml = (
-            db.query(MarketplaceListing)
-            .filter_by(conversation_id=row.conversation_id, marketplace=row.marketplace)
-            .first()
-        )
+        if row.native_job_id:
+            ml = (
+                ml_repo.row(row.conversation_id, row.marketplace, job_id=row.native_job_id)
+                or ml_repo.row(row.conversation_id, row.marketplace)
+            )
+        else:
+            ml = ml_repo.row(row.conversation_id, row.marketplace)
         if row.native_job_id:
             job = job_repo.get(row.native_job_id)
             if (ml is None or job is None or job.conversation_id != row.conversation_id
@@ -952,6 +1018,8 @@ def _reconcile_pending_relists(
                     new_listing_url=ml.listing_url,
                     new_price=row.new_price,
                     now=moment,
+                    connection_id=ml.connection_id,
+                    job_id=row.native_job_id,
                 )
                 row.status = "completed"
                 row.new_listing_id = str(ml.listing_id)
@@ -992,6 +1060,7 @@ def _reconcile_pending_relists(
                 new_listing_url=ml.listing_url,
                 new_price=row.new_price,
                 now=moment,
+                connection_id=ml.connection_id,
             )
             row.status = "completed"
             row.new_listing_id = str(ml.listing_id)
@@ -1108,6 +1177,7 @@ def _record_log(
             new_listing_url=new_listing_url,
             new_price=new_price,
             now=moment,
+            job_id=native_job_id,
         )
     row = db.get(MarketplaceRelistLog, attempt_id) if attempt_id else None
     if row is None:

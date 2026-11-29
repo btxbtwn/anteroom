@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
 from anteroom.models.marketplace_listing import BUSY_STATES, LIVE_STATES, UNSETTLED_STATES
-from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.marketplace_listings import ActiveListingConflictError, MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services import browser_bridge, direct_preflight, etsy_listings, listing_readiness, marketplace_media
 from anteroom.services.api_job_lock import (
@@ -127,12 +127,43 @@ def _conversation(db: Session, conv_id: str):
     return conv
 
 
-def _record(db: Session, conv_id: str, marketplace: str) -> dict:
-    return MarketplaceListingRepo(db).get(conv_id, marketplace)
+def _record(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    *,
+    connection_id: str | None = None,
+    job_id: str | None = None,
+) -> dict:
+    return MarketplaceListingRepo(db).get(conv_id, marketplace, connection_id=connection_id, job_id=job_id)
 
 
-def _store(db: Session, conv_id: str, marketplace: str, values: dict) -> dict:
-    return MarketplaceListingRepo(db).save(conv_id, marketplace, values)
+def _store(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    values: dict,
+    connection_id: str | None = None,
+    job_id: str | None = None,
+    *,
+    resolve_active: bool = False,
+) -> dict:
+    conn_id = connection_id if connection_id is not None else values.get("connection_id")
+    if resolve_active and conn_id is None and marketplace in {"ebay", "etsy"}:
+        from anteroom.services import marketplace_connections
+
+        conn_id = marketplace_connections.active_connection_id(db, marketplace)
+    try:
+        return MarketplaceListingRepo(db).save(
+            conv_id,
+            marketplace,
+            values,
+            connection_id=conn_id,
+            job_id=job_id,
+            resolve_active_connection=resolve_active,
+        )
+    except ActiveListingConflictError as exc:
+        raise NativeMarketplaceError(409, str(exc)) from None
 
 
 _CLEARED_ERROR = {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None, "retry_after": None}
@@ -352,7 +383,7 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
 
 
 def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, action: str, result: dict) -> dict:
-    record = _record(db, conv_id, marketplace)
+    record = _record(db, conv_id, marketplace, job_id=job_id)
     if record.get("job_id") != job_id:
         raise NativeMarketplaceError(409, "A newer marketplace action has replaced this result.")
     try:
@@ -366,7 +397,7 @@ def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, acti
         if action in {"publish", "list"}:
             # A new listing went up, so its age starts over. An Update keeps the date.
             values["listed_at"] = datetime.now(UTC).replace(tzinfo=None)
-    stored = _store(db, conv_id, marketplace, values)
+    stored = _store(db, conv_id, marketplace, values, connection_id=record.get("connection_id"), job_id=job_id)
     candidates = []
     matches = result.get("candidates")
     if marketplace == "depop" and action in {"list", "publish"} and stored["state"] == "unknown" and isinstance(matches, list):
@@ -629,7 +660,24 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                     or is_sold_or_has_sale(db, conv)
                 ):
                     raise NativeMarketplaceError(409, "This item has sold. It cannot be listed again.")
+            active_conn_id: str | None = None
+            if marketplace in {"ebay", "etsy"}:
+                from anteroom.services import marketplace_connections
+
+                active_conn_id = marketplace_connections.active_connection_id(db, marketplace)
             record = _record(db, conv_id, marketplace)
+            if (
+                active_conn_id is not None
+                and record.get("connection_id") not in (None, active_conn_id)
+            ):
+                if record.get("state") in (*LIVE_STATES, *UNSETTLED_STATES):
+                    raise NativeMarketplaceError(
+                        409,
+                        f"This item is still active on {name} under your previously connected account. "
+                        "Reconnect that account to manage or delist it.",
+                    )
+                # Do not reuse a retained resting draft (e.g. draft_url) from another account.
+                record = _record(db, conv_id, marketplace, connection_id=active_conn_id)
             if marketplace == "ebay" and kind == "list" and relist_rule_id is not None and deleted_here:
                 from anteroom.services.ebay_listing_promotion import recreate_from
 
@@ -688,7 +736,7 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                 **extra, **_CLEARED_ERROR, "state": STEP_STATE[steps[0]], "action": steps[0], "job_id": job.id,
                 "operation_id": job.id, "executor": executor, "previous_revision_id": record.get("revision_id"),
                 "revision_id": body.revision_id,
-            })
+            }, connection_id=active_conn_id, resolve_active=True)
     except BaseException:
         if job is None:
             # Refused or failed before the job existed: nothing owns the copies.
@@ -1049,17 +1097,23 @@ def _open_step(db: Session, job_id: str, conv_id: str, marketplace: str, index: 
     job = repo.get(job_id)
     if not job or not _active(db, job_id, conv_id, marketplace):
         return None
+    binding = _record(db, conv_id, marketplace, job_id=job_id)
     if index:
         # Each step has its own Chrome journal entry.
         repo.update_status(job_id, "dispatched", f"native_{marketplace}_{step}")
-        _store(db, conv_id, marketplace, {"state": STEP_STATE[step], "action": step,
-                                          "operation_id": f"{job_id}-{index + 1}"})
+        binding = _store(
+            db,
+            conv_id,
+            marketplace,
+            {"state": STEP_STATE[step], "action": step, "operation_id": f"{job_id}-{index + 1}"},
+            connection_id=binding.get("connection_id"),
+            job_id=job_id,
+        )
         _progress(db, job_id, marketplace, step, index, total_steps)
         job = repo.get(job_id)
         if not job:
             return None
     snapshot = job.listing_snapshot if isinstance(job.listing_snapshot, dict) else {}
-    binding = _record(db, conv_id, marketplace)
     return snapshot, binding
 
 
@@ -1073,10 +1127,11 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
         raise NativeMarketplaceError(409, str(exc)) from exc
     warning = snapshot.get("_approved_photo_warning") or ""
     job = _JobRef(job_id)
+    pinned_connection_id = binding.get("connection_id")
     if marketplace in API_MARKETPLACES:
         async def record(values: dict) -> None:
             binding.update(values)
-            await _joined_worker_session(_store, conv_id, marketplace, values)
+            await _joined_worker_session(_store, conv_id, marketplace, values, pinned_connection_id, job_id)
 
         async def active() -> bool:
             return await _joined_worker_session(_active, job_id, conv_id, marketplace)
@@ -1094,7 +1149,7 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
             await _joined_worker_session(_progress, job_id, marketplace, "checking")
 
             async def remember(values: dict) -> None:
-                await _joined_worker_session(_store, conv_id, marketplace, values)
+                await _joined_worker_session(_store, conv_id, marketplace, values, pinned_connection_id, job_id)
 
             checked = await _read_result(
                 marketplace, stored, snapshot, stored.get("draft_url"), job, context=None,
@@ -1152,10 +1207,17 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
     job = repo.get(job_id)
     if not job or job.status not in {"dispatched", "queued", "awaiting_extension"}:
         return
-    record = _record(db, conv_id, marketplace)
+    record = _record(db, conv_id, marketplace, job_id=job_id) or _record(db, conv_id, marketplace)
     if record.get("job_id") == job_id and record.get("state") in BUSY_STATES:
         # The worker ended without an answer for the step it was on.
-        record = _store(db, conv_id, marketplace, {**_CLEARED_ERROR, "state": "unknown", "error": UNKNOWN, "error_code": "uncertain"})
+        record = _store(
+            db,
+            conv_id,
+            marketplace,
+            {**_CLEARED_ERROR, "state": "unknown", "error": UNKNOWN, "error_code": "uncertain"},
+            connection_id=record.get("connection_id"),
+            job_id=job_id,
+        )
     from anteroom.services.ebay_listing_promotion import WARNING_CODE
 
     has_error = record.get("error") and record.get("error_code") != WARNING_CODE
@@ -1189,13 +1251,21 @@ async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str],
                 from anteroom.services.marketplace_delist import listing_id
 
                 if live_id := listing_id(marketplace, record.get("listing_url")):
-                    await _joined_worker_session(_store, conv_id, marketplace, {"listing_id": live_id})
+                    await _joined_worker_session(
+                        _store, conv_id, marketplace, {"listing_id": live_id}, record.get("connection_id"), job_id
+                    )
                     steps.append("update")
                 else:
                     # Listed, but Boost did not stick: shown on the live row, like Poshmark's Smart Pricing.
-                    await _joined_worker_session(_store, conv_id, marketplace, {
-                        "error": "Listed on Depop without Boost: Depop did not return the "
-                                 "listing link. Turn Boost on with Update."})
+                    await _joined_worker_session(
+                        _store,
+                        conv_id,
+                        marketplace,
+                        {"error": "Listed on Depop without Boost: Depop did not return the "
+                                  "listing link. Turn Boost on with Update."},
+                        record.get("connection_id"),
+                        job_id,
+                    )
             # A confirmed failure with a missing draft can create a replacement in this List.
             if (marketplace == "depop" and step == "publish" and "save_draft" not in steps
                     and record.get("state") == "not_saved" and _draft_gone(record)):
@@ -1384,9 +1454,17 @@ def _seller_mark(db: Session, conv_id: str, marketplace: str) -> dict:
     return mark if isinstance(mark, dict) else {}
 
 
-def _keep_remembered(db: Session, conv_id: str, marketplace: str, remembered: list[dict]) -> None:
+def _keep_remembered(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    remembered: list[dict],
+    *,
+    connection_id: str | None = None,
+    job_id: str | None = None,
+) -> None:
     for values in remembered:
-        _store(db, conv_id, marketplace, values)
+        _store(db, conv_id, marketplace, values, connection_id=connection_id, job_id=job_id)
 
 
 def _settle_check(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str,
@@ -1399,7 +1477,7 @@ def _settle_check(db: Session, conv_id: str, marketplace: str, record: dict, che
 
 def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str,
                          remembered: list[dict], result: dict | None, mark_before: dict) -> dict:
-    current = _record(db, conv_id, marketplace)
+    current = _record(db, conv_id, marketplace, job_id=record.get("job_id")) or _record(db, conv_id, marketplace)
     same_action = current.get("job_id") == record.get("job_id")
     if not same_action:
         JobRepo(db).update_status(check_job_id, "completed")
@@ -1428,10 +1506,24 @@ def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: di
                 "answered": result.get("state") if isinstance(result, dict) else None})
         repo.update_status(check_job_id, "completed")
         return current
-    _keep_remembered(db, conv_id, marketplace, remembered)
+    _keep_remembered(
+        db,
+        conv_id,
+        marketplace,
+        remembered,
+        connection_id=current.get("connection_id"),
+        job_id=current.get("job_id"),
+    )
     if result is None:
-        stored = _store(db, conv_id, marketplace, {**_CLEARED_ERROR, "state": "unknown", "error_code": "uncertain",
-                                                   "error": CHROME_SILENT.format(name=NAMES[marketplace])})
+        stored = _store(
+            db,
+            conv_id,
+            marketplace,
+            {**_CLEARED_ERROR, "state": "unknown", "error_code": "uncertain",
+             "error": CHROME_SILENT.format(name=NAMES[marketplace])},
+            connection_id=current.get("connection_id"),
+            job_id=current.get("job_id"),
+        )
     else:
         stored = _apply_result(db, conv_id, marketplace, record["job_id"], record.get("action") or "", result)
     repo = JobRepo(db)
@@ -1447,8 +1539,15 @@ def _settle_check_locked(db: Session, conv_id: str, marketplace: str, record: di
 
 
 def _fail_check(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str, remembered: list[dict]) -> None:
-    if _record(db, conv_id, marketplace) == record:
-        _keep_remembered(db, conv_id, marketplace, remembered)
+    if _record(db, conv_id, marketplace, job_id=record.get("job_id")) == record:
+        _keep_remembered(
+            db,
+            conv_id,
+            marketplace,
+            remembered,
+            connection_id=record.get("connection_id"),
+            job_id=record.get("job_id"),
+        )
     JobRepo(db).update_status(check_job_id, "failed", error="Check did not finish.")
 
 
@@ -1466,7 +1565,14 @@ def reset(conv_id: str, marketplace: Marketplace, db: Session) -> dict:
         if state != "published":
             # Whatever the marketplace holds is not known to match a revision.
             values["revision_id"] = None
-        stored = _store(db, conv_id, marketplace, values)
+        stored = _store(
+            db,
+            conv_id,
+            marketplace,
+            values,
+            connection_id=record.get("connection_id"),
+            job_id=record.get("job_id"),
+        )
     if JobRepo(db).get(record["job_id"]):
         JobRepo(db).add_event(record["job_id"], "native_reset", f"native_{marketplace}_{record.get('action')}",
                               {"marketplace": marketplace, "from": record.get("state"), "to": state})
@@ -1478,8 +1584,14 @@ def mark_interrupted(db: Session, job_id: str) -> None:
     repo = MarketplaceListingRepo(db)
     for row in repo.unsettled():
         if row.job_id == job_id and row.state in BUSY_STATES:
-            repo.save(row.conversation_id, row.marketplace, {**_CLEARED_ERROR, "state": "unknown", "error": UNKNOWN,
-                                                             "error_code": "uncertain"})
+            repo.save(
+                row.conversation_id,
+                row.marketplace,
+                {**_CLEARED_ERROR, "state": "unknown", "error": UNKNOWN, "error_code": "uncertain"},
+                connection_id=row.connection_id,
+                job_id=row.job_id,
+                resolve_active_connection=False,
+            )
 
 
 def _auto_check_delay(db: Session, conv_id: str, marketplace: str, job_id: str) -> float | None:

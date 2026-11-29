@@ -182,7 +182,7 @@ async def save_owned_listing(marketplace: str, listing_id: str, snapshot: dict, 
     item is not saved: the result names the match for the seller to review.
     Database steps run on worker threads with their own sessions, none open while photos download.
     """
-    verify_connection()
+    await asyncio.to_thread(verify_connection)
     if reused := await in_worker_session(_reused, marketplace, listing_id):
         return reused
     compared = None
@@ -196,7 +196,7 @@ async def save_owned_listing(marketplace: str, listing_id: str, snapshot: dict, 
     downloaded = await download_photos(urls, target_id)
     kept = {"photos": False}
     try:
-        verify_connection()
+        await asyncio.to_thread(verify_connection)
         # Finish the save even if the request goes away, so its photos are either kept or deleted.
         return await asyncio.shield(in_worker_session(
             _create, marketplace, listing_id, snapshot, urls, downloaded, binding, target_id, kept, compared))

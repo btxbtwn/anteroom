@@ -88,6 +88,8 @@ JOB_LEASE_DEFAULTS = {"lease_owner": None, "leased_until": None, "cancel_request
 CONVERSATION_SETTLEMENT_DEFAULTS = {"settled_by_seller": True, "favorite": False}
 # A photo reading from before notes were recorded is not reused by a retry.
 MESSAGE_NOTES_DEFAULTS = {"notes_fingerprint": None}
+# Revision c7e4a9b2f108: Sales from older builds start without a connection reference until synced.
+MARKETPLACE_SALE_CONNECTION_DEFAULTS = {"connection_id": None}
 # Revision c2d9f4a8e103: Draft scheduling is opt-in and off by default.
 LISTING_SCHEDULE_DEFAULTS = {
     "ready_to_list": False,
@@ -146,7 +148,8 @@ def test_previous_release_upgrade_preserves_records_and_constraints(migration_en
                                    }} if name == "listing_revisions" else {}), **(JOB_LEASE_DEFAULTS if name == "jobs" else {}),
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
-                                   **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {})) for row in rows]
+                                   **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
+                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {})) for row in rows]
 
     inspector = sa.inspect(engine)
     for table in Base.metadata.tables.values():
@@ -204,7 +207,8 @@ def test_pre_alembic_database_gets_ownership_without_losing_rows(migration_engin
             }} if name == "listing_revisions" else {}), **(JOB_LEASE_DEFAULTS if name == "jobs" else {}),
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
-                                   **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {})) for row in rows]
+                                   **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
+                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {})) for row in rows]
     assert schema_migrations.recorded_revision(engine) == CURRENT_REVISION
     assert len(backups.list_snapshots(backups.BACKUPS_DIR)) == 1
 

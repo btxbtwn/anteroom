@@ -14,12 +14,14 @@ from anteroom.services.relay_client import RelayError
 
 
 def clear_sign_ins():
-    """Sign-ins in progress are rows now, so they outlive the test that started them."""
+    """Sign-ins in progress and connections are rows now, so they outlive the test that started them."""
     from anteroom.database import SessionLocal
+    from anteroom.models.marketplace_connection import MarketplaceConnection
     from anteroom.models.marketplace_sign_in import MarketplaceSignIn
 
     with SessionLocal() as db:
         db.query(MarketplaceSignIn).delete()
+        db.query(MarketplaceConnection).delete()
         db.commit()
 
 
@@ -183,6 +185,7 @@ def test_expired_access_token_with_refresh_grant_is_not_assumed_signed_out(monke
 class MarketplaceReconnectRecoveryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         TokenRefreshTest.setUp(self)
+        self.store.clear()
         clear_sign_ins()
         self.addCleanup(clear_sign_ins)
 

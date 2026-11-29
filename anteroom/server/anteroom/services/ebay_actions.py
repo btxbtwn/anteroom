@@ -598,7 +598,7 @@ async def execute(action_id: str, kind: str, payload: dict) -> dict:
     plan = await prepare(client, kind, payload)
     if digest(plan) != fingerprint:
         raise EbayFailure("The input, listing, order, or account changed. Review the action again.", 409)
-    assert_identity(client.seller)
+    await asyncio.to_thread(assert_identity, client.seller)
     # Nothing has reached eBay if the request drops while claiming, so the claim ends as failed.
     await claim_in_worker_session(_claim, lambda _claimed: in_worker_session(_settle, action_id, "failed", None),
                                   action_id, account_id, fingerprint, plan)

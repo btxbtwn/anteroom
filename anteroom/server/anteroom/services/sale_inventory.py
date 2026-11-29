@@ -10,9 +10,8 @@ from sqlalchemy.orm import Session
 from anteroom.database import json_value
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
-from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
-from anteroom.repositories.marketplace_listings import as_dict
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.services.vendoo_import import parse_notes
 
 
@@ -51,8 +50,11 @@ def stocks_after_sales(db: Session, keys: Iterable[StockKey]) -> dict[StockKey, 
     if not sold:
         return result
     ids = {key[0] for key in sold}
-    records = {(row.conversation_id, row.marketplace): as_dict(row) for row in db.query(MarketplaceListing)
-               .filter(MarketplaceListing.conversation_id.in_(ids)).populate_existing()}
+    records = {
+        (cid, market): record
+        for cid, by_market in MarketplaceListingRepo(db).for_conversations(ids).items()
+        for market, record in by_market.items()
+    }
     notes = {conv.id: parse_notes(conv.notes) for conv in db.query(Conversation).filter(Conversation.id.in_(ids))}
     undecided = []
     for key in sold:

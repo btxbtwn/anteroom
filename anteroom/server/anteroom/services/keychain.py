@@ -474,6 +474,27 @@ def delete_marketplace_account(marketplace: str):
     _update_json(MARKETPLACE_ACCOUNTS_ACCOUNT, lambda accounts: accounts.pop(marketplace, None))
 
 
+def connection_slot(connection_id: str) -> str:
+    """Secure-storage slot name for one marketplace connection's tokens."""
+    return f"marketplace-connection-{connection_id}"
+
+
+def get_connection_tokens(connection_id: str) -> dict | None:
+    return _get_json(connection_slot(connection_id))
+
+
+def set_connection_tokens(connection_id: str, account: dict) -> bool:
+    return _set(connection_slot(connection_id), json.dumps(account))
+
+
+def update_connection_tokens(connection_id: str, mutate) -> None:
+    _update_json(connection_slot(connection_id), mutate)
+
+
+def delete_connection_tokens(connection_id: str) -> bool:
+    return _delete(connection_slot(connection_id))
+
+
 def get_ai_keys() -> dict[str, str]:
     keys = _get_json(AI_KEYS_ACCOUNT) or {}
     return {name: value for name, value in keys.items() if isinstance(value, str) and value}

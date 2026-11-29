@@ -156,4 +156,27 @@ it("preserves etsy-user when a tracked shop is unlinked while a legacy shop for 
   expect(await directory.deviceForAccount("etsy-user", "shared-user")).toBe(null);
 });
 
+it("refuses takeResult without linking when expectedAccountId does not match", async () => {
+  await directory.link("ebay", "seller-x", "dev-a", "SellerX");
+  await directory.link("ebay", "seller-y", "dev-b", "SellerY");
+
+  const claimHash = "0".repeat(64);
+  await directory.startSession("state-mismatch", "dev-a", "ebay", "http://127.0.0.1:4318/api/marketplace-accounts/ebay/finish", null, "seller-x");
+  await directory.finishSession(
+    "state-mismatch",
+    {
+      link: [{ marketplace: "ebay", accountId: "seller-y", label: "SellerY" }],
+      result: { marketplace: "ebay", accountId: "seller-y", username: "SellerY", tokens: { accessToken: "t" } },
+    },
+    claimHash,
+  );
+
+  const taken = await directory.takeResult("state-mismatch", "dev-a", claimHash);
+  expect(taken.status).toBe("done");
+  expect(taken.result.errorCode).toBe("account_mismatch");
+  // Seller X stays on dev-a, and Seller Y stays untouched on dev-b.
+  expect(await directory.deviceForAccount("ebay", "seller-x")).toBe("dev-a");
+  expect(await directory.deviceForAccount("ebay", "seller-y")).toBe("dev-b");
+});
+
 

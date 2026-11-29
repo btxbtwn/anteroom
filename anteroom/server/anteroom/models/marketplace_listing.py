@@ -18,10 +18,11 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
-    UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -42,14 +43,46 @@ LIVE_STATES = ("published", "pending_review")
 class MarketplaceListing(SellerOwned, Base):
     __tablename__ = "marketplace_listings"
     __table_args__ = (
-        UniqueConstraint("conversation_id", "marketplace", name="uq_marketplace_listings_item"),
+        Index(
+            "uq_marketplace_listings_item_connection",
+            "conversation_id",
+            "marketplace",
+            "connection_id",
+            unique=True,
+            sqlite_where=text("connection_id IS NOT NULL"),
+            postgresql_where=text("connection_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_marketplace_listings_item_unconnected",
+            "conversation_id",
+            "marketplace",
+            unique=True,
+            sqlite_where=text("connection_id IS NULL"),
+            postgresql_where=text("connection_id IS NULL"),
+        ),
+        Index(
+            "uq_marketplace_listings_active_item",
+            "conversation_id",
+            "marketplace",
+            unique=True,
+            sqlite_where=text("state IN ('saving', 'publishing', 'updating', 'unknown', 'published', 'pending_review')"),
+            postgresql_where=text("state IN ('saving', 'publishing', 'updating', 'unknown', 'published', 'pending_review')"),
+        ),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_marketplace_listings_seller_conversation_id", deferrable=True, initially="DEFERRED"),
+        ForeignKeyConstraint(["user_id", "connection_id"], ["marketplace_connections.user_id", "marketplace_connections.id"],
+            name="fk_marketplace_listings_seller_connection_id", deferrable=True, initially="DEFERRED"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
     conversation_id: Mapped[str] = mapped_column(String, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
     marketplace: Mapped[str] = mapped_column(String, nullable=False)
+    connection_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("marketplace_connections.id", ondelete="SET NULL", name="fk_marketplace_listings_connection_id"),
+        nullable=True,
+        index=True,
+    )
     state: Mapped[str] = mapped_column(String, nullable=False, default="not_saved")
     # The last action and the job that ran it. Not a foreign key: Clear keeps
     # the jobs these rows name, and deleting the item deletes both.

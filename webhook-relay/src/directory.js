@@ -42,6 +42,7 @@ export class Directory extends DurableObject {
         marketplace TEXT NOT NULL,
         return_to TEXT NOT NULL,
         verifier TEXT,
+        expected_account_id TEXT,
         result TEXT,
         claim_hash TEXT,
         created_at INTEGER NOT NULL
@@ -51,6 +52,10 @@ export class Directory extends DurableObject {
     const accountColumns = this.sql.exec("PRAGMA table_info(accounts)").toArray();
     if (!accountColumns.some((col) => col.name === "etsy_user_id")) {
       this.sql.exec("ALTER TABLE accounts ADD COLUMN etsy_user_id TEXT");
+    }
+    const signInColumns = this.sql.exec("PRAGMA table_info(sign_ins)").toArray();
+    if (!signInColumns.some((col) => col.name === "expected_account_id")) {
+      this.sql.exec("ALTER TABLE sign_ins ADD COLUMN expected_account_id TEXT");
     }
     ctx.blockConcurrencyWhile(async () => {
       this.#expireSessions();
@@ -218,15 +223,16 @@ export class Directory extends DurableObject {
     await this.#scheduleExpiry();
   }
 
-  async startSession(state, deviceId, marketplace, returnTo, verifier = null) {
+  async startSession(state, deviceId, marketplace, returnTo, verifier = null, expectedAccountId = null) {
     this.#expireSessions();
     this.sql.exec(
-      "INSERT INTO sign_ins (state, device_id, marketplace, return_to, verifier, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sign_ins (state, device_id, marketplace, return_to, verifier, expected_account_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       state,
       deviceId,
       marketplace,
       returnTo,
       verifier,
+      expectedAccountId === null || expectedAccountId === undefined ? null : String(expectedAccountId),
       Date.now(),
     );
     await this.#scheduleExpiry();
@@ -242,6 +248,7 @@ export class Directory extends DurableObject {
       marketplace: row.marketplace,
       returnTo: row.return_to,
       verifier: row.verifier,
+      expectedAccountId: row.expected_account_id ?? null,
       done: row.result !== null,
     };
   }
@@ -265,7 +272,7 @@ export class Directory extends DurableObject {
     this.#expireSessions();
     await this.#scheduleExpiry();
     const row = this.sql
-      .exec("SELECT result, claim_hash FROM sign_ins WHERE state = ? AND device_id = ?", state, deviceId)
+      .exec("SELECT marketplace, expected_account_id, result, claim_hash FROM sign_ins WHERE state = ? AND device_id = ?", state, deviceId)
       .toArray()[0];
     if (!row) return { status: "unknown" };
     if (row.result === null) return { status: "pending" };
@@ -274,8 +281,12 @@ export class Directory extends DurableObject {
       if (claimHash === null) return { status: "pending" };
       if (!timingSafeEqual(claimHash, row.claim_hash ?? "")) return { status: "refused" };
     }
+    const mismatched = !outcome.error && Boolean(row.expected_account_id) && (() => {
+      const primary = (outcome.link ?? []).find((a) => a.marketplace === row.marketplace);
+      return !primary || String(primary.accountId) !== String(row.expected_account_id);
+    })();
     this.ctx.storage.transactionSync(() => {
-      if (!outcome.error) {
+      if (!outcome.error && !mismatched) {
         const etsyUserId = outcome.link.find((a) => a.marketplace === "etsy-user")?.accountId ?? null;
         for (const account of outcome.link) {
           this.link(
@@ -290,6 +301,22 @@ export class Directory extends DurableObject {
       this.sql.exec("DELETE FROM sign_ins WHERE state = ?", state);
     });
     await this.#scheduleExpiry();
-    return { status: "done", result: outcome.error ? { marketplace: outcome.marketplace, error: outcome.error } : outcome.result };
+    if (mismatched) {
+      const name = row.marketplace === "ebay" ? "eBay" : "Etsy";
+      return {
+        status: "done",
+        result: {
+          marketplace: row.marketplace,
+          error: `Signed in to a different ${name} account. Sign in with the connected ${name} account, or disconnect it first.`,
+          errorCode: "account_mismatch",
+        },
+      };
+    }
+    return {
+      status: "done",
+      result: outcome.error
+        ? { marketplace: outcome.marketplace, error: outcome.error, ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}) }
+        : outcome.result,
+    };
   }
 }
