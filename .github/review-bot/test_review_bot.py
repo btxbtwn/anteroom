@@ -542,6 +542,34 @@ class PostReviewTests(unittest.TestCase):
 
 
 class AutofixTests(unittest.TestCase):
+    def test_ci_checkout_sha_comes_from_checkout_step(self):
+        tested = "a" * 40
+        log = (
+            "Changed components\tRun actions/checkout@pinned\t2026-11-29T00:00:00Z "
+            "[command]/usr/bin/git log -1 --format=%H\n"
+            f"Changed components\tRun actions/checkout@pinned\t2026-11-29T00:00:01Z {tested}\n"
+            f"Changed components\tRun tests\t2026-11-29T00:00:02Z {'b' * 40}\n"
+        )
+        self.assertEqual(bot.ci_checkout_sha(log), tested)
+        self.assertIsNone(bot.ci_checkout_sha(log.replace("actions/checkout@", "other/action@")))
+
+    def test_ci_failure_cannot_be_cleared_by_an_already_addressed_result(self):
+        jobs = {"Studio backend": {}}
+        results = [{"job": "Studio backend", "outcome": "already_addressed",
+                    "explanation": "The PR head looks fine.", "validation": "Read the migration."}]
+        outcome = bot.ci_repair_results(jobs, results, checkout_available=True)
+        self.assertEqual(outcome["Studio backend"]["outcome"], "not_fixed")
+        self.assertIn("passing CI run", outcome["Studio backend"]["explanation"])
+
+    def test_ci_fix_requires_the_tested_checkout(self):
+        results = [{"job": "Studio backend", "outcome": "fixed", "explanation": "Repaired migration."}]
+        jobs = {"Studio backend": {}}
+        self.assertEqual(bot.ci_repair_results(jobs, results, checkout_available=True)["Studio backend"]["outcome"],
+                         "fixed")
+        result = bot.ci_repair_results(jobs, results, checkout_available=False)["Studio backend"]
+        self.assertEqual(result["outcome"], "not_fixed")
+        self.assertIn("exact merge commit", result["explanation"])
+
     def test_open_findings_include_claude_and_codex_only(self):
         threads = [
             thread("github-actions[bot]", bot.FINDING_MARK + " bug"),
@@ -597,6 +625,10 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(
             bot.autofix_decision(tried_ci, [], "h", ci_open=["Studio frontend"]),
             ("skip", "same_blockers"),
+        )
+        self.assertEqual(
+            bot.autofix_decision(tried_ci, [], "h", ci_open=["Studio frontend"], ci_tested_sha="new-merge"),
+            ("run", None),
         )
 
     def test_failed_ci_jobs_skip_aggregate_gate(self):
@@ -758,7 +790,7 @@ class AutofixTests(unittest.TestCase):
                 patch.object(bot, "bot_issue_comments", return_value=[({}, s) for s in states]),
                 patch.object(bot, "pull_mergeable_state", return_value="dirty"),
                 patch.object(bot, "pull_author", return_value=author),
-                patch.object(bot, "collect_ci_failures", return_value=([], "")),
+                patch.object(bot, "collect_ci_failures", return_value=([], "", None)),
                 patch.object(bot, "api", side_effect=lambda *a, **k: posts.append(a)),
                 patch.object(bot, "repo", return_value="o/r"),
                 patch.object(bot, "set_output", side_effect=outputs.update),
@@ -767,6 +799,24 @@ class AutofixTests(unittest.TestCase):
         finally:
             os.chdir(old)
         return outputs, posts
+
+    def test_ci_checkout_preserves_the_pr_and_uses_the_tested_main(self):
+        with tempfile.TemporaryDirectory() as root:
+            work, git = self._conflict_fixture(root, {"pr.py": "pr\n"}, {"main.py": "main\n"})
+            head = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "tested", "origin/main")
+            git("merge", "--no-ff", "--no-edit", head)
+            merge = git("rev-parse", "HEAD")
+            git("push", "-q", "origin", "tested")
+            git("checkout", "-q", "pr")
+            checkout = Path(root, "tested")
+            with contextlib.chdir(work):
+                self.assertFalse(bot.checkout_ci_merge(merge, "wrong-head", checkout))
+                self.assertTrue(bot.checkout_ci_merge(merge, head, checkout))
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual(git("-C", str(checkout), "rev-parse", "HEAD"), merge)
+            self.assertEqual(Path(work, "main.py").read_text(), "base\n")
+            self.assertEqual((checkout / "main.py").read_text(), "main\n")
 
     def test_prepare_starts_the_main_merge_for_product_conflicts(self):
         with tempfile.TemporaryDirectory() as root:

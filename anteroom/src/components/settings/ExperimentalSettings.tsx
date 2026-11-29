@@ -49,20 +49,6 @@ export function ExperimentalSettings() {
       >
         {save.error && save.variables?.jev_field_review !== undefined ? <SettingsNote tone="error">{save.error.message}</SettingsNote> : null}
       </SettingsRow>
-      <SettingsRow
-        id="hosted-marketplace-browser"
-        title="Hosted marketplace browser"
-        description="Create marketplace drafts from any device without installing an extension."
-        status={<span id="hosted-marketplace-browser-status">Coming soon</span>}
-        control={
-          <Switch
-            aria-label="Hosted marketplace browser"
-            aria-describedby="hosted-marketplace-browser-status"
-            checked={false}
-            disabled
-          />
-        }
-      />
     </SettingsSection>
   );
 }

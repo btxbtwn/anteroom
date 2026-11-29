@@ -21,7 +21,7 @@ CURRENT_REVISION = schema_migrations.head_revision()
 SHARED_TABLES = {"category_trees", "category_tree_nodes"}
 # Global operator accounting is not public taxonomy. Its migration denies
 # seller access; test_error_email_budget exercises those Postgres permissions.
-OPERATOR_TABLES = {"error_email_state", "error_email_groups"}
+OPERATOR_TABLES = {"error_email_state", "error_email_groups", "error_email_occurrences"}
 
 
 @pytest.fixture
@@ -99,6 +99,7 @@ LISTING_SCHEDULE_DEFAULTS = {
     "scheduled_error": None,
     "scheduled_content_digest": None,
     "scheduled_requested_by": None,
+    "scheduled_ebay_ad_rate": None,
 }
 
 

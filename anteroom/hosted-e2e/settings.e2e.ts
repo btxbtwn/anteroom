@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("the web offers Experimental and finds both entries in settings search", async ({ page }, info) => {
+test("the web offers Experimental and finds Use Vendoo in settings search", async ({ page }, info) => {
   await page.goto("/?sign-in");
   await page.getByLabel("Email address").fill("alice@sandbox.test");
   await page.getByLabel("Password").fill("sandbox");
@@ -9,10 +9,9 @@ test("the web offers Experimental and finds both entries in settings search", as
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Experimental", exact: true }).click();
   await expect(page.getByRole("switch", { name: "Use Vendoo" })).toBeEnabled();
-  await expect(page.getByRole("switch", { name: "Hosted marketplace browser" })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "Hosted marketplace browser" })).toHaveCount(0);
   for (const [query, name, id] of [
     ["vendoo", "Use Vendoo Experimental", "listing-mode"],
-    ["hosted marketplace browser", "Hosted marketplace browser Experimental", "hosted-marketplace-browser"],
   ]) {
     if (info.project.name === "phone") await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("combobox", { name: "Search settings" }).fill(query);

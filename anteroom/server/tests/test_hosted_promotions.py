@@ -11,6 +11,92 @@ CAPABLE = 'marketplace.actions,marketplace.promotions'
 POST = 'b' * 24
 
 
+@pytest.mark.parametrize(
+    'due,repeated_like', [(False, False), (False, True), (True, False)],
+    ids=['idle', 'repeated-like', 'two-due-rules'],
+)
+def test_scheduler_reads_only_needed_listing_history(cloud, monkeypatch, due, repeated_like):  # noqa: F811
+    import asyncio
+    import re
+    from collections import Counter
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import event, insert
+    from sqlalchemy.orm import Session
+
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.job import Job, JobEvent
+    from anteroom.models.listing_promotion import ListingPromotion
+    from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
+    from anteroom.services import hosted_promotion_scheduler as scheduler, listing_promotions, promotion_automations
+    from anteroom.services.vendoo_import import merge_notes
+
+    _, engine = cloud
+    now = datetime.now(UTC).replace(tzinfo=None)
+    listed = now - timedelta(days=30)
+    liked_at = now - timedelta(minutes=2)
+    with Session(engine) as db:
+        db.add_all([
+            Conversation(id='target', user_id=USER_ID, title='Coat', status='active', notes=merge_notes(None, {
+                'vendooListingUrls': {'poshmark': f'https://poshmark.com/listing/Coat-{POST}'},
+            })),
+            Conversation(id='other', user_id=USER_ID, title='Shoes', status='active'),
+        ])
+        db.flush()
+        db.execute(insert(Job), [dict(
+            id=f'history-{i}', user_id=USER_ID, conversation_id='target' if i == 0 else 'other',
+            approved_revision_id='revision', listing_snapshot={}, status='completed',
+            current_step='native_poshmark_list', created_at=listed, updated_at=listed + timedelta(days=1),
+        ) for i in range(3000)])
+        db.execute(insert(JobEvent), [dict(
+            job_id=f'history-{i}', user_id=USER_ID, event_type='native_result', created_at=listed,
+            payload={'ok': True, 'action': 'list', 'state': 'published', 'marketplace': 'poshmark'},
+        ) for i in range(3000)])
+        db.add_all(PromotionAutomation(
+            id=f'rule-{i}', user_id=USER_ID, name=f'Offer {i}', marketplace='poshmark', action='offer',
+            enabled=True, scope='items', conversation_ids=['target'], min_days_listed=60,
+            like_events_since=now - timedelta(hours=1),
+            next_run_at=now + timedelta(minutes=-10 if due else 10),
+        ) for i in range(2))
+        if repeated_like:
+            db.flush()
+            db.add_all(ListingPromotion(
+                batch_id='earlier-pass', user_id=USER_ID, conversation_id='target', automation_id=f'rule-{i}',
+                marketplace='poshmark', action='offer', listing_id=POST, state='skipped',
+                created_at=now - timedelta(minutes=1), expires_at=now,
+            ) for i in range(2))
+        db.commit()
+
+    monkeypatch.setattr(listing_promotions, 'require_chrome', lambda *_args: None)
+    likes = [{'listing_id': POST, 'at': liked_at.isoformat() + 'Z'}] if repeated_like else []
+    feed = AsyncMock(return_value={'ok': True, 'events': likes})
+    monkeypatch.setattr(listing_promotions.browser_bridge, 'request', feed)
+    rows = Counter()
+
+    def count(_conn, cursor, statement, *_args):
+        if statement.startswith('SELECT'):
+            match = re.search(r'\bFROM (jobs|job_events)\b', statement)
+            if match:
+                rows[match[1]] += cursor.rowcount
+
+    event.listen(engine, 'after_cursor_execute', count)
+    try:
+        asyncio.run(scheduler.check_seller(USER_ID, {USER_ID}))
+    finally:
+        event.remove(engine, 'after_cursor_execute', count)
+
+    feed.assert_awaited_once()
+    assert feed.await_args.args[1] == 'marketplace.like_events'
+    with Session(engine) as db:
+        runs = db.query(PromotionRun).filter_by(user_id=USER_ID).all()
+        assert len(runs) == (2 if due else 0)
+        assert all(run.finished_at is not None and run.sent == 0 for run in runs)
+        [item] = promotion_automations.coverage(db, 'rule-0')['items']
+        assert item['listed_days'] == 30
+    assert (rows['jobs'], rows['job_events']) == (int(due), int(due))
+
+
 def test_automations_are_saved_off_and_seller_owned(cloud, signing_keys):  # noqa: F811
     client, _ = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)

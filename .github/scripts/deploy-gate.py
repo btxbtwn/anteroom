@@ -14,6 +14,11 @@ triggering commit up to the tip, that
 * passed CI. The trigger is checked too: a manual run starts from main's tip,
   whose CI nothing has confirmed.
 
+Nothing ships while an open issue carries the hold label (``production-hold``):
+the owner pauses production by opening one and resumes it by closing it. The
+run that finds a hold skips; after the hold is closed, the next merge's CI or a
+manual run deploys.
+
 Every later run considers at least the commits this one did, so production
 never moves backwards. A newer commit whose CI is still running gets its own
 run when that CI finishes. Writes ``skip`` and ``version`` to $GITHUB_OUTPUT.
@@ -32,6 +37,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 NOTES_DIR = "changelog.d"
+HOLD_LABEL = "production-hold"
 
 
 def git(*args: str) -> str:
@@ -58,6 +64,29 @@ def ci_state(repo: str, sha: str) -> tuple[str, str]:
     if not runs:
         return "missing", ""
     return runs[0]["status"], runs[0]["conclusion"] or ""
+
+
+HOLD_PAGE = 100
+
+
+def open_holds(repo: str, label: str) -> list[int]:
+    """Numbers of the open issues carrying the hold label."""
+    holds: list[int] = []
+    page = 1
+    while True:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/issues?state=open&labels={label}&per_page={HOLD_PAGE}&page={page}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        items = json.loads(out)
+        # The issues API lists pull requests too; a label on one is not a hold.
+        holds += [item["number"] for item in items if "pull_request" not in item]
+        # Read every page: labelled pull requests must not push a hold out of sight.
+        if len(items) < HOLD_PAGE:
+            return holds
+        page += 1
 
 
 def candidates(trigger: str, limit: int = 200) -> list[str]:
@@ -95,14 +124,23 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
     parser.add_argument("--trigger", required=True, help="The commit whose CI (or dispatch) started this run.")
+    parser.add_argument("--hold-label", default=HOLD_LABEL, help="Open issues with this label pause every deploy.")
     args = parser.parse_args()
 
     trigger = git("rev-parse", args.trigger)
-    target, passed = choose(candidates(trigger), has_pending_notes, lambda sha: ci_state(args.repo, sha))
-    for line in passed:
-        print(line)
+    # A failed lookup stops the run: never deploy without knowing there is no hold.
+    holds = open_holds(args.repo, args.hold_label)
+    target: str | None = None
+    if not holds:
+        target, passed = choose(candidates(trigger), has_pending_notes, lambda sha: ci_state(args.repo, sha))
+        for line in passed:
+            print(line)
     lines = [f"skip={'false' if target else 'true'}"]
-    if target:
+    if holds:
+        shown = ", ".join(f"#{number}" for number in holds)
+        print(f"::warning title=Production hold::Not deploying: {shown} is open with the {args.hold_label} label. "
+              "Close it, then run Deploy hosted or wait for the next merge.")
+    elif target:
         if target != git("rev-parse", "HEAD"):
             git("checkout", "--quiet", "--detach", target)
         root = Path(git("rev-parse", "--show-toplevel"))

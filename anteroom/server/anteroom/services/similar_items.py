@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.services import listing_persistence
@@ -105,28 +105,125 @@ def _fingerprints(db: Session, photos: dict[str, str], *, compute: bool = True) 
     return {checksum: int(value, 16) for checksum, value in known.items() if value}
 
 
-def _load(db: Session) -> dict[str, _Item]:
-    from anteroom.models.conversation import Conversation, Photo
+def _attach_shared_checksums(db: Session, items: dict[str, _Item], merged_ids: set[str]) -> None:
+    """Attach only photo checksums shared by 2.._SHARED_LIMIT items, without sorting photos."""
+    from anteroom.models.conversation import Photo
+
+    if not items:
+        return
+    grouped = (
+        select(Photo.checksum)
+        .where(Photo.checksum.is_not(None), Photo.checksum != "")
+        .group_by(Photo.checksum)
+    )
+    if merged_ids and len(merged_ids) <= 500:
+        grouped = grouped.where(Photo.conversation_id.notin_(sorted(merged_ids)))
+        max_owners = _SHARED_LIMIT
+    else:
+        max_owners = _SHARED_LIMIT + len(merged_ids)
+    distinct_convs = func.count(func.distinct(Photo.conversation_id))
+    shared_checksums = grouped.having(distinct_convs > 1, distinct_convs <= max_owners).subquery()
+
+    rows = db.execute(
+        select(Photo.conversation_id, Photo.checksum)
+        .distinct()
+        .where(Photo.checksum.in_(select(shared_checksums.c.checksum)))
+    ).all()
+    for conv_id, checksum in rows:
+        item = items.get(conv_id)
+        if item is not None and checksum:
+            item.checksums.add(checksum)
+
+
+def _attach_covers(db: Session, items: dict[str, _Item], conv_ids: set[str]) -> None:
+    """Attach each requested item's cover photo (first non-marketplace photo with a checksum)."""
+    from anteroom.models.conversation import Photo
+
+    if not conv_ids:
+        return
+    ordered = sorted(conv_ids)
+    for start in range(0, len(ordered), 500):
+        batch = ordered[start : start + 500]
+        ranked = (
+            select(
+                Photo.conversation_id,
+                Photo.id,
+                Photo.checksum,
+                func.row_number()
+                .over(
+                    partition_by=Photo.conversation_id,
+                    order_by=(Photo.display_order, Photo.created_at, Photo.id),
+                )
+                .label("position"),
+            )
+            .where(
+                Photo.conversation_id.in_(batch),
+                Photo.marketplace.is_(None),
+                Photo.checksum.is_not(None),
+                Photo.checksum != "",
+            )
+            .subquery()
+        )
+        rows = db.execute(
+            select(ranked.c.conversation_id, ranked.c.id, ranked.c.checksum)
+            .where(ranked.c.position == 1)
+        ).all()
+        for conv_id, photo_id, checksum in rows:
+            item = items.get(conv_id)
+            if item is not None:
+                item.cover_id = photo_id
+                item.cover_checksum = checksum
+
+
+def _load_sizes(db: Session, conv_ids: set[str]) -> dict[str, str]:
+    """Read ``size`` from ``listing_json`` only for candidate/matched items."""
+    from anteroom.models.listing import Listing, ListingRevision
+
+    if not conv_ids:
+        return {}
+    sizes: dict[str, str] = {}
+    ordered = sorted(conv_ids)
+    for start in range(0, len(ordered), 500):
+        batch = ordered[start : start + 500]
+        rows = (
+            db.query(
+                Listing.conversation_id,
+                json_value(ListingRevision.listing_json, "size"),
+            )
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .filter(Listing.conversation_id.in_(batch))
+            .all()
+        )
+        for conv_id, size in rows:
+            sizes[conv_id] = str(size or "").strip()
+    return sizes
+
+
+def _load(db: Session, *, include_covers: bool = True) -> dict[str, _Item]:
+    from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.services.vendoo_import import parse_notes
 
+    # Read brand and price from small stored inventory_fields instead of decompressing
+    # full TOASTed listing_json blobs for the entire shop.
     facets = {
-        conv_id: (brand, size, price)
-        for conv_id, brand, size, price in db.query(
+        conv_id: (brand, price)
+        for conv_id, brand, price in db.query(
             Listing.conversation_id,
-            json_value(ListingRevision.listing_json, "brand"),
-            json_value(ListingRevision.listing_json, "size"),
-            json_value(ListingRevision.listing_json, "price"),
+            json_value(ListingRevision.inventory_fields, "brand"),
+            json_value(ListingRevision.inventory_fields, "price"),
         ).join(ListingRevision, ListingRevision.id == Listing.current_revision_id).all()
     }
     items: dict[str, _Item] = {}
+    merged_ids: set[str] = set()
     for conv_id, title, status, notes_raw in db.query(
         Conversation.id, Conversation.title, Conversation.status, Conversation.notes
     ).all():
         notes = parse_notes(notes_raw)
         if notes.get("mergedInto"):
+            merged_ids.add(conv_id)
             continue
-        brand, size, price = facets.get(conv_id, (None, None, None))
+        brand, price = facets.get(conv_id, (None, None))
         try:
             amount = float(price) if price not in (None, "") else None
         except (TypeError, ValueError):
@@ -136,21 +233,13 @@ def _load(db: Session) -> dict[str, _Item]:
             title=str(title or "").strip(),
             status=str(status or "draft"),
             brand=str(brand or "").strip(),
-            size=str(size or "").strip(),
+            size="",
             price=amount,
             sku=str(notes.get("sku") or "").strip(),
         )
-    rows = db.query(Photo.id, Photo.conversation_id, Photo.checksum, Photo.marketplace).order_by(
-        Photo.conversation_id, Photo.display_order, Photo.created_at
-    )
-    for photo_id, conv_id, checksum, marketplace in rows:
-        item = items.get(conv_id)
-        if item is None or not checksum:
-            continue
-        # A marketplace's own photos are numbered apart from the item's; the cover is an item photo.
-        if item.cover_id is None and marketplace is None:
-            item.cover_id, item.cover_checksum = photo_id, checksum
-        item.checksums.add(checksum)
+    _attach_shared_checksums(db, items, merged_ids)
+    if include_covers:
+        _attach_covers(db, items, set(items))
     return items
 
 
@@ -176,7 +265,7 @@ def find_similar(
     from anteroom.models.conversation import Photo
     from anteroom.services.photos import cover_thumb_url
 
-    items = _load(db)
+    items = _load(db, include_covers=False)
     skip = _reviewed(db)
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -217,20 +306,41 @@ def find_similar(
         for index, first in enumerate(owners):
             for second in owners[index + 1:]:
                 shared[_pair(first, second)] += 1
+    title_candidates: list[tuple[str, str, float]] = []
     for (first, second), count in shared.items():
+        if _pair(first, second) in skip:
+            continue
         left, right = items[first], items[second]
         if count < min(2, len(titled[first]), len(titled[second])):
             continue
-        if not (_agree(left.brand, right.brand) and _agree(left.size, right.size)):
+        if not _agree(left.brand, right.brand):
             continue
         score = title_similarity(left.title, right.title)
         if score >= MATCH_THRESHOLD:
+            title_candidates.append((first, second, score))
+
+    # Fetch size from listing_json only for matched or title-candidate items.
+    size_ids = {conv_id for pair in found for conv_id in pair} | {
+        conv_id for first, second, _score in title_candidates for conv_id in (first, second)
+    }
+    if size_ids:
+        for conv_id, size in _load_sizes(db, size_ids).items():
+            items[conv_id].size = size
+
+    for first, second, score in title_candidates:
+        if _agree(items[first].size, items[second].size):
             note(first, second, "similar_title", round(score, 2), title_score=round(score, 2))
 
-    covers = {items[conv_id].cover_checksum for pair in found for conv_id in pair} - {None}
-    stored = dict(
-        db.query(Photo.checksum, Photo.stored_filename).filter(Photo.checksum.in_(covers)).all()
-    ) if covers else {}
+    found_ids = {conv_id for pair in found for conv_id in pair}
+    _attach_covers(db, items, found_ids)
+
+    covers = {items[conv_id].cover_checksum for conv_id in found_ids} - {None}
+    if covers and compute_fingerprints:
+        stored = dict(
+            db.query(Photo.checksum, Photo.stored_filename).filter(Photo.checksum.in_(covers)).all()
+        )
+    else:
+        stored = dict.fromkeys(covers, "")
     hashes = _fingerprints(db, cast(dict[str, str], stored), compute=compute_fingerprints)
     for (first, second), entry in found.items():
         first_checksum, second_checksum = items[first].cover_checksum, items[second].cover_checksum

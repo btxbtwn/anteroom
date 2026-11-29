@@ -19,12 +19,12 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES
 from anteroom.services.validation import etsy_eligible, validate_listing
 from anteroom.repositories import hosted_drafts
-from anteroom.repositories.queries import ConversationRepo, scheduled_publish_at_column
+from anteroom.repositories.queries import ConversationRepo, ListingRepo, scheduled_publish_at_column
 from anteroom.routes import api_contract as contract
 from anteroom.routes.api_contract import CONFLICT, NOT_FOUND, REFUSED
 from anteroom.routes.hosted_direct_listing import ACTION_MARKETPLACES
 from anteroom.routes.suggestions import SuggestionsResponse
-from anteroom.services import generation_feedback, user_settings
+from anteroom.services import generation_feedback, listing_quality, user_settings
 from anteroom.services.hosted_database import get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.hosted_listing_contract import editable_listing, stored_listing_fields
@@ -164,6 +164,11 @@ def inventory_response(db):
 
     with snapshot_step(db, 'analytics'):
         analytics = read_analytics_inputs(db)
+        # The sales are used after this session commits and closes; keep their
+        # values with them rather than have the commit expire them.
+        for line in analytics.paid:
+            if line in db:
+                db.expunge(line)
     with snapshot_step(db, 'reconcile'):
         # The hosted worker can own a draft on another Machine. Leave its
         # status to the worker while it still has queued or running work.
@@ -198,8 +203,11 @@ def inventory_response(db):
         current = {}
         revisions: dict[str, str] = {}
         scheduled: dict[str, datetime] = {}
-        for identity, revision_id, fields, publish_at in db.execute(select(
-                Listing.conversation_id, Listing.current_revision_id, ListingRevision.inventory_fields,
+        fields = ListingRevision.inventory_fields
+        # Only the three fields a row shows, not the rest of the stored inventory fields.
+        for identity, revision_id, joined, sku, price, quantity, publish_at in db.execute(select(
+                Listing.conversation_id, Listing.current_revision_id, ListingRevision.id,
+                fields['sku'], fields['price'], fields['quantity'],
                 scheduled_publish_at_column).outerjoin(
                 ListingRevision, (ListingRevision.id == Listing.current_revision_id)
                 & (ListingRevision.conversation_id == Listing.conversation_id)
@@ -208,20 +216,14 @@ def inventory_response(db):
                 revisions[identity] = revision_id
             if publish_at is not None:
                 scheduled[identity] = publish_at
-            if isinstance(fields, dict):
-                price = fields.get('price')
-                quantity = fields.get('quantity')
-                current[identity] = {'sku': fields.get('sku'),
+            if joined is not None:
+                current[identity] = {'sku': sku,
                                      'price': float(price) if price is not None else None,
                                      'quantity': int(quantity) if quantity is not None else None}
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     with snapshot_step(db, 'direct'):
         direct = MarketplaceListingRepo(db).summaries()
-    from anteroom.services.sales_records import read_sale_lines, records_from_lines, missing_from_records
-
-    with snapshot_step(db, 'sales'):
-        sales = read_sale_lines(db)
     from anteroom.services.unsent_edits import unsent_edits
 
     with snapshot_step(db, 'unsent'):
@@ -234,7 +236,10 @@ def inventory_response(db):
     # values. Keep scarce connections available while that work runs.
     db.close()
     with snapshot_step(db, 'assemble'):
-        missing = missing_from_records(records_from_lines(sales, rows_from_inputs(analytics)))
+        from anteroom.services.sales_records import missing_from_paid_lines
+
+        # The analytics inputs hold every paid line; the rest of the ledger never counts here.
+        missing = missing_from_paid_lines(analytics.paid, rows_from_inputs(analytics))
         summaries = []
         for row in rows:
             summary = conversation_response(row, current.get(row.id), direct.get(row.id), notes=notes.get(row.id, {}), include_notes=False,
@@ -372,6 +377,10 @@ def get_listing(identity: str, db=Depends(get_seller_db, scope="function")):
 
 @router.put('/conversations/{identity}/listing', response_model=contract.ListingSaveResult, responses={**NOT_FOUND, **CONFLICT})
 def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_seller_db, scope="function")):
+    return _save_listing(identity, body, db)
+
+
+def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: bool = False):
     import copy
     payload = copy.deepcopy(editable_listing(body.listing))
     conv = conversation(db, identity, lock=True)
@@ -394,14 +403,26 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
     previous = before.listing_json if before else {}
     preserve_smart_pricing_toggle(previous, payload)
     prepare_user_listing(previous, payload)
+    from anteroom.services.ebay_listing_promotion import selection
+    from anteroom.services.listing_result import ListingProblem
+
+    try:
+        selection(payload)
+    except ListingProblem as exc:
+        raise HTTPException(422, str(exc)) from exc
     match_general_category(db, previous, payload)
+    from anteroom.services.listing_persistence import revision_matches, touch_revision
     from anteroom.services.unsent_edits import normalized_listing_hash
 
-    revision = ListingRevision(conversation_id=identity, listing_json=payload,
-                               normalized_hash=normalized_listing_hash(payload), source='user_form',
-                               parent_revision_id=before.id if before else None)
-    db.add(revision)
-    db.flush()
+    digest = normalized_listing_hash(payload)
+    if before is not None and revision_matches(before, payload, digest):
+        if not touch_revision(db, identity, before.id):
+            raise HTTPException(409, 'This listing changed on another device. Reload before saving again.')
+        revision = before
+        payload = before.listing_json
+    else:
+        revision = ListingRepo(db).insert_revision(identity, payload, 'user_form',
+            parent_revision_id=before.id if before else None, normalized_hash=digest)
     if current is None:
         current = Listing(conversation_id=identity)
         db.add(current)
@@ -424,6 +445,9 @@ def save_listing(identity: str, body: contract.ListingSave, db=Depends(get_selle
         stored['title'] = title or ''
     validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
     revision_id = revision.id
+    if revision is not before:
+        # A reused revision saved nothing new, so there is nothing to record.
+        listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
@@ -583,23 +607,27 @@ def photos(identity: str, marketplace: str | None = None, db=Depends(get_seller_
 
 
 @router.get('/conversations/{identity}/photos/{photo_id}/bytes')
-def photo_bytes(identity: str, photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
+                db=Depends(get_seller_db, scope="function")):
     from anteroom.services.hosted_photos import storage_call
     row = owned_photo(db, identity, photo_id)
-    key = row.stored_filename
+    key, version = row.stored_filename, row.checksum
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
     data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2])
-    return Response(data, media_type='image/jpeg')
+    # The URL names this version of the photo, so the browser keeps it for this sign-in.
+    kept = bool(v) and v == (version or '')[:12]
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
+                                                           'Vary': 'Authorization'} if kept else None)
 
 
 @router.get('/photos/{photo_id}')
-def photo_by_id(photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
+def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
         raise HTTPException(404, 'Photo not found')
-    return photo_bytes(row.conversation_id, photo_id, request, db)
+    return photo_bytes(row.conversation_id, photo_id, request, v=v, db=db)
 
 
 @router.delete('/conversations/{identity}/photos/{photo_id}')
@@ -674,12 +702,11 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
 @router.get('/conversations/{identity}/revisions')
 def revisions(identity: str, db=Depends(get_seller_db, scope="function")):
     conversation(db, identity)
-    rows = db.scalars(select(ListingRevision).where(ListingRevision.conversation_id == identity)
-                      .order_by(ListingRevision.created_at.desc(), ListingRevision.id.desc())).all()
+    rows = ListingRepo(db).revision_summaries(identity)
     ids = {row.id for row in rows}
     return [{'id': row.id, 'source': row.source, 'created_at': row.created_at,
              'parent_revision_id': row.parent_revision_id if row.parent_revision_id in ids else None,
-             'title': (row.listing_json or {}).get('title', '')} for row in rows]
+             'title': row.title if row.title is not None else ''} for row in rows]
 
 
 def owned_revision(db, identity, revision_id):
@@ -705,7 +732,8 @@ class RestoreInput(BaseModel):
 @router.post('/conversations/{identity}/revisions/{revision_id}/restore')
 def restore_revision(identity: str, revision_id: str, body: RestoreInput, db=Depends(get_seller_db, scope="function")):
     earlier = get_revision(identity, revision_id, db)
-    result = save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id), db)
+    result = _save_listing(identity, contract.ListingSave(listing=earlier['listing'], expected_revision_id=body.expected_revision_id),
+                           db, restore=True)
     return {'ok': True, 'revision_id': result['revision_id']}
 
 

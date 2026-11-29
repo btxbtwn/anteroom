@@ -1,0 +1,537 @@
+import type { DelistMarketplace, MarketplaceListing } from "../api/marketplaceListings";
+import type { NativeDraft, NativeErrorField } from "../api/nativeMarketplaces";
+import { marketplaceName } from "./marketplaceNames";
+
+export type ErrorMarketplace = DelistMarketplace;
+
+export interface SettingsTarget {
+  targetId: string;
+  label: string;
+}
+
+const DEPOP_SHIPPING_FIELDS = new Set([
+  "national_shipping",
+  "national_shipping_cost",
+  "shipping",
+  "shipping_methods",
+  "parcel_size",
+]);
+
+// Wire field names that marketplaces or older Bridge builds occasionally surface.
+const WIRE_FIELD_LABELS: Record<string, string> = {
+  parcel_size: "Package size",
+  national_shipping: "Shipping",
+  national_shipping_cost: "Shipping cost",
+  shipping_methods: "Shipping",
+  product_type: "Category",
+  variant_set: "Size",
+  variant_set_id: "Size",
+  price_amount: "Price",
+  picture_ids: "Photos",
+  who_made: "Who made it",
+  when_made: "When was it made",
+  is_supply: "What is it",
+  should_auto_renew: "Renewal options",
+  shipping_profile_id: "Shipping profile",
+  readiness_state_id: "Processing time",
+  return_policy_id: "Return policy",
+  taxonomy_id: "Category",
+  merchant_location_key: "Inventory location",
+  shippingClassIds: "Shipping label",
+  shippingClassId: "Shipping label",
+  categoryId: "Category",
+  conditionId: "Condition",
+  sizeId: "Size",
+  nativeSizeId: "Size",
+  brandId: "Brand",
+  poshmarkPrice: "Price",
+  poshmarkSku: "SKU",
+  originalPrice: "Original price",
+  inventoryRows: "Size",
+};
+
+const WIRE_INLINE_REPLACEMENTS: readonly [RegExp, string][] = [
+  [/\bparcel_size\b/g, "package size"],
+  [/\bnational_shipping_cost\b/g, "shipping cost"],
+  [/\bnational_shipping\b/g, "shipping"],
+  [/\bshipping_methods\b/g, "shipping"],
+  [/\bproduct_type\b/g, "category"],
+  [/\bvariant_set_id\b/g, "size"],
+  [/\bvariant_set\b/g, "size"],
+  [/\bpicture_ids\b/g, "photos"],
+  [/\bphoto ids\b/gi, "photos"],
+  [/\bprice_amount\b/g, "price"],
+  [/\bwho_made\b/g, "Who made it"],
+  [/\bwhen_made\b/g, "When was it made"],
+  [/\bis_supply\b/g, "What is it"],
+  [/\bshould_auto_renew\b/g, "Renewal options"],
+  [/\bshipping_profile_id\b/g, "shipping profile"],
+  [/\breadiness_state_id\b/g, "processing time"],
+  [/\breturn_policy_id\b/g, "return policy"],
+  [/\btaxonomy_id\b/g, "category"],
+  [/\bmerchant_location_key\b/g, "inventory location"],
+  [/\bshippingClassIds?\b/g, "shipping label"],
+  [/\bcategoryId\b/g, "category"],
+  [/\bconditionId\b/g, "condition"],
+  [/\b(?:nativeSizeId|sizeId)\b/g, "size"],
+  [/\bbrandId\b/g, "brand"],
+];
+
+// Keys that only appear in full product/draft JSON payloads, never small error envelopes.
+const PRODUCT_DUMP_KEYS = [
+  "active_status",
+  "pictures",
+  "variants_all",
+  "shipping_method",
+  "brand_id",
+  "user_id",
+  "seller",
+  "geo_position_lat",
+];
+
+function stripTechnicalNoise(text: string): string {
+  let clean = text.trim();
+  clean = clean.replace(/\s*\(HTTP\s+\d{3}[^)]*\)/gi, "");
+  clean = clean.replace(/\s*Error code:\s*[0-9,\s]+(?:unknown)?\.?/gi, "");
+  clean = clean.replace(/\s*Error code:\s*unknown\.?/gi, "");
+  clean = clean.replace(/^\d{4,6}:\s*(?:A user error has occurred\.\s*)?/i, "");
+  clean = clean.replace(/\b(?:token|session|cookie|authorization|secret|password)\s*[=:]\s*\[(?:redacted|hidden)\]/gi, "");
+  for (const [pattern, replacement] of WIRE_INLINE_REPLACEMENTS) {
+    clean = clean.replace(pattern, replacement);
+  }
+  return clean.replace(/\s+/g, " ").replace(/\s+([.,!?;:])/g, "$1").trim();
+}
+
+function ensureSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  const capitalized = /^[a-z]/.test(trimmed) && !/^eBay\b/.test(trimmed)
+    ? trimmed[0].toUpperCase() + trimmed.slice(1)
+    : trimmed;
+  return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+function normalizeComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/^(?:ebay|etsy|poshmark|mercari|depop)\s+said:\s*/i, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function looksLikeJsonPayload(text: string): boolean {
+  const trimmed = text.trim();
+  return (trimmed.startsWith("{") && trimmed.endsWith("}"))
+    || (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    || /"active_status"\s*:|"variants_all"\s*:|"pictures"\s*:\s*\[/.test(trimmed);
+}
+
+function extractMessageFromJson(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    // Never extract description/fields from a full product or draft object dump.
+    if (PRODUCT_DUMP_KEYS.some((key) => key in obj)) return null;
+    for (const key of ["userMessage", "longMessage", "message", "detail", "error_description", "error"]) {
+      const val = obj[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    if (Array.isArray(obj.errors)) {
+      const first = obj.errors[0];
+      if (typeof first === "string" && first.trim()) return first.trim();
+      if (first && typeof first === "object") {
+        const entry = first as Record<string, unknown>;
+        const msg = entry.longMessage ?? entry.message ?? entry.detail;
+        if (typeof msg === "string" && msg.trim()) return msg.trim();
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function formatMoneyAmount(value: string): string | null {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
+}
+
+/** Human-readable label for a field path or wire name, used on Edit buttons and messages. */
+export function marketplaceFieldLabel(field: string): string {
+  if (field === "settings.ebay.merchant_location_key") return "Inventory location";
+  if (field === "settings.ebay.policies") return "eBay policies";
+  if (field === "settings.etsy.defaults") return "Etsy defaults";
+  if (field === "settings.connections") return "Connections";
+  if (field === "depop_specifics.parcelSize") return "Package size";
+  if (field === "poshmark_specifics.smartSell.minimumPrice") return "Lowest Price";
+  if (field === "poshmark_specifics.inventoryRows" || field === "mercari_specifics.nativeSizeId" || field === "depop_specifics.size") return "Size";
+  if (field === "poshmark_specifics.poshmarkPrice" || field.endsWith(".price") || field === "price") return "Price";
+  if (field === "poshmark_specifics.poshmarkSku" || field === "depop_specifics.sku" || field === "sku") return "SKU";
+  if (field === "photos" || field.startsWith("marketplace_photos.")) return "Photos";
+  if (field.startsWith("direct_category_ids.") || field.startsWith("marketplace_category_ids.")) return "Category";
+  if (field === "weight_oz" || field === "weight_lb" || field === "mercari_specifics.package.pounds") return "Package weight";
+  if (field.endsWith(".videoId")) return "Video";
+  const last = field.split(".").pop() || field;
+  if (WIRE_FIELD_LABELS[last]) return WIRE_FIELD_LABELS[last];
+  return last.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+}
+
+/** Turn any primary marketplace error string into regular, seller-facing English. */
+export function humanizeMarketplaceError(text: string | null | undefined, marketplace: ErrorMarketplace): string | null {
+  const raw = text?.trim();
+  if (!raw) return null;
+  const name = marketplaceName(marketplace);
+  if (looksLikeJsonPayload(raw)) {
+    const extracted = extractMessageFromJson(raw);
+    return extracted ? humanizeMarketplaceError(extracted, marketplace) : `${name} didn't accept this listing.`;
+  }
+  if (/^.+? refused the request \(HTTP 404\)\.?$/i.test(raw)) {
+    return `${name} couldn't find this listing or draft.`;
+  }
+  if (/^.+? refused the request \(HTTP \d{3}\)\.?$/i.test(raw)) {
+    return `${name} didn't accept this listing.`;
+  }
+  if (/^.+? had a problem answering \(HTTP \d{3}\)\.?$/i.test(raw)) {
+    return `${name} is having trouble right now. Try again in a moment.`;
+  }
+  if (/^eBay returned HTTP 400\b/i.test(raw)) {
+    return "eBay didn't accept some of this listing's details.";
+  }
+  if (/^eBay returned HTTP 403\b/i.test(raw)) {
+    return "eBay denied access. Check your eBay connection in Settings → Connections.";
+  }
+  if (/^eBay returned HTTP 404\b/i.test(raw)) {
+    return "eBay couldn't find this listing. It may have ended or been removed on eBay.";
+  }
+  if (/^eBay returned HTTP 409\b/i.test(raw)) {
+    return "eBay didn't confirm the request. Check eBay before trying again.";
+  }
+  if (/^eBay returned HTTP 5\d\d\b/i.test(raw)) {
+    return "eBay is having trouble right now. Try again in a few minutes.";
+  }
+  const mercariStatus = raw.match(/^This Mercari listing is not on sale \(([^)]+)\)\. It was not deleted\.?$/i);
+  if (mercariStatus) {
+    const token = mercariStatus[1].toUpperCase();
+    if (token.includes("SOLD")) return "This Mercari listing has already sold, so it wasn't deleted.";
+    if (token.includes("TRADING") || token.includes("ORDER")) return "This Mercari listing has a pending order, so it wasn't deleted.";
+    if (token.includes("INACTIVE") || token.includes("DEACTIVATE")) return "This Mercari listing is inactive, so it wasn't deleted.";
+    return "This Mercari listing isn't active right now, so it wasn't deleted.";
+  }
+  const clean = stripTechnicalNoise(raw).replace(/\s*\((?:ITEM_STATUS_)?[A-Z0-9_]{3,}\)/g, "");
+  return clean ? ensureSentence(clean) : `${name} didn't accept this listing.`;
+}
+
+/**
+ * Turn a marketplace's raw `marketplace_message` into a concise, plain-English
+ * detail sentence, or return null when it is only JSON, diagnostic metadata,
+ * bare HTTP codes, GraphQL internals, or already covered by `primaryError`.
+ */
+export function humanizeMarketplaceDetail(
+  raw: string | null | undefined,
+  marketplace: ErrorMarketplace,
+  primaryError?: string | null,
+): string | null {
+  const text = raw?.trim();
+  if (!text) return null;
+  const name = marketplaceName(marketplace);
+
+  // 1. Depop read-back digest (often followed by raw JSON product dump).
+  if (/^read back:/i.test(text)) {
+    const readMatch = text.match(/read back:\s*([^|]+)/i);
+    const wantedMatch = text.match(/wanted:\s*([^|]+)/i);
+    if (readMatch && wantedMatch) {
+      const readPrice = readMatch[1].match(/\bprice=([0-9.]+)/)?.[1];
+      const wantedPrice = wantedMatch[1].match(/\bprice=([0-9.]+)/)?.[1];
+      if (readPrice && wantedPrice && readPrice !== wantedPrice) {
+        const shown = formatMoneyAmount(readPrice);
+        const expected = formatMoneyAmount(wantedPrice);
+        if (shown && expected) return `${name} still shows ${shown} instead of ${expected}.`;
+      }
+    }
+    return null;
+  }
+
+  // 2. Pure raw JSON payload (such as Depop's full product JSON stored on live updates).
+  if (looksLikeJsonPayload(text)) {
+    const extracted = extractMessageFromJson(text);
+    return extracted ? humanizeMarketplaceDetail(extracted, marketplace, primaryError) : null;
+  }
+
+  // 3. Depop publish-status & read-back diagnostics.
+  if (/^publish status:\s*HTTP \d+/i.test(text)) {
+    if (/draft:\s*still in drafts/i.test(text) && !/still has this draft/i.test(primaryError || "")) {
+      return `The draft is still saved on ${name}.`;
+    }
+    return null;
+  }
+  if (/^(?:read-back keys:|write reply:|sent:|counts:|valid picture ids:|fields:)/i.test(text)) {
+    return null;
+  }
+
+  // 4. Strip trailing diagnostic pipe segments ("| sent: ..." or "| { ... }").
+  const segments = text
+    .split(/\s*\|\s*/)
+    .map((part) => part.trim())
+    .filter((part) => (
+      part
+      && !/^(?:sent:|write reply:|read-back keys:|counts:|valid picture ids:)/i.test(part)
+      && !looksLikeJsonPayload(part)
+      && !/^HTTP \d{3}\b/i.test(part)
+      && !/^Request failed with status code \d+/i.test(part)
+    ));
+  if (!segments.length) return null;
+
+  let candidate = segments.join(" ");
+
+  // 5. Drop pure technical / GraphQL / status-only / auth noise.
+  if (/^(?:HTTP \d{3}\b|Request failed with status code \d+|Unable to contact API\.?$|Too many requests\.?$|Unauthorized\.?$|Unauthenticated\.?$|Invalid access token\.?$|Mercari returned no data\.?$)/i.test(candidate)) {
+    return null;
+  }
+  if (/Field "[^"]+" is not defined by type "[^"]+"|PersistedQueryNotFound|GRAPHQL_VALIDATION_FAILED|Unknown field/i.test(candidate)) {
+    return null;
+  }
+
+  // 6. Translate known structured wire messages into plain English.
+  if (/could not find draft/i.test(candidate)) {
+    candidate = `The saved draft on ${name} was deleted. Press List again to start a fresh draft.`;
+  } else if (/^missing_fields:\s*(.+)$/i.test(candidate)) {
+    const listed = candidate.replace(/^missing_fields:\s*/i, "").split(/\s*,\s*/).filter(Boolean);
+    const labels = [...new Set(listed.map((key) => marketplaceFieldLabel(key)))];
+    candidate = labels.length ? `${name} needs ${labels.join(", ")}.` : "";
+  } else if (/Invalid value \([^)]*\) for enum\(([^)]+)\)/i.test(candidate)) {
+    const enumText = candidate.match(/enum\(([^)]+)\)/i)?.[1] || "";
+    if (/i_did|someone_else|collective/.test(enumText)) {
+      candidate = "Choose who made this item under Who made it.";
+    } else if (/made_to_order|\d{4}_\d{4}/.test(enumText)) {
+      candidate = "Choose when this item was made under When was it made.";
+    } else {
+      candidate = "";
+    }
+  } else if (/variant_set:\s*does not match product_type/i.test(candidate)) {
+    candidate = "The selected size doesn't match this category.";
+  } else if (/SKU is invalid:\s*SKU must be unique/i.test(candidate)) {
+    candidate = `Another ${name} listing already uses this SKU.`;
+  } else if (/^status\s+trading$/i.test(candidate)) {
+    candidate = "This listing has a pending order.";
+  } else if (/^status\s+(?:sold_out|sold)$/i.test(candidate)) {
+    candidate = "This listing has already sold.";
+  } else if (/^status\s+\S+$/i.test(candidate)) {
+    return null;
+  } else {
+    // Unwrap eBay parameter formatting like "25002: A user error has occurred. (0=Item specific Color is missing.)"
+    candidate = candidate.replace(/^\d{4,6}:\s*/g, "");
+    candidate = candidate.replace(/^A user error has occurred\.\s*/i, "");
+    candidate = candidate.replace(/\(0=([^)]+)\)/g, "$1");
+    candidate = candidate.replace(/^Item specific\s+/i, "");
+    candidate = stripTechnicalNoise(candidate);
+  }
+
+  candidate = candidate.replace(/\s+/g, " ").trim();
+  if (!candidate) return null;
+
+  // Never repeat what the primary error already says.
+  const primaryNorm = normalizeComparison(primaryError || "");
+  const candidateNorm = normalizeComparison(candidate);
+  if (!candidateNorm) return null;
+  if (primaryNorm && (primaryNorm === candidateNorm || primaryNorm.includes(candidateNorm) || candidateNorm.includes(primaryNorm))) {
+    return null;
+  }
+  // Avoid redundant missing-field restatements like "Depop needs shipping." + "Depop needs Shipping."
+  if (primaryNorm.includes("needs shipping") && candidateNorm.includes("shipping")) return null;
+  if (primaryNorm.includes("who made") && candidateNorm.includes("who made")) return null;
+  if (primaryNorm.includes("when this item was made") && candidateNorm.includes("when this item was made")) return null;
+  if (primaryNorm.includes("package size") && candidateNorm.includes("package size") && candidateNorm.length < 40) return null;
+  if (primaryNorm.includes("same sku") || (primaryNorm.includes("already has") && primaryNorm.includes("sku") && candidateNorm.includes("sku"))) {
+    return null;
+  }
+
+  return ensureSentence(candidate);
+}
+
+/** True when the error means the marketplace deleted the saved draft so a fresh List will replace it. */
+export function isDeletedDraftError(draft: NativeDraft | undefined): boolean {
+  if (!draft) return false;
+  return /could not find draft/i.test(`${draft.error || ""} ${draft.marketplace_message || ""}`);
+}
+
+/** True when Depop rejected because the seller has no ship-from address in their Depop account. */
+export function isDepopAccountAddressError(marketplace: ErrorMarketplace, draft: NativeDraft | undefined): boolean {
+  if (marketplace !== "depop" || !draft?.error) return false;
+  return /ship-from address|shipping address in Depop/i.test(draft.error);
+}
+
+/** Settings destination for a settings field key, or null for an editable listing field. */
+export function settingsTargetForField(field: string, marketplace: ErrorMarketplace): SettingsTarget | null {
+  if (field === "settings.ebay.merchant_location_key") {
+    return { targetId: "ebay-inventory-location", label: "Edit Inventory location" };
+  }
+  if (field === "settings.ebay.policies") {
+    return { targetId: "direct-ebay", label: "Open eBay settings" };
+  }
+  if (
+    field === "settings.etsy.defaults"
+    || field === "etsy_specifics.shipping_profile_id"
+    || field === "etsy_specifics.readiness_state_id"
+    || field === "etsy_specifics.return_policy_id"
+  ) {
+    return { targetId: "direct-etsy", label: "Open Etsy settings" };
+  }
+  if (field === "settings.connections") {
+    return { targetId: marketplace === "ebay" ? "direct-ebay" : marketplace === "etsy" ? "direct-etsy" : "connections", label: "Open Connections" };
+  }
+  return null;
+}
+
+/** Infer Settings → Connections target when an error mentions settings, policies, profiles, or Chrome. */
+export function inferSettingsTarget(
+  marketplace: ErrorMarketplace,
+  error: string | null | undefined,
+  code: string | null | undefined,
+  fields: readonly NativeErrorField[],
+): SettingsTarget | null {
+  for (const item of fields) {
+    const target = settingsTargetForField(item.field, marketplace);
+    if (target) return target;
+  }
+  const text = (error || "").trim();
+  if (code === "chrome_unavailable" || /connect Chrome|Update Anteroom Bridge|Chrome is disconnected/i.test(text)) {
+    return { targetId: "connections", label: "Open Connections" };
+  }
+  if (marketplace === "ebay" && /inventory location/i.test(text)) {
+    return { targetId: "ebay-inventory-location", label: "Edit Inventory location" };
+  }
+  if (marketplace === "ebay" && /shipping,\s*payment,\s*and\s*return\s*policies|business polic/i.test(text)) {
+    return { targetId: "direct-ebay", label: "Open eBay settings" };
+  }
+  if (marketplace === "etsy" && /shipping profile|processing time|return policy/i.test(text)) {
+    return { targetId: "direct-etsy", label: "Open Etsy settings" };
+  }
+  if (/Settings\s*→\s*Connections/i.test(text) && code !== "signed_out") {
+    const targetId = marketplace === "ebay" ? "direct-ebay" : marketplace === "etsy" ? "direct-etsy" : "connections";
+    return { targetId, label: "Open Connections" };
+  }
+  return null;
+}
+
+function skuFieldFor(marketplace: ErrorMarketplace): string {
+  if (marketplace === "depop") return "depop_specifics.sku";
+  if (marketplace === "poshmark") return "poshmark_specifics.poshmarkSku";
+  return "sku";
+}
+
+function sizeFieldFor(marketplace: ErrorMarketplace): string {
+  if (marketplace === "depop") return "depop_specifics.size";
+  if (marketplace === "mercari") return "mercari_specifics.nativeSizeId";
+  if (marketplace === "poshmark") return "poshmark_specifics.inventoryRows";
+  return "size";
+}
+
+function priceFieldFor(marketplace: ErrorMarketplace): string {
+  if (marketplace === "poshmark") return "poshmark_specifics.poshmarkPrice";
+  return "price";
+}
+
+function titleFieldFor(marketplace: ErrorMarketplace): string {
+  return `${marketplace}_specifics.title`;
+}
+
+function descriptionFieldFor(marketplace: ErrorMarketplace): string {
+  return `${marketplace}_specifics.description`;
+}
+
+/**
+ * Editable listing fields for a refusal or failed update: uses `draft.error_fields`
+ * first (normalizing legacy Depop shipping aliases), and infers unambiguous fields
+ * from persisted error messages that predate structured `error_fields`.
+ */
+export function recoveryFields(marketplace: ErrorMarketplace, draft: NativeDraft): NativeErrorField[] {
+  const rawFields = (draft.error_fields ?? []).map((item) => (
+    marketplace === "depop" && DEPOP_SHIPPING_FIELDS.has(item.field)
+      ? { ...item, field: "depop_specifics.parcelSize" }
+      : item
+  ));
+  const explicit = rawFields.filter((item, index) => (
+    marketplace !== "depop"
+    || item.field !== "depop_specifics.parcelSize"
+    || rawFields.findIndex((other) => other.field === item.field) === index
+  ));
+  if (explicit.length) return explicit;
+  if (isDepopAccountAddressError(marketplace, draft) || isDeletedDraftError(draft)) return [];
+  if (draft.error_code && ["signed_out", "challenge", "rate_limited", "network", "uncertain"].includes(draft.error_code)) {
+    return [];
+  }
+
+  const combined = `${draft.error || ""} ${draft.marketplace_message || ""}`;
+  const inferred: NativeErrorField[] = [];
+  const add = (field: string, message: string) => {
+    if (!inferred.some((item) => item.field === field)) inferred.push({ field, message });
+  };
+
+  // eBay item specific named in error text, e.g. "Item specific Color is missing."
+  if (marketplace === "ebay") {
+    const aspect = combined.match(/Item specific ([A-Za-z0-9 /&-]{2,40}) is missing/i)?.[1]?.trim();
+    if (aspect) add(`ebay_specifics.category_specifics.${aspect}`, `eBay needs ${aspect}.`);
+  }
+
+  // Depop / marketplace read-back mismatches: "Depop did not keep the updated price" or "... listing's price, category"
+  const keptParts = (draft.error || "").match(/did not keep (?:the updated |this listing's )([^.]+)/i)?.[1];
+  if (keptParts) {
+    if (/\bprice\b/i.test(keptParts)) add(priceFieldFor(marketplace), "Review the price.");
+    if (/\bcategory\b/i.test(keptParts)) add(`direct_category_ids.${marketplace}`, "Review the category.");
+    if (/\bsize\b/i.test(keptParts)) add(sizeFieldFor(marketplace), "Review the size.");
+    if (/\bdescription\b/i.test(keptParts)) add(descriptionFieldFor(marketplace), "Review the description.");
+    if (/\bphotos?\b/i.test(keptParts)) add("photos", "Review the photos.");
+    if (/\btitle\b/i.test(keptParts)) add(titleFieldFor(marketplace), "Review the title.");
+    if (/\bpackage size\b|\bshipping\b/i.test(keptParts) && marketplace === "depop") {
+      add("depop_specifics.parcelSize", "Review the package size.");
+    }
+  }
+
+  if (inferred.length) return inferred;
+
+  // Common single-field refusals without structured error_fields (older DB rows / Bridge versions).
+  if (/\bSKU\b/.test(draft.error || "") || /SKU must be unique/i.test(combined)) {
+    add(skuFieldFor(marketplace), "Change the SKU for this listing.");
+  }
+  if (/lowest price|minimum price|smart sell/i.test(combined) && marketplace === "poshmark") {
+    add("poshmark_specifics.smartSell.minimumPrice", "Adjust Lowest Price.");
+  } else if (/\bprice\b/i.test(draft.error || "") || /\bprice is too (?:low|high)\b/i.test(combined)) {
+    add(priceFieldFor(marketplace), "Adjust the price.");
+  }
+  if (marketplace === "depop" && /\b(?:parcel_size|package size|national_shipping)\b/i.test(combined)) {
+    add("depop_specifics.parcelSize", "Choose a package size.");
+  }
+  if (/\bcategory\b|\btaxonomy_id\b/i.test(draft.error || "")) {
+    add(`direct_category_ids.${marketplace}`, "Choose a category.");
+  }
+  if (/\bsize\b/i.test(draft.error || "") && !/package size/i.test(draft.error || "")) {
+    add(sizeFieldFor(marketplace), "Choose a size.");
+  }
+  if (/\bphotos?\b|\bimages?\b/i.test(draft.error || "")) {
+    add("photos", "Check the listing photos.");
+  }
+  if (/\bvideo\b/i.test(draft.error || "")) {
+    add(`${marketplace}_specifics.videoId`, "Check the listing video.");
+  }
+  if (/\btitle\b/i.test(draft.error || "") && !/drafts titled/i.test(draft.error || "")) {
+    add(titleFieldFor(marketplace), "Edit the title.");
+  }
+  if (/\bdescription\b/i.test(draft.error || "")) {
+    add(descriptionFieldFor(marketplace), "Edit the description.");
+  }
+  if (/\bbrand\b/i.test(draft.error || "")) {
+    add(`${marketplace}_specifics.brand`, "Choose a brand.");
+  }
+  return inferred;
+}
+
+/** Whether a failed delist has a direct fix action beyond retrying or marking not listed. */
+export function delistErrorKind(live: MarketplaceListing | undefined): "reconnect" | "challenge" | "connections" | "retry" | null {
+  if (!live || live.state !== "failed") return null;
+  if (live.verification === "reconnect" || live.error_code === "signed_out") return "reconnect";
+  if (live.error_code === "challenge") return "challenge";
+  if (live.verification === "waiting_for_chrome" || live.error_code === "chrome_unavailable") return "connections";
+  return "retry";
+}

@@ -6,6 +6,76 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1339 — 2026-11-29
+
+- The inventory list, Suggestions and sales figures load faster and use less cloud data: they no longer download every item's full notes and the whole sales ledger each time they refresh, and the sales figures are reused until your listings or sales actually change.
+
+## 0.1.1338 — 2026-11-29
+
+- Speed up connected AI agent inventory searches by reading compact stored item fields instead of every listing's full document.
+- Speed up the Home page and Needs Attention inbox by checking only each item's latest failed job and avoiding full-table photo and listing scans during duplicate detection.
+
+## 0.1.1337 — 2026-11-29
+
+- Saving an unchanged listing reuses its current revision. Opening revision history loads only what the list shows.
+
+## 0.1.1336 — 2026-11-29
+
+- Show marketplace listing, update, and delist errors in plain English instead of raw JSON payloads, API error codes, or internal field names.
+- Add direct action buttons on marketplace errors so you can jump straight to the field to edit, open Settings → Connections, reconnect, check unconfirmed results, or retry from Anteroom.
+
+## 0.1.1335 — 2026-11-29
+
+- Operator error groups now show observed seven-day occurrences, affected seller counts, releases and a code-only stack sample even after email delivery.
+
+## 0.1.1334 — 2026-11-29
+
+- Reuse full-size photos you already opened on the web and iPhone instead of downloading them again every time.
+
+## 0.1.1333 — 2026-11-29
+
+- Hosted updates go out on their own again after each change, and can be paused in one step when something needs checking first.
+
+## 0.1.1332 — 2026-11-29
+
+- Keep checks for likes and scheduled promotions from reading your whole job history.
+
+## 0.1.1331 — 2026-11-29
+
+- Choose whether Anteroom may count which generated fields you change, in Settings → Listings → Help improve listings on the web. It stays off unless you turn it on, never records your photos, listing text, chats or the values you enter, and turning it off deletes the counts.
+
+## 0.1.1330 — 2026-11-29
+
+- Set up Promoted Listings on the eBay form and confirm the ad rate when you list or update.
+
+## 0.1.1329 — 2026-11-29
+
+- The Depop jeans form shows the available US package sizes and the suggested size.
+- Enter flat measurements on Depop drafts in inches or centimeters, or use the measurements from Item Details.
+- Save a Depop listing link copied from the app.
+
+## 0.1.1328 — 2026-11-29
+
+- Bulk upload and regenerate review dialogs now trap keyboard focus, close with Escape (dismissing enlarged photos first), use shared buttons and inputs, and label the cost field **Cost of goods**.
+
+## 0.1.1327 — 2026-11-29
+
+- Confirm before removing AI keys, signing out of AI providers, revoking agent tokens, disconnecting agent apps, forgetting assistant memories, or deleting business expenses.
+- Add an Undo toast when deleting a shipping preset so you can restore it right away.
+- Show a clear notice when copying text to the clipboard fails.
+- Clarify Settings → Agents to lead with what connected AI apps can do, remove the unavailable Hosted marketplace browser placeholder in Settings → Experimental, and capitalize "eBay" properly in Settings → Listings.
+
+## 0.1.1326 — 2026-11-29
+
+- On iPhone, a new Today tab shows what needs attention, with a badge counting it, plus today's summary and your goals.
+
+## 0.1.1325 — 2026-11-29
+
+- The listing form gets more room: Ant waits as an "Ask Ant" button on a listing you haven't chatted in, opens at once, and stays minimized once you minimize it.
+- The listing's actions sit in one row above the form: List everywhere is the main button, and Delist everywhere is in the "…" menu, apart from List.
+- Scheduling a draft opens from **Schedule…** with the listing's actions, and only shows on drafts that aren't live.
+- Each marketplace's "…" menu groups Mark as listed, Mark as sold and Mark as not listed under **Tracking**, and **Mark as sold…** is now the one way to record a sale.
+
 ## 0.1.1324 — 2026-11-29
 
 - Catch a missing release note in a pull request's first checks, before the long test run.

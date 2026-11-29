@@ -476,6 +476,14 @@ class ListingRepo:
             self.db.add(listing)
 
 
+    def touch_current_revision(self, conv_id: str, revision_id: str) -> bool:
+        """Record a save only if the revision it matched is still current."""
+        result = self.db.execute(update(Listing).where(
+            Listing.conversation_id == conv_id, Listing.current_revision_id == revision_id,
+        ).values(updated_at=utcnow()))
+        return type_cast(CursorResult, result).rowcount == 1
+
+
     def revision_hashes(self, revision_ids: set[str]) -> dict[str, str | None]:
         """Stored normalized hashes for several revisions without touching listing_json."""
         if not revision_ids:
@@ -534,6 +542,16 @@ class ListingRepo:
 
     def get_revisions(self, conv_id: str) -> list[ListingRevision]:
         return self.db.query(ListingRevision).filter(ListingRevision.conversation_id == conv_id).order_by(ListingRevision.created_at.desc()).all()
+
+    def revision_summaries(self, conv_id: str):
+        """Read the history list from metadata and the stored title projection."""
+        return self.db.execute(
+            select(
+                ListingRevision.id, ListingRevision.source, ListingRevision.created_at,
+                ListingRevision.parent_revision_id,
+                json_value(ListingRevision.inventory_fields, "title").label("title"),
+            ).where(ListingRevision.conversation_id == conv_id)
+            .order_by(ListingRevision.created_at.desc(), ListingRevision.id.desc())).all()
 
     def latest_revision(self, conv_id: str) -> ListingRevision | None:
         return (self.db.query(ListingRevision).filter(ListingRevision.conversation_id == conv_id)

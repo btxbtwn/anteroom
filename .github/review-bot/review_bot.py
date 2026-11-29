@@ -517,6 +517,7 @@ def autofix_decision(
     head: str,
     *,
     ci_open: list[str] | None = None,
+    ci_tested_sha: str | None = None,
     conflict_files: list[str] | None = None,
     merge_clean: bool = False,
 ) -> tuple[str, str | None]:
@@ -533,7 +534,10 @@ def autofix_decision(
     last = states[-1] if states else None
     if last and last.get("head") == head and last.get("reason") != "no_result":
         same_findings = set(open_ids) <= set(last.get("open") or [])
-        same_ci = set(ci_open) <= set(last.get("ci_open") or [])
+        same_ci = not ci_open or (
+            ci_tested_sha == last.get("ci_tested_sha")
+            and set(ci_open) <= set(last.get("ci_open") or [])
+        )
         # Workflow startup failures can record conflicted paths before Claude runs.
         same_conflicts = not conflict_files or (
             last.get("merge_attempted") and set(conflict_files) <= set(last.get("conflict_files") or [])
@@ -665,20 +669,73 @@ def latest_ci_run_id(head: str) -> int | None:
     return None
 
 
-def collect_ci_failures(*, head: str, run_id: int | None = None) -> tuple[list[dict], str]:
-    """Failed leaf jobs for a CI run, plus truncated failed-log text for the model."""
+def ci_checkout_sha(log: str) -> str | None:
+    """Read the hash printed immediately after checkout's final git log command."""
+    checkout = None
+    for line in log.splitlines():
+        fields = line.removeprefix("\ufeff").split("\t", 2)
+        if len(fields) != 3 or not fields[1].startswith("Run actions/checkout@"):
+            checkout = None
+            continue
+        job, step, timed = fields
+        message = timed.partition(" ")[2]
+        if checkout == (job, step) and re.fullmatch(r"[0-9a-f]{40}", message):
+            return message
+        checkout = (job, step) if message == "[command]/usr/bin/git log -1 --format=%H" else None
+    return None
+
+
+def collect_ci_failures(
+    *, head: str, run_id: int | None = None, attempt: int | None = None
+) -> tuple[list[dict], str, str | None]:
+    """Failed leaf jobs, truncated logs and the merge SHA from the tested checkout."""
     resolved = run_id or latest_ci_run_id(head)
     if not resolved:
-        return [], ""
-    payload = api(f"repos/{repo()}/actions/runs/{resolved}/jobs?per_page=100") or {}
-    failures = failed_ci_jobs(list(payload.get("jobs") or []))
+        return [], "", None
+    attempt_path = f"/attempts/{attempt}" if attempt else ""
+    payload = api(f"repos/{repo()}/actions/runs/{resolved}{attempt_path}/jobs?per_page=100") or {}
+    # A newer push can land between resolving the event and checking out the branch.
+    jobs = [job for job in payload.get("jobs") or [] if job.get("head_sha") == head]
+    failures = failed_ci_jobs(jobs)
     if not failures:
-        return [], ""
+        return [], "", None
+    attempt = attempt or next((job.get("run_attempt") for job in jobs if job.get("run_attempt")), None)
+    log_args = ["--attempt", str(attempt)] if attempt else []
     try:
-        log = run("gh", "run", "view", str(resolved), "--repo", repo(), "--log-failed")
+        log = run("gh", "run", "view", str(resolved), "--repo", repo(), *log_args, "--log-failed")
     except subprocess.CalledProcessError:
         log = "(failed job log unavailable)"
-    return failures, truncate_log(log)
+    # GitHub's API head_sha identifies the PR tip. The checkout step logs
+    # the synthetic merge SHA. A partial rerun may only have the failed jobs.
+    tested_sha = None
+    for job in sorted(jobs, key=lambda job: job.get("name") != "Changed components"):
+        if not job.get("id") or not any(
+            step.get("name", "").startswith("Run actions/checkout@") and step.get("conclusion") == "success"
+            for step in job.get("steps") or []
+        ):
+            continue
+        try:
+            checkout_log = run("gh", "run", "view", str(resolved), "--repo", repo(),
+                               *log_args, "--job", str(job["id"]), "--log")
+        except subprocess.CalledProcessError:
+            continue
+        tested_sha = ci_checkout_sha(checkout_log)
+        if tested_sha:
+            break
+    return failures, truncate_log(log), tested_sha
+
+
+def checkout_ci_merge(tested_sha: str, head: str, path: Path) -> bool:
+    """Materialize the exact tested merge while leaving the PR checkout writable."""
+    try:
+        git("fetch", "--quiet", "origin", tested_sha)
+        parents = git("show", "-s", "--format=%P", tested_sha).split()
+        if len(parents) != 2 or parents[1] != head:
+            return False
+        git("worktree", "add", "--quiet", "--detach", str(path), tested_sha)
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
 BLOCKING_TEXT = {
@@ -980,14 +1037,16 @@ def prepare_autofix(args) -> None:
             subprocess.run(["git", "merge", "--abort"], check=False, capture_output=True)
             set_output(skip="true")
             return
-    run_id = int(os.environ["CI_RUN_ID"]) if os.environ.get("CI_RUN_ID", "").strip().isdigit() else None
-    ci_failures, ci_log = collect_ci_failures(head=head, run_id=run_id)
+    run_id = int(os.environ["CI_RUN_ID"]) if os.environ.get("CI_RUN_ID", "").isdigit() else None
+    attempt = int(os.environ["CI_RUN_ATTEMPT"]) if os.environ.get("CI_RUN_ATTEMPT", "").isdigit() else None
+    ci_failures, ci_log, tested_sha = collect_ci_failures(head=head, run_id=run_id, attempt=attempt)
     ci_names = [f["name"] for f in ci_failures]
     decision, reason = autofix_decision(
         states,
         [f["comment_id"] for f in findings],
         head,
         ci_open=ci_names,
+        ci_tested_sha=tested_sha,
         conflict_files=conflict_files,
         merge_clean=merge_clean,
     )
@@ -998,6 +1057,7 @@ def prepare_autofix(args) -> None:
                 "pushed": False,
                 "open": [f["comment_id"] for f in findings],
                 "ci_open": ci_names,
+                "ci_tested_sha": tested_sha,
                 "conflict_files": conflict_files,
                 "merge_attempted": reason == "same_blockers" and bool(conflict_files),
                 "merge_clean": merge_clean,
@@ -1014,6 +1074,10 @@ def prepare_autofix(args) -> None:
     (out / "ci-failures.json").write_text(json.dumps(ci_failures, indent=2))
     (out / "ci-failed.log").write_text(ci_log)
     (out / "conflict-files.json").write_text(json.dumps(conflict_files, indent=2))
+    ci_checkout = out / "ci-checkout"
+    ci_checkout_ready = bool(tested_sha and checkout_ci_merge(tested_sha, head, ci_checkout))
+    if ci_names and not ci_checkout_ready:
+        print("The exact CI merge checkout is unavailable for reproduction.")
     round_no = sum(1 for s in states if s.get("pushed")) + 1
     (out / "context.json").write_text(
         json.dumps(
@@ -1023,6 +1087,8 @@ def prepare_autofix(args) -> None:
                 "round": round_no,
                 "ci_run_id": run_id,
                 "ci_jobs": ci_names,
+                "ci_tested_sha": tested_sha,
+                "ci_checkout": str(ci_checkout) if ci_checkout_ready else None,
                 "mergeable_state": merge_state,
                 "merge_clean": merge_clean,
                 "conflict_files": conflict_files,
@@ -1037,10 +1103,32 @@ def prepare_autofix(args) -> None:
         round=round_no,
         findings=len(findings),
         ci_failures=len(ci_failures),
+        ci_checkout_ready=str(ci_checkout_ready).lower(),
         conflicts=len(conflict_files),
         merge_clean=str(merge_clean).lower(),
         lockfile_conflict=str(lockfile_conflict(conflict_files)).lower(),
     )
+
+
+def ci_repair_results(jobs: dict, results: list[dict], *, checkout_available: bool) -> dict:
+    ci_results = {r["job"]: r.copy() for r in results if r.get("job") in jobs}
+    for name in jobs:
+        result = ci_results.setdefault(
+            name,
+            {
+                "job": name,
+                "outcome": "not_fixed",
+                "explanation": "Claude returned no result for this CI failure.",
+                "validation": "None.",
+            },
+        )
+        if result["outcome"] == "already_addressed":
+            result["outcome"] = "not_fixed"
+            result["explanation"] = f"`{name}` still needs a passing CI run to confirm it is already addressed."
+        elif result["outcome"] == "fixed" and not checkout_available:
+            result["outcome"] = "not_fixed"
+            result["explanation"] = f"The exact merge commit tested by `{name}` was unavailable for verification."
+    return ci_results
 
 
 def post_autofix(args) -> None:
@@ -1058,17 +1146,8 @@ def post_autofix(args) -> None:
         results.setdefault(comment_id, {"comment_id": comment_id, "outcome": "not_fixed",
                                         "explanation": "Claude returned no result for this finding.",
                                         "validation": "None."})
-    ci_results = {r["job"]: r for r in data.get("ci_results", []) if r.get("job") in ci_jobs}
-    for name in ci_jobs:
-        ci_results.setdefault(
-            name,
-            {
-                "job": name,
-                "outcome": "not_fixed",
-                "explanation": "Claude returned no result for this CI failure.",
-                "validation": "None.",
-            },
-        )
+    reported_ci = data.get("ci_results", [])
+    ci_results = ci_repair_results(ci_jobs, reported_ci, checkout_available=bool(ctx.get("ci_checkout")))
     conflict_result = data.get("conflict_result")
     merge_attempted = isinstance(conflict_result, dict)
     if (conflict_files or ctx.get("merge_clean")) and not merge_attempted:
@@ -1133,6 +1212,10 @@ def post_autofix(args) -> None:
         blocking = data.get("blocking") or (
             " and ".join(parts) + " could not be fixed automatically."
         )
+        if any(r.get("job") in unresolved_ci and r.get("outcome") == "already_addressed" for r in reported_ci):
+            blocking += " A passing CI run is needed to confirm any failed jobs Claude marked already addressed."
+        if unresolved_ci and not ctx.get("ci_checkout"):
+            blocking += " The exact merge commit tested by CI was unavailable for verification."
     # Auto-merge was paused before Claude ran and stays off: another review
     # can land on this commit at any moment, so only a person (or agent)
     # who has checked every finding queues the PR again (AGENTS.md).
@@ -1142,6 +1225,7 @@ def post_autofix(args) -> None:
         "pushed": pushed,
         "open": unresolved,
         "ci_open": unresolved_ci,
+        "ci_tested_sha": ctx.get("ci_tested_sha"),
         "conflict_files": unresolved_conflicts,
         "merge_attempted": merge_attempted,
         "merge_clean": bool(ctx.get("merge_clean")) and pushed and not unresolved_conflicts,

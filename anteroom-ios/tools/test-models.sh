@@ -31,6 +31,10 @@ echo "Test thumbnail sizes and cache keys"
 xcrun swiftc Sources/Photos/ThumbnailSize.swift Tests/ThumbnailSizeTests.swift -o "$RUNNER_TEMP/thumbnail-size-tests"
 "$RUNNER_TEMP/thumbnail-size-tests"
 
+echo "Test immutable on-disk read cache"
+xcrun swiftc Sources/API/ImmutableReadCache.swift Tests/ImmutableReadCacheTests.swift -o "$RUNNER_TEMP/immutable-read-cache-tests"
+"$RUNNER_TEMP/immutable-read-cache-tests"
+
 echo "Test native marketplace forms"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/NativeFormModels.swift Sources/API/EbayFormModels.swift Tests/NativeFormTests.swift -o "$RUNNER_TEMP/native-form-tests"
 "$RUNNER_TEMP/native-form-tests"
@@ -119,6 +123,10 @@ xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift So
 echo "Test Needs Attention snooze, resolve and restore"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Attention/AttentionModels.swift Tests/AttentionTests.swift -o "$RUNNER_TEMP/attention-tests"
 "$RUNNER_TEMP/attention-tests"
+
+echo "Test Today's summary, goals and badge"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Today/TodayModels.swift Tests/TodayTests.swift -o "$RUNNER_TEMP/today-tests"
+"$RUNNER_TEMP/today-tests"
 
 echo "Test Mark as sold and scheduled publishing"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/MarketplaceReadiness.swift Sources/Inventory/InventoryFilters.swift Sources/API/SaleAndScheduleModels.swift Tests/SaleAndScheduleTests.swift -o "$RUNNER_TEMP/sale-schedule-tests"

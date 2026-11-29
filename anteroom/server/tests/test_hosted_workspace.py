@@ -3,6 +3,7 @@ import io
 
 import pytest
 from PIL import Image
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
@@ -11,7 +12,88 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.models.conversation import Photo
 from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.seller_change import SellerChange
 from anteroom.services import hosted_photos
+
+
+def test_hosted_save_reuses_current_revision_and_still_notifies_seller(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=auth, json={'title': 'Coat'}).json()['id']
+    path = f'/api/conversations/{identity}/listing'
+    first = client.put(path, headers=auth, json={
+        'expected_revision_id': '', 'listing': {'title': 'Coat', 'price': 40},
+    })
+    assert first.status_code == 200, first.text
+    saved = first.json()
+    with Session(engine) as db:
+        current = db.get(Listing, identity)
+        current.validation_status = 'error'
+        current.scheduled_status = 'scheduled'
+        current.scheduled_revision_id = saved['revision_id']
+        db.commit()
+        previous_updated_at = current.updated_at
+        previous_change = db.get(SellerChange, (USER_ID, 'listings')).changed_at
+
+    second = client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': {**saved['listing'], 'price': 40.0},
+    })
+    assert second.status_code == 200, second.text
+    assert second.json() == saved
+    with Session(engine) as db:
+        current = db.get(Listing, identity)
+        assert current.updated_at > previous_updated_at
+        assert current.validation_status is None
+        assert current.scheduled_status != 'scheduled'
+        assert db.get(SellerChange, (USER_ID, 'listings')).changed_at > previous_change
+        assert db.query(ListingRevision).filter_by(conversation_id=identity).count() == 1
+
+    changed = client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': {**saved['listing'], 'price': 50},
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['revision_id'] != saved['revision_id']
+    assert client.get(path, headers=auth).json()['revision_count'] == 2
+    assert client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': changed.json()['listing'],
+    }).status_code == 409
+
+
+def test_hosted_revision_history_reads_only_summary_fields(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=auth, json={'title': 'Coat'}).json()['id']
+    path = f'/api/conversations/{identity}'
+    with Session(engine) as db:
+        db.add_all([
+            ListingRevision(id='earlier', conversation_id=identity, user_id=USER_ID, source='import',
+                            parent_revision_id='missing', listing_json={'description': 'x' * 100_000}),
+            ListingRevision(id='later', conversation_id=identity, user_id=USER_ID, source='user_form',
+                            parent_revision_id='earlier', listing_json={'title': 'Coat'}),
+        ])
+        db.commit()
+
+    statements = []
+
+    def capture(_conn, cursor, statement, *_args):
+        if 'FROM listing_revisions' in statement:
+            statements.append((statement, len(cursor.description)))
+
+    event.listen(engine, 'after_cursor_execute', capture)
+    try:
+        response = client.get(f'{path}/revisions', headers=auth)
+    finally:
+        event.remove(engine, 'after_cursor_execute', capture)
+    assert response.status_code == 200, response.text
+    assert [(row['id'], row['source'], row['parent_revision_id'], row['title']) for row in response.json()] == [
+        ('later', 'user_form', 'earlier', 'Coat'),
+        ('earlier', 'import', None, ''),
+    ]
+    assert len(statements) == 1
+    statement, columns = statements[0]
+    assert 'listing_revisions.listing_json' not in statement
+    assert columns == 5
+    assert client.get(f'{path}/revisions', headers=headers(signing_keys, BOB)).status_code == 404
 
 
 @pytest.mark.parametrize('enabled', [True, False])
@@ -633,6 +715,67 @@ def test_thumbnails_are_kept_by_the_browser_and_read_one_row(cloud, signing_keys
     unversioned = client.get('/api/photos/' + photo + '/thumb?size=96', headers=alice)
     assert unversioned.status_code == 200 and 'immutable' not in unversioned.headers.get('cache-control', '')
     assert client.get(cover, headers=bob).status_code == 404
+
+
+def test_full_size_photo_bytes_cache_headers_require_matching_version(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """Full-size photo reads are immutable only when `?v=` matches the photo's current version."""
+    client, _engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+
+    def storage(method, key, token, data=None):
+        if method == 'POST':
+            stored[key] = data
+        return stored.get(key, b'')
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+    assert uploaded.status_code == 201, uploaded.text
+    photo = uploaded.json()
+    versioned_url = photo['url']
+    base_url, _, query = versioned_url.partition('?')
+    assert query.startswith('v=') and len(query) > 2
+
+    # Matching version: immutable private cache scoped by Authorization.
+    matching = client.get(versioned_url, headers=alice)
+    assert matching.status_code == 200
+    assert matching.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert matching.headers.get('vary') == 'Authorization'
+
+    # Stale, missing or empty version: must fall back to no-store.
+    for uncached_url in (base_url + '?v=staleversion', base_url, base_url + '?v='):
+        response = client.get(uncached_url, headers=alice)
+        assert response.status_code == 200
+        assert response.headers['cache-control'] == 'no-store'
+        assert 'Authorization' not in response.headers.get('vary', '')
+
+    # Direct /api/photos/{id} delegates to photo_bytes and follows the same rule.
+    by_id_matching = client.get(f"/api/photos/{photo['id']}?{query}", headers=alice)
+    assert by_id_matching.status_code == 200
+    assert by_id_matching.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert by_id_matching.headers.get('vary') == 'Authorization'
+    by_id_missing = client.get(f"/api/photos/{photo['id']}", headers=alice)
+    assert by_id_missing.status_code == 200
+    assert by_id_missing.headers['cache-control'] == 'no-store'
+
+    # Another seller cannot read Alice's photo even with the matching version URL.
+    assert client.get(versioned_url, headers=bob).status_code == 404
+
+    # After editing/rotating, the old version URL is stale (no-store) and the new URL is immutable.
+    rotated = client.post(f"/api/conversations/{identity}/photos/{photo['id']}/rotate",
+                          headers=alice, json={'degrees': 90})
+    assert rotated.status_code == 200, rotated.text
+    new_url = rotated.json()['url']
+    assert new_url != versioned_url
+    stale_after_edit = client.get(versioned_url, headers=alice)
+    assert stale_after_edit.status_code == 200
+    assert stale_after_edit.headers['cache-control'] == 'no-store'
+    fresh_after_edit = client.get(new_url, headers=alice)
+    assert fresh_after_edit.status_code == 200
+    assert fresh_after_edit.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert fresh_after_edit.headers.get('vary') == 'Authorization'
 
 
 def test_activity_names_a_running_marketplace_action_for_the_seller(cloud, signing_keys):  # noqa: F811

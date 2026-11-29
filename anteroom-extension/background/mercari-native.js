@@ -569,6 +569,26 @@ const MERCARI_TEMPORARY_READ_ERROR = 'Oops, an error has occurred. Please try ag
 // Persisted read-only operations whose names do not end in "Query".
 const MERCARI_READ_OPERATIONS = new Set(['offerToLikerable', 'offerToLikerInit']);
 
+const MERCARI_REFUSAL_FIELD_RULES = [
+  [/\bprice\b/i, 'price', 'Adjust the Mercari price.'],
+  [/\btitle\b|\bitem name\b/i, 'mercari_specifics.title', 'Adjust the Mercari title.'],
+  [/\bdescription\b/i, 'mercari_specifics.description', 'Adjust the Mercari description.'],
+  [/\bsize\b/i, 'mercari_specifics.nativeSizeId', 'Choose a Mercari size.'],
+  [/\bcategory\b/i, 'direct_category_ids.mercari', 'Choose a Mercari category.'],
+  [/\bbrand\b/i, 'mercari_specifics.brand', 'Choose a Mercari brand.'],
+  [/\bcondition\b/i, 'mercari_specifics.condition', 'Choose a Mercari condition.'],
+  [/\bshipping\b|\bweight\b/i, 'mercari_specifics.shippingClassId', 'Check Mercari shipping settings.'],
+  [/\bphotos?\b|\bimages?\b/i, 'photos', 'Check the listing photos.'],
+];
+
+function mercariRefusalFields(text) {
+  const out = [];
+  for (const [pattern, field, message] of MERCARI_REFUSAL_FIELD_RULES) {
+    if (pattern.test(text || '')) out.push({ field, message });
+  }
+  return out.length ? out : null;
+}
+
 // Mercari's GraphQL errors, classified. Its messages pass through as its own words.
 function mercariFailure(operationName, errors, write, { readOnly = false } = {}) {
   const list = Array.isArray(errors) ? errors : [];
@@ -599,7 +619,8 @@ function mercariFailure(operationName, errors, write, { readOnly = false } = {})
   const label = { addDraftItemMutation: 'the draft', editDraftItemMutation: 'the draft update', listDraftItemMutation: 'the listing',
     editListing: 'the update',
     uploadDraftItemImageMutation: 'a photo', UpdateItemStatusMutation: 'the delete' }[operationName] || 'the request';
-  return marketplaceError(`Mercari refused ${label}.`, { code: 'rejected', marketplace_message: own || 'Mercari returned no data.' });
+  const fields = mercariRefusalFields(own);
+  return marketplaceError(`Mercari refused ${label}.`, { code: 'rejected', marketplace_message: own || 'Mercari returned no data.', fields });
 }
 
 // One GraphQL request. A rejected session ("Unauthorized", HTTP 401/403) is

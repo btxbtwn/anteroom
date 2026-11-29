@@ -48,8 +48,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # In the downgrade's own transaction, never an autocommit block: that would
+    # commit every later revision's downgrade before an earlier one can refuse
+    # (the deletion fences do), leaving the database half downgraded.
     _owners(False)
-    postgres = op.get_bind().dialect.name == "postgresql"
-    with op.get_context().autocommit_block() if postgres else nullcontext():
-        op.drop_index(INDEX, table_name="marketplace_listings", if_exists=True, postgresql_concurrently=True)
+    op.drop_index(INDEX, table_name="marketplace_listings", if_exists=True)
     op.drop_column("marketplace_listings", "removal_check_at")

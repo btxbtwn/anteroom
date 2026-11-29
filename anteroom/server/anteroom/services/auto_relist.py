@@ -31,7 +31,7 @@ from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.services import listing_mode, listing_persistence
-from anteroom.services.automation_age import load_listed_index, resolve_listed_at
+from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
     mercari_whole_dollars,
@@ -456,6 +456,7 @@ def _eligible_candidates(
     conv_id: str | None = None,
     respect_backoff: bool = True,
     preview: bool = False,
+    listed_index: ListedIndex | None = None,
 ) -> list[dict[str, Any]]:
     remaining = 0
     if not preview:
@@ -553,12 +554,11 @@ def _eligible_candidates(
     conv_ids = [conv.id for conv in eligible_convs]
 
     known_by_conv = listings_for(db, eligible_convs)
-    listed_index = None
     listings_by_conv = {row.conversation_id: row for row in db.query(Listing).filter(Listing.conversation_id.in_(conv_ids)).all()}
     rev_ids = [row.current_revision_id for row in listings_by_conv.values() if row.current_revision_id]
     revs_by_id = {row.id: row for row in db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all()} if rev_ids else {}
 
-    candidates: list[dict[str, Any]] = []
+    targets = []
     for ml, conv in eligible_rows:
         entry = (known_by_conv.get(conv.id) or {}).get(rule.marketplace) or {}
         if entry.get("sold_here") or entry.get("state") not in (None, "live", "failed") or not entry.get("listing_id"):
@@ -570,13 +570,17 @@ def _eligible_candidates(
             else (extract_listing_id(rule.marketplace, ml.listing_url) if (ml is not None and ml.listing_url) else None)
         )
         matched_ml = ml if (ml is not None and ml_id == selected_id) else None
+        targets.append((conv, selected_id, matched_ml))
+
+    index = listed_index or ListedIndex()
+    index.load(db, (conv.id for conv, _, ml in targets if ml is None or ml.listed_at is None))
+    candidates: list[dict[str, Any]] = []
+    for conv, selected_id, matched_ml in targets:
         if matched_ml is not None and matched_ml.listed_at is not None:
             listed_at = matched_ml.listed_at
         else:
-            if listed_index is None:
-                listed_index = load_listed_index(db)
             listed_at, _src = resolve_listed_at(
-                listed_index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
+                index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
             )
         if not is_due_for_relist(rule.marketplace, listed_at, rule, moment):
             continue
@@ -613,7 +617,7 @@ def _eligible_candidates(
             "price": price,
             "likes": likes,
             "labels": labels,
-            "listing_id": str(entry["listing_id"]),
+            "listing_id": selected_id,
             "revision_id": rev.id if rev else None,
             "listed_at": _as_naive_utc(listed_at),
         }
@@ -641,11 +645,12 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
                     .all())
     pending = {market: {conv_id for name, conv_id in pending_rows if name == market} for market in markets}
     previews = []
+    listed_index = ListedIndex()
     for market in markets:
         rule = rules.get(market)
         view = rule_view(db, rule, moment) if rule else _default_rule_view(market, _relisted_last_24h(db, market, moment))
         if rule and rule.enabled:
-            candidates = _eligible_candidates(db, rule, moment, preview=True)
+            candidates = _eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index)
             details, counts = _preview_candidates(db, rule, view["remaining_today"], candidates, pending[market], limit)
         else:
             details, counts = [], {"within_cap": 0, "over_cap": 0, "retry_backoff": 0, "pending": 0}
@@ -1039,8 +1044,9 @@ def _load_enabled_rules_and_candidates(
         return []
     plan: list[dict[str, Any]] = []
     stamped = False
+    listed_index = ListedIndex()
     for rule in rules:
-        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff)
+        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index)
         if scheduled and not dry_run:
             rule.last_run_at = moment
             stamped = True
@@ -1211,6 +1217,16 @@ def _reserve_relist_attempt(
 
         price_error = poshmark_fractional_price_error(new_price) if marketplace == "poshmark" else None
         preflight_error = readiness_error or price_error
+        if marketplace == "ebay" and not preflight_error:
+            from anteroom.services.ebay_listing_promotion import selection
+            from anteroom.services.listing_result import ListingProblem
+
+            saved = db.get(ListingRevision, current_revision_id) if current_revision_id else None
+            if saved is not None:
+                try:
+                    selection(saved.listing_json)
+                except ListingProblem as exc:
+                    preflight_error = str(exc)
         revision_id = None if preflight_error else _prepare_price_revision(
             db, conv_id, marketplace, new_price, current_revision_id,
         )
@@ -1399,13 +1415,17 @@ async def run_auto_relist(
                 res = await wait_for_native_result(conv_id, marketplace, res)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
-        ok = res.get("state") in LIVE_STATES and not res.get("error")
+        from anteroom.services.ebay_listing_promotion import WARNING_CODE
+
+        error = None if res.get("error_code") == WARNING_CODE else res.get("error")
+        ok = res.get("state") in LIVE_STATES and not error
         new_id_val = res.get("listing_id") or extract_listing_id(marketplace, res.get("listing_url"))
         return {
             "ok": ok,
             "listing_id": new_id_val,
             "listing_url": res.get("listing_url"),
-            "error": res.get("error"),
+            "error": error,
+            "warning": res.get("error") if res.get("error_code") == WARNING_CODE else None,
             "timed_out": bool(res.get("timed_out")),
             "native_job_id": res.get("job_id"),
         }
@@ -1543,7 +1563,7 @@ async def run_auto_relist(
             "old_price": entry["price"],
             "new_price": entry["new_price"],
             "status": "completed",
-            "reason": reservation.get("completion_note"),
+            "reason": " ".join(note for note in (list_res.get("warning"), reservation.get("completion_note")) if note) or None,
             "moment": moment if now is not None else _now(),
             "new_listing_url": list_res.get("listing_url"),
         }))

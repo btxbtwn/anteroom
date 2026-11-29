@@ -17,9 +17,15 @@ test("a hosted draft's General view offers Ready to list and scheduling", async 
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
   await page.goto(`/?listing=${draft.id}`);
-  const ready = page.getByRole("switch", { name: "Mark draft ready to list" });
-  await expect(ready).toBeVisible();
-  await expect(page.getByText("Ready to list & schedule publish")).toBeVisible();
-  await ready.scrollIntoViewIfNeeded();
+  // Scheduling opens from the listing's actions: the toolbar on a desktop, the listing's menu on a phone.
+  if (info.project.name.startsWith("phone")) {
+    await page.getByRole("tab", { name: "Listing" }).click();
+    await page.getByRole("button", { name: "More listing actions" }).click();
+    await page.getByRole("menuitem", { name: "Schedule…" }).click();
+  } else {
+    await page.getByRole("toolbar", { name: "Listing actions" }).getByRole("button", { name: "Schedule…" }).click();
+  }
+  const dialog = page.getByRole("dialog", { name: "Schedule publishing" });
+  await expect(dialog.getByRole("switch", { name: "Mark draft ready to list" })).toBeVisible();
   await page.screenshot({ path: `e2e/results/hosted/draft-schedule-${info.project.name}.png` });
 });

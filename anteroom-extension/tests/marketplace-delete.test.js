@@ -131,6 +131,7 @@ test('Mercari never deletes a sold or foreign listing, and a cancelled one is al
     const result = await s.run();
     assert.equal(result.ok, false, JSON.stringify(item));
     assert.ok(!s.operations.includes('UpdateItemStatusMutation'), JSON.stringify(item));
+    assert.doesNotMatch(result.error, /sold_out|trading/i);
   }
   for (const status of ['cancel', 'admin_cancel']) {
     const s = mercari(mercariItem({ status }));

@@ -1167,7 +1167,8 @@ class PromotionAutomationsTest(unittest.TestCase):
                                          created_at=now - timedelta(days=days), expires_at=now))
         self.db.commit()
         row = self.db.get(PromotionAutomation, saved["id"])
-        ordered = promotion_automations._order(self.db, row, promotion_automations._covered(self.db, row))
+        targets = promotion_automations._live_targets(self.db, row, everything=False)
+        ordered = promotion_automations._order(self.db, row, targets)
         self.assertEqual([target[1] for target in ordered], [unseen, second, first])
 
     def test_a_skip_names_the_marketplaces_own_reason(self):

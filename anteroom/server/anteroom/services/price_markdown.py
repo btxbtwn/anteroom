@@ -201,7 +201,7 @@ def batch_preview(conv_ids: list[str], db: Session) -> list[dict[str, Any]]:
     covers = ConversationRepo(db).cover_photos(ids)
     outcomes = collect_outcomes(db)
     convs, revisions_by_id, busy = _batch_reads(db, ids)
-    direct = MarketplaceListingRepo(db).summaries()
+    direct = MarketplaceListingRepo(db).summaries(ids)
     rows: list[dict[str, Any]] = []
     for conv_id in ids:
         conv = convs.get(conv_id)

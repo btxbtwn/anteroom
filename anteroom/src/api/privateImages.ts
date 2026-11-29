@@ -29,13 +29,23 @@ function forCurrentSession(): Map<string, string> {
   return images;
 }
 
-/** Drops this page's copy of an image, so the next load asks the server again. */
+/** Drops this page's copy of an image (and any device copy), so the next load asks the server again. */
 export function forgetPrivateImage(src: string): void {
   const cache = forCurrentSession();
   const url = cache.get(src);
-  if (url === undefined) return;
-  cache.delete(src);
-  URL.revokeObjectURL(url);
+  if (url !== undefined) {
+    cache.delete(src);
+    URL.revokeObjectURL(url);
+  }
+  deviceWriteGen += 1;
+  const bucket = deviceBucket(src);
+  const seller = currentHostedSession()?.seller;
+  if (!bucket || !seller || typeof caches === "undefined") return;
+  const removal = deviceCache(bucket, seller)
+    .then(store => store?.delete(src))
+    .then(() => undefined, () => undefined);
+  pendingDeviceDeletes.set(src, removal);
+  void removal.finally(() => { if (pendingDeviceDeletes.get(src) === removal) pendingDeviceDeletes.delete(src); });
 }
 
 /** The kept copy of a private image, if this page already loaded it. */
@@ -91,34 +101,48 @@ export async function loadPrivateImage(src: string, signal?: AbortSignal): Promi
 }
 
 /**
- * Thumbnails are also kept on this device, per seller, so a reload or a new
- * sign-in token shows them at once. The browser's own cache cannot: hosted
- * responses vary by the sign-in token, which changes every hour. Only versioned
- * thumbnails are kept; the URL changes when the photo does.
+ * Versioned thumbnails and full-size photos are also kept on this device, per
+ * seller, so a reload or a new sign-in token shows them at once. The browser's
+ * own cache cannot: hosted responses vary by the sign-in token, which changes
+ * every hour. Only versioned URLs are kept; the URL changes when the photo does.
  */
-const DEVICE_CACHE_PREFIX = "anteroom-thumbnails:";
-const DEVICE_LIMIT = 5000;
-let devicePuts = 0;
-
-function keptOnDevice(src: string): boolean {
-  return /\/thumb\?/.test(src) && /[?&]v=/.test(src);
+interface DeviceBucket {
+  readonly prefix: string;
+  readonly limit: number;
+  readonly pruneEvery: number;
+  puts: number;
 }
 
-async function deviceCache(): Promise<Cache | null> {
-  const seller = currentHostedSession()?.seller;
+const THUMBNAIL_BUCKET: DeviceBucket = { prefix: "anteroom-thumbnails:", limit: 5000, pruneEvery: 200, puts: 0 };
+// Full-size photos are ~1 MB each; cap at 100 entries (~100 MB) per seller.
+const PHOTO_BUCKET: DeviceBucket = { prefix: "anteroom-photos:", limit: 100, pruneEvery: 1, puts: 0 };
+const DEVICE_BUCKETS = [THUMBNAIL_BUCKET, PHOTO_BUCKET] as const;
+const pendingDeviceDeletes = new Map<string, Promise<void>>();
+let deviceWriteGen = 0;
+
+function deviceBucket(src: string): DeviceBucket | null {
+  if (!/[?&]v=[^&]+/.test(src)) return null;
+  if (/\/thumb\?/.test(src)) return THUMBNAIL_BUCKET;
+  if (/\/photos\/[^/?#]+\/bytes\?/.test(src) || /\/photos\/[^/?#]+\?/.test(src)) return PHOTO_BUCKET;
+  return null;
+}
+
+async function deviceCache(bucket: DeviceBucket, seller: string | undefined): Promise<Cache | null> {
   if (!seller || typeof caches === "undefined") return null;
   try {
-    return await caches.open(DEVICE_CACHE_PREFIX + seller);
+    return await caches.open(bucket.prefix + seller);
   } catch {
     // Private browsing or blocked site data: download as before.
     return null;
   }
 }
 
-async function readFromDevice(src: string): Promise<Blob | null> {
-  if (!keptOnDevice(src)) return null;
+async function readFromDevice(src: string, session: HostedApiSession | null): Promise<Blob | null> {
+  const bucket = deviceBucket(src);
+  if (!bucket) return null;
   try {
-    const cache = await deviceCache();
+    await pendingDeviceDeletes.get(src);
+    const cache = await deviceCache(bucket, session?.seller);
     const response = await cache?.match(src);
     return response ? await response.blob() : null;
   } catch {
@@ -126,16 +150,25 @@ async function readFromDevice(src: string): Promise<Blob | null> {
   }
 }
 
-async function keepOnDevice(src: string, blob: Blob): Promise<void> {
-  if (!keptOnDevice(src)) return;
+async function keepOnDevice(
+  src: string,
+  blob: Blob,
+  session: HostedApiSession | null,
+  cleanupGen: number,
+  writeGen: number,
+): Promise<void> {
+  const bucket = deviceBucket(src);
+  if (!bucket || !session?.seller) return;
+  if (currentHostedSession() !== session || cleanupGen !== deviceCleanupGen || writeGen !== deviceWriteGen) return;
   try {
-    const cache = await deviceCache();
+    const cache = await deviceCache(bucket, session.seller);
     if (!cache) return;
+    if (currentHostedSession() !== session || cleanupGen !== deviceCleanupGen || writeGen !== deviceWriteGen) return;
     await cache.put(src, new Response(blob, { headers: { "Content-Type": blob.type || "image/jpeg" } }));
-    // Old versions of edited photos are never asked for again; drop the oldest now and then.
-    if (++devicePuts % 200 === 0) {
+    // Old versions of edited photos are never asked for again; drop the oldest to stay bounded.
+    if (++bucket.puts % bucket.pruneEvery === 0) {
       const keys = await cache.keys();
-      for (const request of keys.slice(0, Math.max(0, keys.length - DEVICE_LIMIT))) await cache.delete(request);
+      for (const request of keys.slice(0, Math.max(0, keys.length - bucket.limit))) await cache.delete(request);
     }
   } catch {
     // A full or blocked store only means the next visit downloads it again.
@@ -145,7 +178,7 @@ async function keepOnDevice(src: string, blob: Blob): Promise<void> {
 let deviceCleanupGen = 0;
 
 /**
- * Forget sellers' thumbnails kept on this device. Without `keepSeller`, forgets
+ * Forget sellers' images kept on this device. Without `keepSeller`, forgets
  * every seller (sign-out or a signed-out load); with `keepSeller`, prunes only
  * other sellers' caches (sign-in). A newer call supersedes an older one so a
  * slow signed-out clear cannot delete a seller who just signed in.
@@ -154,12 +187,12 @@ export async function forgetDeviceImages(keepSeller?: string): Promise<void> {
   const gen = ++deviceCleanupGen;
   if (typeof caches === "undefined") return;
   try {
-    const keep = keepSeller ? DEVICE_CACHE_PREFIX + keepSeller : null;
+    const keep = keepSeller ? new Set(DEVICE_BUCKETS.map(bucket => bucket.prefix + keepSeller)) : null;
     const names = await caches.keys();
     if (gen !== deviceCleanupGen) return;
     await Promise.all(
       names
-        .filter(name => name.startsWith(DEVICE_CACHE_PREFIX) && name !== keep)
+        .filter(name => DEVICE_BUCKETS.some(bucket => name.startsWith(bucket.prefix)) && !keep?.has(name))
         .map(name => caches.delete(name)),
     );
   } catch {
@@ -206,10 +239,12 @@ async function fetchImageBlob(src: string, signal: AbortSignal, session: HostedA
 
 async function fetchPrivateImage(src: string, signal: AbortSignal): Promise<string> {
   const session = currentHostedSession();
-  const kept = await readFromDevice(src);
+  const cleanupGen = deviceCleanupGen;
+  const writeGen = deviceWriteGen;
+  const kept = await readFromDevice(src, session);
   signal.throwIfAborted();
   const blob = kept ?? await fetchImageBlob(src, signal, session);
-  if (!kept && currentHostedSession() === session) void keepOnDevice(src, blob);
+  if (!kept && currentHostedSession() === session) void keepOnDevice(src, blob, session, cleanupGen, writeGen);
   if (currentHostedSession() !== session) throw new Error("Your account changed.");
   const cache = forCurrentSession();
   const raced = cache.get(src);

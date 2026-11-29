@@ -159,6 +159,98 @@ def test_revision_restore_supersedes_current_corrections_without_teaching_relate
     assert context["current_item_corrections"]["size"]["source"] == "restore"
 
 
+@pytest.mark.parametrize("legacy_hash", [False, True])
+def test_save_revision_reuses_current_normalized_content(workspace, legacy_hash):
+    db, conv, original, _client = workspace
+    repo = ListingRepo(db)
+    current = repo.get_current(conv.id)
+    current.validation_status = "error"
+    current.scheduled_status = "scheduled"
+    current.scheduled_revision_id = original.id
+    if legacy_hash:
+        original.normalized_hash = None
+    db.commit()
+    previous_updated_at = current.updated_at
+
+    saved = listing_persistence.save_revision(
+        db, conv.id, {**original.listing_json, "price": 32.0}, "user_form",
+        expected_revision_id=original.id,
+    )
+    assert saved.id == original.id
+    assert repo.revision_count(conv.id) == 1
+    assert current.current_revision_id == original.id
+    assert current.updated_at > previous_updated_at
+    assert current.scheduled_status != "scheduled"
+    assert current.validation_errors
+
+    changed = listing_persistence.save_revision(
+        db, conv.id, {**original.listing_json, "price": 36}, "user_form",
+        expected_revision_id=original.id, parent_revision_id=original.id,
+    )
+    assert changed.id != original.id
+    assert changed.parent_revision_id == original.id
+    assert repo.revision_count(conv.id) == 2
+
+
+def test_save_revision_keeps_a_title_edit_that_comparison_normalizes(workspace):
+    from anteroom.services.unsent_edits import normalized_listing_hash
+
+    db, conv, original, _client = workspace
+    candidate = {**original.listing_json, "title": "Nike Cotton Tee"}
+    assert normalized_listing_hash(candidate) == original.normalized_hash
+
+    saved = listing_persistence.save_revision(
+        db, conv.id, candidate, "user_form", expected_revision_id=original.id,
+    )
+    assert saved.id != original.id
+    assert saved.listing_json["title"] == candidate["title"]
+
+
+def test_restoring_the_current_revision_keeps_its_source_and_corrections(workspace):
+    db, conv, original, client = workspace
+    path = f"/api/conversations/{conv.id}"
+    saved = client.put(f"{path}/listing", json={
+        "expected_revision_id": original.id,
+        "listing": {**original.listing_json, "title": "Nike L Cotton Shirt"},
+    })
+    assert saved.status_code == 200, saved.text
+    identity = saved.json()["revision_id"]
+
+    response = client.post(f"{path}/revisions/{identity}/restore", json={"expected_revision_id": identity})
+    assert response.status_code == 200, response.text
+    assert response.json()["revision_id"] == identity
+    db.expire_all()
+    assert ListingRepo(db).get_revision(identity).source == "user_form"
+    assert db.query(ListingCorrection).filter_by(revision_id=identity).one().source == "user_form"
+
+
+def test_desktop_revision_history_reads_only_summary_fields(workspace):
+    db, conv, original, client = workspace
+    path = f"/api/conversations/{conv.id}/revisions"
+    statements = []
+
+    def capture(_conn, cursor, statement, *_args):
+        if "FROM listing_revisions" in statement:
+            statements.append((statement, len(cursor.description)))
+
+    engine = db.get_bind()
+    event.listen(engine, "after_cursor_execute", capture)
+    try:
+        response = client.get(path)
+    finally:
+        event.remove(engine, "after_cursor_execute", capture)
+    assert response.status_code == 200, response.text
+    assert response.json() == [{
+        "id": original.id, "source": original.source, "created_at": original.created_at.isoformat(),
+        "parent_revision_id": None, "title": original.listing_json["title"],
+    }]
+    assert len(statements) == 1
+    statement, columns = statements[0]
+    assert "listing_revisions.listing_json" not in statement
+    assert columns == 5
+    assert client.get(f"{path}/{original.id}").json()["listing"] == original.listing_json
+
+
 def test_corrections_reach_initial_generation_with_canonical_rules(workspace):
     from anteroom.services.chat_prompts import listing_generation_messages
     from anteroom.services.skill_formulas import with_pinned_formulas

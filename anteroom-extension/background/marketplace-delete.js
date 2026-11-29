@@ -52,7 +52,12 @@ async function deleteMercari(id, deadline, _region, readOnly = false, verifyRepl
   }
   if (readOnly) return { ok: true, state: 'present' };
   if (item.status !== 'on_sale') {
-    throw marketplaceError(`This Mercari listing is not on sale${item.status ? ` (${item.status})` : ''}. It was not deleted.`);
+    const token = String(item.status || '').toLowerCase();
+    const reason = token.includes('sold') ? 'has already sold'
+      : token.includes('trading') || token.includes('order') ? 'has a pending order'
+      : token.includes('inactive') || token.includes('deactivate') ? 'is inactive'
+      : 'is not currently active';
+    throw marketplaceError(`This Mercari listing ${reason}. It was not deleted.`);
   }
   if (verifyReplacement) await verifyReplacement();
   // Mercari's own Delete button: updateItemStatus to "cancel". Its reply

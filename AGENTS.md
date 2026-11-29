@@ -8,12 +8,11 @@ Monorepo combining the `list-this` skill family, the Bridge Chrome extension, an
 patch bump per merged PR with a `changelog.d/` note), the macOS release build,
 and `deploy-hosted.yml`,
 which runs `alembic upgrade head` on the production database and deploys the
-hosted API to Fly.io. The hosted deploy and the Chrome Web Store upload run in
-the `production` environment, which waits for the owner's approval (since
-2026-11-29); the Version bump and the macOS release build do not wait. Only the
-scheduled deploy approver may approve one for the owner, and only when its
-checklist passes (see [docs/ci.md](docs/ci.md)); no other agent approves a
-`production` deployment. Agents open every PR ready for review
+hosted API to Fly.io. The hosted deploy skips its rollout while an open issue
+carries the `production-hold` label (see [docs/ci.md](docs/ci.md)); nothing
+else waits. Opening or closing a hold is the owner's call: an agent opens one
+only for a deploy it has seen fail or a production incident, says why in the
+issue, and never closes one it did not open. Agents open every PR ready for review
 and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
 ready to merge (see **Pull requests**), then stay with it until it merges.
 GitHub checks only CI before merging a queued PR; everything else is the
@@ -344,8 +343,8 @@ Keep the merge lane moving:
 
 - Queue a PR as soon as it meets the bar. The full stage starts only when a PR
   is queued, so a ready PR that is not queued is making no progress.
-- A production hold is not a reason to disable auto-merge. The owner holds
-  production by not approving the `production` deployment; PRs keep merging.
+- A production hold is not a reason to disable auto-merge. Production is held
+  with an open `production-hold` issue; PRs keep merging.
 - Disable auto-merge only for a reason on that PR: its `CI` failed, you are
   about to push to it, or a review found a blocker. Say why in a PR comment
   when you do, and queue it again yourself when the reason clears. A PR left
