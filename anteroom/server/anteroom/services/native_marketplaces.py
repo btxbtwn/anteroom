@@ -143,9 +143,9 @@ def _store(
     conv_id: str,
     marketplace: str,
     values: dict,
-    *,
     connection_id: str | None = None,
     job_id: str | None = None,
+    *,
     resolve_active: bool = False,
 ) -> dict:
     conn_id = connection_id if connection_id is not None else values.get("connection_id")
@@ -164,17 +164,6 @@ def _store(
         )
     except ActiveListingConflictError as exc:
         raise NativeMarketplaceError(409, str(exc)) from None
-
-
-def _store_for_job(
-    db: Session,
-    conv_id: str,
-    marketplace: str,
-    values: dict,
-    connection_id: str | None,
-    job_id: str,
-) -> dict:
-    return _store(db, conv_id, marketplace, values, connection_id=connection_id, job_id=job_id)
 
 
 _CLEARED_ERROR = {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None, "retry_after": None}
@@ -1142,7 +1131,7 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
     if marketplace in API_MARKETPLACES:
         async def record(values: dict) -> None:
             binding.update(values)
-            await _joined_worker_session(_store_for_job, conv_id, marketplace, values, pinned_connection_id, job_id)
+            await _joined_worker_session(_store, conv_id, marketplace, values, pinned_connection_id, job_id)
 
         async def active() -> bool:
             return await _joined_worker_session(_active, job_id, conv_id, marketplace)
@@ -1160,7 +1149,7 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
             await _joined_worker_session(_progress, job_id, marketplace, "checking")
 
             async def remember(values: dict) -> None:
-                await _joined_worker_session(_store_for_job, conv_id, marketplace, values, pinned_connection_id, job_id)
+                await _joined_worker_session(_store, conv_id, marketplace, values, pinned_connection_id, job_id)
 
             checked = await _read_result(
                 marketplace, stored, snapshot, stored.get("draft_url"), job, context=None,
@@ -1263,13 +1252,13 @@ async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str],
 
                 if live_id := listing_id(marketplace, record.get("listing_url")):
                     await _joined_worker_session(
-                        _store_for_job, conv_id, marketplace, {"listing_id": live_id}, record.get("connection_id"), job_id
+                        _store, conv_id, marketplace, {"listing_id": live_id}, record.get("connection_id"), job_id
                     )
                     steps.append("update")
                 else:
                     # Listed, but Boost did not stick: shown on the live row, like Poshmark's Smart Pricing.
                     await _joined_worker_session(
-                        _store_for_job,
+                        _store,
                         conv_id,
                         marketplace,
                         {"error": "Listed on Depop without Boost: Depop did not return the "

@@ -823,16 +823,24 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
     attempted = False
     rejected = False
     try:
-        shop_id, connected_at = await asyncio.to_thread(_connected_shop)
-        expected_identity = (shop_id, str(connected_at if connected_at is not None else ""))
+        shop_id = await asyncio.to_thread(connected_shop_id)
+        account = (await asyncio.to_thread(get_marketplace_accounts)).get("etsy") or {}
+        expected_identity: tuple[str, str] | None = (
+            (shop_id, str(account.get("connectedAt", "")))
+            if str(account.get("accountId") or "") == shop_id and account.get("accessToken")
+            else None
+        )
         if binding.get("etsy_shop_id") and binding["etsy_shop_id"] != shop_id:
             raise ValueError("This Etsy draft belongs to a different connected shop.")
         await _record(record, {"etsy_shop_id": shop_id})
 
         def _same_shop() -> bool:
-            current_shop, current_connected = _connected_shop()
-            if (current_shop, str(current_connected if current_connected is not None else "")) != expected_identity:
+            if connected_shop_id() != shop_id:
                 return False
+            if expected_identity is not None:
+                cur = get_marketplace_accounts().get("etsy") or {}
+                if (str(cur.get("accountId") or ""), str(cur.get("connectedAt", ""))) != expected_identity:
+                    return False
             from anteroom.database import SessionLocal
             from anteroom.services import marketplace_connections
 
@@ -852,8 +860,9 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                 await _record(record, {"etsy_pending_write": None})
                 raise
             attempted = True
+            api_kwargs = {"expected_identity": expected_identity} if expected_identity is not None else {}
             try:
-                response = await marketplace_accounts.etsy_api(method, path, expected_identity=expected_identity, **kwargs)
+                response = await marketplace_accounts.etsy_api(method, path, **api_kwargs, **kwargs)
             except marketplace_accounts.SignInRequired:
                 # Refresh failure or a definite 401 cannot have committed this write.
                 rejected = True
