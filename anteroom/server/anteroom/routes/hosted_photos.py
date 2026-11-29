@@ -106,7 +106,8 @@ def read_photo(draft_id: str, photo_id: str, request: Request, db=Depends(get_se
     photo = get_photo(db, draft_id, photo_id)
     key = photo.stored_filename
     db.rollback()
-    data = photos.storage_call('GET', key, request.headers['authorization'].partition(' ')[2])
+    data = photos.storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
+                               owner=request.state.seller.user_id)
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
 

@@ -355,7 +355,7 @@ def test_photo_reads_return_the_database_connection_before_storage(cloud, active
     draft = client.post('/api/drafts', headers=alice, json={'title': 'Coat'}).json()['id']
     data = image_bytes()
 
-    def storage(method, *_args):
+    def storage(method, *_args, **_kw):
         if method == 'GET':
             assert not active_connections, 'Private image I/O must not retain the request database connection'
         return data
@@ -401,7 +401,7 @@ def test_photo_upload_and_delete_write_storage_without_a_database_connection(clo
     draft = client.post('/api/drafts', headers=alice, json={'title': 'Coat'}).json()['id']
     objects, calls = {}, []
 
-    def storage(method, key, _token=None, data=None):
+    def storage(method, key, _token=None, data=None, **_kw):
         calls.append((method, bool(active_connections)))
         if method == 'POST':
             objects[key] = data
@@ -424,7 +424,7 @@ def test_a_refused_photo_upload_removes_its_stored_object(cloud, signing_keys, m
     draft = client.post('/api/drafts', headers=alice, json={'title': 'Coat'}).json()['id']
     objects = {}
 
-    def storage(method, key, _token=None, data=None):
+    def storage(method, key, _token=None, data=None, **_kw):
         if method == 'POST':
             objects[key] = data
         elif method == 'DELETE':
@@ -470,7 +470,7 @@ def test_relay_job_photos_release_the_connection_before_private_storage(cloud, a
     alice = headers(signing_keys)
     identity = client.post('/api/drafts', headers=alice, json={'title': 'Private draft'}).json()['id']
     data = image_bytes()
-    def storage(method, *_args):
+    def storage(method, *_args, **_kw):
         if method == 'GET':
             assert not active_connections, 'Job photo storage must not hold a database connection'
         return data

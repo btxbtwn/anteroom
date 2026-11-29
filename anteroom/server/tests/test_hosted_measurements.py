@@ -54,7 +54,7 @@ def test_a_saved_listing_is_read_from_its_own_photos_in_order(cloud, signing_key
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')
@@ -94,7 +94,7 @@ def test_a_saved_listing_reads_its_size_tag_from_its_own_photos_in_order(cloud, 
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')

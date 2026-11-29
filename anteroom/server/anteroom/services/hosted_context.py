@@ -207,7 +207,11 @@ class VaultSecretStore:
 
 
 class HostedPhotoStore:
-    """Private Storage objects, materialized in an execution's private temp dir."""
+    """Private Storage objects, materialized in an execution's private temp dir.
+
+    Downloads go through the process photo cache (``hosted_photo_cache``), so
+    each execution's own folder costs no second Storage GET for a kept photo.
+    """
     def __init__(self, owner, token):
         self.owner, self._token = owner, token
         self._temporary = None
@@ -231,7 +235,7 @@ class HostedPhotoStore:
     def _call(self, method, key, data=None):
         if self._token is not None:
             from anteroom.services.hosted_photos import storage_call
-            return storage_call(method, key, self._token, data)
+            return storage_call(method, key, self._token, data, owner=self.owner)
         from anteroom.services.hosted_storage import photo_call
         return photo_call(method, key, data)
 
@@ -255,11 +259,15 @@ class HostedPhotoStore:
             part.replace(path)
 
     def local_path(self, key):
+        from anteroom.services.hosted_photo_cache import cache
         with self._lock:
             path = self._path(key)
             if path.is_file():
                 return path
-        self._write(path, self._call('GET', key))
+            path.parent.mkdir(parents=True, exist_ok=True)
+        # The process cache places a kept photo here without reading it into memory.
+        if not cache().link(key, self.owner, path):
+            self._write(path, self._call('GET', key))
         return path
 
     def local_paths(self, keys):
@@ -271,8 +279,15 @@ class HostedPhotoStore:
         return self.local_path(key).read_bytes()
 
     def exists(self, key):
+        """Asked of Storage with HEAD, unless this execution or process already holds it."""
+        from anteroom.services.hosted_photo_cache import cache
         try:
-            self.local_path(key)
+            with self._lock:
+                if self._path(key).is_file():
+                    return True
+            if cache().has(key, self.owner):
+                return True
+            self._call('HEAD', key)
             return True
         except HTTPException as error:
             if error.status_code == 404:

@@ -84,7 +84,7 @@ def vault(monkeypatch):
 def storage(monkeypatch):
     stored = {}
 
-    def call(method, key, token, data=None):
+    def call(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')
@@ -425,7 +425,7 @@ def _imported_photo(client, alice):
 def _fake_storage(monkeypatch, on_upload=lambda: None):
     stored = {}
 
-    def call(method, key, token, data=None):
+    def call(method, key, token, data=None, **_kw):
         if method == 'POST':
             on_upload()
             stored[key] = data

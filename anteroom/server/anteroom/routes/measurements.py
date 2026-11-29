@@ -182,11 +182,11 @@ def _saved_size_tag_inputs(db: Session, conv_id: str) -> tuple[object, list[str]
     return provider, _photo_filenames(db, conv_id)
 
 
-async def _download_hosted_photos(workdir: str, keys: list[str], token: str) -> list[Path]:
+async def _download_hosted_photos(workdir: str, keys: list[str], token: str, owner: str) -> list[Path]:
     paths = []
     for index, key in enumerate(keys):
         path = Path(workdir) / f"{index:02d}.jpg"
-        path.write_bytes(await asyncio.to_thread(hosted_photos.storage_call, "GET", key, token))
+        path.write_bytes(await asyncio.to_thread(hosted_photos.storage_call, "GET", key, token, owner=owner))
         paths.append(path)
     return paths
 
@@ -199,7 +199,7 @@ async def read_hosted_saved_measurements(conv_id: str, body: ReadSavedRequest, r
     keys = await in_seller_session(request, _hosted_photo_keys, conv_id)
     token = request.headers["authorization"].partition(" ")[2]
     with tempfile.TemporaryDirectory(prefix="measure-saved-") as workdir:
-        paths = await _download_hosted_photos(workdir, keys, token)
+        paths = await _download_hosted_photos(workdir, keys, token, request.state.seller.user_id)
         return await _read(provider, paths, body.garment)
 
 
@@ -214,7 +214,7 @@ async def read_hosted_saved_size_tags(conv_id: str, request: Request):
     provider, keys = await in_seller_session(request, _hosted_size_tag_inputs, conv_id)
     token = request.headers["authorization"].partition(" ")[2]
     with tempfile.TemporaryDirectory(prefix="size-tag-saved-") as workdir:
-        paths = await _download_hosted_photos(workdir, keys, token)
+        paths = await _download_hosted_photos(workdir, keys, token, request.state.seller.user_id)
         return await _read_size_tag(provider, paths)
 
 

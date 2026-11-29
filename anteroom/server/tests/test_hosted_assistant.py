@@ -24,7 +24,7 @@ def test_assistant_answers_privately_per_seller(worker_cloud, signing_keys, monk
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
     objects = {}
 
-    def storage(method, key, token=None, data=None):
+    def storage(method, key, token=None, data=None, **_kw):
         assert key.startswith(USER_ID + '/')
         if method == 'POST':
             objects[key] = data

@@ -615,7 +615,8 @@ def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
-    data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2])
+    data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
+                        owner=request.state.seller.user_id)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
     kept = bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
@@ -692,7 +693,8 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
     key, version = row.stored_filename, row.checksum
     # Release the read transaction before Storage I/O, as photo_bytes does.
     db.rollback()
-    data = thumbnail(key, version, size, request.headers['authorization'].partition(' ')[2])
+    data = thumbnail(key, version, size, request.headers['authorization'].partition(' ')[2],
+                     owner=request.state.seller.user_id)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
     kept = bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',

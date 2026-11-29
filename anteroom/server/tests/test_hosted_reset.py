@@ -22,7 +22,7 @@ def test_regenerate_and_clear_wipe_only_owned_idle_items(cloud, signing_keys, mo
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/')
         if method == 'POST':
             stored[key] = data

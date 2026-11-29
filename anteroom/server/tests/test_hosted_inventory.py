@@ -59,7 +59,7 @@ def test_photo_lifecycle_checks_owner_and_never_uses_local_files(cloud, signing_
     stored = {}
     calls = []
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         assert key.startswith(USER_ID + '/' + draft['id'] + '/')
         assert token == alice['Authorization'].partition(' ')[2]
         calls.append(method)
@@ -256,7 +256,7 @@ def test_failed_photo_commit_cleans_up_storage_without_leaking_diagnostics(cloud
     alice = headers(signing_keys)
     draft = client.post('/api/drafts', headers=alice, json={'title': 'Coat'}).json()
     calls = []
-    monkeypatch.setattr(hosted_photos, 'storage_call', lambda method, *args: calls.append(method) or b'')
+    monkeypatch.setattr(hosted_photos, 'storage_call', lambda method, *args, **_kw: calls.append(method) or b'')
 
     def fail_commit(db):
         raise SQLAlchemyError('PRIVATE database diagnostic')

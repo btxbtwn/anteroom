@@ -10,7 +10,7 @@ import re
 import httpx
 from fastapi import HTTPException
 
-from anteroom.services import hosted_photos
+from anteroom.services import hosted_photo_cache, hosted_photos
 from anteroom.services.hosted_photos import BUCKET, check_key, with_renditions
 from anteroom.services.service_context import current
 
@@ -24,19 +24,24 @@ def checked_photo_key(key: str, owner: str) -> str:
 
 
 def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: float = 30) -> bytes:
+    """One Storage call on the server key for the current seller. HEAD asks whether it exists, moving no bytes."""
     context = current()
     if context is None:
         raise RuntimeError('Background Storage requires a verified seller context')
     checked_photo_key(key, context.seller_id)
-    if method not in {'GET', 'POST', 'DELETE'}:
+    if method not in {'GET', 'HEAD', 'POST', 'DELETE'}:
         raise ValueError('Unsupported photo operation')
-    secret = os.environ.get('SUPABASE_SERVER_SECRET_KEY', '')
-    origin = os.environ.get('SUPABASE_URL', '').rstrip('/')
-    if not secret or not origin:
-        raise HTTPException(503, 'Background photo storage is not configured')
+    kept = hosted_photo_cache.cache()
+    if method == 'GET':
+        cached = kept.read(key, context.seller_id)
+        if cached is not None:
+            return cached
+    secret, origin = _server_storage()
     url = f'{origin}/storage/v1/object/{BUCKET}'
     if method != 'DELETE':
         url += '/' + key
+    if method == 'DELETE':
+        kept.drop(with_renditions(key))
     try:
         response = hosted_photos._request(method, url, headers={
             'apikey': secret, 'Cache-Control': 'no-store',
@@ -46,10 +51,23 @@ def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: flo
                                           content=None if method == 'DELETE' else data)
     except httpx.HTTPError:
         raise HTTPException(503, 'Background photo storage is temporarily unavailable') from None
-    if response.status_code == 404:
+    if method == 'DELETE':
+        # Again after the answer, in case a GET in flight kept it meanwhile.
+        kept.drop(with_renditions(key))
+    if response.status_code == 404 or (method == 'HEAD' and response.status_code == 400):
         if method == 'DELETE':
             return b''
         raise HTTPException(404, 'Photo not found')
     if not response.is_success:
         raise HTTPException(503, 'Could not access the saved photo')
+    if method in {'GET', 'POST'}:
+        kept.keep(key, (data or b'') if method == 'POST' else response.content)
     return response.content
+
+
+def _server_storage() -> tuple[str, str]:
+    secret = os.environ.get('SUPABASE_SERVER_SECRET_KEY', '')
+    origin = os.environ.get('SUPABASE_URL', '').rstrip('/')
+    if not secret or not origin:
+        raise HTTPException(503, 'Background photo storage is not configured')
+    return secret, origin
