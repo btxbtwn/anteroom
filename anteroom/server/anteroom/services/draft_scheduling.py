@@ -29,7 +29,6 @@ from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_video import ListingVideo
-from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.services import process_handoff
 from anteroom.services.marketplace_delist import MARKETPLACES
@@ -843,21 +842,18 @@ def _inspect_marketplace_outcome(db: Session, conv_id: str, markets: list[str]) 
             "status_override": "needs_review",
             "error": "Scheduled publish stopped before confirming outcome. Review each marketplace before rescheduling.",
         }
-    rows = {
-        row.marketplace: row
-        for row in db.query(MarketplaceListing)
-        .filter(MarketplaceListing.conversation_id == conv_id, MarketplaceListing.marketplace.in_(markets))
-        .all()
-    }
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+    records = MarketplaceListingRepo(db).for_conversation(conv_id)
     summary = {
         market: {
-            "state": rows[market].state if market in rows else None,
-            "listing_id": rows[market].listing_id if market in rows else None,
-            "error": rows[market].error if market in rows else None,
+            "state": records[market].get("state") if market in records else None,
+            "listing_id": records[market].get("listing_id") if market in records else None,
+            "error": records[market].get("error") if market in records else None,
         }
         for market in markets
     }
-    if all(market in rows and rows[market].state in LIVE_PUBLISH_STATES for market in markets):
+    if all(market in records and records[market].get("state") in LIVE_PUBLISH_STATES for market in markets):
         return {"ok": True, "recovered": True, "marketplaces": summary}
     return {
         "ok": False,

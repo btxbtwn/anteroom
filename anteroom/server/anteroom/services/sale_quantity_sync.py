@@ -24,9 +24,10 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
-from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
+from anteroom.models.marketplace_listing import LIVE_STATES
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
 from anteroom.models.ownership import LOCAL_USER_ID
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.services import auto_relist, listing_persistence
 from anteroom.services.marketplace_delist import MARKETPLACES, DelistError, delist, listings, listings_for
 from anteroom.services.marketplace_identity import listing_id as extract_listing_id
@@ -220,13 +221,14 @@ def _reconcile_pending_sync_event(db: Session, row: SaleSyncEvent) -> SaleSyncEv
     from anteroom.models.job import Job
 
     job = db.get(Job, row.native_job_id) if row.native_job_id else None
-    ml = (
-        db.query(MarketplaceListing)
-        .filter_by(conversation_id=row.conversation_id, marketplace=row.target_marketplace)
-        .first()
-        if row.conversation_id
-        else None
-    )
+    ml_repo = MarketplaceListingRepo(db)
+    if row.conversation_id:
+        ml = (
+            (ml_repo.row(row.conversation_id, row.target_marketplace, job_id=row.native_job_id) if row.native_job_id else None)
+            or ml_repo.row(row.conversation_id, row.target_marketplace)
+        )
+    else:
+        ml = None
     in_flight = job is not None and job.status in ("queued", "dispatched", "running", "in_progress")
     if in_flight:
         return row
@@ -249,6 +251,8 @@ def _reconcile_pending_sync_event(db: Session, row: SaleSyncEvent) -> SaleSyncEv
                         new_listing_id=str(ml.listing_id),
                         new_listing_url=ml.listing_url,
                         now=_now(),
+                        connection_id=ml.connection_id,
+                        job_id=row.native_job_id,
                     )
                 row.status = "succeeded"
                 row.new_listing_id = str(ml.listing_id)
@@ -469,7 +473,7 @@ async def _default_updater(
             stock = stock_after_sale(db, conv_id, sale.marketplace, sale.listing_id)
             if stock.get("remaining") != new_qty:
                 return None, "ineligible"
-            row = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace=marketplace).first()
+            row = MarketplaceListingRepo(db).row(conv_id, marketplace)
             if (row and row.state in LIVE_STATES and not row.ebay_variant_offers and not row.ebay_group_key
                     and (row.ebay_listing_id or row.listing_id) == listing_id):
                 return row.ebay_offer_id, None

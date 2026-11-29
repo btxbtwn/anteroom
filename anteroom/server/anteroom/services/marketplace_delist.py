@@ -185,13 +185,7 @@ def listings(db: Session, conv_id: str, *, conv: Conversation | None = None, nat
 
 def native_for(db: Session, conv_ids) -> dict[str, dict[str, dict]]:
     """Each item's direct marketplace listing records, by marketplace, in one query."""
-    from anteroom.models.marketplace_listing import MarketplaceListing
-    from anteroom.repositories.marketplace_listings import as_dict
-
-    native: dict[str, dict[str, dict]] = {}
-    for row in db.query(MarketplaceListing).filter(MarketplaceListing.conversation_id.in_(set(conv_ids))).populate_existing():
-        native.setdefault(row.conversation_id, {})[row.marketplace] = as_dict(row)
-    return native
+    return MarketplaceListingRepo(db).for_conversations(conv_ids)
 
 
 def listings_for(db: Session, convs: list[Conversation], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:

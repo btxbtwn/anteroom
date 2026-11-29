@@ -58,62 +58,131 @@ def as_dict(row: MarketplaceListing | None) -> dict:
     return out
 
 
+_ACTIVE_STATES = frozenset((*LIVE_STATES, *UNSETTLED_STATES))
+
+
+class ActiveListingConflictError(ValueError):
+    """Writing an active listing state for one connection while another connection holds an active row."""
+
+
+def _active_rank():
+    return case(
+        (MarketplaceListing.state.in_(LIVE_STATES), 2),
+        (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
+        else_=0,
+    )
+
+
 class MarketplaceListingRepo:
     def __init__(self, db: Session):
         self.db = db
 
-    def row(self, conv_id: str, marketplace: str, *, connection_id: str | None = None) -> MarketplaceListing | None:
+    def row(
+        self,
+        conv_id: str,
+        marketplace: str,
+        *,
+        connection_id: str | None = None,
+        job_id: str | None = None,
+    ) -> MarketplaceListing | None:
         query = self.db.query(MarketplaceListing).filter(
             MarketplaceListing.conversation_id == conv_id,
             MarketplaceListing.marketplace == marketplace,
         )
+        if job_id is not None:
+            query = query.filter(MarketplaceListing.job_id == job_id)
         if connection_id is not None:
             query = query.filter(MarketplaceListing.connection_id == connection_id)
+        if job_id is None and connection_id is None:
+            query = query.order_by(_active_rank().desc(), MarketplaceListing.updated_at.desc())
         else:
-            active_rank = case(
-                (MarketplaceListing.state.in_(LIVE_STATES), 2),
-                (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
-                else_=0,
-            )
-            query = query.order_by(active_rank.desc(), MarketplaceListing.updated_at.desc())
+            query = query.order_by(MarketplaceListing.updated_at.desc())
         return query.populate_existing().first()
 
-    def get(self, conv_id: str, marketplace: str, *, connection_id: str | None = None) -> dict:
-        return as_dict(self.row(conv_id, marketplace, connection_id=connection_id))
+    def get(
+        self,
+        conv_id: str,
+        marketplace: str,
+        *,
+        connection_id: str | None = None,
+        job_id: str | None = None,
+    ) -> dict:
+        return as_dict(self.row(conv_id, marketplace, connection_id=connection_id, job_id=job_id))
 
     def for_conversation(self, conv_id: str) -> dict[str, dict]:
-        active_rank = case(
-            (MarketplaceListing.state.in_(LIVE_STATES), 2),
-            (MarketplaceListing.state.in_(UNSETTLED_STATES), 1),
-            else_=0,
-        )
         rows = (self.db.query(MarketplaceListing).filter(MarketplaceListing.conversation_id == conv_id)
-                .order_by(active_rank.asc(), MarketplaceListing.updated_at.asc())
+                .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
                 .populate_existing().all())
         return {row.marketplace: as_dict(row) for row in rows}
 
-    def save(self, conv_id: str, marketplace: str, values: dict, *, replace: bool = False,
-             connection_id: str | None = None) -> dict:
+    def for_conversations(self, conv_ids) -> dict[str, dict[str, dict]]:
+        ids = set(conv_ids)
+        if not ids:
+            return {}
+        rows = (self.db.query(MarketplaceListing)
+                .filter(MarketplaceListing.conversation_id.in_(ids))
+                .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
+                .populate_existing().all())
+        grouped: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            grouped.setdefault(row.conversation_id, {})[row.marketplace] = as_dict(row)
+        return grouped
+
+    def save(
+        self,
+        conv_id: str,
+        marketplace: str,
+        values: dict,
+        *,
+        replace: bool = False,
+        connection_id: str | None = None,
+        job_id: str | None = None,
+        resolve_active_connection: bool = True,
+    ) -> dict:
         """Write ``values`` onto the record, creating it. ``replace`` clears every field not named."""
         unknown = set(values) - set(FIELDS)
         if unknown:
             raise KeyError(f"Unknown marketplace listing fields: {sorted(unknown)}")
+        row = self.row(conv_id, marketplace, job_id=job_id) if job_id is not None else None
         target_conn = connection_id if connection_id is not None else values.get("connection_id")
-        if target_conn is None and marketplace in {"ebay", "etsy"}:
-            active = self.db.scalars(
-                select(MarketplaceConnection.id)
-                .where(
-                    MarketplaceConnection.marketplace == marketplace,
-                    MarketplaceConnection.status == "active",
+        if row is not None:
+            if target_conn is None:
+                target_conn = row.connection_id
+        else:
+            if target_conn is None and resolve_active_connection and marketplace in {"ebay", "etsy"}:
+                active = self.db.scalars(
+                    select(MarketplaceConnection.id)
+                    .where(
+                        MarketplaceConnection.marketplace == marketplace,
+                        MarketplaceConnection.status == "active",
+                    )
+                    .order_by(MarketplaceConnection.connected_at.desc())
+                ).first()
+                target_conn = active
+            if target_conn is not None:
+                row = self.row(conv_id, marketplace, connection_id=target_conn)
+            if row is None:
+                candidate = self.row(conv_id, marketplace)
+                if candidate is not None and (target_conn is None or candidate.connection_id in (None, target_conn)):
+                    row = candidate
+        next_state = (
+            (values.get("state") or "not_saved")
+            if (replace or "state" in values or row is None)
+            else row.state
+        )
+        if next_state in _ACTIVE_STATES:
+            conflict_query = self.db.query(MarketplaceListing).filter(
+                MarketplaceListing.conversation_id == conv_id,
+                MarketplaceListing.marketplace == marketplace,
+                MarketplaceListing.state.in_(_ACTIVE_STATES),
+            )
+            if row is not None and row.id is not None:
+                conflict_query = conflict_query.filter(MarketplaceListing.id != row.id)
+            if conflict_query.first() is not None:
+                raise ActiveListingConflictError(
+                    f"This item is still active on {marketplace} under your previously connected account. "
+                    "End or resolve that listing before listing it on a different account."
                 )
-                .order_by(MarketplaceConnection.connected_at.desc())
-            ).first()
-            target_conn = active
-        row = self.row(conv_id, marketplace, connection_id=target_conn) if target_conn is not None else None
-        if row is None:
-            candidate = self.row(conv_id, marketplace)
-            if candidate is not None and (target_conn is None or candidate.connection_id in (None, target_conn)):
-                row = candidate
         if row is None:
             row = MarketplaceListing(conversation_id=conv_id, marketplace=marketplace, connection_id=target_conn)
             self.db.add(row)
@@ -141,7 +210,9 @@ class MarketplaceListingRepo:
                        MarketplaceListing.state, MarketplaceListing.listing_url,
                        MarketplaceListing.error, MarketplaceListing.error_fields, MarketplaceListing.listed_price,
                        MarketplaceListing.listed_at, MarketplaceListing.listing_id,
-                       MarketplaceListing.inventory_observation)
+                       MarketplaceListing.inventory_observation).order_by(
+                           _active_rank().asc(), MarketplaceListing.updated_at.asc(),
+                       )
         if conv_id:
             query = query.where(MarketplaceListing.conversation_id == conv_id)
         grouped: dict[str, dict[str, dict]] = {}
@@ -189,6 +260,7 @@ class MarketplaceListingRepo:
                               MarketplaceListing.listing_url).filter(MarketplaceListing.listing_url.isnot(None))
         if conv_id:
             query = query.filter(MarketplaceListing.conversation_id == conv_id)
+        query = query.order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
         grouped: dict[str, dict[str, str]] = {}
         for conversation_id, marketplace, url in query.all():
             grouped.setdefault(conversation_id, {})[marketplace] = cast(str, url)
