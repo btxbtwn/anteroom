@@ -618,9 +618,18 @@ def _finish_removal_read(db: Session, conv_id: str, name: str, receipt: dict, re
     if not pending or pending[1] != receipt:
         return
     if result == "deleted":
-        _deleted(db, conv_id, name, {**receipt, "already": True, "verification": "removed", "error_code": None})
         job_id = receipt["check_job"]
         job = JobRepo(db).get(job_id)
+        removed = {**receipt, "already": True, "verification": "removed", "error_code": None}
+        prepared = (job.listing_snapshot or {}).get("_mercari_replacement") if job and name == "mercari" else None
+        if isinstance(prepared, dict) and prepared.get("draft_url") and job and job.approved_revision_id:
+            # A Mercari relist delete whose reply was lost: keep the verified draft it prepared.
+            _deleted_with_replacement(db, conv_id, removed, {
+                "state": "draft", "draft_url": prepared["draft_url"], "revision_id": job.approved_revision_id,
+                "job_id": job_id, "action": "save_draft",
+            })
+        else:
+            _deleted(db, conv_id, name, removed)
         if job and job.status == "failed":
             notes = _notes_dict(parse_notes(_locked_conversation(db, conv_id).notes), "marketplaceDelists")
             names = (job.listing_snapshot or {}).get("delist") or []

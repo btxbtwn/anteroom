@@ -875,22 +875,32 @@ async def _restore_price_after_cancel(conv_id: str, price_revision_id: str, orig
 PENDING_STAGE_DELETING = "stage:deleting"
 PENDING_STAGE_PUBLISHING = "stage:publishing"
 PENDING_NO_JOB_GRACE = timedelta(minutes=15)
+UNCONFIRMED_DELETE = "The marketplace did not confirm the delete; checking whether the old listing is gone."
+# Removal checks still reading the old listing, or waiting for the seller to look.
+UNRESOLVED_REMOVAL = {"checking", "needs_review", "waiting_for_chrome", "reconnect"}
+
+
+def _delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
+    """The delete record this attempt wrote for its old listing, if any."""
+    conv = db.get(Conversation, attempt.conversation_id)
+    if conv is None:
+        return None
+    delists = parse_notes(conv.notes).get("marketplaceDelists")
+    receipt = delists.get(attempt.marketplace) if isinstance(delists, dict) else None
+    if (not isinstance(receipt, dict) or not attempt.old_listing_id
+            or receipt.get("listing_id") != attempt.old_listing_id):
+        return None
+    try:
+        at = _as_naive_utc(datetime.fromisoformat(str(receipt.get("at"))))
+    except ValueError:
+        return None
+    # Receipts keep whole seconds.
+    return receipt if at is not None and at >= attempt.created_at.replace(microsecond=0) else None
 
 
 def _has_delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> bool:
-    conv = db.get(Conversation, attempt.conversation_id)
-    if conv is None:
-        return False
-    delists = parse_notes(conv.notes).get("marketplaceDelists")
-    receipt = delists.get(attempt.marketplace) if isinstance(delists, dict) else None
-    if (not isinstance(receipt, dict) or receipt.get("state") != "deleted"
-            or not attempt.old_listing_id or receipt.get("listing_id") != attempt.old_listing_id):
-        return False
-    try:
-        deleted_at = _as_naive_utc(datetime.fromisoformat(str(receipt.get("at"))))
-    except ValueError:
-        return False
-    return deleted_at is not None and deleted_at >= attempt.created_at
+    receipt = _delete_receipt(db, attempt)
+    return bool(receipt and receipt.get("state") == "deleted")
 
 
 def _reconcile_pending_relists(
@@ -988,11 +998,26 @@ def _reconcile_pending_relists(
             continue
         reason_text = str(row.reason or "")
         aged_out = row.created_at <= moment - PENDING_NO_JOB_GRACE
-        if (aged_out and reason_text.startswith(PENDING_STAGE_DELETING)
-                and (ml is None or ml.state not in LIVE_STATES) and _has_delete_receipt(db, row)):
+        deleting = reason_text.startswith(PENDING_STAGE_DELETING)
+        receipt = _delete_receipt(db, row) if deleting else None
+        verification = (receipt or {}).get("verification")
+        if (deleting and (aged_out or verification == "removed") and (ml is None or ml.state not in LIVE_STATES)
+                and receipt is not None and receipt.get("state") == "deleted"):
+            # An unconfirmed delete a later read found gone: nothing republishes it unattended.
             row.status = "down_needs_relist"
-            row.reason = "The old listing is confirmed absent and no replacement was recorded. Verify the marketplace before relisting."
+            row.reason = (_mercari_recovery_reason(None) if row.marketplace == "mercari" else
+                          "The old listing is confirmed absent and no replacement was recorded. Verify the marketplace before relisting.")
             changed = True
+            continue
+        if receipt is not None and receipt.get("state") == "failed" and verification == "still_present":
+            _restore_attempt_price(db, row)
+            row.status = "failed"
+            row.reason = "The delete did not confirm, and a later check found the old listing still up. Nothing was relisted."
+            changed = True
+            continue
+        if receipt is not None and receipt.get("state") == "failed" and verification in UNRESOLVED_REMOVAL:
+            # The removal check is still reading the old listing, or needs the seller to look.
+            still_pending.add((row.conversation_id, row.marketplace))
             continue
         if (aged_out and reason_text.startswith(PENDING_STAGE_DELETING) and ml is not None
                 and ml.state in LIVE_STATES and ml.listing_id == row.old_listing_id
@@ -1367,6 +1392,8 @@ async def run_auto_relist(
             "ok": entry_res.get("state") == "deleted",
             "error": entry_res.get("error"),
             "error_code": entry_res.get("error_code"),
+            # The delete may have happened: a read of the old listing settles it, never a second delete.
+            "unconfirmed": entry_res.get("state") == "failed" and bool(entry_res.get("verification")),
         }
 
     async def _run_list(
@@ -1487,6 +1514,23 @@ async def run_auto_relist(
             log.warning("Auto-relist delist of %s on %s stopped", conv_id, market, exc_info=True)
             delist_res = {"ok": False, "error": str(getattr(exc, "detail", None) or exc)
                           or "Could not delist the old listing."}
+        if delist_res.get("unconfirmed"):
+            # Whether the old listing is gone is not known yet. Keep the attempt and its
+            # price until the removal check reads it; _reconcile_pending_relists settles it.
+            blocked_markets.add(market)
+            outcomes.append(await in_worker_session(_record_log_payload, {
+                "attempt_id": attempt_id, "conv_id": conv_id,
+                "marketplace": market,
+                "old_listing_id": old_id,
+                "new_listing_id": None,
+                "old_price": entry["price"],
+                "new_price": entry["new_price"],
+                "status": "relist_pending",
+                "reason": f"{PENDING_STAGE_DELETING} | {UNCONFIRMED_DELETE} "
+                          + str(delist_res.get("error") or ""),
+                "moment": moment if now is not None else _now(),
+            }))
+            continue
         if not delist_res.get("ok"):
             if delist_res.get("error_code") in DELIST_BLOCKERS:
                 blocked_markets.add(market)

@@ -17,7 +17,7 @@ from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.services import auto_relist, draft_scheduling, listing_persistence
+from anteroom.services import auto_relist, draft_scheduling, listing_persistence, marketplace_delist
 from anteroom.services.vendoo_import import merge_notes
 
 
@@ -2241,6 +2241,59 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.expire_all()
         record = self.db.query(MarketplaceListing).filter_by(conversation_id=conv).one()
         self.assertEqual((record.state, record.draft_url, record.listing_id), ("draft", link, None))
+
+    def _uncertain_mercari_delete_then_read(self, state: str):
+        conv, _ = self._mercari_due("Coat", "m123456781")
+        auto_relist.save_rule(self.db, "mercari", {"enabled": True, "price_adjust_mode": "percent",
+                                                    "price_adjust_value": 10}, confirm=True)
+        actions = []
+        link = "https://www.mercari.com/sell/draft/ready123/"
+
+        async def respond(job, message, payload, **kwargs):
+            if message == "marketplace.result":
+                actions.append(payload["context"]["action"])
+                return {"finished": True, "result": {"ok": True, "state": state, "listing_id": "m123456781"}}
+            actions.append(payload["action"])
+            if payload["action"] == "prepare_relist":
+                return {"ok": True, "state": "draft", "draft_url": link, "photo_ids": ["uploaded1"]}
+            return {"ok": False, "error_code": "uncertain", "error": "Chrome lost the reply."}
+
+        self._connect_mercari_bridge(respond)
+        outcomes = asyncio.run(auto_relist.run_auto_relist(now=_now()))
+        # An unconfirmed delete is neither "left up" nor a reason to publish.
+        self.assertEqual([r["status"] for r in outcomes], ["relist_pending"], outcomes)
+        self.assertEqual(actions, ["prepare_relist", "delete_for_relist"])
+        self.db.expire_all()
+        row = self.db.query(MarketplaceListing).filter_by(conversation_id=conv).one()
+        row.removal_check_at = _now() - timedelta(seconds=1)
+        self.db.commit()
+        asyncio.run(marketplace_delist.reconcile_removals())
+        self.db.expire_all()
+        auto_relist._reconcile_pending_relists(self.db, _now())
+        self.db.expire_all()
+        # The read never sends a second delete.
+        self.assertEqual(actions, ["prepare_relist", "delete_for_relist", "check_removal"])
+        return conv, link, self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv).one()
+
+    def test_mercari_unconfirmed_delete_later_found_gone_keeps_its_replacement_draft(self):
+        conv, link, log = self._uncertain_mercari_delete_then_read("deleted")
+        self.assertEqual(log.status, "down_needs_relist")
+        self.assertIn("open the saved Mercari draft", log.reason)
+        record = self.db.query(MarketplaceListing).filter_by(conversation_id=conv).one()
+        self.assertEqual((record.state, record.draft_url, record.listing_id), ("draft", link, None))
+        current = self.db.query(Listing).filter_by(conversation_id=conv).one()
+        rev = self.db.get(ListingRevision, current.current_revision_id)
+        self.assertEqual(auto_relist.price_for(rev.listing_json, "mercari"), 52)
+
+    def test_mercari_unconfirmed_delete_later_found_up_puts_the_price_back(self):
+        conv, _link, log = self._uncertain_mercari_delete_then_read("present")
+        self.assertEqual(log.status, "failed")
+        self.assertIn("still up", log.reason)
+        record = self.db.query(MarketplaceListing).filter_by(conversation_id=conv).one()
+        self.assertEqual((record.state, record.listing_id), ("published", "m123456781"))
+        current = self.db.query(Listing).filter_by(conversation_id=conv).one()
+        rev = self.db.get(ListingRevision, current.current_revision_id)
+        self.assertEqual(auto_relist.price_for(rev.listing_json, "mercari"), 58)
 
     def test_mercari_opt_out_while_preparing_draft_keeps_original_live(self):
         conv, _ = self._mercari_due("Coat", "m123456781")
