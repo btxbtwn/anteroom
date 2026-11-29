@@ -39,11 +39,14 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Start generating the listing for each named draft from its photos and Item Details, like "
             "Generate in Anteroom or Bulk upload's Create and generate. Item Details (size, measurements, SKU, "
-            "labels, notes) are used as the seller's facts, so set them first (read_size_tag, read_measurements, "
-            "edit_listing sku, manage_labels_and_notes). Only drafts with photos are generated; a draft "
+            "labels, notes) are used as the seller's facts, so set them first (edit_listing sku, "
+            "manage_labels_and_notes). With read_size_tag and/or read_measurements, each draft first reads "
+            "them off its saved photos, like Bulk upload's read buttons (blank Item Details only; a conflicting "
+            "tag saves nothing), and generates once those reads have settled. Only drafts with photos are "
+            "generated; a draft "
             "already generating, live or sold is skipped with the reason. Returns once each one has started; "
-            "follow each with get_listing's generation field (queued, running, completed, cancelled or "
-            "failed with the reason). Generation "
+            "follow each with get_listing's generation field (queued, reading, running, completed, cancelled or "
+            "failed with the reason, and each read's outcome). Generation "
             "stops at a saved draft: it never publishes or reaches a marketplace."
         ),
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -57,6 +60,21 @@ TOOLS: list[dict[str, Any]] = [
                     "uniqueItems": True,
                     "description": "The drafts to generate (listing / conversation IDs).",
                 },
+                "read_size_tag": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "First read each draft's size tag from its saved photos into blank Item Details Size.",
+                },
+                "read_measurements": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "First read each draft's yardstick measurements into blank Item Details measurements.",
+                },
+                "garment": {
+                    "type": "string",
+                    "enum": ["top", "pants", "skirt"],
+                    "description": "With read_measurements: which measurements to read. Default: the garment Item Details shows for each draft.",
+                },
             },
             "required": ["conversation_ids"],
             "additionalProperties": False,
@@ -69,8 +87,12 @@ PERMISSIONS: dict[str, tuple[str, str]] = {"generate_listings": ("listings", "wr
 
 _NOTE = (
     "Generating in Anteroom. Each draft is saved when it finishes, and nothing is published. "
-    "Follow each with get_listing: its generation field says queued, running, completed, cancelled or failed."
+    "Follow each with get_listing: its generation field says queued, reading, running, completed, cancelled "
+    "or failed, with each requested read's outcome (read, not_found, ambiguous or failed)."
 )
+# Each Mac draft's read outcomes, kept until its next generate_listings (the hosted app journals them).
+_mac_reads: dict[str, dict[str, Any]] = {}
+READING_EVENT = "reading"
 
 
 class GenerationToolError(ValueError):
@@ -90,13 +112,35 @@ def _conversation_ids(args: dict[str, Any]) -> list[str]:
     return ids
 
 
+def _reads(args: dict[str, Any]) -> dict[str, Any] | None:
+    """The reads asked for before generating, or None for none."""
+    from anteroom.services.general_measurements import normalize_garment
+
+    wanted = {}
+    for key, kind in (("read_size_tag", "size_tag"), ("read_measurements", "measurements")):
+        value = args.get(key, False)
+        if not isinstance(value, bool):
+            raise GenerationToolError(f"{key} must be true or false.")
+        wanted[kind] = value
+    garment = args.get("garment")
+    if garment is not None:
+        garment = normalize_garment(garment)
+        if garment is None:
+            raise GenerationToolError("garment must be one of: top, pants, skirt.")
+        if not wanted["measurements"]:
+            raise GenerationToolError("garment is only used with read_measurements.")
+    if not any(wanted.values()):
+        return None
+    return {**wanted, "garment": garment}
+
+
 def _why_not(db: Session, conv_id: str) -> str | None:
     """Why this item is not generated, or None when it is a draft with photos."""
     repo = ConversationRepo(db)
     conv = repo.get(conv_id)
     if conv is None:
         return "Listing not found."
-    if conv.status == "in_progress":
+    if conv.status == "in_progress" or _reading_on_the_mac(conv_id):
         return "Already generating."
     if conv.status != "draft":
         return f"Not a draft (it is {conv.status}): generating would rewrite a listing buyers see."
@@ -113,6 +157,7 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     from anteroom.services.listing_provider import get_listing_provider
 
     ids = _conversation_ids(args)
+    reads = _reads(args)
     if get_listing_provider() is None:
         raise GenerationToolError("Connect an AI provider in Settings to generate listings.")
     skipped: list[dict[str, str]] = []
@@ -126,14 +171,15 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     db.rollback()
     if current() is None:
         # On the Mac generation runs in this process: start it once the session is closed.
-        return {"_after": [{_PLACEHOLDER: {"ready": ready, "skipped": skipped}}]} if ready else _result([], skipped)
+        return ({"_after": [{_PLACEHOLDER: {"ready": ready, "skipped": skipped, "reads": reads}}]}
+                if ready else _result([], skipped))
     started = []
     take = submission_limit.get()
     for conv_id in ready:
         try:
             if take is not None:
                 take()
-            _queue(db, conv_id)
+            _queue(db, conv_id, reads)
         except HTTPException as exc:
             db.rollback()
             skipped.append({"conversation_id": conv_id, "reason": _reason(exc)})
@@ -142,11 +188,26 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     return _result(started, skipped)
 
 
-def _queue(db: Session, conv_id: str) -> None:
-    """The seller's durable draft task, as the hosted editor's Generate queues it."""
+def _queue(db: Session, conv_id: str, reads: dict[str, Any] | None) -> None:
+    """The seller's durable draft task, as the hosted editor's Generate queues it.
+
+    Reads asked for ride in its payload: the worker runs them before generating.
+    """
     from anteroom.services import background_tasks as queue
 
-    queue.enqueue(db, conv_id, "generate", queue.draft_payload(db, conv_id))
+    payload = queue.draft_payload(db, conv_id)
+    if reads:
+        payload["reads"] = reads
+    queue.enqueue(db, conv_id, "generate", payload)
+
+
+def _reading_on_the_mac(conv_id: str) -> bool:
+    if current() is not None:
+        return False
+    from anteroom.services import activity
+    from anteroom.services.mcp_reading_tools import READING_LABEL
+
+    return READING_LABEL in activity.running(conv_id)
 
 
 def _reason(exc: HTTPException) -> str:
@@ -175,31 +236,75 @@ def generation_state(db: Session, conv_id: str) -> dict[str, Any]:
 
     Hosted generation is the seller's durable draft task: a queued one leaves the
     listing a draft until a worker starts it, so the task says what is happening
-    and why it failed. On the Mac a run is in this process while it lasts,
-    including the marketplace fields it prepares after its stream ends; how the
-    last one ended (completed, failed with why, or cancelled) is kept until the
-    next one starts.
+    and why it failed; the reads asked for before it are journaled with it. On
+    the Mac a run is in this process while it lasts, including the reads before
+    it and the marketplace fields it prepares after its stream ends; how the last
+    one ended (completed, failed with why, or cancelled) is kept until the next
+    one starts.
     """
     if current() is not None:
-        from anteroom.models.background_task import BackgroundTask
-
-        task = db.scalar(select(BackgroundTask).where(
-            BackgroundTask.conversation_id == conv_id, BackgroundTask.kind == "generate",
-        ).order_by(BackgroundTask.created_at.desc()).limit(1))
-        if task is None:
-            return {"state": "idle"}
-        return {"state": task.status, "error": task.error, "updated_at": task.updated_at}
+        return _hosted_state(db, conv_id)
     from anteroom.services import activity
     from anteroom.services.listing_generation import FINISHING_LABEL
+    from anteroom.services.mcp_reading_tools import READING_LABEL
     from anteroom.services.streaming import active_generation, generation_outcome
 
+    reads = _mac_reads.get(conv_id)
+    extra = {"reads": reads["reads"]} if reads and reads.get("reads") else {}
+    running = activity.running(conv_id)
+    if READING_LABEL in running:
+        return {"state": "reading", **extra}
     conv = ConversationRepo(db).get(conv_id)
     if active_generation(conv_id) is not None or (conv is not None and conv.status == "in_progress"):
-        return {"state": "running"}
-    if FINISHING_LABEL in activity.running(conv_id):
+        return {"state": "running", **extra}
+    if FINISHING_LABEL in running:
         # The stream has ended but its marketplace fields are still being written.
-        return {"state": "running"}
-    return generation_outcome(conv_id) or {"state": "idle"}
+        return {"state": "running", **extra}
+    if reads and reads.get("error"):
+        # The reads settled but generation did not start after them.
+        return {"state": "failed", "error": reads["error"], **extra}
+    return {**(generation_outcome(conv_id) or {"state": "idle"}), **extra}
+
+
+def _hosted_state(db: Session, conv_id: str) -> dict[str, Any]:
+    from anteroom.models.background_task import BackgroundTask, BackgroundTaskEvent
+
+    task = db.scalar(select(BackgroundTask).where(
+        BackgroundTask.conversation_id == conv_id, BackgroundTask.kind == "generate",
+    ).order_by(BackgroundTask.created_at.desc()).limit(1))
+    if task is None:
+        return {"state": "idle"}
+    state: dict[str, Any] = {"state": task.status, "error": task.error, "updated_at": task.updated_at}
+    asked = isinstance(task.payload, dict) and bool(task.payload.get("reads"))
+    if not asked:
+        return state
+    frame = db.scalar(select(BackgroundTaskEvent.data).where(
+        BackgroundTaskEvent.task_id == task.id,
+        BackgroundTaskEvent.data.startswith(f"event: {READING_EVENT}\n"),
+    ).order_by(BackgroundTaskEvent.sequence.desc()).limit(1))
+    if frame is None:
+        if task.status == "running":
+            state["state"] = "reading"
+        return state
+    try:
+        state["reads"] = json.loads(frame.split("data: ", 1)[1])
+    except (IndexError, ValueError):
+        pass
+    return state
+
+
+def reading_frame(reads: dict[str, Any]) -> str:
+    """The journal frame that records a draft's read outcomes (clients skip events they do not know)."""
+    return f"event: {READING_EVENT}\ndata: {json.dumps(reads, default=str)}\n\n"
+
+
+def start_reading_on_the_mac(conv_id: str) -> None:
+    """A new generate_listings forgets this draft's earlier read outcomes."""
+    _mac_reads.pop(conv_id, None)
+
+
+def record_mac_reads(conv_id: str, reads: dict[str, Any], *, error: str | None = None) -> None:
+    _mac_reads[conv_id] = {"reads": reads, **({"error": error} if error else {})}
 
 
 def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
