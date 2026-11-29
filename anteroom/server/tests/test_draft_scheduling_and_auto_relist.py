@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from anteroom.database import Base, get_db
 from anteroom.main import app
@@ -57,7 +56,13 @@ def _valid_listing_json(**overrides) -> dict:
 
 class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        from tempfile import TemporaryDirectory
+
+        # One connection per thread: relist runs read on several worker threads at
+        # once, and a single shared sqlite3 connection crashes under that (SIGSEGV).
+        folder = self.enterContext(TemporaryDirectory())
+        engine = create_engine(f"sqlite:///{folder}/relist.db", connect_args={"check_same_thread": False})
+        self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         self.Session = sessionmaker(bind=engine)
         self.db = self.Session()
