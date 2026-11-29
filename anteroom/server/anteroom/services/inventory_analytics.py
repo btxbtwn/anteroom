@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, inspect as sa_inspect, text
 
+from anteroom.models.seller_change import TOPIC_BY_TABLE
+
 if TYPE_CHECKING:
     from anteroom.services.sale_events import EventWindow
 
@@ -220,6 +222,8 @@ class AnalyticsInputs:
     statuses: dict[str, Any]
     sales: dict[str, list[Any]]
     listed_at: dict[str, datetime] = field(default_factory=dict)
+    # Every paid line ``sales`` was grouped from, repeated ones included, as read.
+    paid: list[Any] = field(default_factory=list)
 
 
 def load_rows(db, conversation_id: str | None = None) -> list[AnalyticsItem]:
@@ -237,10 +241,11 @@ def load_rows(db, conversation_id: str | None = None) -> list[AnalyticsItem]:
 def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsInputs:
     """Materialize the inputs so read-only callers can close before calculations.
 
-    On Postgres the whole-shop read is kept per seller and read again only when
-    one of its rows changed (``_inputs_version``). Sales, Analytics, the calendar,
-    boxes and the assistant all read it, several of them on a timer, and each
-    full read sends every item's notes and every sale over the network.
+    For a hosted seller the whole-shop read is kept and read again only when
+    the change feed says one of its topics changed (``_inputs_version``).
+    Sales, Analytics, the calendar, boxes and the assistant all read it,
+    several of them on a timer, and each full read sends every item and every
+    sale over the network. The Mac's own database is read each time.
     Each caller gets its own wrapper; the values inside are shared: never change them.
     """
     from anteroom.services.vendoo_sales_archive import ensure_archived
@@ -254,7 +259,7 @@ def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsIn
         # This session wrote rows it has not committed, which may roll back, or
         # holds sales or boxes loaded earlier, which its read returns unrefreshed.
         return _read_analytics_inputs(db, None)
-    key = getattr(db, "user_id", None)
+    key = db.user_id
     with _inputs_lock:
         kept = _inputs_cache.get(key)
         if kept is not None and kept[0] == version:
@@ -262,7 +267,9 @@ def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsIn
             return replace(kept[1])
     inputs = _read_analytics_inputs(db, None)
     # Kept sales outlive this session: keep copies no session holds or expires.
-    inputs = replace(inputs, sales={conv_id: [_unbound(line) for line in lines] for conv_id, lines in inputs.sales.items()})
+    unbound = {line.id: _unbound(line) for line in inputs.paid}
+    inputs = replace(inputs, paid=list(unbound.values()),
+                     sales={conv_id: [unbound[line.id] for line in lines] for conv_id, lines in inputs.sales.items()})
     with _inputs_lock:
         _inputs_cache[key] = (version, inputs)
         _inputs_cache.move_to_end(key)
@@ -276,30 +283,34 @@ def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsIn
 ANALYTICS_INPUT_TABLES = (
     "conversations", "listings", "listing_revisions", "marketplace_listings", "marketplace_sales", "source_boxes",
 )
+# The change-feed topics a write to any of those tables announces.
+ANALYTICS_INPUT_TOPICS = tuple(sorted({topic for table in ANALYTICS_INPUT_TABLES if (topic := TOPIC_BY_TABLE[table])}))
 _INPUTS_CACHE_SIZE = 16
-_inputs_cache: OrderedDict[str | None, tuple[tuple, AnalyticsInputs]] = OrderedDict()
+_inputs_cache: OrderedDict[str, tuple[tuple, AnalyticsInputs]] = OrderedDict()
 _inputs_lock = threading.Lock()
 
 
 def _inputs_version(db) -> tuple[bool, tuple] | None:
-    """One short row that changes whenever an input row is added, changed or removed (Postgres only).
+    """When the inputs last changed, for a hosted seller session; None for any other.
 
-    Every write stores a new row version with its transaction's id (``xmin``) at
-    a location (``ctid``) no live row holds. Hashing each live row's pair and
-    summing the hashes changes when any row comes or goes, whatever order the
-    writing transactions commit in. Row security limits it to the seller's rows.
-    Also says whether this session has written anything it has not committed.
+    A seller session announces every write to the change feed, in the same
+    transaction, by topic (``hosted_database.note_changes``); the version is
+    the feed's rows for the topics these tables announce, plus which items
+    have work running, since trusted worker SQL resets their status without
+    a feed row. Inside a snapshot build that already read the feed, its copy
+    is used. Also says whether this session has written anything it has not
+    committed.
     """
-    if db.get_bind().dialect.name != "postgresql":
+    from anteroom.services.hosted_database import SellerDatabaseSession
+    from anteroom.services.hosted_read_snapshots import build_changes, seller_changes
+
+    if not isinstance(db, SellerDatabaseSession):
         return None
     if db.autoflush:
         db.flush()  # The ORM reads below would flush pending changes; count them here too.
-    parts = ", ".join(
-        f"(SELECT count(*) || ':' || coalesce(sum(hashtext(ctid::text || ':' || xmin::text)::bigint), 0) FROM {table})"
-        for table in ANALYTICS_INPUT_TABLES
-    )
-    row = db.execute(text(f"SELECT pg_current_xact_id_if_assigned() IS NULL, {parts}")).one()
-    return bool(row[0]), tuple(row[1:])
+    clean = bool(db.execute(text("SELECT pg_current_xact_id_if_assigned() IS NULL")).scalar())
+    known = build_changes(db.user_id, ANALYTICS_INPUT_TOPICS)
+    return clean, known if known is not None else seller_changes(db, ANALYTICS_INPUT_TOPICS)
 
 
 def _holds_loaded_inputs(db) -> bool:
@@ -321,12 +332,15 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.models.marketplace_listing import MarketplaceListing
     from anteroom.models.sourcing import SourceBox
-    from anteroom.services.item_status import paid_lines, statuses
+    from anteroom.repositories.note_fields import note_fields
+    from anteroom.services.item_status import group_paid_lines, read_paid_lines, statuses
     from anteroom.services.vendoo_import import parse_notes
 
     facets = {}
-    for conv_id, fields in (
-        db.query(Listing.conversation_id, ListingRevision.inventory_fields)
+    fields = ListingRevision.inventory_fields
+    for conv_id, *values in (
+        # Each key on its own: the rest of the stored inventory fields are never read here.
+        db.query(Listing.conversation_id, *(fields[key] for key in ("price", "cost", "brand", "category_path")))
         .join(
             ListingRevision,
             (ListingRevision.id == Listing.current_revision_id)
@@ -336,8 +350,7 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
         .filter(Listing.conversation_id == conversation_id if conversation_id else True)
         .all()
     ):
-        doc = fields if isinstance(fields, dict) else {}
-        facets[conv_id] = (doc.get("price"), doc.get("cost"), doc.get("brand"), doc.get("category_path"))
+        facets[conv_id] = tuple(values)
     # An item with no cost of its own carries its share of the box it came from.
     # Pieces that were not worth listing add their cost to the ones that were.
     box_share = {box.id: _money(box.landed / box.sellable) for box in db.query(SourceBox).all() if box.sellable}
@@ -347,11 +360,13 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
             Conversation.id,
             Conversation.title,
             Conversation.status,
-            Conversation.notes,
+            # Only the keys these inputs' readers use; whole notes average over a kilobyte.
+            note_fields(Conversation.notes, db.get_bind()),
             Conversation.box_id,
         ).filter(Conversation.id == conversation_id if conversation_id else True).all()
     ]
-    lines = paid_lines(db, {conversation_id} if conversation_id else None)
+    paid = read_paid_lines(db, {conversation_id} if conversation_id else None)
+    lines = group_paid_lines(paid)
     own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes, _box in conversations],
                    preloaded_lines=lines)
     listed_at = dict(
@@ -361,7 +376,7 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
         .group_by(MarketplaceListing.conversation_id)
         .all()
     )
-    return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at)
+    return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at, paid)
 
 
 def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:

@@ -992,7 +992,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     validation = validate_listing(copy.deepcopy(editable), len(photos), require_photos=True, include_formula_details=False)
     notes = parse_notes(conv.notes)
     labels = inventory_labels.item_labels(notes, editable)
-    direct = MarketplaceListingRepo(db).summaries().get(conv_id, {})
+    direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     revisions_map = {conv_id: revision.id} if revision else {}
     has_unsent = conv_id in unsent_edits(db, [conv], revisions_map, commit_backfill=False)
 

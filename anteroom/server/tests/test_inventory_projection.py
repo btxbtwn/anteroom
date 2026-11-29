@@ -329,14 +329,14 @@ def test_analytics_reads_paid_lines_once(migration_engine, monkeypatch):  # noqa
         db.add(Conversation(id="item", title="Coat"))
         db.commit()
         calls = 0
-        original = item_status.paid_lines
+        original = item_status.read_paid_lines
 
         def counted(*args, **kwargs):
             nonlocal calls
             calls += 1
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(item_status, "paid_lines", counted)
+        monkeypatch.setattr(item_status, "read_paid_lines", counted)
         inventory_analytics._read_analytics_inputs(db, None)
         assert calls == 1
 

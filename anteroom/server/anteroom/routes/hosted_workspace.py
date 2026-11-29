@@ -164,6 +164,11 @@ def inventory_response(db):
 
     with snapshot_step(db, 'analytics'):
         analytics = read_analytics_inputs(db)
+        # The sales are used after this session commits and closes; keep their
+        # values with them rather than have the commit expire them.
+        for line in analytics.paid:
+            if line in db:
+                db.expunge(line)
     with snapshot_step(db, 'reconcile'):
         # The hosted worker can own a draft on another Machine. Leave its
         # status to the worker while it still has queued or running work.
@@ -198,8 +203,11 @@ def inventory_response(db):
         current = {}
         revisions: dict[str, str] = {}
         scheduled: dict[str, datetime] = {}
-        for identity, revision_id, fields, publish_at in db.execute(select(
-                Listing.conversation_id, Listing.current_revision_id, ListingRevision.inventory_fields,
+        fields = ListingRevision.inventory_fields
+        # Only the three fields a row shows, not the rest of the stored inventory fields.
+        for identity, revision_id, joined, sku, price, quantity, publish_at in db.execute(select(
+                Listing.conversation_id, Listing.current_revision_id, ListingRevision.id,
+                fields['sku'], fields['price'], fields['quantity'],
                 scheduled_publish_at_column).outerjoin(
                 ListingRevision, (ListingRevision.id == Listing.current_revision_id)
                 & (ListingRevision.conversation_id == Listing.conversation_id)
@@ -208,20 +216,14 @@ def inventory_response(db):
                 revisions[identity] = revision_id
             if publish_at is not None:
                 scheduled[identity] = publish_at
-            if isinstance(fields, dict):
-                price = fields.get('price')
-                quantity = fields.get('quantity')
-                current[identity] = {'sku': fields.get('sku'),
+            if joined is not None:
+                current[identity] = {'sku': sku,
                                      'price': float(price) if price is not None else None,
                                      'quantity': int(quantity) if quantity is not None else None}
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     with snapshot_step(db, 'direct'):
         direct = MarketplaceListingRepo(db).summaries()
-    from anteroom.services.sales_records import read_sale_lines, records_from_lines, missing_from_records
-
-    with snapshot_step(db, 'sales'):
-        sales = read_sale_lines(db)
     from anteroom.services.unsent_edits import unsent_edits
 
     with snapshot_step(db, 'unsent'):
@@ -234,7 +236,10 @@ def inventory_response(db):
     # values. Keep scarce connections available while that work runs.
     db.close()
     with snapshot_step(db, 'assemble'):
-        missing = missing_from_records(records_from_lines(sales, rows_from_inputs(analytics)))
+        from anteroom.services.sales_records import missing_from_paid_lines
+
+        # The analytics inputs hold every paid line; the rest of the ledger never counts here.
+        missing = missing_from_paid_lines(analytics.paid, rows_from_inputs(analytics))
         summaries = []
         for row in rows:
             summary = conversation_response(row, current.get(row.id), direct.get(row.id), notes=notes.get(row.id, {}), include_notes=False,

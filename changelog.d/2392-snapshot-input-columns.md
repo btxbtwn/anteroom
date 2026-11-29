@@ -1,0 +1,1 @@
+- The inventory list, Suggestions and sales figures load faster and use less cloud data: they no longer download every item's full notes and the whole sales ledger each time they refresh, and the sales figures are reused until your listings or sales actually change.
