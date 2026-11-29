@@ -50,14 +50,15 @@ struct DraftRecoveryView: View {
         }
     }
 
-    private struct Difference {
+    struct Difference {
         let label: String
         let current: String
         let kept: String
     }
 
-    private var differences: [Difference] {
-        let before = values(current), after = values(draft.form)
+    /// Compared against what Use kept copy will apply, so fields the kept copy never had show as unchanged.
+    var differences: [Difference] {
+        let before = values(current), after = values(draft.recoveredForm(onto: current))
         return zip(before, after).compactMap { saved, kept in
             saved.1 == kept.1 ? nil : Difference(label: saved.0, current: saved.1, kept: kept.1)
         }

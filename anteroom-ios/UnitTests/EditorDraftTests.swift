@@ -81,6 +81,20 @@ final class EditorDraftTests: XCTestCase {
         XCTAssertEqual(rewritten.recoveredForm(onto: current).weightLb, "1")
     }
 
+    @MainActor
+    func testRecoveryComparisonKeepsPoundsAKeptCopyNeverHad() throws {
+        var kept = ListingEditorModel.Form()
+        kept.fields.title = "Kept title"
+        var draft = EditorDraft(listingID: "pounds", revisionID: "r1", baselineInputs: SellerInputs(),
+                                form: kept, pending: [:], savedAt: .now)
+        draft.formLacksWeightLb = true
+        var current = ListingEditorModel.Form()
+        current.weightLb = "1"
+        let view = DraftRecoveryView(current: current, draft: draft, useKeptCopy: {}, discardKeptCopy: {})
+        XCTAssertEqual(view.differences.map(\.label), ["Title"],
+                       "A copy kept before Weight (lb) existed does not show the saved pounds as cleared")
+    }
+
     func testKeptPoundsEditsStillRestore() throws {
         var kept = ListingEditorModel.Form()
         kept.weightLb = ""
