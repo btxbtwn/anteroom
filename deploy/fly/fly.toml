@@ -86,9 +86,12 @@ kill_timeout = 300
 # while idle. Its sustained baseline is a fraction of a core, so a long run of
 # generation slows drafts, never page loads. Move it to performance if drafts
 # queue behind CPU.
+# Incident mitigation 2026-11-29 (#2377): the 2 GB worker was OOM-killed four
+# times in under three hours. Raise to 4 GB until the root cause in #2358 is
+# found and fixed; this is a temporary stopgap, not the long-term size.
 [[vm]]
   processes = ['worker']
-  memory = '2gb'
+  memory = '4gb'
   cpu_kind = 'shared'
   cpus = 1
-  memory_mb = 2048
+  memory_mb = 4096
