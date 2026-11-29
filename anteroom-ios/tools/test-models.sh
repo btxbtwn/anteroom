@@ -83,6 +83,10 @@ echo "Test assistant Markdown blocks"
 xcrun swiftc Sources/Assistant/MarkdownBlocks.swift Tests/MarkdownBlocksTests.swift -o "$RUNNER_TEMP/markdown-tests"
 "$RUNNER_TEMP/markdown-tests"
 
+echo "Test what a streaming answer shows, and how fast"
+xcrun swiftc Sources/Assistant/StreamingText.swift Tests/StreamingTextTests.swift -o "$RUNNER_TEMP/streaming-text-tests"
+"$RUNNER_TEMP/streaming-text-tests"
+
 echo "Test sign-in messages"
 xcrun swiftc Sources/Session/SignInMessages.swift Tests/SignInMessagesTests.swift -o "$RUNNER_TEMP/sign-in-tests"
 "$RUNNER_TEMP/sign-in-tests"
@@ -115,3 +119,7 @@ xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift So
 echo "Test Needs Attention snooze, resolve and restore"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Attention/AttentionModels.swift Tests/AttentionTests.swift -o "$RUNNER_TEMP/attention-tests"
 "$RUNNER_TEMP/attention-tests"
+
+echo "Test the multi-shot camera tray"
+xcrun swiftc Sources/Photos/CameraShots.swift Tests/CameraShotsTests.swift -o "$RUNNER_TEMP/camera-shots-tests"
+"$RUNNER_TEMP/camera-shots-tests"
