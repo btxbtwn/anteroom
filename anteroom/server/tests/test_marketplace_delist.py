@@ -720,6 +720,14 @@ class MarketplaceStepsTest(unittest.IsolatedAsyncioTestCase):
             client.trading.assert_awaited_once_with("EndFixedPriceItem", {"ItemID": "377507697747", "EndingReason": "NotAvailable"})
             client.trading.side_effect = EbayFailure("eBay rejected the listing request. Error code: 1047.")
             self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.", marketplace_message="1047: Listing has ended.")
+            self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.", marketplace_message="17: Notice | 1047: Listing has ended.")
+            self.assertTrue((await d._delete_ebay("377507697747"))["already"])
+            client.trading.side_effect = EbayFailure("eBay rejected the listing request.",
+                                                     marketplace_message="21047: Item 123410475512 cannot be ended right now.")
+            with self.assertRaises(EbayFailure):
+                await d._delete_ebay("123410475512")
             client.trading.side_effect = EbayFailure("eBay rejected the listing request. Error code: 17.")
             with self.assertRaises(EbayFailure):
                 await d._delete_ebay("377507697747")

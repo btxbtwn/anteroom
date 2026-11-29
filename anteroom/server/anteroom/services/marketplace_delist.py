@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from uuid import uuid4
 from urllib.parse import urlsplit
 from datetime import UTC, datetime, timedelta
@@ -460,8 +461,9 @@ async def _delete_ebay(item_id: str, record: dict | None = None) -> dict:
     try:
         await client.trading("EndFixedPriceItem", {"ItemID": item_id, "EndingReason": "NotAvailable"})
     except EbayFailure as exc:
-        # 1047: the listing has already ended. Anything else is the seller's to check.
-        if "1047" in str(exc) or "1047" in str(exc.marketplace_message or ""):
+        # 1047: the listing has already ended. Match only as an error code, never an item ID or substring.
+        if (re.search(r"(?:^|\|)\s*1047:", str(exc.marketplace_message or ""))
+                or re.search(r"\bError code:\s*(?:\d+,\s*)*1047\b", str(exc))):
             return {"ok": True, "state": "deleted", "already": True}
         raise
     return {"ok": True, "state": "deleted"}
