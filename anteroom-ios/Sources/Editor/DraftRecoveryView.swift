@@ -4,6 +4,8 @@ import SwiftUI
 struct DraftRecoveryView: View {
     let current: ListingEditorModel.Form
     let draft: EditorDraft
+    /// Exactly what Use kept copy applies (the kept edits on top of the saved listing).
+    let recovered: ListingEditorModel.Form
     let useKeptCopy: () -> Void
     let discardKeptCopy: () -> Void
     var nextKeptCopy: (() -> Void)? = nil
@@ -50,14 +52,15 @@ struct DraftRecoveryView: View {
         }
     }
 
-    private struct Difference {
+    struct Difference {
         let label: String
         let current: String
         let kept: String
     }
 
-    private var differences: [Difference] {
-        let before = values(current), after = values(draft.form)
+    /// Compares the live editor with exactly what Use kept copy applies, so unsaved edits it would replace show up.
+    var differences: [Difference] {
+        let before = values(current), after = values(recovered)
         return zip(before, after).compactMap { saved, kept in
             saved.1 == kept.1 ? nil : Difference(label: saved.0, current: saved.1, kept: kept.1)
         }
@@ -71,7 +74,7 @@ struct DraftRecoveryView: View {
             ("Condition", fields.condition), ("Primary color", fields.primaryColor),
             ("Secondary color", fields.secondaryColor), ("Size", fields.size), ("SKU", fields.sku),
             ("Labels", form.labels), ("ZIP code", fields.zipCode), ("Category", fields.categoryPath),
-            ("Department", fields.department), ("Weight (oz)", form.weightOz),
+            ("Department", fields.department), ("Weight (lb)", form.weightLb), ("Weight (oz)", form.weightOz),
             ("Package dimensions", fields.packageDimensionsIn), ("Tag size", notes.size),
             ("Item details SKU", notes.sku), ("Seller notes", notes.sellerNotes),
             ("Known flaws", notes.knownFlaws), ("Description measurements", notes.descriptionMeasurements),

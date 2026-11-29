@@ -8,10 +8,16 @@ Monorepo combining the `list-this` skill family, the Bridge Chrome extension, an
 patch bump per merged PR with a `changelog.d/` note), the macOS release build,
 and `deploy-hosted.yml`,
 which runs `alembic upgrade head` on the production database and deploys the
-hosted API to Fly.io. Agents open every PR ready for review and queue it for
-auto-merge (`gh pr merge <n> --auto --merge`) only once it is ready to merge
-(see **Pull requests**), then stay with it until it merges. GitHub checks only
-CI before merging a queued PR; everything else is the agent's to confirm first.
+hosted API to Fly.io. The hosted deploy and the Chrome Web Store upload run in
+the `production` environment, which waits for the owner's approval (since
+2026-11-29); the Version bump and the macOS release build do not wait. Only the
+scheduled deploy approver may approve one for the owner, and only when its
+checklist passes (see [docs/ci.md](docs/ci.md)); no other agent approves a
+`production` deployment. Agents open every PR ready for review
+and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
+ready to merge (see **Pull requests**), then stay with it until it merges.
+GitHub checks only CI before merging a queued PR; everything else is the
+agent's to confirm first.
 
 **Invariant:** Automation must never publish listings by default. Generation, category
 resolution and draft creation run unattended and stop at a saved draft.
@@ -313,7 +319,7 @@ description or push a commit to refresh the check. A sidebar change alone
 does not trigger the workflow. An issue found while working on another one
 gets its own issue and PR, not a line in this one.
 
-**Pull requests:** Open every PR ready for review, never as a draft: run `gh pr create` without `--draft`, so reviewers and review bots see it from the start (the Codex and Claude reviews skip drafts). Leave drafts that already exist as they are; mark one ready only when its own work is done. Ready for review is not ready to merge. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`) fails when a PR changes `VERSION` or `CHANGELOG.md`, or when a note is malformed; run it locally with `python anteroom/scripts/check-changelog.py`.
+**Pull requests:** Open every PR ready for review, never as a draft: run `gh pr create` without `--draft`, so reviewers and review bots see it from the start (the Codex and Claude reviews skip drafts). Leave drafts that already exist as they are; mark one ready only when its own work is done. Ready for review is not ready to merge. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`, part of **Quick checks**) fails when a PR changes `VERSION` or `CHANGELOG.md`, when a note is malformed, or when a PR that changes `anteroom/` does not add `changelog.d/<branch-slug>.md` (the branch name lowercased, with every run of other characters turned into `-`; dependency-bot PRs are exempt). `./check.sh` runs the same rule first and stops there; run it alone with `python3 anteroom/scripts/check-changelog.py --base origin/main` before starting the long suites.
 
 When a check fails, read its log (`gh run view <run-id> --log-failed`), reproduce the failure locally with the same command or `./check.sh`, and fix the cause before pushing again. Do not push guesses at CI. Several Anteroom PRs are often open at once. Because none of them touch `VERSION` or `CHANGELOG.md`, they do not conflict over versions.
 
@@ -333,6 +339,25 @@ runs the full stage, which reports the required `CI` check (see
 queued PR, disable auto-merge. After the push, queue again only when the new
 head meets the same bar. GitHub merges a queued PR as soon as the required `CI`
 check passes and checks nothing else.
+
+Keep the merge lane moving:
+
+- Queue a PR as soon as it meets the bar. The full stage starts only when a PR
+  is queued, so a ready PR that is not queued is making no progress.
+- A production hold is not a reason to disable auto-merge. The owner holds
+  production by not approving the `production` deployment; PRs keep merging.
+- Disable auto-merge only for a reason on that PR: its `CI` failed, you are
+  about to push to it, or a review found a blocker. Say why in a PR comment
+  when you do, and queue it again yourself when the reason clears. A PR left
+  disarmed with a passing `CI` check never merges.
+- A PR that adds an Alembic revision is queued only when no other queued PR
+  adds one and its `down_revision` is `main`'s current head. Two that merge
+  independently leave `main` with two migration heads.
+- The scheduled merge lane keeper queues PRs that meet its checks and skips
+  any with the `hold-merge` label (see [docs/ci.md](docs/ci.md)). Use that
+  label for a PR that must wait for the owner.
+- When about ten PRs are open, finish and merge those before opening another.
+  File new work as an issue meanwhile.
 
 Do not automatically update other open PRs. Keep merge
 commits: release notes are grouped by them. CI on `main` checks the merged

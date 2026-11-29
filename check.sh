@@ -73,7 +73,15 @@ else
   skip "Secrets" "gitleaks is not installed: https://github.com/gitleaks/gitleaks#installing"
 fi
 
-run "Anteroom version and changelog" bash -c "'$PY' anteroom/scripts/check-version-sync.py && '$PY' anteroom/scripts/check-changelog.py"
+# Same rule as CI's Changelog job, uncommitted notes included. It runs before
+# the long suites: adding a missing note changes the head, so stop here first.
+BEFORE_CHANGELOG=${#FAILED[@]}
+run "Anteroom version and changelog" bash -c "'$PY' anteroom/scripts/check-version-sync.py && '$PY' anteroom/scripts/check-changelog.py --base '$BASE'"
+if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
+  echo
+  echo "Fix the version or release note above before running the other checks."
+  exit 1
+fi
 
 if component frontend; then
   run "Anteroom frontend" bash -c "cd anteroom && npm run lint && npm run knip && npm test && npm run build"

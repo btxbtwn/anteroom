@@ -32,7 +32,7 @@ from typing import Any
 import httpx
 
 from anteroom.database import in_worker_session
-from anteroom.services import cloud_sessions
+from anteroom.services import cloud_sessions, worker_pressure
 from anteroom.services.service_context import current
 
 log = logging.getLogger("anteroom.cloud_marketplace")
@@ -392,6 +392,9 @@ async def _run_subprocess(
                 outcome = msg
                 break
 
+        peak = worker_pressure.peak_rss_kb(proc.pid)
+        if outcome is not None and peak is not None:
+            outcome["peak_rss_kb"] = peak
         try:
             if not proc.stdin.is_closing():
                 proc.stdin.close()
@@ -412,6 +415,7 @@ async def _run_subprocess(
     try:
         return await asyncio.wait_for(_communicate(), timeout=timeout)
     except TimeoutError:
+        peak = worker_pressure.peak_rss_kb(proc.pid)
         await _kill_process(proc)
         return {
             "result": {
@@ -422,6 +426,7 @@ async def _run_subprocess(
             },
             "cookies_changed": False,
             "cookies": [],
+            "peak_rss_kb": peak,
         }
     except (ValueError, OSError):
         return {"result": {"ok": False, "safe_to_retry": False, "error_code": "uncertain",
@@ -532,18 +537,29 @@ async def _execute_local(
         "journals": journals,
     }
 
-    async with _loop_semaphore():
-        if pending.is_set():
-            return _cancelled_before_start()
-        try:
-            outcome = await _run_subprocess(market, seller, job_id, run_payload, timeout)
-        except CloudExecutionUnavailable as exc:
-            return {
-                "ok": False,
-                "safe_to_retry": True,
-                "error_code": "network",
-                "error": str(exc),
-            }
+    ticket = worker_pressure.queued(operation, payload_bytes=sum(len(p.get("base64") or "") for p in photo_payloads))
+    outcome: dict[str, Any] = {}
+    peak: int | None = None
+    try:
+        async with _loop_semaphore():
+            if pending.is_set():
+                outcome = {"result": _cancelled_before_start()}
+                return outcome["result"]
+            worker_pressure.running(ticket)
+            try:
+                outcome = await _run_subprocess(market, seller, job_id, run_payload, timeout)
+                peak = outcome.pop("peak_rss_kb", None)
+            except CloudExecutionUnavailable as exc:
+                outcome = {"result": {
+                    "ok": False,
+                    "safe_to_retry": True,
+                    "error_code": "network",
+                    "error": str(exc),
+                }}
+                return outcome["result"]
+    finally:
+        worker_pressure.finished(ticket, outcome=worker_pressure.outcome_of(outcome.get("result")) if outcome else "stopped",
+                                 marketplace=market, peak_rss_kb=peak)
 
     result = outcome.get("result")
     if not isinstance(result, dict):
@@ -606,20 +622,31 @@ async def verify_upload_local(
 
     region = (await asyncio.to_thread(seller_region)).country
     slot = _loop_semaphore()
+    ticket = worker_pressure.queued("marketplace.verify_upload", payload_bytes=0)
+    outcome: dict[str, Any] = {}
+    peak: int | None = None
     try:
-        # The web side stops waiting after 40 s. Give up on a busy runner in
-        # time, rather than checking cookies for a request nobody waits for.
-        await asyncio.wait_for(slot.acquire(), timeout=_VERIFY_SLOT_WAIT_S)
-    except TimeoutError:
-        raise CloudExecutionUnavailable("Every cloud runner is busy. Try connecting again in a minute.") from None
-    try:
-        return await _run_subprocess(marketplace, _seller_id(), "", {
-            "type": "run",
-            "command": {"type": "marketplace.verify_session", "payload": {"marketplace": marketplace, "seller_region": region}},
-            "cookies": cookies, "user_agent": user_agent, "proxy_url": cloud_sessions.proxy_url_for(proxy_session_id),
-        }, 25.0)
+        try:
+            # The web side stops waiting after 40 s. Give up on a busy runner in
+            # time, rather than checking cookies for a request nobody waits for.
+            await asyncio.wait_for(slot.acquire(), timeout=_VERIFY_SLOT_WAIT_S)
+        except TimeoutError:
+            outcome = {"result": {"ok": False, "error_code": "busy"}}
+            raise CloudExecutionUnavailable("Every cloud runner is busy. Try connecting again in a minute.") from None
+        worker_pressure.running(ticket)
+        try:
+            outcome = await _run_subprocess(marketplace, _seller_id(), "", {
+                "type": "run",
+                "command": {"type": "marketplace.verify_session", "payload": {"marketplace": marketplace, "seller_region": region}},
+                "cookies": cookies, "user_agent": user_agent, "proxy_url": cloud_sessions.proxy_url_for(proxy_session_id),
+            }, 25.0)
+            peak = outcome.pop("peak_rss_kb", None)
+            return outcome
+        finally:
+            slot.release()
     finally:
-        slot.release()
+        worker_pressure.finished(ticket, outcome=worker_pressure.outcome_of(outcome.get("result")) if outcome else "stopped",
+                                 marketplace=marketplace, peak_rss_kb=peak)
 
 
 async def verify_session(marketplace: str = "poshmark", timeout: float = 25.0) -> dict[str, Any]:

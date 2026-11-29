@@ -30,6 +30,45 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+Merging and releasing to production are separate steps. `Deploy hosted` and the
+Chrome Web Store upload run in the `production` environment, which requires the
+owner's approval before the job starts (set 2026-11-29). The approved deploy
+ships the newest commit on `main` that passed CI, so one approval covers every
+merge since the last one. To hold production, the owner leaves the deployment
+unapproved; do not disable auto-merge on PRs for that. The Version workflow and
+the macOS release build use the `release` environment and still start on merge.
+
+The owner may approve a waiting deployment by hand at any time. A scheduled
+deploy approver (a T3 Code task on the owner's Mac, at most one approval every
+30 minutes) approves for the owner only when all of these hold, and otherwise
+leaves the deployment waiting and reports which one failed:
+
+- No open issue carries the `production-hold` label.
+- `https://myanteroom.com/api/health` and `/api/ready` pass on the live version.
+- Every Fly `app` and `worker` Machine is `started`, read with a read-only Fly
+  token kept in the Mac's Keychain.
+
+It approves only `Deploy hosted` and Chrome Web Store runs waiting on
+`production`, never changes Fly, the database or a workflow, and after an
+approved hosted deploy confirms the new version is live. Worker memory and
+recent OOM exits are reported with each approval but do not block it (owner's
+decision, 2026-11-29; see #2358).
+
+A second scheduled task, the merge lane keeper, runs every 15 minutes on the
+owner's Mac and queues open PRs so that nobody has to remember to. It queues a
+PR (`gh pr merge <n> --auto --merge`) when it is not a draft, has no conflict,
+its **Quick checks** and **Claude review** passed on the current head, no review
+thread is open, it has no `hold-merge` label, and nobody disarmed it with a
+comment since its last push. It never pushes, merges directly, edits a PR or
+resolves a thread. Put `hold-merge` on a PR that must wait for the owner.
+
+PRs that add an Alembic revision merge one at a time. Two such PRs each pass
+alone, and `main` does not require a branch to be up to date, so merging both
+leaves two migration heads and stops the hosted deploy. The keeper queues one
+only when no other queued PR adds a revision and its `down_revision` is
+`main`'s current head; otherwise it comments once that the revision needs
+re-parenting. Agents follow the same rule when queuing by hand.
+
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
 2.7 runs. Choosing backend tests from the changed files would not help:
@@ -61,7 +100,9 @@ Backend tests inspect frontend, extension and skill sources, so those changes
 must keep backend coverage. Browser-test inputs also run frontend checks because
 knip scans e2e imports. Generated API contracts keep their backend verification.
 Unknown inputs conservatively run every Studio suite. Repo checks and changelog
-validation always run. Native iPhone checks remain in their separate workflow.
+validation always run. The changelog check fails a pull request that changes
+`anteroom/` without adding `changelog.d/<branch-slug>.md`, so a missing note
+shows up in Quick checks instead of after the full stage. Native iPhone checks remain in their separate workflow.
 
 On PRs, standalone `*.e2e.ts` specs at the top of `anteroom/e2e/` or
 `anteroom/hosted-e2e/` select their owning browser suite. Treat shared helpers

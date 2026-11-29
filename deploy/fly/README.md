@@ -156,7 +156,7 @@ The configuration runs two process groups from one image. `app` (role `web`,
 one performance CPU, 4 GB — raised from 2 GB as an incident mitigation on
 2026-11-22, #1816) serves HTTPS with a health check and is kept running
 (`auto_stop_machines = 'off'`, `min_machines_running = 1`). `worker` (role
-`worker`, one shared CPU, 4 GB — raised from 2 GB as an incident mitigation on
+`worker`, two shared CPUs, 4 GB (Fly caps a shared Machine at 2 GB per CPU) — raised from one CPU and 2 GB as an incident mitigation on
 2026-11-29, #2377, pending the root cause in #2358) has no public service and runs the draft worker,
 scheduled automations, offer checks, the job watchdog, sales sync, Plaid expense
 sync, and cloud marketplace sale checks and promotions. Machines without
