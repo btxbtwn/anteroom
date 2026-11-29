@@ -58,9 +58,19 @@ test("draft rows show the scheduled publish time in local time", async ({ page, 
     await expect(threadSchedule.locator("time")).toHaveText(`${date} ${time}`);
     await page.screenshot({ path: info.outputPath("scheduled-thread.png") });
 
-    if (phone) await page.getByRole("tab", { name: "Listing", exact: true }).click();
-    await page.getByRole("button", { name: "Unschedule", exact: true }).click();
+    // Unschedule is in the Schedule publishing dialog: the toolbar opens it on a desktop, the listing's menu on a phone.
+    if (phone) {
+      await page.getByRole("tab", { name: "Listing", exact: true }).click();
+      await page.getByRole("button", { name: "More listing actions" }).click();
+      await page.getByRole("menuitem", { name: /^Scheduled/ }).click();
+    } else {
+      await page.getByRole("toolbar", { name: "Listing actions" }).getByRole("button", { name: /^Scheduled/ }).click();
+    }
+    const dialog = page.getByRole("dialog", { name: "Schedule publishing" });
+    await dialog.getByRole("button", { name: "Unschedule", exact: true }).click();
     await expect(threadSchedule).toHaveCount(0, { timeout: 20_000 });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
     if (phone) await page.getByRole("button", { name: "Inventory", exact: true }).click();
     await expect(row.getByRole("link", { name: title, exact: true })).toBeVisible();
     await expect(row.getByText("Scheduled", { exact: true })).toHaveCount(0);
