@@ -64,7 +64,8 @@ struct ListingEditorView: View {
             }
             .sheet(isPresented: $showingDraftRecovery) {
                 if let draft = model.recoveryDraft {
-                    DraftRecoveryView(current: model.form, draft: draft, useKeptCopy: {
+                    DraftRecoveryView(current: model.form, draft: draft,
+                                      recovered: model.recoveredForm(draft), useKeptCopy: {
                         model.recoverKeptDraft()
                         showingDraftRecovery = false
                     }, discardKeptCopy: {

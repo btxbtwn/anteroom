@@ -4,6 +4,8 @@ import SwiftUI
 struct DraftRecoveryView: View {
     let current: ListingEditorModel.Form
     let draft: EditorDraft
+    /// Exactly what Use kept copy applies (the kept edits on top of the saved listing).
+    let recovered: ListingEditorModel.Form
     let useKeptCopy: () -> Void
     let discardKeptCopy: () -> Void
     var nextKeptCopy: (() -> Void)? = nil
@@ -56,9 +58,9 @@ struct DraftRecoveryView: View {
         let kept: String
     }
 
-    /// Compared against what Use kept copy will apply, so fields the kept copy never had show as unchanged.
+    /// Compares the live editor with exactly what Use kept copy applies, so unsaved edits it would replace show up.
     var differences: [Difference] {
-        let before = values(current), after = values(draft.recoveredForm(onto: current))
+        let before = values(current), after = values(recovered)
         return zip(before, after).compactMap { saved, kept in
             saved.1 == kept.1 ? nil : Difference(label: saved.0, current: saved.1, kept: kept.1)
         }

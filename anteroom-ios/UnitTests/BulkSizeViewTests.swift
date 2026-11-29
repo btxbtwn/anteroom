@@ -14,7 +14,8 @@ final class BulkSizeViewTests: XCTestCase {
         kept.sellerInputs.sku = "Kept SKU"
         let draft = EditorDraft(listingID: "recovery-layout", revisionID: nil, baselineInputs: SellerInputs(),
                                 form: kept, pending: [:], savedAt: .now)
-        let view = DraftRecoveryView(current: current, draft: draft, useKeptCopy: {}, discardKeptCopy: {})
+        let view = DraftRecoveryView(current: current, draft: draft, recovered: draft.recoveredForm(onto: current),
+                                     useKeptCopy: {}, discardKeptCopy: {})
         let host = UIHostingController(rootView: view)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
         window.rootViewController = host

@@ -90,9 +90,21 @@ final class EditorDraftTests: XCTestCase {
         draft.formLacksWeightLb = true
         var current = ListingEditorModel.Form()
         current.weightLb = "1"
-        let view = DraftRecoveryView(current: current, draft: draft, useKeptCopy: {}, discardKeptCopy: {})
+        let view = DraftRecoveryView(current: current, draft: draft, recovered: draft.recoveredForm(onto: current),
+                                     useKeptCopy: {}, discardKeptCopy: {})
         XCTAssertEqual(view.differences.map(\.label), ["Title"],
                        "A copy kept before Weight (lb) existed does not show the saved pounds as cleared")
+
+        // Unsaved pounds in the editor: Use kept copy restores onto the saved pounds, so the sheet shows them.
+        var saved = ListingEditorModel.Form()
+        saved.weightLb = "1"
+        var editing = saved
+        editing.weightLb = "3"
+        let unsaved = DraftRecoveryView(current: editing, draft: draft, recovered: draft.recoveredForm(onto: saved),
+                                        useKeptCopy: {}, discardKeptCopy: {})
+        let pounds = try XCTUnwrap(unsaved.differences.first { $0.label == "Weight (lb)" })
+        XCTAssertEqual(pounds.current, "3")
+        XCTAssertEqual(pounds.kept, "1", "The sheet shows the saved pounds Use kept copy will put back")
     }
 
     func testKeptPoundsEditsStillRestore() throws {

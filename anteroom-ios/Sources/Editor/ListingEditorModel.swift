@@ -242,10 +242,15 @@ final class ListingEditorModel {
         recoveryDrafts.append(recoveryDrafts.removeFirst())
     }
 
+    /// The form Use kept copy applies for `draft`: the kept edits on top of the saved listing.
+    func recoveredForm(_ draft: EditorDraft) -> Form {
+        draft.recoveredForm(onto: saved)
+    }
+
     /// Explicit local recovery only; the seller still reviews and saves the editor.
     func recoverKeptDraft() {
         guard canRecoverKeptDraft, let draft = recoveryDraft else { return }
-        form = draft.recoveredForm(onto: saved)
+        form = recoveredForm(draft)
         pending = draft.pending
         recoveryDrafts.removeFirst()
         if let previous = activeRecoveredDraft { recoveryDrafts.append(previous) }
