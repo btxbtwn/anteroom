@@ -144,9 +144,11 @@ test("raw Depop JSON errors show plain English with Edit Price and retry actions
     const editPrice = page.getByRole("button", { name: "Edit Price", exact: true });
     await expect(editPrice).toBeVisible();
     await expect(page.getByRole("button", { name: "Try update again…", exact: true })).toBeVisible();
+    const price = page.getByRole("spinbutton", { name: /item price/i });
+    await expect(price).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: info.outputPath("depop-actionable-error.png") });
     await editPrice.click();
-    await expect(page.getByRole("spinbutton", { name: /^Price\b/ })).toBeFocused({ timeout: 15_000 });
+    await expect(price).toBeFocused({ timeout: 15_000 });
   } finally {
     await request.delete(`/api/conversations/${id}`);
   }
