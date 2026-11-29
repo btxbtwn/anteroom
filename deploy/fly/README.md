@@ -65,6 +65,41 @@ The migration URI stays in GitHub; Fly never receives it. Revisions that need
 a drained database (see `docs/hosted-production.md`, section 4) still apply
 automatically, so check for active work before merging one.
 
+## Hosted release owner
+
+The repository owner owns routine hosted releases. To hand off, set the repository variable
+`HOSTED_RELEASE_OWNER` to the accepting operator's GitHub login before merging.
+The owner follows **Deploy hosted** through seller verification and the first 15 minutes
+of traffic. A failed deploy opens a GitHub issue mentioning that login with the candidate,
+failed step, run attempt and this runbook. Enable mention notifications for that account.
+The release repair bot can investigate separately.
+
+**Before merge.** Keep routine releases automatic. For a migration that may block seller
+writes, a scheduler handoff that may interrupt an external action, or a destructive schema
+change, record the release owner's approval on the PR before queuing. Rehearse the change in
+the hosted sandbox on disposable data from the previous schema. Exercise the previous web
+and worker versions during migration. For scheduler changes, interrupt an in-flight sandbox
+job and verify the resulting draft and job state, including that an uncertain marketplace
+write is never sent again. Record the recovery choice and the baseline for affected routes.
+
+**Seller verification.** Configure one confirmed, dedicated production seller with empty
+inventory, no marketplace connections, no paired Chrome and no automations enabled.
+Store its email, password and Supabase user UUID as the `HOSTED_SMOKE_ACCOUNT` JSON secret
+(keys `email`, `password`, `user_id`) in GitHub's production environment. Grant ordinary
+seller access. Each run verifies the account, reads inventory, saves a unique marker to
+the same internal draft and reopens it. Leave this one draft in place between releases.
+A failed readback after the traffic switch means the candidate may already be serving.
+Check live version, Machine images and schema before deciding how to recover.
+
+**After rollout.** In Fly metrics and application logs, compare the first 15 minutes with
+the preceding 15 minutes for HTTP 5xx, inventory and draft-save p95, database checkout
+timeouts, and age of the oldest waiting draft job in the worker. Record the request counts
+and both windows in the release issue or PR. Mark low-volume or unavailable measurements
+explicitly. Investigate failed saves, persistent errors or an increasing queue immediately.
+If sellers are affected, pause **Deploy hosted**, identify the previous compatible image,
+and follow the rollback procedure below. Keep the owner assigned until seller readback and
+worker progress recover. Re-enable deployments for the tested fix and verify that release.
+
 ## Rollback and expand/contract
 
 Migrations run before the new image starts, and the image before it keeps
@@ -398,4 +433,31 @@ Or via the CLI against a signed-in operator session:
 
 ```sh
 anteroom api request GET /api/operator/usage --query format=csv
+```
+
+### Subscription tiers & Smart Credits
+
+Hosted accounts default to the **Free** tier (10 distinct items listed/month, 50 Smart Credits/month) unless assigned a paid or internal tier in `seller_plans` or matched by `ANTEROOM_UNLIMITED_EMAILS` (comma-separated emails; defaults to the two approved owner accounts). Local desktop accounts are never metered or limited.
+
+**Enforcement status:** Tier visibility, operator plan assignments (`seller_plans`), and monthly usage/refund metering (`plan_usage_events`) are active, while **cap enforcement is OFF by default** (`PLAN_LIMITS_ENFORCED = False` in `anteroom/server/anteroom/services/subscriptions.py`) across hosted web, iPhone/API, MCP, and background processing. No seller is blocked with HTTP `402` while enforcement is off, and there is no live environment flag to flip caps on without a release.
+
+**Activation prerequisites** before a future release sets `PLAN_LIMITS_ENFORCED = True`:
+
+1. **Working upgrade path:** Ship self-serve checkout/billing (or an explicitly approved upgrade flow) reachable directly from **Settings → Usage**, and ensure iPhone/API `402` guidance points sellers to a real path rather than a missing screen.
+2. **Rollout approval & existing-account assignments:** Get explicit owner approval on rollout timing and assign any comped/paid plans for existing hosted beta accounts before enabling enforcement.
+3. **Verified operator & owner rows:** Confirm `ANTEROOM_OPERATOR_USER_ID` is set on Fly and `GET /api/operator/plans` shows `plan_id = "unlimited"` rows in `seller_plans` for both approved owner UUIDs (so non-JWT paths such as MCP personal access tokens and background workers stay unlimited even if the migration's `auth.users` seed was skipped).
+4. **Dedicated release PR:** Flip `PLAN_LIMITS_ENFORCED = True` only in that approved release PR with updated Settings copy and end-to-end upgrade verification.
+
+Operators (`ANTEROOM_OPERATOR_USER_ID`) can inspect and assign plans:
+
+```sh
+# List assigned plans and current-month usage (includes limits_enforced status)
+curl -sS -H "Authorization: Bearer <operator-access-token>" \
+  "https://api.myanteroom.com/api/operator/plans"
+
+# Assign a seller to a tier (free, lister, starter, pro, business, unlimited)
+curl -sS -X PUT -H "Authorization: Bearer <operator-access-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"plan_id":"pro","billing_interval":"monthly","note":"Beta subscriber"}' \
+  "https://api.myanteroom.com/api/operator/plans/<seller-user-id>"
 ```

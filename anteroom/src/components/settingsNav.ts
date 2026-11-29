@@ -79,6 +79,8 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false): read
 }
 
 export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
+  { id: "subscription-plan", title: "Plan & Smart Credits", section: "usage", targetId: "subscription-plan",
+    searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "starter", "pro", "business"] },
   { id: "managed-usage", title: "Metered usage", section: "usage", targetId: "managed-usage",
     searchTerms: ["cost", "billing", "OpenRouter", "Photoroom"] },
   {
@@ -265,8 +267,15 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["extension", "connect chrome", "browser"],
   },
   {
+    id: "after-sale",
+    title: "After a sale",
+    section: "connections",
+    targetId: "after-sale",
+    searchTerms: ["sold", "sale", "delist", "delist other", "auto-adjust quantity", "quantity", "stock", "sale detection"],
+  },
+  {
     id: "extension-folder",
-    title: "Listing extension folder",
+    title: "Extension folder",
     section: "connections",
     targetId: "extension-folder",
     searchTerms: ["load unpacked", "chrome extensions", "developer mode"],
