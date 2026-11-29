@@ -130,7 +130,9 @@ Every hosted process (`services/worker_pressure.py`, #2358) logs:
 - `hosted process started role=…` at start and `hosted process stopped role=… reason=signal|worker_failed`
   on a normal stop. A start line with no stop line before it means the previous
   process was killed, for example by the kernel's OOM killer.
-- `worker pressure …` once a minute: the process's RSS, available memory, CPU
+- `worker pressure …` every 5 s for the first two minutes after start (startup
+  memory climbs then, and a deploy starts every scheduler at once), then once a
+  minute: the process's RSS, available memory, CPU
   steal since the last line, its child processes by program (`node:3/420mb` is
   three Node cloud runners using 420 MB), cloud runner operations running and
   waiting by kind, the photo bytes held by waiting operations, the oldest wait,

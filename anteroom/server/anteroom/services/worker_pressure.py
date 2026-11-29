@@ -24,6 +24,10 @@ log = logging.getLogger("anteroom.worker_pressure")
 
 PROC = Path("/proc")
 SAMPLE_INTERVAL_S = 60.0
+# Startup RSS climbs over roughly the first minute, and a deploy starts every
+# scheduler at once, so sample closely while the process starts.
+STARTUP_INTERVAL_S = 5.0
+STARTUP_WINDOW_S = 120.0
 _KIND = re.compile(r"[a-z][a-z0-9_.]{0,47}")
 
 _lock = threading.Lock()
@@ -212,13 +216,19 @@ def install() -> None:
         log.propagate = False
 
 
+def next_wait(elapsed: float, interval: float = SAMPLE_INTERVAL_S) -> float:
+    """Seconds until the next reading: every 5 s for the first two minutes."""
+    return STARTUP_INTERVAL_S if elapsed < STARTUP_WINDOW_S else interval
+
+
 def start_sampler(role: str, *, interval: float = SAMPLE_INTERVAL_S, proc: Path = PROC):
-    """Log a pressure line every ``interval`` seconds; returns a stop function."""
+    """Log pressure lines (closely at startup, then every ``interval`` s); returns a stop function."""
     stop = threading.Event()
+    started = time.monotonic()
 
     def run() -> None:
         previous = cpu_times(proc)
-        while not stop.wait(interval):
+        while not stop.wait(next_wait(time.monotonic() - started, interval)):
             try:
                 reading = sample(proc, previous_cpu=previous)
                 previous = reading["cpu"]

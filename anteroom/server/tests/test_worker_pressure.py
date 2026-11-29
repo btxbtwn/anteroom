@@ -139,3 +139,8 @@ def test_child_peak_rss_reads_vmhwm(tmp_path):
     root = _proc(tmp_path)
     assert worker_pressure.peak_rss_kb(201, root) == 205824
     assert worker_pressure.peak_rss_kb(999, root) is None
+
+
+def test_samples_closely_while_the_process_starts():
+    assert worker_pressure.next_wait(0) == worker_pressure.next_wait(119) == 5
+    assert worker_pressure.next_wait(120) == 60
