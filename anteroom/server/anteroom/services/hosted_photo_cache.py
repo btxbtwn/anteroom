@@ -17,6 +17,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -28,6 +29,9 @@ log = logging.getLogger(__name__)
 # 1 GiB: a few thousand average photos (0.9 MB measured), on the Machine's
 # disk-backed root filesystem rather than in its memory.
 DEFAULT_MAX_BYTES = 1024 * 1024 * 1024
+# A delete reaches only the process that ran it, so a copy another Machine kept
+# of a deleted photo (or a deleted account's photos) goes after at most a day.
+MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 def _default_root() -> Path:
@@ -43,9 +47,10 @@ def _default_max_bytes() -> int:
 
 
 class PhotoCache:
-    def __init__(self, root: Path, max_bytes: int):
-        self.root, self.max_bytes = root, max_bytes
+    def __init__(self, root: Path, max_bytes: int, max_age: float = MAX_AGE_SECONDS):
+        self.root, self.max_bytes, self.max_age = root, max_bytes, max_age
         self._index: OrderedDict[str, int] = OrderedDict()
+        self._kept_at: dict[str, float] = {}
         self._bytes = 0
         self._lock = threading.Lock()
         self._ready = False
@@ -83,14 +88,32 @@ class PhotoCache:
     # -- lookups ---------------------------------------------------------
     def _hit(self, key: str) -> Path | None:
         with self._lock:
-            if key not in self._index:
+            if not self._current(key):
                 return None
             self._index.move_to_end(key)
             return self._file(key)
 
+    def _current(self, key: str) -> bool:
+        """Whether ``key`` is kept and young enough; an expired entry goes. Call under the lock."""
+        if key not in self._index:
+            return False
+        if time.monotonic() - self._kept_at.get(key, 0.0) < self.max_age:
+            return True
+        self._remove(key)
+        return False
+
+    def _remove(self, key: str) -> None:
+        """Forget ``key`` and delete its file. Call under the lock."""
+        size = self._index.pop(key, None)
+        self._kept_at.pop(key, None)
+        if size is not None:
+            self._bytes -= size
+            self._file(key).unlink(missing_ok=True)
+
     def _lost(self, key: str) -> None:
         with self._lock:
             size = self._index.pop(key, None)
+            self._kept_at.pop(key, None)
             if size is not None:
                 self._bytes -= size
 
@@ -130,7 +153,7 @@ class PhotoCache:
     def has(self, key: str, owner: str) -> bool:
         self._require_owner(key, owner)
         with self._lock:
-            return key in self._index
+            return self._current(key)
 
     # -- changes ---------------------------------------------------------
     def keep(self, key: str, data: bytes) -> None:
@@ -150,10 +173,15 @@ class PhotoCache:
                 previous = self._index.pop(key, None)
                 if previous is not None:
                     self._bytes -= previous
+                now = time.monotonic()
                 self._index[key] = len(data)
+                self._kept_at[key] = now
                 self._bytes += len(data)
+                for old in [old for old, kept in self._kept_at.items() if now - kept >= self.max_age]:
+                    self._remove(old)
                 while self._bytes > self.max_bytes and self._index:
                     old, size = self._index.popitem(last=False)
+                    self._kept_at.pop(old, None)
                     self._bytes -= size
                     self._file(old).unlink(missing_ok=True)
         except OSError as exc:
@@ -170,10 +198,7 @@ class PhotoCache:
     def drop(self, keys: list[str]) -> None:
         with self._lock:
             for key in keys:
-                size = self._index.pop(key, None)
-                if size is not None:
-                    self._bytes -= size
-                    self._file(key).unlink(missing_ok=True)
+                self._remove(key)
 
     @property
     def size_bytes(self) -> int:
@@ -194,9 +219,9 @@ def cache() -> PhotoCache:
     return _cache
 
 
-def configure(root: Path, max_bytes: int = DEFAULT_MAX_BYTES) -> PhotoCache:
+def configure(root: Path, max_bytes: int = DEFAULT_MAX_BYTES, max_age: float = MAX_AGE_SECONDS) -> PhotoCache:
     """Start an empty cache at ``root``; tests use this to keep runs apart."""
     global _cache
     with _cache_lock:
-        _cache = PhotoCache(Path(root), max_bytes)
+        _cache = PhotoCache(Path(root), max_bytes, max_age)
     return _cache

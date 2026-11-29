@@ -249,3 +249,26 @@ def test_parallel_readers_share_one_cache_safely(storage):
         for key in keys:
             service_context.current().photos.read(key)
     assert sum(storage.gets.values()) == before
+
+
+def test_a_kept_photo_expires_after_its_maximum_age(storage, tmp_path, monkeypatch):
+    """A delete on another Machine never reaches this cache, so no copy outlives a day."""
+    now = [1000.0]
+    monkeypatch.setattr(hosted_photo_cache.time, 'monotonic', lambda: now[0])
+    hosted_photo_cache.configure(tmp_path / 'aged')
+    first, second = _stored(storage, color=(1, 2, 3)), _stored(storage, color=(4, 5, 6))
+    with _request(ALICE):
+        service_context.current().photos.read(first)
+    now[0] += hosted_photo_cache.MAX_AGE_SECONDS - 1
+    assert hosted_photo_cache.cache().has(first, ALICE)
+    now[0] += 1
+    assert not hosted_photo_cache.cache().has(first, ALICE)
+    with _request(ALICE):
+        service_context.current().photos.read(first)
+    assert storage.gets[first] == 2, 'An expired photo downloads again'
+    # Keeping another photo sweeps expired files from disk, even ones never asked for again.
+    now[0] += hosted_photo_cache.MAX_AGE_SECONDS
+    with _request(ALICE):
+        service_context.current().photos.read(second)
+    assert [path.name for path in (tmp_path / 'aged').iterdir()] == [hashlib.sha256(second.encode()).hexdigest()]
+    assert hosted_photo_cache.cache().size_bytes == len(storage.objects[second])

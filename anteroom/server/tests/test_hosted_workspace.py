@@ -642,7 +642,7 @@ def test_full_size_photo_bytes_cache_headers_require_matching_version(cloud, sig
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
     stored = {}
 
-    def storage(method, key, token, data=None):
+    def storage(method, key, token, data=None, **_kw):
         if method == 'POST':
             stored[key] = data
         return stored.get(key, b'')
