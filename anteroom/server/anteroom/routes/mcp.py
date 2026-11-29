@@ -318,6 +318,7 @@ async def _start_generations(result: dict, spec: dict, expired: Callable[[], boo
             skipped.append({"conversation_id": conv_id,
                             "reason": "Not started: the call ran out of time. Ask for this draft again."})
             continue
+        mcp_generation_tools.forget_mac_reads(conv_id)
         if spec.get("reads"):
             # Its photos are read first, in a task of its own that Stop cancels; it then
             # starts generation. The call does not wait for the reads.
@@ -341,7 +342,6 @@ def _start_reading_then_generating(conv_id: str, reads: dict) -> None:
     from anteroom.services import activity
     from anteroom.services.streaming import spawn
 
-    mcp_generation_tools.start_reading_on_the_mac(conv_id)
     activity.track_task(conv_id, mcp_reading_tools.READING_LABEL, spawn(_read_then_generate(conv_id, reads)))
 
 
@@ -349,18 +349,25 @@ async def _read_then_generate(conv_id: str, reads: dict) -> None:
     """The reads an agent asked for, saved to Item Details, then Generate once they have settled."""
     from anteroom.routes.chat import generate_listing
 
-    outcome = await mcp_reading_tools.read_before_generating(
-        conv_id, size_tag=bool(reads.get("size_tag")), measurements=bool(reads.get("measurements")),
-        garment=reads.get("garment"))
-    mcp_generation_tools.record_mac_reads(conv_id, outcome)
+    outcome: dict = {}
     try:
+        outcome = await mcp_reading_tools.read_before_generating(
+            conv_id, size_tag=bool(reads.get("size_tag")), measurements=bool(reads.get("measurements")),
+            garment=reads.get("garment"))
         await generate_listing(conv_id)
+    except asyncio.CancelledError:
+        # Stop before its generation started: say so, rather than the run before it.
+        mcp_generation_tools.record_mac_reads(conv_id, outcome, cancelled=True)
+        raise
     except HTTPException as exc:
         mcp_generation_tools.record_mac_reads(conv_id, outcome, error=str(exc.detail))
     except Exception:  # noqa: BLE001 - recorded for get_listing; the reads stay saved
         logging.getLogger(__name__).exception("MCP generate_listings could not start %s after reading", conv_id)
         mcp_generation_tools.record_mac_reads(
             conv_id, outcome, error="Generation did not start after the reads. Try Generate in Anteroom.")
+    else:
+        # Tied to the run it just started, which reports its own progress from here.
+        mcp_generation_tools.record_mac_reads(conv_id, outcome)
 
 
 @router.get("")

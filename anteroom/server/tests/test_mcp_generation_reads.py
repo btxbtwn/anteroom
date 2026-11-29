@@ -340,3 +340,164 @@ def test_the_hosted_worker_reads_then_generates_and_journals_the_outcome(
     refused, error = _call(client, "get_listing", {"conversation_id": conv_id},
                            {"Authorization": f"Bearer {other.json()['token']}"})
     assert error and "not found" in refused["error"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Stopped work never saves; later runs report their own outcome
+# ---------------------------------------------------------------------------
+
+
+def test_a_stop_while_reading_on_the_mac_saves_nothing_and_says_cancelled(
+    client, listing_model, generated, photo_model, yardstick,
+):
+    from anteroom.services import streaming
+
+    photo_model(FakeProvider([]))
+    hold = threading.Event()
+    yardstick["hold"] = hold
+    yardstick["answer"] = {"photos_read": 1, "measurements": {"pitToPit": {"status": "accepted", "value": 20.0}}}
+    conv_id = _draft(client)
+    _set_notes(conv_id, {"sku": "A4-1"})
+
+    async def finished_run(run):
+        return None
+
+    async def earlier_run():
+        run = streaming.start_generation(conv_id, finished_run)
+        await run.task
+
+    try:
+        # An earlier generation finished: its "completed" must not stand in for the stopped one.
+        client.portal.call(earlier_run)
+        assert _generation(client, conv_id)["state"] == "completed"
+        _call(client, "generate_listings", {"conversation_ids": [conv_id], "read_measurements": True})
+        end = time.monotonic() + 5
+        while yardstick["n"] == 0 and time.monotonic() < end:
+            time.sleep(0.02)
+        assert _generation(client, conv_id) == {"state": "reading"}
+        assert client.post(f"/api/conversations/{conv_id}/stop").status_code == 200
+        end = time.monotonic() + 5
+        while _generation(client, conv_id)["state"] == "reading" and time.monotonic() < end:
+            time.sleep(0.02)
+        assert _generation(client, conv_id) == {"state": "cancelled"}
+        # The read that was still running when Stop came finishes, and must save nothing.
+        hold.set()
+        time.sleep(0.3)
+        assert _generation(client, conv_id) == {"state": "cancelled"}
+        assert conv_id not in generated
+        assert _notes(conv_id) == {"sku": "A4-1"}
+    finally:
+        hold.set()
+        client.portal.call(streaming.reset_generations)
+
+
+def test_a_save_asked_to_stop_commits_nothing():
+    from time import monotonic
+
+    from anteroom.services import mcp_reading_tools
+
+    client = TestClient(app)
+    conv_id = _draft(client, photos=0)
+    reading = {"photos_read": 1, "status": "accepted", "size": "M", "sizes": ["M"]}
+    with SessionLocal() as db, pytest.raises(TimeoutError):
+        mcp_reading_tools._settle(
+            db, conv_id, lambda db, conv: mcp_reading_tools._fold_size(db, conv, reading, True),
+            monotonic() + 60, lambda: True)
+    assert not _notes(conv_id).get("size")
+
+
+def test_a_later_generation_reports_its_own_outcome_not_an_old_read_failure(
+    client, listing_model, photo_model, yardstick, monkeypatch,
+):
+    from fastapi import HTTPException
+
+    from anteroom.services import streaming
+
+    photo_model(FakeProvider([_found("M"), _found("M")]))
+
+    async def refuses(conv_id, resume=False):
+        raise HTTPException(400, "Connect an AI provider in Settings first.")
+
+    monkeypatch.setattr(chat, "generate_listing", refuses)
+    conv_id = _draft(client)
+    _call(client, "generate_listings", {"conversation_ids": [conv_id], "read_size_tag": True})
+    end = time.monotonic() + 5
+    while _generation(client, conv_id)["state"] in ("reading", "idle") and time.monotonic() < end:
+        time.sleep(0.02)
+    failed = _generation(client, conv_id)
+    assert failed["state"] == "failed" and failed["error"] == "Connect an AI provider in Settings first."
+    assert failed["reads"]["size_tag"]["outcome"] == "read"
+
+    async def finished_run(run):
+        return None
+
+    async def generate_in_anteroom():
+        run = streaming.start_generation(conv_id, finished_run)
+        await run.task
+
+    try:
+        # The seller presses Generate in Anteroom afterwards and it completes.
+        client.portal.call(generate_in_anteroom)
+        assert _generation(client, conv_id) == {"state": "completed"}
+
+        # And generate_listings without reads forgets the earlier reads too.
+        _call(client, "generate_listings", {"conversation_ids": [conv_id], "read_size_tag": True})
+        end = time.monotonic() + 5
+        while _generation(client, conv_id).get("error") is None and time.monotonic() < end:
+            time.sleep(0.02)
+        assert "reads" in _generation(client, conv_id)
+        recorded = []
+
+        async def starts(conv_id, resume=False):
+            recorded.append(conv_id)
+
+        monkeypatch.setattr(chat, "generate_listing", starts)
+        result, error = _call(client, "generate_listings", {"conversation_ids": [conv_id]})
+        assert not error and result["started"] == [conv_id] == recorded
+        assert "reads" not in _generation(client, conv_id)
+    finally:
+        client.portal.call(streaming.reset_generations)
+
+
+def test_a_hosted_stop_while_reading_saves_nothing(
+    cloud, signing_keys, storage, listing_model, photo_model, yardstick, monkeypatch,  # noqa: F811
+):
+    from sqlalchemy.orm import Session
+
+    from anteroom.services import background_tasks as queue, background_worker
+    from anteroom.services.hosted_context import for_seller
+    from anteroom.services.hosted_database import SellerDatabaseSession
+    from anteroom.services.service_context import use
+
+    client, engine = cloud
+    made = client.post("/api/settings/mcp-tokens", headers=headers(signing_keys, USER_ID),
+                       json={"name": "Lister", "permissions": {"listings": "write"}})
+    alice = {"Authorization": f"Bearer {made.json()['token']}"}
+    conv_id = _draft(client, extra_headers=alice)
+    photo_model(FakeProvider([]))
+    yardstick["answer"] = {"photos_read": 1, "measurements": {"pitToPit": {"status": "accepted", "value": 21.0}}}
+    _call(client, "generate_listings", {"conversation_ids": [conv_id], "read_measurements": True}, alice)
+    task_id, owner, token = queue.claim(engine)
+
+    async def stopped_while_reading(_provider, paths, garment):
+        # The seller presses Stop while the photos are being read.
+        with SellerDatabaseSession(user_id=owner, bind=engine) as db:
+            queue.cancel(db, task_id)
+        return yardstick["answer"]
+
+    monkeypatch.setattr(measure_read, "read_measurements", stopped_while_reading)
+    generated = []
+
+    async def generate(conversation_id, resume=False):
+        generated.append(conversation_id)
+        raise AssertionError("a stopped task must not generate")
+
+    monkeypatch.setattr(chat, "generate_listing", generate)
+    with use(for_seller(owner, task_lease=(task_id, token))), pytest.raises(queue.TaskLeaseExpired):
+        asyncio.run(background_worker._execute(task_id, token))
+    assert generated == []
+    with Session(engine) as db:
+        notes = parse_notes(db.get(Conversation, conv_id).notes)
+    assert "measurements" not in notes
+    listing, _ = _call(client, "get_listing", {"conversation_id": conv_id}, alice)
+    assert "reads" not in listing["generation"]

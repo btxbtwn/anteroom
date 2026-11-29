@@ -291,7 +291,7 @@ SAVE_ATTEMPTS = 5
 
 def _settle(
     db: Session, conv_id: str, fold: Callable[[Session, Conversation], tuple[dict[str, Any], str | None]],
-    deadline: float,
+    deadline: float, stopped: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Fold a reading into Item Details as they are now, and save it only if they have not changed since.
 
@@ -312,6 +312,14 @@ def _settle(
             db.rollback()
             return data
         same = Conversation.notes.is_(None) if before is None else Conversation.notes == before
+        lease = db.info.get("background_lease")
+        if lease is not None:
+            # A hosted draft task's read: the bulk update below skips the session's flush
+            # check, so check (and lock) the task's lease in this transaction first. A
+            # Stop or a replaced worker then saves nothing.
+            from anteroom.services.background_tasks import check_write_lease
+
+            check_write_lease(db, *lease)
         try:
             written = db.query(Conversation).filter(Conversation.id == conv_id, same).update(
                 {"notes": notes}, synchronize_session=False)
@@ -319,7 +327,7 @@ def _settle(
             # SQLite refuses a write from a read that another save has since overtaken: read again.
             db.rollback()
             continue
-        if monotonic() >= deadline:
+        if monotonic() >= deadline or stopped():
             db.rollback()
             raise TimeoutError
         if written == 1:
@@ -518,10 +526,15 @@ async def read_before_generating(
     from anteroom.services import measure_read, size_tag_read
     from anteroom.services.background_tasks import TaskLeaseExpired
 
+    import threading
+
     requested = [kind for kind, wanted in (("size_tag", size_tag), ("measurements", measurements)) if wanted]
     if not requested:
         return {}
     deadline = monotonic() + READ_BEFORE_GENERATING_SECONDS
+    # Set once this work is cancelled (Stop on the Mac): a save already handed to a
+    # worker thread then commits nothing, since cancelling does not stop the thread.
+    stop = threading.Event()
     outcomes: dict[str, dict[str, Any]] = {}
     try:
         inputs = await in_worker_session(_reading_inputs, conv_id, size_tag, measurements, garment)
@@ -548,8 +561,8 @@ async def read_before_generating(
 
                     def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
                         return _fold_measurements(db, conv, spec["garment"], reading, True)
-                data = await in_worker_session(_settle, conv_id, fold, deadline)
-        except TaskLeaseExpired:
+                data = await in_worker_session(_settle, conv_id, fold, deadline, stop.is_set)
+        except (TaskLeaseExpired, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - one read that fails must not stop the other or generation
             outcomes[kind] = {"outcome": "failed", "note": _failure(spec, exc)}
@@ -566,5 +579,9 @@ async def read_before_generating(
             for kind in to_read:
                 outcomes[kind] = {"outcome": "failed", "note": "The listing's photos could not be fetched. Nothing was saved."}
             return outcomes
-        await asyncio.gather(*(one(kind, paths) for kind in to_read))
+        try:
+            await asyncio.gather(*(one(kind, paths) for kind in to_read))
+        except asyncio.CancelledError:
+            stop.set()
+            raise
     return {kind: outcomes[kind] for kind in requested if kind in outcomes}

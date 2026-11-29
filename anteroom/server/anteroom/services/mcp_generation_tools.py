@@ -247,19 +247,25 @@ def generation_state(db: Session, conv_id: str) -> dict[str, Any]:
     from anteroom.services import activity
     from anteroom.services.listing_generation import FINISHING_LABEL
     from anteroom.services.mcp_reading_tools import READING_LABEL
-    from anteroom.services.streaming import active_generation, generation_outcome
+    from anteroom.services.streaming import active_generation, generation_outcome, runs_started
 
-    reads = _mac_reads.get(conv_id)
-    extra = {"reads": reads["reads"]} if reads and reads.get("reads") else {}
     running = activity.running(conv_id)
     if READING_LABEL in running:
-        return {"state": "reading", **extra}
+        return {"state": "reading"}
+    reads = _mac_reads.get(conv_id)
+    if reads is not None and reads["run"] != runs_started(conv_id):
+        # A newer run (Generate in Anteroom, or generate_listings without reads) replaced it.
+        reads = None
+    extra = {"reads": reads["reads"]} if reads and reads.get("reads") else {}
     conv = ConversationRepo(db).get(conv_id)
     if active_generation(conv_id) is not None or (conv is not None and conv.status == "in_progress"):
         return {"state": "running", **extra}
     if FINISHING_LABEL in running:
         # The stream has ended but its marketplace fields are still being written.
         return {"state": "running", **extra}
+    if reads and reads.get("cancelled"):
+        # Stopped while reading, or before its generation started.
+        return {"state": "cancelled", **extra}
     if reads and reads.get("error"):
         # The reads settled but generation did not start after them.
         return {"state": "failed", "error": reads["error"], **extra}
@@ -298,13 +304,22 @@ def reading_frame(reads: dict[str, Any]) -> str:
     return f"event: {READING_EVENT}\ndata: {json.dumps(reads, default=str)}\n\n"
 
 
-def start_reading_on_the_mac(conv_id: str) -> None:
+def forget_mac_reads(conv_id: str) -> None:
     """A new generate_listings forgets this draft's earlier read outcomes."""
     _mac_reads.pop(conv_id, None)
 
 
-def record_mac_reads(conv_id: str, reads: dict[str, Any], *, error: str | None = None) -> None:
-    _mac_reads[conv_id] = {"reads": reads, **({"error": error} if error else {})}
+def record_mac_reads(
+    conv_id: str, reads: dict[str, Any], *, error: str | None = None, cancelled: bool = False,
+) -> None:
+    """How a draft's reads went, tied to the run that followed them (or none, if none started).
+
+    Called once its generation has started or could not: a newer run then makes it stale.
+    """
+    from anteroom.services.streaming import runs_started
+
+    _mac_reads[conv_id] = {"reads": reads, "run": runs_started(conv_id),
+                           **({"error": error} if error else {}), **({"cancelled": True} if cancelled else {})}
 
 
 def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
