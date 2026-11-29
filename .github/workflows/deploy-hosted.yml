@@ -19,6 +19,8 @@ permissions:
   contents: read
   actions: read
   checks: read
+  # The gate reads open issues for a production-hold label.
+  issues: read
 
 env:
   FLY_APP: peaceful-meadowstone-6944
@@ -64,7 +66,8 @@ jobs:
           TRIGGER: ${{ github.event.workflow_run.head_sha || github.sha }}
         # Checks out the newest first-parent commit from the trigger to main's
         # tip that passed CI and has no pending changelog.d/ notes (their
-        # "Release Anteroom" commit ships that code). Skips when there is none.
+        # "Release Anteroom" commit ships that code). Skips when there is none,
+        # and while an open issue carries the production-hold label.
         run: |
           python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER"
           echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

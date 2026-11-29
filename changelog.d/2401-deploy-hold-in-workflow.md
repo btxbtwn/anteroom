@@ -1,0 +1,1 @@
+- Hosted updates go out on their own again after each change, and can be paused in one step when something needs checking first.
