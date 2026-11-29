@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1310 — 2026-11-29
+
+- eBay Collar Style is read from the collar in your photos, so point-collar and snap shirts are no longer marked "Button-Down" just because they are button-down shirts.
+
 ## 0.1.1309 — 2026-11-29
 
 - Etsy categories for men's and women's clothing now stay under Men's or Women's Clothing: button-downs no longer land in Kids', sweatshirts in Baby, pants in Pajamas or tops in Swimwear.
