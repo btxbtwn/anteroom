@@ -3,6 +3,7 @@ import io
 
 import pytest
 from PIL import Image
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
@@ -11,7 +12,88 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.models.conversation import Photo
 from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.seller_change import SellerChange
 from anteroom.services import hosted_photos
+
+
+def test_hosted_save_reuses_current_revision_and_still_notifies_seller(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=auth, json={'title': 'Coat'}).json()['id']
+    path = f'/api/conversations/{identity}/listing'
+    first = client.put(path, headers=auth, json={
+        'expected_revision_id': '', 'listing': {'title': 'Coat', 'price': 40},
+    })
+    assert first.status_code == 200, first.text
+    saved = first.json()
+    with Session(engine) as db:
+        current = db.get(Listing, identity)
+        current.validation_status = 'error'
+        current.scheduled_status = 'scheduled'
+        current.scheduled_revision_id = saved['revision_id']
+        db.commit()
+        previous_updated_at = current.updated_at
+        previous_change = db.get(SellerChange, (USER_ID, 'listings')).changed_at
+
+    second = client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': {**saved['listing'], 'price': 40.0},
+    })
+    assert second.status_code == 200, second.text
+    assert second.json() == saved
+    with Session(engine) as db:
+        current = db.get(Listing, identity)
+        assert current.updated_at > previous_updated_at
+        assert current.validation_status is None
+        assert current.scheduled_status != 'scheduled'
+        assert db.get(SellerChange, (USER_ID, 'listings')).changed_at > previous_change
+        assert db.query(ListingRevision).filter_by(conversation_id=identity).count() == 1
+
+    changed = client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': {**saved['listing'], 'price': 50},
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['revision_id'] != saved['revision_id']
+    assert client.get(path, headers=auth).json()['revision_count'] == 2
+    assert client.put(path, headers=auth, json={
+        'expected_revision_id': saved['revision_id'], 'listing': changed.json()['listing'],
+    }).status_code == 409
+
+
+def test_hosted_revision_history_reads_only_summary_fields(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=auth, json={'title': 'Coat'}).json()['id']
+    path = f'/api/conversations/{identity}'
+    with Session(engine) as db:
+        db.add_all([
+            ListingRevision(id='earlier', conversation_id=identity, user_id=USER_ID, source='import',
+                            parent_revision_id='missing', listing_json={'description': 'x' * 100_000}),
+            ListingRevision(id='later', conversation_id=identity, user_id=USER_ID, source='user_form',
+                            parent_revision_id='earlier', listing_json={'title': 'Coat'}),
+        ])
+        db.commit()
+
+    statements = []
+
+    def capture(_conn, cursor, statement, *_args):
+        if 'FROM listing_revisions' in statement:
+            statements.append((statement, len(cursor.description)))
+
+    event.listen(engine, 'after_cursor_execute', capture)
+    try:
+        response = client.get(f'{path}/revisions', headers=auth)
+    finally:
+        event.remove(engine, 'after_cursor_execute', capture)
+    assert response.status_code == 200, response.text
+    assert [(row['id'], row['source'], row['parent_revision_id'], row['title']) for row in response.json()] == [
+        ('later', 'user_form', 'earlier', 'Coat'),
+        ('earlier', 'import', None, ''),
+    ]
+    assert len(statements) == 1
+    statement, columns = statements[0]
+    assert 'listing_revisions.listing_json' not in statement
+    assert columns == 5
+    assert client.get(f'{path}/revisions', headers=headers(signing_keys, BOB)).status_code == 404
 
 
 @pytest.mark.parametrize('enabled', [True, False])

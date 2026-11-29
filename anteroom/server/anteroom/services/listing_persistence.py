@@ -126,6 +126,43 @@ def _drop_fixed_marketplace_errors(db: Session, conv_id: str, before: dict, afte
             row.error = row.error_code = row.error_fields = row.marketplace_message = None
 
 
+def revision_matches(
+    revision: ListingRevision, listing_json: dict, normalized_hash: str | None, *, verbatim: bool = False,
+) -> bool:
+    from anteroom.services.native_contract import MARKETS
+    from anteroom.services.seller_overrides import PRICE_FOLLOWERS, capture_locked
+    from anteroom.services.unsent_edits import normalized_listing_hash
+
+    before = revision.listing_json
+    if not isinstance(before, dict):
+        return False
+    if (revision.normalized_hash or normalized_listing_hash(before)) != normalized_hash:
+        return False
+    if verbatim:
+        return before == listing_json
+    # The unsent-edits hash ignores price follower metadata and can normalize
+    # titles, locked values and literal marketplace choices such as Depop parcel sizes.
+    return (
+        before.get("title") == listing_json.get("title")
+        and before.get(PRICE_FOLLOWERS) == listing_json.get(PRICE_FOLLOWERS)
+        and all(before.get(f"{market}_specifics") == listing_json.get(f"{market}_specifics") for market in MARKETS)
+        and capture_locked(before) == capture_locked(listing_json)
+    )
+
+
+def touch_revision(db: Session, conv_id: str, revision_id: str) -> bool:
+    # A bulk update does not invoke the flush hooks that normally fence the
+    # background worker's save and invalidate unpinned preflights after commit.
+    if (lease := db.info.get("background_lease")) is not None:
+        from anteroom.services.background_tasks import check_write_lease
+
+        check_write_lease(db, *lease)
+    if not ListingRepo(db).touch_current_revision(conv_id, revision_id):
+        return False
+    db.info.setdefault("saved_listings", set()).add(conv_id)
+    return True
+
+
 def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, parent_revision_id: str | None = None, *, expected_revision_id: str | None = None, commit: bool = True, use_saved_defaults: bool = False, depop_notes: dict | None = None, verbatim: bool = False) -> ListingRevision:
     """Save atomically; an empty expected id means no listing may exist yet.
 
@@ -200,19 +237,25 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
 
     if SNAPSHOT_RULES in listing_json:
         listing_json = {key: value for key, value in listing_json.items() if key != SNAPSHOT_RULES}
-    revision = repo.insert_revision(
-        conv_id, listing_json, source, parent_revision_id,
-        normalized_hash=normalized_listing_hash(listing_json),
-    )
-
     if source == "model_refinement":
-        from anteroom.services.chat_listing import recover_saved_chat_clears
+        from anteroom.services.chat_listing import recover_chat_clears
 
-        revision.listing_json = recover_saved_chat_clears(db, conv_id, revision)
-        listing_json = revision.listing_json
-        revision.normalized_hash = normalized_listing_hash(listing_json)
+        db.flush()
+        listing_json = recover_chat_clears(db, conv_id, listing_json, parent_revision_id)
 
-    repo.set_current_revision(conv_id, revision.id, expected_revision_id=expected_revision_id)
+    digest = normalized_listing_hash(listing_json)
+    if (
+        previous is not None
+        and previous.conversation_id == conv_id
+        and expected_revision_id in (None, previous.id)
+        and revision_matches(previous, listing_json, digest, verbatim=verbatim or source in {"native_schema", "auto_relist"})
+        and touch_revision(db, conv_id, previous.id)
+    ):
+        revision = previous
+        listing_json = before
+    else:
+        revision = repo.insert_revision(conv_id, listing_json, source, parent_revision_id, normalized_hash=digest)
+        repo.set_current_revision(conv_id, revision.id, expected_revision_id=expected_revision_id)
     if source not in {"native_schema", "auto_relist", "scheduled_publish", "sale_quantity_sync"}:
         from anteroom.services.draft_scheduling import unschedule_on_edit
 
@@ -248,7 +291,8 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         db.commit()
     else:
         db.flush()
-    db.refresh(revision)
+    if revision is not previous or (commit and db.expire_on_commit):
+        db.refresh(revision)
     if source in FILL_ON_SOURCES:
         # A newly chosen marketplace category has new fields for the listing agent to fill.
         if commit:

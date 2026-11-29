@@ -236,9 +236,9 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
     return True
 
 
-def recover_saved_chat_clears(db: Session, conv_id: str, revision) -> dict:
-    """Recover explicit clears from the chat reply that produced a saved revision."""
-    from anteroom.models.conversation import Message
+def recover_chat_clears(db: Session, conv_id: str, listing: dict, parent_revision_id: str | None) -> dict:
+    """Recover explicit clears from the chat reply before saving its revision."""
+    from anteroom.models.conversation import Message, utcnow
     from anteroom.services.fill_log import (
         _is_clear,
         extract_missing_fields,
@@ -246,15 +246,15 @@ def recover_saved_chat_clears(db: Session, conv_id: str, revision) -> dict:
         remember_chat_clears,
     )
 
-    listing = dict(revision.listing_json or {})
-    if revision.source != "model_refinement" or "reviewed_empty_fields" in listing:
+    if "reviewed_empty_fields" in listing:
         return listing
+    listing = dict(listing)
     query = db.query(Message).filter(
         Message.conversation_id == conv_id,
         Message.role == "assistant",
-        Message.created_at <= revision.created_at,
+        Message.created_at <= utcnow(),
     )
-    parent = ListingRepo(db).get_revision(revision.parent_revision_id) if revision.parent_revision_id else None
+    parent = ListingRepo(db).get_revision(parent_revision_id) if parent_revision_id else None
     if parent:
         query = query.filter(Message.created_at > parent.created_at)
     message = query.order_by(Message.created_at.desc()).first()

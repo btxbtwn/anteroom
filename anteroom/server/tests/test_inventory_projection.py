@@ -8,6 +8,7 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.repositories.queries import ListingRepo
 from anteroom.routes.hosted_workspace import inventory_response
 from anteroom.services import schema_migrations
 from anteroom.services.account_import import _row
@@ -222,13 +223,12 @@ def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(m
                 "marketplace_forms": {"unused": "x" * 1000},
             }, "user_form",
         )
-        rev2 = listing_persistence.save_revision(
-            db, "item", {
-                "title": "Wool coat", "price": 42,
-                "poshmark_specifics": {"originalPrice": 0},
-                "marketplace_forms": {"unused": "x" * 1000},
-            }, "user_form",
-        )
+        # Older saves could leave multiple revision IDs for equivalent content.
+        payload = {**rev1.listing_json, "poshmark_specifics": {"originalPrice": 0}}
+        repo = ListingRepo(db)
+        rev2 = repo.insert_revision("item", payload, "user_form",
+                                    normalized_hash=unsent_module.normalized_listing_hash(payload))
+        repo.set_current_revision("item", rev2.id)
         rev1_id = rev1.id
         rev2_id = rev2.id
         db.add(MarketplaceListing(
@@ -398,8 +398,10 @@ def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_c
         assert rev1.normalized_hash != old_hash
         assert rev1.normalized_hash == unsent_module.normalized_listing_hash(rev1.listing_json)
 
-        # Saving an identical copy of the updated payload must not show unsent edits.
-        rev2 = listing_persistence.save_revision(db, "item", dict(rev1.listing_json), "user_form")
+        # A historical copy with a different ID must not show unsent edits.
+        repo = ListingRepo(db)
+        rev2 = repo.insert_revision("item", dict(rev1.listing_json), "user_form", normalized_hash=rev1.normalized_hash)
+        repo.set_current_revision("item", rev2.id)
         db.commit()
         convs = db.query(Conversation).all()
         unsent_module._REVISIONS_MATCH.clear()
@@ -419,8 +421,6 @@ def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_c
 
         # If invalidate_revision_matches runs while unsent_edits is mid-read,
         # the call must neither KeyError nor write a stale pre-commit entry back.
-        from anteroom.repositories.queries import ListingRepo
-
         rev3 = listing_persistence.save_revision(db, "item", dict(rev1.listing_json), "user_form")
         db.commit()
         unsent_module._REVISIONS_MATCH.clear()
