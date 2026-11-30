@@ -1,1 +1,0 @@
-- Stop showing a false Chrome sign-in warning before Chrome connects, and close active marketplace sign-in toasts as soon as sign-in recovers.
