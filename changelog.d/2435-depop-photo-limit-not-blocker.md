@@ -1,1 +1,0 @@
-- Updating a Depop listing that has more than 8 photos no longer ends as a failed update. Depop still gets the first 8, and the photos section still shows which ones.

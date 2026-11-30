@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1364 — 2026-11-30
+
+- Updating a Depop listing that has more than 8 photos no longer ends as a failed update. Depop still gets the first 8, and the photos section still shows which ones.
+
 ## 0.1.1363 — 2026-11-30
 
 - AI assistants can now create untitled drafts for listing generation so generated titles are written from the photos instead of keeping a placeholder title, and can unlock seller-locked fields on existing drafts before regenerating.
