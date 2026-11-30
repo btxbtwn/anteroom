@@ -62,6 +62,79 @@ describe("marketplaceErrors", () => {
       .toBe("Your minimum price is too low.");
   });
 
+  it("deduplicates repeated eBay messages and strips redundant parameter indices", () => {
+    const storedUpc = '25002: A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank. (0=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 1=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 2=UPC)';
+    expect(humanizeMarketplaceDetail(storedUpc, "ebay", "eBay did not accept some of this listing's details."))
+      .toBe('UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.');
+
+    // Repeated sentences even without a parameter block (e.g. message + longMessage differing by quotes).
+    const repeatedSentences = '25002: A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank. UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.';
+    expect(humanizeMarketplaceDetail(repeatedSentences, "ebay", "eBay did not accept some of this listing's details."))
+      .toBe('UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.');
+
+    // Multiple distinct positional parameters drop indices without dropping distinct reasons.
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. (0=Item specific Color is missing.; 1=Item specific Color is missing.; 2=Color; 3=Item specific Size is missing.)",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Color is missing. Size is missing.");
+
+    // Pipe-separated duplicate eBay errors appear once, and distinct ones strip every leading error code.
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. Color is missing. | 25002: A user error has occurred. Color is missing.",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Color is missing.");
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. Color is missing. | 25002: A user error has occurred. Size is missing.",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Color is missing. Size is missing.");
+
+    // A richer follow-up clause replaces a shorter duplicate instead of showing both.
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. Invalid UPC. (0=Invalid UPC: 76705295115.)",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Invalid UPC: 76705295115.");
+
+    // Suffix-overlapping distinct errors are never collapsed into one in either order.
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. (0=Item specific Color is missing.; 1=Item specific Exterior Color is missing.)",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Color is missing. Exterior Color is missing.");
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. (0=Item specific Exterior Color is missing.; 1=Item specific Color is missing.)",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Exterior Color is missing. Color is missing.");
+    expect(humanizeMarketplaceDetail(
+      "Price is invalid. | Shipping price is invalid.",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Price is invalid. Shipping price is invalid.");
+    expect(humanizeMarketplaceDetail(
+      "The SKU is invalid. | Price must be positive. | Invalid price.",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("The SKU is invalid. Price must be positive. Invalid price.");
+
+    // Trailing HTTP status noise is stripped before unwrapping positional parameters.
+    expect(humanizeMarketplaceDetail(
+      "25002: A user error has occurred. (0=Item specific Color is missing.) (HTTP 400)",
+      "ebay",
+      "eBay did not accept some of this listing's details.",
+    )).toBe("Color is missing.");
+
+    // Non-parameter parentheticals are preserved.
+    expect(humanizeMarketplaceDetail(
+      "You can make an offer again in 47 hours. (once every 3 days)",
+      "mercari",
+      "Mercari did not send the offer.",
+    )).toBe("You can make an offer again in 47 hours. (once every 3 days).");
+  });
+
   it("identifies deleted drafts, settings targets, field labels, and delist error kinds", () => {
     expect(isDeletedDraftError({ state: "draft", error: "Depop refused the request (HTTP 404).", marketplace_message: "Could not find draft with id: [hidden]" })).toBe(true);
     expect(inferSettingsTarget("etsy", "Etsy needs a shipping profile. Choose one in Settings → Connections.", "missing_fields", []))

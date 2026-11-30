@@ -119,6 +119,94 @@ function normalizeComparison(text: string): string {
     .trim();
 }
 
+function containsNormalized(haystackNorm: string, needleNorm: string): boolean {
+  if (!haystackNorm || !needleNorm) return false;
+  return ` ${haystackNorm} `.includes(` ${needleNorm} `);
+}
+
+function isBareEcho(value: string, valueNorm: string): boolean {
+  return Boolean(valueNorm) && valueNorm.split(" ").length <= 3 && !/[.!?]$/.test(value.trim());
+}
+
+function cleanErrorClause(clause: string): string {
+  let clean = clause.trim();
+  clean = clean.replace(/^\d{4,6}:\s*/g, "");
+  clean = clean.replace(/^A user error has occurred\.\s*/i, "");
+  clean = clean.replace(/^Item specific\s+/i, "");
+  return stripTechnicalNoise(clean);
+}
+
+function deduplicateSentences(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((sentence) => sentence.trim()).filter(Boolean);
+  if (sentences.length <= 1) return text;
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const sentence of sentences) {
+    const norm = normalizeComparison(sentence);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    kept.push(sentence);
+  }
+  return kept.join(" ");
+}
+
+function unwrapMarketplaceSegment(segment: string): string[] {
+  let body = segment.trim();
+  body = body.replace(/\s*\(HTTP\s+\d{3}[^)]*\)/gi, "").trim();
+  body = body.replace(/^\d{4,6}:\s*/g, "");
+  body = body.replace(/^A user error has occurred\.\s*/i, "");
+  const paramMatch = body.match(/^(.*?)\s*\((\d+=.+)\)\s*$/);
+  if (!paramMatch) {
+    const cleaned = cleanErrorClause(body);
+    return cleaned ? [cleaned] : [];
+  }
+  const parts: string[] = [];
+  const rawBase = paramMatch[1].trim();
+  const baseNorm = normalizeComparison(rawBase);
+  const cleanedBase = cleanErrorClause(rawBase);
+  if (cleanedBase) parts.push(cleanedBase);
+
+  const keptParamNorms: string[] = [];
+  for (const entry of paramMatch[2].split(/;\s*(?=(?:\d+|[A-Za-z_][A-Za-z0-9_]*)=)/)) {
+    const trimmed = entry.trim();
+    const isPositional = /^\d+=/.test(trimmed);
+    const rawValue = isPositional ? trimmed.replace(/^\d+=/, "").trim() : trimmed;
+    const rawNorm = normalizeComparison(rawValue);
+    if (!rawNorm) continue;
+    if (isPositional) {
+      if (baseNorm && containsNormalized(baseNorm, rawNorm)) continue;
+      if (keptParamNorms.some((prev) => prev === rawNorm)) continue;
+      if (isBareEcho(rawValue, rawNorm) && keptParamNorms.some((prev) => containsNormalized(prev, rawNorm))) continue;
+      keptParamNorms.push(rawNorm);
+    }
+    const cleaned = cleanErrorClause(rawValue);
+    if (cleaned) parts.push(cleaned);
+  }
+  return parts;
+}
+
+function deduplicateClauses(clauses: readonly string[]): string {
+  const kept: { text: string; norm: string }[] = [];
+  for (const raw of clauses) {
+    const cleaned = deduplicateSentences(raw).trim();
+    if (!cleaned) continue;
+    const norm = normalizeComparison(cleaned);
+    if (!norm) continue;
+    if (kept.some((entry) => entry.norm === norm || entry.norm.startsWith(`${norm} `))) continue;
+    const next = { text: ensureSentence(cleaned), norm };
+    const supersededIndex = kept.findIndex((entry) => norm.startsWith(`${entry.norm} `));
+    if (supersededIndex >= 0) {
+      const remaining = kept.filter((entry) => !norm.startsWith(`${entry.norm} `));
+      remaining.splice(Math.min(supersededIndex, remaining.length), 0, next);
+      kept.length = 0;
+      kept.push(...remaining);
+      continue;
+    }
+    kept.push(next);
+  }
+  return kept.map((entry) => entry.text).join(" ");
+}
+
 function looksLikeJsonPayload(text: string): boolean {
   const trimmed = text.trim();
   return (trimmed.startsWith("{") && trimmed.endsWith("}"))
@@ -320,12 +408,9 @@ export function humanizeMarketplaceDetail(
   } else if (/^status\s+\S+$/i.test(candidate)) {
     return null;
   } else {
-    // Unwrap eBay parameter formatting like "25002: A user error has occurred. (0=Item specific Color is missing.)"
-    candidate = candidate.replace(/^\d{4,6}:\s*/g, "");
-    candidate = candidate.replace(/^A user error has occurred\.\s*/i, "");
-    candidate = candidate.replace(/\(0=([^)]+)\)/g, "$1");
-    candidate = candidate.replace(/^Item specific\s+/i, "");
-    candidate = stripTechnicalNoise(candidate);
+    // Unwrap eBay parameter formatting (e.g. "25002: A user error has occurred. (0=...; 1=...; 2=...)")
+    // and collapse repeated clauses or sentences across segments.
+    candidate = deduplicateClauses(segments.flatMap(unwrapMarketplaceSegment));
   }
 
   candidate = candidate.replace(/\s+/g, " ").trim();
