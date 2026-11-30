@@ -15,6 +15,7 @@ import concurrent.futures
 import copy
 import logging
 import re
+import threading
 from typing import Any
 
 from sqlalchemy import or_
@@ -363,12 +364,33 @@ def _saved_message(saved: list[str], missing: list[str]) -> str:
     return " ".join(parts)
 
 
+# Each marketplace's leaves as last read, with the tree version they belong to.
+# The trees are public and the same for every seller, and a seed import stamps
+# a new ``content_hash`` when one changes (services/category_tree_seed.py).
+_leaves: dict[str, tuple[str, tuple[dict, ...]]] = {}
+_leaves_lock = threading.Lock()
+
+
 def tree_leaves(db, marketplace: str) -> list[dict]:
-    """A marketplace's leaves already synced into Studio. Empty when that tree has not been stored."""
+    """A marketplace's leaves already synced into Studio. Empty when that tree has not been stored.
+
+    The rows are shared between calls: read them, never change them.
+    """
     from anteroom.models.catalog import CategoryTree, CategoryTreeNode
 
-    if db.get(CategoryTree, marketplace) is None:
+    tree = db.get(CategoryTree, marketplace)
+    if tree is None:
         return []
+    # eBay's tree is 18,000 leaves. Reading it for every generation and every
+    # category save kept a transaction open while the rows became Python
+    # objects: 14 s on a CPU-throttled worker (#2431). A tree with no hash was
+    # not written by a seed import, so nothing says when it changes.
+    version = tree.content_hash or ""
+    if version:
+        with _leaves_lock:
+            kept = _leaves.get(marketplace)
+        if kept is not None and kept[0] == version:
+            return list(kept[1])
     # Concurrent drafts need only these values. Hydrating every node before
     # filtering held the worker's pooled connections for seconds and starved
     # progress writes and lease checks.
@@ -376,7 +398,11 @@ def tree_leaves(db, marketplace: str) -> list[dict]:
         CategoryTreeNode.marketplace == marketplace,
         or_(CategoryTreeNode.is_leaf.is_(True), CategoryTreeNode.has_children.is_(False)),
     ).all()
-    return [{"id": row.category_id, "path": row.path} for row in rows]
+    leaves = tuple({"id": row.category_id, "path": row.path} for row in rows)
+    if version:
+        with _leaves_lock:
+            _leaves[marketplace] = (version, leaves)
+    return list(leaves)
 
 
 def _changed_market(field: str) -> str:
