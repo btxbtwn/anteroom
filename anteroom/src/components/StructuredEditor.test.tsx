@@ -13,7 +13,7 @@ vi.mock("@tanstack/react-query", async original => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) => ({
     isError: queryKey[0] === "native-editor-form" && state.formRefetchError,
     data: queryKey[0] === "native-editor-form"
-      ? { marketplace: "mercari", native: true, fields: state.fields }
+      ? { marketplace: queryKey[2] ?? "mercari", native: true, fields: state.fields }
       : queryKey[0] === "settings-pricing-rules" ? { enabled: state.rulesEnabled } : undefined,
   }),
   useMutation: () => ({ mutate: vi.fn(), isPending: false }),
@@ -128,6 +128,45 @@ describe("native row layout", () => {
       brand: "Nike",
       mercari_specifics: { brand: "Nike", noBrand: false },
     });
+  });
+
+  it("places Ant's field tool in Poshmark's Category label row instead of below the closest-match Looks right hint", () => {
+    state.fields = [
+      field("direct_category_ids.poshmark", {
+        label: "Category",
+        value: "women/accessories/scarves",
+        input_type: "cascade",
+        section: "Category",
+        cascade: [{
+          id: "women",
+          label: "Women",
+          items: [{
+            type: "category",
+            label: "Accessories",
+            value: "women/accessories",
+            children: [{ label: "Scarves & Wraps", value: "women/accessories/scarves" }],
+          }],
+        }],
+      }),
+    ];
+    const html = renderToStaticMarkup(
+      <StructuredEditor
+        convId="item"
+        listing={{ direct_category_ids: { poshmark: "women/accessories/scarves", poshmark_suggested: true } }}
+        tab="poshmark"
+        target={null}
+        disabled={false}
+        onChange={vi.fn()}
+        onAskChat={vi.fn()}
+      />,
+    );
+    expect(html.match(/aria-label="Fill Category with Ant"/g)).toHaveLength(1);
+    const toolIndex = html.indexOf('aria-label="Fill Category with Ant"');
+    const pickerIndex = html.indexOf("Women → Accessories");
+    const looksRightIndex = html.indexOf(">Looks right<");
+    expect(toolIndex).toBeGreaterThan(-1);
+    expect(toolIndex).toBeLessThan(pickerIndex);
+    expect(pickerIndex).toBeLessThan(looksRightIndex);
   });
 });
 
