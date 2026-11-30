@@ -117,6 +117,24 @@ class MarketplaceListingRepo:
                 .populate_existing().all())
         return {row.marketplace: as_dict(row) for row in rows}
 
+    def listing_urls_for(self, conv_ids) -> dict[str, dict[str, dict]]:
+        """``for_conversations`` with only each record's ``listing_url``, all that reading an item's live links needs.
+
+        The whole records carry marketplace answers, photo lists and stock
+        reads; timed passes over every live item read only the link.
+        """
+        ids = set(conv_ids)
+        if not ids:
+            return {}
+        rows = self.db.execute(
+            select(MarketplaceListing.conversation_id, MarketplaceListing.marketplace, MarketplaceListing.listing_url)
+            .where(MarketplaceListing.conversation_id.in_(ids))
+            .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc()))
+        grouped: dict[str, dict[str, dict]] = {}
+        for conv_id, marketplace, listing_url in rows:
+            grouped.setdefault(conv_id, {})[marketplace] = {} if listing_url is None else {"listing_url": listing_url}
+        return grouped
+
     def for_conversations(self, conv_ids) -> dict[str, dict[str, dict]]:
         ids = set(conv_ids)
         if not ids:

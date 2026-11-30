@@ -20,8 +20,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
-from sqlalchemy import case, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import case, or_, select
+from sqlalchemy.orm import Session, load_only
 
 from anteroom.database import in_worker_session
 from anteroom.models.automation import MarketplaceRelistLog, MarketplaceRelistRule
@@ -31,7 +31,9 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
+from anteroom.repositories.item_summaries import ItemSummary, summary_columns
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.queries import ListingRepo
 from anteroom.services import listing_mode, listing_persistence
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
@@ -513,8 +515,9 @@ def _eligible_candidates(
             return []
 
     age_cutoff = _sql_age_cutoff(rule, moment)
+    # Every live item is read on each pass: only the fields deciding whether it is due.
     query = (
-        db.query(MarketplaceListing, Conversation)
+        db.query(MarketplaceListing, *summary_columns(db))
         .select_from(Conversation)
         .outerjoin(
             MarketplaceListing,
@@ -547,7 +550,7 @@ def _eligible_candidates(
     )
     if conv_id is not None:
         query = query.filter(Conversation.id == conv_id)
-    rows = query.all()
+    rows = [(ml, ItemSummary(*item)) for ml, *item in query.options(load_only(*_DUE_FIELDS)).all()]
     if not rows:
         return []
 
@@ -603,7 +606,7 @@ def _eligible_candidates(
         updated = _as_naive_utc(ml.updated_at) or datetime.min
         return (has_ref, has_live, has_unsettled, updated)
 
-    best_by_conv: dict[str, tuple[MarketplaceListing | None, Conversation]] = {}
+    best_by_conv: dict[str, tuple[MarketplaceListing | None, ItemSummary]] = {}
     for ml, conv in rows:
         if conv.id in excluded_convs:
             continue
@@ -616,10 +619,7 @@ def _eligible_candidates(
     eligible_convs = [conv for _ml, conv in eligible_rows]
     conv_ids = [conv.id for conv in eligible_convs]
 
-    known_by_conv = listings_for(db, eligible_convs)
-    listings_by_conv = {row.conversation_id: row for row in db.query(Listing).filter(Listing.conversation_id.in_(conv_ids)).all()}
-    rev_ids = [row.current_revision_id for row in listings_by_conv.values() if row.current_revision_id]
-    revs_by_id = {row.id: row for row in db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all()} if rev_ids else {}
+    known_by_conv = listings_for(db, eligible_convs, native=MarketplaceListingRepo(db).listing_urls_for(conv_ids))
 
     targets = []
     for ml, conv in eligible_rows:
@@ -637,7 +637,7 @@ def _eligible_candidates(
 
     index = listed_index or ListedIndex()
     index.load(db, (conv.id for conv, _, ml in targets if ml is None or ml.listed_at is None))
-    candidates: list[dict[str, Any]] = []
+    due = []
     for conv, selected_id, matched_ml in targets:
         if matched_ml is not None and matched_ml.listed_at is not None:
             listed_at = matched_ml.listed_at
@@ -645,12 +645,31 @@ def _eligible_candidates(
             listed_at, _src = resolve_listed_at(
                 index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
             )
-        if not is_due_for_relist(rule.marketplace, listed_at, rule, moment):
-            continue
-
-        listing_row = listings_by_conv.get(conv.id)
-        rev = revs_by_id.get(listing_row.current_revision_id) if (listing_row and listing_row.current_revision_id) else None
-        data = dict(rev.listing_json) if (rev and isinstance(rev.listing_json, dict)) else {}
+        if is_due_for_relist(rule.marketplace, listed_at, rule, moment):
+            due.append((conv, selected_id, matched_ml, _as_naive_utc(listed_at)))
+    if not due:
+        return []
+    # Oldest listed items go first, bounded by daily cap. A listing's stored
+    # fields are read only for due items, oldest first, until the cap is met.
+    due.sort(key=lambda target: target[3] or datetime.min)
+    revision_ids = dict(db.execute(
+        select(Listing.conversation_id, ListingRevision.id)
+        .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+        .where(Listing.conversation_id.in_({conv.id for conv, *_ in due}))).all())
+    filters = rule.filters or {}
+    candidates: list[dict[str, Any]] = []
+    bodies: dict[str, dict] = {}
+    for position, (conv, selected_id, matched_ml, listed_at) in enumerate(due):
+        if not preview and len(candidates) >= remaining:
+            break
+        rev_id = revision_ids.get(conv.id)
+        if rev_id is not None and rev_id not in bodies and (preview or _needs_listing_fields(conv, matched_ml, filters)):
+            # Read this and the next listings' fields together, as many as the cap still needs.
+            batch = due[position:] if preview else due[position:position + remaining - len(candidates)]
+            wanted = {revision_ids[item.id] for item, _id, ml, _at in batch if item.id in revision_ids
+                      and (preview or _needs_listing_fields(item, ml, filters))} - bodies.keys()
+            bodies.update({revision: {} for revision in wanted} | ListingRepo(db).revision_bodies(wanted))
+        data = dict(bodies.get(rev_id) or {}) if rev_id is not None else {}
         notes = parse_notes(conv.notes)
         raw_labels = notes.get("vendooLabels") or ""
         labels = [part.strip() for part in str(raw_labels).split(",") if part.strip()]
@@ -681,18 +700,37 @@ def _eligible_candidates(
             "likes": likes,
             "labels": labels,
             "listing_id": selected_id,
-            "revision_id": rev.id if rev else None,
-            "listed_at": _as_naive_utc(listed_at),
+            "revision_id": rev_id,
+            "listed_at": listed_at,
         }
-        if not matches_filters(item, rule.filters or {}):
+        if not matches_filters(item, filters):
             continue
         if preview:
-            item.update(in_backoff=conv.id in in_backoff, conversation=conv, listing_fields=data)
+            item.update(in_backoff=conv.id in in_backoff, listing_fields=data)
         candidates.append(item)
 
-    # Oldest listed items go first, bounded by daily cap.
-    candidates.sort(key=lambda item: item["listed_at"] or datetime.min)
-    return candidates if preview else candidates[:remaining]
+    if preview and candidates:
+        # The preview checks each listing's readiness, which reads the whole item.
+        items = {conv.id: conv for conv in db.query(Conversation).filter(
+            Conversation.id.in_({item["conversation_id"] for item in candidates}))}
+        for item in candidates:
+            item["conversation"] = items.get(item["conversation_id"])
+    return candidates
+
+
+# What the due check reads from each live listing's record.
+_DUE_FIELDS = (
+    MarketplaceListing.id, MarketplaceListing.conversation_id, MarketplaceListing.marketplace,
+    MarketplaceListing.state, MarketplaceListing.listing_id, MarketplaceListing.listing_url,
+    MarketplaceListing.listed_at, MarketplaceListing.listed_price, MarketplaceListing.inventory_observation,
+    MarketplaceListing.created_at, MarketplaceListing.updated_at,
+)
+
+
+def _needs_listing_fields(item: ItemSummary, ml: MarketplaceListing | None, filters: dict[str, Any]) -> bool:
+    """Whether a due item's stored listing decides its price, title or a filter."""
+    return (ml is None or ml.listed_price is None or not item.title
+            or bool(filters.get("keywords")) or bool(filters.get("conditions")))
 
 
 def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 25) -> dict[str, Any]:
