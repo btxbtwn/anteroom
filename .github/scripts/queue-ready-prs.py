@@ -16,8 +16,9 @@ that meet the bar AGENTS.md sets for queuing by hand:
 Pull requests that add an Alembic revision merge one at a time. Two of them
 each pass alone, and main does not require a branch to be up to date, so
 merging both leaves two migration heads and stops the hosted deploy. One is
-queued only when no queued pull request adds a revision and its
-``down_revision`` is main's head.
+queued only when no queued pull request adds a revision (or has more files than
+one page, so might), its ``down_revision`` is main's head, and main has not
+moved since this pass checked it out.
 
 Queuing uses ``MERGE_LANE_TOKEN``, never the workflow's own token: GitHub
 starts no workflow from an event the workflow token causes, so the full stage
@@ -53,7 +54,7 @@ query($owner: String!, $name: String!, $cursor: String) {
         labels(first: 30) { nodes { name } }
         files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
         reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
-        comments(last: 40) { nodes { createdAt body } }
+        comments(last: 40) { pageInfo { hasPreviousPage } nodes { createdAt body } }
         commits(last: 1) { nodes { commit {
           committedDate
           statusCheckRollup { contexts(first: 100) {
@@ -85,6 +86,11 @@ def latest_checks(contexts: list[dict]) -> dict[str, str]:
         name: (run.get("conclusion") or "PENDING") if run.get("status") == "COMPLETED" else "PENDING"
         for name, run in newest.items()
     }
+
+
+def may_add_revision(pr: dict) -> bool:
+    """Adds an Alembic revision, or has more files than were read and so might."""
+    return bool(added_revisions(pr)) or pr["files"]["pageInfo"]["hasNextPage"]
 
 
 def added_revisions(pr: dict) -> list[str]:
@@ -126,9 +132,14 @@ def blocker(pr: dict) -> str | None:
     open_threads = sum(1 for thread in pr["reviewThreads"]["nodes"] if not thread["isResolved"])
     if open_threads:
         return f"{open_threads} open review thread(s)"
-    for comment in pr["comments"]["nodes"]:
+    comments = pr["comments"]["nodes"]
+    for comment in comments:
         if comment["body"].lstrip().startswith("Disarmed") and comment["createdAt"] > commit["committedDate"]:
             return "disarmed by a comment since its last commit"
+    # Older comments were not read. If even the oldest one read is newer than
+    # the head commit, a "Disarmed" among the unread ones could still apply.
+    if pr["comments"]["pageInfo"]["hasPreviousPage"] and min(c["createdAt"] for c in comments) > commit["committedDate"]:
+        return "too many comments since its last commit to read"
     return None
 
 
@@ -160,7 +171,7 @@ def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list
     """
     queue: list[dict] = []
     skipped: list[tuple[int, str]] = []
-    migration_queued = any(pr["autoMergeRequest"] and added_revisions(pr) for pr in prs)
+    migration_queued = any(pr["autoMergeRequest"] and may_add_revision(pr) for pr in prs)
     for pr in sorted(prs, key=lambda item: item["number"]):
         why = blocker(pr)
         revisions = added_revisions(pr)
@@ -168,7 +179,7 @@ def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list
             if migration_queued:
                 why = "another queued pull request adds an Alembic revision"
             elif main_head is None:
-                why = "main does not have a single Alembic head"
+                why = "main's single Alembic head could not be confirmed on this pass"
             elif len(revisions) != 1:
                 why = "adds more than one Alembic revision"
             elif revision_parents(pr, revisions[0]) != [main_head]:
@@ -180,6 +191,10 @@ def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list
         else:
             skipped.append((pr["number"], why))
     return queue, skipped
+
+
+def checkout_commit() -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def gh(*args: str, token: str | None = None, stdin: str | None = None) -> str:
@@ -213,7 +228,12 @@ def main() -> int:
         raw = gh("api", f"repos/{args.repo}/contents/{path}?ref={pr['headRefOid']}", "-H", "Accept: application/vnd.github.raw")
         return parents_of(raw)
 
-    queue, skipped = plan(open_pull_requests(args.repo), head_revision(Path(args.versions)), revision_parents)
+    prs = open_pull_requests(args.repo)
+    # Read after the list: a queued revision that merged in between is no longer
+    # open, and this checkout would still show the head from before it landed.
+    main_now = gh("api", f"repos/{args.repo}/commits/main", "--jq", ".sha").strip()
+    main_head = head_revision(Path(args.versions)) if main_now == checkout_commit() else None
+    queue, skipped = plan(prs, main_head, revision_parents)
     lines = [f"#{number}: not queued ({why})." for number, why in skipped]
     failed = False
     for pr in queue:

@@ -86,7 +86,9 @@ PRs that add an Alembic revision merge one at a time. Two such PRs each pass
 alone, and `main` does not require a branch to be up to date, so merging both
 leaves two migration heads and stops the hosted deploy. The workflow queues
 one only when no queued PR adds a revision and its `down_revision` is `main`'s
-head, lowest PR number first. Agents follow the same rule when queuing by hand.
+head, lowest PR number first. A queued PR with more files than one page counts
+as adding one, and if `main` moved while the pass was running, revision PRs
+wait for the next pass. Agents follow the same rule when queuing by hand.
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about

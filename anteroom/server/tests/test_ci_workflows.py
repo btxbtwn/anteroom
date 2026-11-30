@@ -544,7 +544,7 @@ def _pull(number: int = 1, **changes) -> dict:
         "labels": {"nodes": []},
         "files": {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "anteroom/src/app/App.tsx", "changeType": "MODIFIED"}]},
         "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": True}]},
-        "comments": {"nodes": []},
+        "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
         "commits": {"nodes": [{"commit": {
             "committedDate": "2026-11-29T09:00:00Z",
             "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": checks}},
@@ -588,8 +588,13 @@ def test_a_ready_pull_request_is_queued() -> None:
         ({"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": False}]}}, "1 open review thread(s)"),
         # A list cut short could hide a failed check or an open finding.
         ({"reviewThreads": {"pageInfo": {"hasNextPage": True}, "nodes": []}}, "too many review threads to read in one page"),
-        ({"comments": {"nodes": [{"createdAt": "2026-11-29T09:30:00Z", "body": "Disarmed: CI failed."}]}},
+        ({"comments": {"pageInfo": {"hasPreviousPage": False},
+                       "nodes": [{"createdAt": "2026-11-29T09:30:00Z", "body": "Disarmed: CI failed."}]}},
          "disarmed by a comment since its last commit"),
+        # Unread older comments that are all newer than the head could hide a "Disarmed".
+        ({"comments": {"pageInfo": {"hasPreviousPage": True},
+                       "nodes": [{"createdAt": "2026-11-29T09:30:00Z", "body": "Looks good."}]}},
+         "too many comments since its last commit to read"),
     ],
 )
 def test_a_pull_request_that_is_not_ready_stays_out_of_the_queue(changes: dict, why: str) -> None:
@@ -600,7 +605,10 @@ def test_a_pull_request_that_is_not_ready_stays_out_of_the_queue(changes: dict, 
 def test_a_newer_commit_or_a_passing_full_run_clears_what_blocked_before() -> None:
     lane = _load_script("queue-ready-prs")
     # Disarmed before the head commit: the push answered it.
-    assert lane.blocker(_pull(comments={"nodes": [{"createdAt": "2026-11-29T08:00:00Z", "body": "Disarmed: CI failed."}]})) is None
+    old = {"createdAt": "2026-11-29T08:00:00Z", "body": "Disarmed: CI failed."}
+    assert lane.blocker(_pull(comments={"pageInfo": {"hasPreviousPage": False}, "nodes": [old]})) is None
+    # Unread comments older than one that already predates the head cannot apply to it.
+    assert lane.blocker(_pull(comments={"pageInfo": {"hasPreviousPage": True}, "nodes": [old]})) is None
     rerun = [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS"),
              _check("CI", "FAILURE", "2026-11-29T10:00:00Z"), _check("CI", "SUCCESS", "2026-11-29T11:00:00Z")]
     assert lane.blocker(_pull(checks=rerun)) is None
@@ -627,7 +635,12 @@ def test_revision_pull_requests_are_queued_one_at_a_time_on_mains_head() -> None
     parents[4] = ["older"]
     assert plan([_with_revision(4), _with_revision(5)]) == ([], {
         4: "its Alembic revision is not on main's head head", 5: "its Alembic revision is not on main's head head"})
-    assert plan([_with_revision(2)], None) == ([], {2: "main does not have a single Alembic head"})
+    assert plan([_with_revision(2)], None) == ([], {2: "main's single Alembic head could not be confirmed on this pass"})
+    # A queued pull request with more files than were read might add a revision.
+    large = _pull(2, autoMergeRequest={"enabledAt": "2026-11-29T09:30:00Z"},
+                  files={"pageInfo": {"hasNextPage": True}, "nodes": []})
+    assert plan([large, _with_revision(3)]) == (
+        [], {2: "already queued", 3: "another queued pull request adds an Alembic revision"})
 
 
 def test_mains_alembic_head_is_read_from_its_revision_files(tmp_path: Path) -> None:
@@ -657,5 +670,7 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     assert checkout["with"] == {"ref": "main", "persist-credentials": "false"}
     assert queue["env"] == {"GH_TOKEN": "${{ github.token }}", "MERGE_LANE_TOKEN": "${{ secrets.MERGE_LANE_TOKEN }}"}
     script = (ROOT / ".github" / "scripts" / "queue-ready-prs.py").read_text()
+    # main's Alembic head counts only if main did not move after the checkout.
+    assert 'head_revision(Path(args.versions)) if main_now == checkout_commit() else None' in script
     assert '"--auto", "--merge"' in script and "--match-head-commit" in script
     assert "--admin" not in script and "--squash" not in script and "--rebase" not in script
