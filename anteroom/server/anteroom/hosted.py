@@ -479,7 +479,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.database import engine
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
-                hosted_promotion_scheduler, hosted_sale_checks, hosted_sales_scheduler,
+                hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
                 plaid_expenses,
             )
             from anteroom.services import background_tasks as queue
@@ -511,6 +511,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Frees the marketplace slot a restart left held and reads unconfirmed results.
                 (lambda: hosted_job_watchdog.serve(engine), 'anteroom-watchdog'),
                 (lambda: hosted_sales_scheduler.serve(engine), 'anteroom-sales'),
+                (lambda: hosted_revision_retention.serve(engine), 'anteroom-revision-retention'),
                 (lambda: plaid_expenses.serve(hosted=True), 'anteroom-plaid'),
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
