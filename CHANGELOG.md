@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1353 — 2026-11-30
+
+- Anteroom clears eligible older copies of hosted listings after keeping the 20 most recent unreferenced versions. Versions needed for publishing, sale handling, and price history stay available.
+
 ## 0.1.1352 — 2026-11-30
 
 - AI assistants connected to Anteroom can ask each draft to read its size tag and measurements from its saved photos before it generates, like Bulk upload's read buttons. Only blank Item Details fields are filled, a conflicting tag saves nothing, and each draft reports how its reads went.

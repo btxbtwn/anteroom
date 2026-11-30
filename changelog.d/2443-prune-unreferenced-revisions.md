@@ -1,1 +1,0 @@
-- Anteroom clears eligible older copies of hosted listings after keeping the 20 most recent unreferenced versions. Versions needed for publishing, sale handling, and price history stay available.
