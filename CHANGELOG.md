@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1362 — 2026-11-30
+
+- Fixed tapping **Looks right** on Poshmark's closest-match category hint on a phone so it clears the hint and keeps the category instead of being intercepted by the **Fill Category with Ant** button's touch target.
+
 ## 0.1.1361 — 2026-11-30
 
 - Refuse price pushes, automation approvals, and live auto-relist runs with 403 in sandbox mode before reaching marketplace code, while keeping local price edits and auto-relist dry runs working.
