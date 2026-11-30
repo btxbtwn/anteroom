@@ -99,10 +99,8 @@ def prepare(db: Session, conv, listing_json: dict, marketplace: str) -> dict:
     from anteroom.services.native_form import attach_form
 
     snapshot = prepare_listing_snapshot(db, conv, listing_json)
-    from anteroom.services import stock_locations
     from anteroom.services.seller_overrides import apply_marketplace_overrides
 
-    stock_locations.apply(db, conv, snapshot)
 
     apply_marketplace_overrides(snapshot, marketplace)
     if marketplace == "poshmark":

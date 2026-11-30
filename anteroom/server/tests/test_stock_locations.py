@@ -135,6 +135,41 @@ class ShipFromFollowsTheItemTest(_Locations):
             self.assertIn("Choose where this item is stocked", stop[0]["message"])
 
 
+class ReadinessAgreesWithListTest(_Locations):
+    """The marketplace panel must not show Ready for an item List would refuse."""
+
+    def item(self) -> str:
+        from anteroom.services.listing_persistence import save_revision
+
+        conv = ConversationRepo(self.db).create(title="Tee")
+        save_revision(self.db, conv.id, dict(LISTING), "user_form")
+        self.db.commit()
+        return conv.id
+
+    def test_two_locations_and_no_choice_is_not_ready_anywhere(self):
+        from anteroom.services import native_marketplaces
+
+        self.location("City A", "71101")
+        self.location("City B", "70112")
+        answer = native_marketplaces.preflight(self.item(), self.db)["marketplaces"]
+        self.assertTrue(answer)
+        for marketplace, result in answer.items():
+            self.assertFalse(result["ready"], marketplace)
+            self.assertTrue(any(gap["field"] == "stock_location" and gap["blocking"] for gap in result["gaps"]), marketplace)
+
+    def test_the_account_address_note_reaches_the_panel(self):
+        from anteroom.services import native_marketplaces
+
+        city_a = self.location("City A", "71101")
+        conv_id = self.item()
+        stock_locations.assign_location(self.db, ConversationRepo(self.db).get(conv_id), city_a.id)
+        self.db.commit()
+        with patch("anteroom.services.user_settings.get_ships_from_zip", return_value="70112"):
+            gaps = native_marketplaces.preflight(conv_id, self.db)["marketplaces"]["poshmark"]["gaps"]
+        note = [gap for gap in gaps if gap["field"] == "stock_location"]
+        self.assertEqual([gap["blocking"] for gap in note], [False])
+
+
 class EbayItemLocationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
