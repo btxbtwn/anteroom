@@ -111,6 +111,7 @@ export function sessionNotification(
   session: ExtensionSession | undefined,
   previous: ExtensionSessionState | undefined,
   hadSignIn = false,
+  chromeConnected = true,
 ): SessionAlert | null {
   if (!session || session.state === "unknown") return null;
   if (session.state === "expired") {
@@ -123,13 +124,19 @@ export function sessionNotification(
           : "Reconnect in Settings so cloud listing and sales checks can continue.",
       };
     }
+    if (!chromeConnected) return null;
     return {
       key: `${id}:expired:${session.expires_at ?? "cookie"}`,
       title: `${name} sign-in expired`,
       description: "Sign in again so listing can continue.",
     };
   }
-  if (session.state === "signed_out" && (previous === "signed_in" || hadSignIn)) {
+  if (
+    session.state === "signed_out"
+    && session.mode !== "cloud"
+    && chromeConnected
+    && (previous === "signed_in" || hadSignIn)
+  ) {
     return {
       key: `${id}:signed_out`,
       title: `${name} needs a sign-in`,

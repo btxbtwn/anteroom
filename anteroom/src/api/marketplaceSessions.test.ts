@@ -74,6 +74,22 @@ describe("chrome marketplace sign-in", () => {
       key: "poshmark:cloud-expired:100",
       title: "Poshmark cloud session expired",
     });
+    expect(sessionNotification("poshmark", "Poshmark", cloudExpired, "signed_in", true, false)).toMatchObject({
+      key: "poshmark:cloud-expired:100",
+      title: "Poshmark cloud session expired",
+    });
+  });
+
+  it("does not claim Chrome lost a sign-in when Chrome is disconnected or the row is an unconnected Cloud session", () => {
+    const cloudSignedOut = session({ state: "signed_out", mode: "cloud", cloud_connected: false });
+    expect(sessionNotification("depop", "Depop", cloudSignedOut, "signed_in", true, true)).toBeNull();
+    expect(sessionNotification("depop", "Depop", cloudSignedOut, undefined, true, false)).toBeNull();
+
+    const chromeSignedOut = session({ state: "signed_out", mode: "chrome" });
+    expect(sessionNotification("depop", "Depop", chromeSignedOut, "signed_in", true, false)).toBeNull();
+
+    const chromeExpired = session({ state: "expired", mode: "chrome", expires_at: 10 });
+    expect(sessionNotification("depop", "Depop", chromeExpired, "signed_in", true, false)).toBeNull();
   });
 });
 

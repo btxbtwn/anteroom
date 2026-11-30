@@ -552,7 +552,10 @@ async def marketplace_sessions():
                     "last_used_at": cloud_meta.get("last_used_at"),
                 }
             else:
-                use_cloud_state = (not chrome_connected) or (
+                # Only surface an unconnected Cloud row when a previously saved Cloud session
+                # actually expired. When Chrome is simply disconnected, keep Chrome's "unknown"
+                # state so the UI does not mistake an unprobed browser for a lost sign-in.
+                use_cloud_state = (
                     chrome_summary["state"] in {"signed_out", "unknown"} and cloud_meta.get("state") == "expired"
                 )
                 base = _public_session(cloud_meta) if use_cloud_state else chrome_summary
