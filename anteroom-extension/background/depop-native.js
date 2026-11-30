@@ -43,8 +43,7 @@ function depopPrice(listing) {
 // Anteroom sends the Depop form's own photos in order; Depop keeps eight.
 function depopChosenPhotos(photos) {
   const list = Array.isArray(photos) ? photos : [];
-  const capped = list.slice(0, 8);
-  return { photos: capped, omitted: Math.max(0, list.length - capped.length) };
+  return list.slice(0, 8);
 }
 
 function depopFormFields(listing, attributes) {
@@ -1872,15 +1871,11 @@ async function runDepopNative(msg, recovery = false) {
       await storeReceipt({ receipt_url: payload.draft_url, expected_photo_count: payload.expected_photo_count });
     };
   const photosChosen = () => {
-    const chosen = depopChosenPhotos(payload.photos);
-    payload.photos = chosen.photos;
-    if (chosen.omitted) payload.photo_warning = `Depop kept 8 photos and left ${chosen.omitted} off.`;
+    payload.photos = depopChosenPhotos(payload.photos);
   };
   try {
     if (payload.action === 'update') {
-      const updated = await depopAction(recovery ? 'check_update' : 'update', payload);
-      const warning = [updated.warning, payload.photo_warning].filter(Boolean).join(' ');
-      return { ...updated, ...(warning ? { warning } : {}) };
+      return await depopAction(recovery ? 'check_update' : 'update', payload);
     }
     if (payload.action === 'save_draft') {
       if (!recovery) payload.depop_fields = await depopResolvedFields(payload);
