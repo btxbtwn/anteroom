@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1368 — 2026-11-30
+
+- Your hosted account's timed sharing, offer and auto-relist checks now read only what they need from each listing, so they use far less of the hosted database's bandwidth. When and what they send is unchanged.
+
 ## 0.1.1367 — 2026-11-30
 
 - Say where each item is stocked. Add your stock locations under Settings → Listings, pick one in Item Details, and its listings ship from that ZIP. With two or more locations, an item needs one before it can be listed, and eBay's item location is checked before anything goes live.

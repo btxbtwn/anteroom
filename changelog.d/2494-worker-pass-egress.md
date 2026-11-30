@@ -1,1 +1,0 @@
-- Your hosted account's timed sharing, offer and auto-relist checks now read only what they need from each listing, so they use far less of the hosted database's bandwidth. When and what they send is unchanged.
