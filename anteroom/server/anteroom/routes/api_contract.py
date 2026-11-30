@@ -220,6 +220,8 @@ class ConversationSummary(ContractModel):
     """When a pending publish is scheduled, in UTC."""
     box_id: str | None = None
     """The wholesale box this item came out of."""
+    stock_location_id: str | None = None
+    """Where the item is stocked, which decides its ship-from."""
     settled_at: str | None = None
     unsettled_at: str | None = None
     created_at: str
@@ -286,7 +288,8 @@ class Conversation(ConversationSummary):
 
 class ConversationInput(ContractModel):
     """A new listing, or the fields of one to change. A field left out stays as it is;
-    a null ``box_id`` takes the listing out of its box."""
+    a null ``box_id`` takes the listing out of its box, and a null ``stock_location_id``
+    leaves the item with no stock location."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -296,6 +299,7 @@ class ConversationInput(ContractModel):
     """Item Details' changed keys, merged into the notes as they are now, so keys
     the server wrote since the notes were read survive. Measurements merge per field."""
     box_id: str | None = Field(None, max_length=100)
+    stock_location_id: str | None = Field(None, max_length=100)
 
 
 class FavoriteInput(ContractModel):

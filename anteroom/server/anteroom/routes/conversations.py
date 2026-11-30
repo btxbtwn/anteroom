@@ -43,6 +43,7 @@ class ConversationCreate(BaseModel):
     title: str | None = None
     notes: str | None = None
     box_id: str | None = None
+    stock_location_id: str | None = None
 
 
 @router.post("", response_model=Conversation, responses=NOT_FOUND)
@@ -50,7 +51,16 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
     repo = ConversationRepo(db)
     if body.box_id and boxes.get_box(db, body.box_id) is None:
         raise HTTPException(404, "Box not found")
+    if body.stock_location_id:
+        from anteroom.services import stock_locations
+
+        if stock_locations.get_location(db, body.stock_location_id) is None:
+            raise HTTPException(404, "Location not found")
     conv = repo.create(title=body.title, notes=body.notes, box_id=body.box_id)
+    if body.stock_location_id:
+        conv.stock_location_id = body.stock_location_id
+        db.commit()
+        db.refresh(conv)
     return _conv_response(conv)
 
 
@@ -138,6 +148,8 @@ class ConversationUpdate(BaseModel):
     note_changes: dict | None = None
     # Null takes the listing out of its box; leaving it out changes nothing.
     box_id: str | None = None
+    # Where the item is stocked. Null clears it; leaving it out changes nothing.
+    stock_location_id: str | None = None
 
 
 @router.post("/{conv_id}/settle", response_model=Conversation)
@@ -206,6 +218,14 @@ def update_conversation(conv_id: str, body: ConversationUpdate, db: Session = De
             boxes.assign_box(db, conv, body.box_id)
         except LookupError as exc:
             raise HTTPException(404, "Box not found") from exc
+        changed = True
+    if "stock_location_id" in body.model_fields_set and body.stock_location_id != conv.stock_location_id:
+        from anteroom.services import stock_locations
+
+        try:
+            stock_locations.assign_location(db, conv, body.stock_location_id)
+        except LookupError as exc:
+            raise HTTPException(404, "Location not found") from exc
         changed = True
     if changed:
         db.commit()
@@ -585,6 +605,7 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         status=conv.status,
         scheduled_publish_at=row.get("scheduled_publish_at"),
         box_id=conv.box_id,
+        stock_location_id=conv.stock_location_id,
         settled_at=_iso(conv.settled_at),
         unsettled_at=_iso(conv.unsettled_at),
         created_at=conv.created_at.isoformat() if conv.created_at else "",

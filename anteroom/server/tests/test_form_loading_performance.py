@@ -165,7 +165,8 @@ class EbayFormConcurrencyAndCacheTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(nested_sessions, 0, f"Expected 0 nested SessionLocal checkouts, saw {nested_sessions}")
         sql_queries = [q for q in queries if not q.startswith(("SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT "))]
-        self.assertLessEqual(len(sql_queries), 9, f"Expected <=9 SQL queries on warm eBay form, saw {len(sql_queries)}: {sql_queries}")
+        # One of these reads where the item is stocked, which decides its ship-from.
+        self.assertLessEqual(len(sql_queries), 10, f"Expected <=10 SQL queries on warm eBay form, saw {len(sql_queries)}: {sql_queries}")
         fields = {row["path"]: row for row in form["fields"]}
         self.assertEqual(fields["ebay_specifics.paymentPolicyId"]["value"], "p1")
         self.assertEqual(fields["ebay_specifics.Condition"]["value"], "3000")

@@ -83,6 +83,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "promotion_automations": "automations",
     "promotion_runs": "automations",
     "source_boxes": "sales",
+    "stock_locations": "settings",
     # Streamed generation progress: the device running it already polls live.
     "background_task_events": None,
     "cloud_operation_journals": None,

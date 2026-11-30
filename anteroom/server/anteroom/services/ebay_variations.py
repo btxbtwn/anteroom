@@ -363,6 +363,11 @@ async def execute(action: str, client: EbayClient, snapshot: dict, form: dict, f
     if action == "save_draft":
         await _verify_draft(client, group_key, fields, chosen, known)
         return {"ok": True, "state": "draft"}
+    if single.stock_location(snapshot) is not None:
+        # Read each variation's item location back before anything goes live.
+        for offer_id in known.values():
+            single.assert_item_location(await client.request("GET", f"/sell/inventory/v1/offer/{segment(offer_id)}"),
+                                        choices["merchantLocationKey"], snapshot)
     if not await _is_active(active):
         raise ValueError("The eBay listing stopped before it was published. List again to publish it.")
     pending["write"] = "publish"
@@ -420,6 +425,7 @@ async def update_live(client: EbayClient, snapshot: dict, form: dict, fields: di
     # Replacing the group updates the live listing; a row left out is removed from it (eBay refuses that after a sale).
     await client.request("PUT", f"/sell/inventory/v1/inventory_item_group/{segment(group_key)}",
                          body=group_body(fields, chosen, shared, image_urls[:single.MAX_PHOTOS]))
+    stocked = await single.stock_location_key(client, snapshot)
     for row in chosen["rows"]:
         offer = offers[row["sku"]]
         policies = offer.get("listingPolicies")
@@ -427,9 +433,12 @@ async def update_live(client: EbayClient, snapshot: dict, form: dict, fields: di
             policies = {}
         own = single.own_listing_choices(snapshot)
         policies = {**policies, **{key: value for key, value in own.items() if key != "merchantLocationKey"}}
-        body = offer_body(row, fields, own.get("merchantLocationKey") or offer.get("merchantLocationKey"), policies)
+        body = offer_body(row, fields, stocked or own.get("merchantLocationKey") or offer.get("merchantLocationKey"), policies)
         body.pop("includeCatalogProductDetails", None)
-        await client.request("PUT", f"/sell/inventory/v1/offer/{segment(str(offer['offerId']))}", body=body)
+        path = f"/sell/inventory/v1/offer/{segment(str(offer['offerId']))}"
+        await client.request("PUT", path, body=body)
+        if stocked is not None:
+            single.assert_item_location(await client.request("GET", path), stocked, snapshot)
     await _record(record, {"ebay_variant_offers": {sku: str(offer["offerId"]) for sku, offer in offers.items()}})
     await _confirm_live(client, chosen, offers, listing_id, fields)
     return {"ok": True, "state": "published", "listing_url": single._listing_url(listing_id)}

@@ -840,6 +840,18 @@
             "title": "Status",
             "type": "string"
           },
+          "stock_location_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the item is stocked, which decides its ship-from.",
+            "title": "Stock Location Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -997,7 +1009,7 @@
       },
       "ConversationInput": {
         "additionalProperties": false,
-        "description": "A new listing, or the fields of one to change. A field left out stays as it is;\na null ``box_id`` takes the listing out of its box.",
+        "description": "A new listing, or the fields of one to change. A field left out stays as it is;\na null ``box_id`` takes the listing out of its box, and a null ``stock_location_id``\nleaves the item with no stock location.",
         "properties": {
           "box_id": {
             "anyOf": [
@@ -1035,6 +1047,18 @@
               }
             ],
             "title": "Notes"
+          },
+          "stock_location_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock Location Id"
           },
           "title": {
             "anyOf": [
@@ -1245,6 +1269,18 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "stock_location_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the item is stocked, which decides its ship-from.",
+            "title": "Stock Location Id"
           },
           "title": {
             "anyOf": [

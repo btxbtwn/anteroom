@@ -123,7 +123,7 @@ struct ListingEditorView: View {
                                 generateButton
                             }
                         }
-                        GeneralListingFields(form: $model.form, options: model.options, api: model.api, focusPath: focusPath)
+                        GeneralListingFields(form: $model.form, options: model.options, api: model.api, listingID: model.listingID, focusPath: focusPath)
                     } else {
                         MarketplaceActionBar(editor: model, marketplace: tab, onFill: { fill($0, proxy: proxy) },
                                              onManage: { showingMarketplaces = true }, onChange: onSaved)

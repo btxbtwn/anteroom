@@ -101,7 +101,11 @@ def attach_form(snapshot: dict[str, Any], marketplace: str, *, db=None) -> dict[
     form = ({"overrides": {"categoryV2": (snapshot.get("marketplace_category_objects") or {}).get("mercari") or {}},
              "specifics": {}, "aspects": {}, "unresolved": []} if marketplace == "mercari"
             else vendoo_form(snapshot, marketplace, db=db))
-    zip_code = get_ships_from_zip()
+    from anteroom.services.stock_locations import stock_location
+
+    stocked = stock_location(snapshot)
+    # The item's own location decides the ship-from; the saved ZIP is for items without one.
+    zip_code = stocked["postal_code"] if stocked else get_ships_from_zip()
     if zip_code:
         form["ships_from_zip"] = zip_code
         if marketplace == "mercari":

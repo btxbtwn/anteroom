@@ -29,7 +29,7 @@ from anteroom.services.hosted_database import SellerDatabaseSession
 
 ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
 PREVIOUS_REVISION = "a4a9eee52599"
-PARENTS = ("source_boxes", "conversations", "automations", "promotion_automations", "jobs", "diagnostic_runs", "ebay_offer_rules", "marketplace_connections")
+PARENTS = ("source_boxes", "stock_locations", "conversations", "automations", "promotion_automations", "jobs", "diagnostic_runs", "ebay_offer_rules", "marketplace_connections")
 
 
 def references():

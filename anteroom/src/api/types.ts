@@ -854,6 +854,18 @@ export interface SourceStoreResults extends BoxTotals {
   boxes: number;
 }
 
+export interface StockLocation {
+  id: string;
+  name: string;
+  postal_code: string;
+  /** How many items are stocked here. */
+  items: number;
+}
+
+export interface StockLocations {
+  locations: StockLocation[];
+}
+
 export interface SourceBoxes {
   boxes: SourceBox[];
   stores: SourceStoreResults[];

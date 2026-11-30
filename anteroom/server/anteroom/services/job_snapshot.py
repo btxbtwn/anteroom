@@ -87,6 +87,10 @@ def prepare_listing_snapshot(
     from anteroom.services.depop_measurements import sync_depop_measurements
 
     sync_depop_measurements(listing_snapshot, conv_notes, clear_empty="measurements" in conv_notes)
+    from anteroom.services import stock_locations
+
+    # Readiness, the listing sheet and List all read this snapshot, so they agree on where the item ships from.
+    stock_locations.apply(db, conv, listing_snapshot)
     return listing_snapshot
 
 

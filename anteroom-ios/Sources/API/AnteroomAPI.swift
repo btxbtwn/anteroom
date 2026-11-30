@@ -102,6 +102,18 @@ final class AnteroomAPI: Sendable {
         return page.boxes
     }
 
+    /// The places the seller keeps stock (GET /api/stock-locations).
+    func stockLocations() async throws -> [StockLocation] {
+        struct Page: Decodable { let locations: [StockLocation] }
+        let page: Page = try await decode(request("GET", "api/stock-locations"))
+        return page.locations
+    }
+
+    /// Says where an item is stocked; nil leaves it with no location. Its listings ship from that ZIP.
+    func setStockLocation(_ id: String, locationID: String?) async throws {
+        _ = try await send(request("PATCH", "api/conversations/\(id)", json: StockLocationChoice(stockLocationID: locationID)))
+    }
+
     /// Suggests an item's measurements from photos not uploaded yet, the way
     /// the web's bulk upload does. The server reads at most 20. Saves nothing.
     func readMeasurements(jpegs: [Data], garment: SellerInputs.Garment) async throws -> MeasurementReading {

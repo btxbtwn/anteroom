@@ -37,6 +37,7 @@ from anteroom.services.relay_client import RelayError
 from anteroom.services.native_form import vendoo_form
 from anteroom.services import marketplace_schemas
 from anteroom.services.direct_preflight import Context, gap, requirement, seeded_leaf
+from anteroom.services.stock_locations import stock_location
 from anteroom.services.user_settings import get_ebay_listing_defaults, get_package_dimensions
 from anteroom.services.vendoo_specifics import is_not_applicable
 
@@ -602,12 +603,23 @@ def _location_enabled(item: dict) -> bool:
     return status == "ENABLED"
 
 
-async def _locations(client: EbayClient) -> list[dict]:
+def _location_address(item: dict) -> dict:
+    address = (item.get("location") or {}).get("address")
+    return address if isinstance(address, dict) else {}
+
+
+async def _account_locations(client: EbayClient) -> list[dict]:
+    """The account's enabled locations in the seller's country, each with the ZIP eBay holds for it."""
     country = (await asyncio.to_thread(seller_region)).country
     body = await client.request("GET", "/sell/inventory/v1/location", params={"limit": "100"})
-    return [{"id": str(item["merchantLocationKey"]), "title": str(item.get("name") or item["merchantLocationKey"])[:200]}
+    return [{"id": str(item["merchantLocationKey"]), "title": str(item.get("name") or item["merchantLocationKey"])[:200],
+             "postal_code": str(_location_address(item).get("postalCode") or "")[:5]}
             for item in body.get("locations", []) if isinstance(item, dict) and _location_enabled(item)
-            and ((item.get("location") or {}).get("address") or {}).get("country", "US") == country]
+            and _location_address(item).get("country", "US") == country]
+
+
+async def _locations(client: EbayClient) -> list[dict]:
+    return [{"id": row["id"], "title": row["title"]} for row in await _account_locations(client)]
 
 
 def _ship_from_postal_code() -> str | None:
@@ -620,9 +632,9 @@ def _ship_from_postal_code() -> str | None:
     return match.group(1) if match else None
 
 
-async def _create_ship_from_location(client: EbayClient) -> dict:
-    """Make the eBay inventory location from the ships-from ZIP in Settings → Listings."""
-    postal = await asyncio.to_thread(_ship_from_postal_code)
+async def _create_ship_from_location(client: EbayClient, postal: str | None = None) -> dict:
+    """Make the eBay inventory location for a ZIP: the item's, else the ships-from ZIP in Settings → Listings."""
+    postal = postal or await asyncio.to_thread(_ship_from_postal_code)
     if not postal:
         raise missing(
             "eBay has no inventory location. Enter your ships-from ZIP under Settings → Listings.",
@@ -689,6 +701,47 @@ def own_listing_choices(snapshot: dict | None) -> dict[str, str]:
     return {key: str(details[key]) for key in LISTING_CHOICE_KEYS if str(details.get(key) or "").strip()}
 
 
+async def stock_location_key(client: EbayClient, snapshot: dict | None) -> str | None:
+    """The eBay item location for an item with a stock location, or None when it has none.
+
+    The location must be at the ZIP the item is stocked at. One chosen on the
+    listing in another place is refused, and the account's default is never
+    used in its place; a location is made at that ZIP when the account has none.
+    """
+    stocked = stock_location(snapshot)
+    if stocked is None:
+        return None
+    postal, name = stocked["postal_code"], str(stocked.get("name") or stocked["postal_code"])
+    rows = await _account_locations(client)
+    own = own_listing_choices(snapshot).get("merchantLocationKey")
+    if own:
+        chosen = next((row for row in rows if row["id"] == own), None)
+        if chosen is None or chosen["postal_code"] != postal:
+            raise missing(
+                f"This item is stocked in {name} ({postal}), but the item location chosen on its eBay form is "
+                f"somewhere else. Choose a {name} location on the eBay form, or clear it.",
+                "ebay_specifics.merchantLocationKey",
+            )
+        return own
+    here = [row["id"] for row in rows if row["postal_code"] == postal]
+    if f"zip-{postal}" in here:
+        return f"zip-{postal}"
+    if here:
+        return here[0]
+    return (await _create_ship_from_location(client, postal))["id"]
+
+
+def assert_item_location(saved: dict, expected: str | None, snapshot: dict | None) -> None:
+    """Stop when eBay holds another item location than the one the item's stock location needs."""
+    if expected is None:
+        return
+    held = str((saved or {}).get("merchantLocationKey") or "")
+    if held != expected:
+        name = str((stock_location(snapshot) or {}).get("name") or "its stock location")
+        raise ValueError(f"eBay saved a different item location than {name}. Nothing was published. "
+                         "Check the item location on eBay, then List again.")
+
+
 async def listing_choices(client: EbayClient, snapshot: dict | None = None) -> dict[str, str]:
     profiles = await listing_profiles(client)
     defaults = {**(await asyncio.to_thread(get_ebay_listing_defaults)),
@@ -698,6 +751,10 @@ async def listing_choices(client: EbayClient, snapshot: dict | None = None) -> d
         "paymentPolicyId": _pick(profiles["payment"], defaults.get("payment_policy_id")),
         "returnPolicyId": _pick(profiles["return"], defaults.get("return_policy_id")),
     }
+    stocked = await stock_location_key(client, snapshot)
+    if stocked is not None:
+        chosen["merchantLocationKey"] = stocked
+        return chosen
     locations = profiles["locations"]
     if not locations and await asyncio.to_thread(_ship_from_postal_code):
         locations = [await _create_ship_from_location(client)]
@@ -1395,10 +1452,12 @@ async def _update_live(snapshot: dict, photos: list, binding: dict, record: Reco
         own = own_listing_choices(snapshot)
         policies = {**policies, **{key: value for key, value in own.items() if key != "merchantLocationKey"},
                     "bestOfferTerms": offer_terms(form, fields, snapshot)}
-        body = _offer_body(sku, fields, own.get("merchantLocationKey") or offer.get("merchantLocationKey"), policies)
+        stocked = await stock_location_key(client, snapshot)
+        body = _offer_body(sku, fields, stocked or own.get("merchantLocationKey") or offer.get("merchantLocationKey"), policies)
         body.pop("includeCatalogProductDetails")
         await client.request("PUT", f"/sell/inventory/v1/offer/{segment(offer_id)}", body=body)
         confirmed = await client.request("GET", f"/sell/inventory/v1/offer/{segment(offer_id)}")
+        assert_item_location(confirmed, stocked, snapshot)
         confirmed_id = str((confirmed.get("listing") or {}).get("listingId") or "")
         if confirmed.get("status") != "PUBLISHED" or confirmed_id != listing_id:
             raise ValueError("eBay has not confirmed the update on the same listing. Check eBay before trying again.")
@@ -1539,6 +1598,10 @@ async def _execute_listing(action: str, snapshot: dict, photos: list, binding: d
             if differences:
                 raise ValueError(f"eBay saved different values for: {', '.join(differences)}. Check the item before listing.")
             return {"ok": True, "state": "draft"}
+        if stock_location(snapshot) is not None:
+            # Read the item location back before anything goes live.
+            assert_item_location(await client.request("GET", f"/sell/inventory/v1/offer/{segment(offer_id)}"),
+                                 choices["merchantLocationKey"], snapshot)
         if not await _is_active(active):
             raise ValueError("The eBay listing stopped before it was published. List again to publish it.")
         pending = "publish"

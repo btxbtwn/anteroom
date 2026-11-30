@@ -101,6 +101,7 @@ def prepare(db: Session, conv, listing_json: dict, marketplace: str) -> dict:
     snapshot = prepare_listing_snapshot(db, conv, listing_json)
     from anteroom.services.seller_overrides import apply_marketplace_overrides
 
+
     apply_marketplace_overrides(snapshot, marketplace)
     if marketplace == "poshmark":
         from anteroom.services.poshmark_form import use_availability_id
@@ -207,6 +208,10 @@ def gaps(snapshot: dict, marketplace: str, context: Context | None = None) -> li
         importlib.import_module(module)
     context = context or Context()
     found = [item for check in _REQUIREMENTS.get(marketplace, []) for item in check(snapshot, context)]
+    if snapshot.get("stock_location_required"):
+        found.append(gap("stock_location", "Choose where this item is stocked. You keep stock in more than one place, "
+                         "so the ship-from is not assumed.", label="Stock location"))
+    found.extend(_account_ship_from(snapshot, marketplace))
     from anteroom.services.etsy_fields import etsy_eligible
     from anteroom.services.native_contract import gaps as native_form_gaps
 
@@ -225,6 +230,24 @@ def gaps(snapshot: dict, marketplace: str, context: Context | None = None) -> li
         if kept is not item and item.get("label") and not kept.get("label"):
             seen[same_answer(item["field"])] = {**kept, "label": item["label"]}
     return list(seen.values())
+
+
+# These take the ship-from from the seller's marketplace account, not from the listing.
+_ACCOUNT_SHIP_FROM = frozenset({"poshmark", "etsy"})
+
+
+def _account_ship_from(snapshot: dict, marketplace: str) -> list[dict]:
+    """Say so when the item is stocked away from the saved ZIP on a marketplace that
+    ships from the account's own address: Anteroom cannot set or read it there."""
+    from anteroom.services.stock_locations import stock_location
+    from anteroom.services.user_settings import get_ships_from_zip
+
+    stocked = stock_location(snapshot)
+    if marketplace not in _ACCOUNT_SHIP_FROM or stocked is None or stocked["postal_code"] == get_ships_from_zip():
+        return []
+    return [gap("stock_location", f"This item is stocked in {stocked['name']} ({stocked['postal_code']}). "
+                f"{NAMES[marketplace]} ships from the address on your {NAMES[marketplace]} account, which Anteroom "
+                "cannot check. Make sure it can ship from there.", blocking=False, label="Stock location")]
 
 
 # A marketplace form's copy of a shared field follows General until the seller

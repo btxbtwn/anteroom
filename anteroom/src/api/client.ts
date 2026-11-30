@@ -85,6 +85,7 @@ import type {
   SizeTagReadResult,
   SourceBoxInput,
   SourceBoxes,
+  StockLocations,
 } from "./types";
 import { readSse } from "./sse";
 import { AssistantRefused, type AssistantMemory, type AssistantMessage, type AssistantStreamHandlers, type AssistantThread } from "./assistant";
@@ -927,6 +928,15 @@ export const api = {
     update: (id: string, plan: SalePlan) => request<{ id: string }>(`/analytics/calendar/${seg(id)}`, { method: "PUT", body: JSON.stringify(plan) }),
     status: (id: string, status: SaleEventStatus) => request<{ ok: boolean }>(`/analytics/calendar/${seg(id)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
     remove: (id: string) => request<{ ok: boolean }>(`/analytics/calendar/${seg(id)}`, { method: "DELETE" }),
+  },
+
+  stockLocations: {
+    list: () => request<StockLocations>("/stock-locations"),
+    create: (body: { name: string; postal_code: string }) =>
+      request<StockLocations>("/stock-locations", { method: "POST", body: JSON.stringify(body) }),
+    update: (id: string, body: { name: string; postal_code: string }) =>
+      request<StockLocations>(`/stock-locations/${seg(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+    remove: (id: string) => request<StockLocations>(`/stock-locations/${seg(id)}`, { method: "DELETE" }),
   },
 
   boxes: {

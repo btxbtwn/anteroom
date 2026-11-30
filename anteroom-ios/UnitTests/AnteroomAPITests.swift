@@ -109,6 +109,26 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.last?.json?["box_id"] as? String, "box-1")
     }
 
+    func testStockLocationsDecodeAndAnItemIsPlacedOrCleared() async throws {
+        StubProtocol.answer(.init(status: 200, body: #"{"locations":[{"id":"a","name":"City A","postal_code":"71101","items":2}]}"#))
+        let locations = try await api.stockLocations()
+        XCTAssertEqual(locations.map(\.label), ["City A · 71101"])
+        XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/api/stock-locations")
+
+        let saved = #"{"id":"n","title":"Tee","status":"draft","created_at":"2026-11-01T10:00:00","updated_at":"2026-11-01T10:00:00","notes":""}"#
+        StubProtocol.answer(.init(status: 200, body: saved))
+        try await api.setStockLocation("n", locationID: "a")
+        let placed = try XCTUnwrap(StubProtocol.requests.last)
+        XCTAssertEqual(placed.httpMethod, "PATCH")
+        XCTAssertEqual(placed.url?.path, "/api/conversations/n")
+        XCTAssertEqual(placed.json?["stock_location_id"] as? String, "a")
+
+        StubProtocol.answer(.init(status: 200, body: saved))
+        try await api.setStockLocation("n", locationID: nil)
+        // Null clears the location; an absent key would leave it as it was.
+        XCTAssertTrue(StubProtocol.requests.last?.json?["stock_location_id"] is NSNull)
+    }
+
     func testReadMeasurementsSendsPhotosAndGarmentAsAForm() async throws {
         StubProtocol.answer(.init(status: 200, body: #"{"photos_read":1,"measurements":{"waist":{"status":"accepted","value":16,"reads":[16,16]}}}"#))
         let reading = try await api.readMeasurements(jpegs: [Data("one".utf8), Data("two".utf8)], garment: .pants)
