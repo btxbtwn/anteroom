@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1344 — 2026-11-30
+
+- Ask your connected agent to review a saved draft against its item photos and show the evidence for each field.
+
 ## 0.1.1343 — 2026-11-30
 
 - Finished changes reach the app sooner: a change that has passed its checks and review now starts its final tests on its own.
