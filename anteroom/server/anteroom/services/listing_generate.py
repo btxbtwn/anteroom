@@ -1333,7 +1333,7 @@ def _weight_from_mercari_package(listing: dict) -> bool:
     """
     import math
 
-    def ounces_of(pounds: object, ounces: object) -> float | None:
+    def ounces_of(pounds: str | float | None, ounces: str | float | None) -> float | None:
         try:
             total = float(pounds or 0) * 16 + float(ounces or 0)
         except (TypeError, ValueError):
