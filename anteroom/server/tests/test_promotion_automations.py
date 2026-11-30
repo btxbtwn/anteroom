@@ -398,6 +398,66 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.assertEqual(self.checked(), [item])
         self.assertEqual(self.promoted(), [])
 
+    def poshmark_refusal(self, types):
+        """Chrome's reply when Poshmark answers the post read with an error body of this type, per listing."""
+        original = self.answer
+
+        async def refuse(job, message_type, payload, timeout=0):
+            if message_type == "marketplace.promotion_check" and payload["listing_id"] in types:
+                return {"ok": False, "error": "Poshmark refused the read.", "error_code": "rejected", "safe_to_retry": True,
+                        "marketplace_message": types[payload["listing_id"]]}
+            return await original(job, message_type, payload, timeout)
+        return refuse
+
+    def test_poshmark_removed_listing_is_reported_once_then_waits_a_day_and_changes_nothing(self):
+        (first, removed), (second, live), (third, unclear) = self.items
+        for conv, post in self.items:
+            MarketplaceListingRepo(self.db).save(conv.id, "poshmark", {"listing_id": post, "state": "published"})
+        saved = self.create({**OFFER, "scope": "items", "conversation_ids": [first.id, second.id, third.id]})
+        self.enable(saved["id"])
+        # Another refusal on the same read says nothing about the listing being removed.
+        self.bridge.side_effect = self.poshmark_refusal({removed: "PostRemovedError", unclear: "InternalServerError"})
+
+        def round_errors():
+            self.db.expire_all()
+            self.bridge.reset_mock()
+            self.due(saved["id"])
+            with self.assertLogs("anteroom.listing_promotions", level="ERROR") as logs:
+                self.tick()
+            return [record.getMessage() for record in logs.records]
+
+        errors = round_errors()
+        self.assertEqual(sorted(self.checked()), sorted([removed, live, unclear]))
+        self.assertEqual(len([line for line in errors if "PostRemovedError" in line]), 1, errors)
+        self.assertEqual(len([line for line in errors if "InternalServerError" in line]), 1, errors)
+        self.assertEqual([sent["listing_id"] for sent in self.promoted()], [live])
+        refusal = self.db.query(ListingPromotion).filter_by(listing_id=removed).one()
+        self.assertEqual((refusal.state, refusal.sent_at), ("skipped", None))
+        # Poshmark's own word, without who removed it and never as a sale.
+        self.assertEqual(refusal.note, "Poshmark reports this listing was removed: PostRemovedError")
+        self.assertEqual(self.db.query(ListingPromotion).filter_by(listing_id=unclear).one().note,
+                         "Poshmark refused the read: InternalServerError")
+        # The next rounds read the unclear one again and report it; the removed one is neither read nor reported.
+        for _ in range(2):
+            errors = round_errors()
+            self.assertEqual(self.checked(), [unclear])
+            self.assertEqual([line for line in errors if "PostRemovedError" in line], [])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn(f"{promotion_automations.HELD_AFTER_REFUSAL} (1)",
+                          self.db.query(PromotionRun).order_by(PromotionRun.started_at.desc()).first().note)
+        self.assertEqual(self.db.query(ListingPromotion).filter_by(listing_id=removed).count(), 1)
+        self.assertEqual([sent["listing_id"] for sent in self.promoted()], [])
+        # Nothing was sent for it and its recorded status is untouched.
+        listing = self.db.query(MarketplaceListing).filter_by(conversation_id=first.id, marketplace="poshmark").one()
+        self.assertEqual((listing.state, listing.listing_id), ("published", removed))
+        self.assertTrue(self.db.get(PromotionAutomation, saved["id"]).enabled)
+        # The hold is bounded: a day later the scan reads it again.
+        self.db.query(ListingPromotion).filter_by(listing_id=removed).one().created_at = _now() - timedelta(hours=24, minutes=1)
+        self.db.commit()
+        errors = round_errors()
+        self.assertEqual(sorted(self.checked()), sorted([removed, unclear]))
+        self.assertEqual(len([line for line in errors if "PostRemovedError" in line]), 1, errors)
+
     def test_depop_product_not_found_waits_a_day_unless_a_like_arrives_and_unrecognized_404s_do_not(self):
         (first, _p0), (second, _p1) = self.items[:2]
         missing, older = "seller-missing-cami-top", "seller-older-bridge-top"
