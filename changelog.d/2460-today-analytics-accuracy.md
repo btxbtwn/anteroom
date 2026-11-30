@@ -1,2 +1,0 @@
-- Fix profit calculations so orders without a recorded shipping label cost never count buyer-paid shipping as profit, and show when fees or shipping costs are missing on Today and Analytics.
-- Align Analytics and Sales records date ranges with your local time zone and add a Today period filter so Today and Analytics match for evening sales.

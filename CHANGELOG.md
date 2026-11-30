@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1359 — 2026-11-30
+
+- Fix profit calculations so orders without a recorded shipping label cost never count buyer-paid shipping as profit, and show when fees or shipping costs are missing on Today and Analytics.
+- Align Analytics and Sales records date ranges with your local time zone and add a Today period filter so Today and Analytics match for evening sales.
+
 ## 0.1.1358 — 2026-11-30
 
 - Normalize spelled-out letter sizes (such as XLARGE, X-LARGE, EXTRA LARGE, and XXLARGE) to standard abbreviations (XL, XXL) when reading size tags.
