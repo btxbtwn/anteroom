@@ -79,7 +79,9 @@ def parse_time(value: object) -> float | None:
 
 
 def iso(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """ISO text that reads back as the same moment, so a saved time stays a true watermark."""
+    moment = datetime.fromtimestamp(round(seconds, 6), UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ" if moment.microsecond else "%Y-%m-%dT%H:%M:%SZ")
 
 
 def safe_role(value: object) -> str:

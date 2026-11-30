@@ -215,6 +215,16 @@ def test_running_again_with_what_was_reported_gives_nothing_new() -> None:
     assert again["state"] == first["state"]
 
 
+def test_an_event_with_a_fraction_of_a_second_is_reported_once() -> None:
+    event = exit_event(300, oom_killed=True)
+    event["timestamp"] += 615  # Fly stamps events in milliseconds
+    snapshots = [(NOW, [machine(events=[event])])]
+    first = run(snapshots)
+    assert signal.parse_time(first["state"]["oom_kill:worker"]["last_at"]) == event["timestamp"] / 1000
+    again = run(snapshots, known=first["state"])
+    assert again["status"] == "ok" and again["signals"][0]["action"] == "none"
+
+
 def test_a_repeat_updates_the_same_signal() -> None:
     first = run([(NOW, [machine(events=[exit_event(300, oom_killed=True)])])])
     events = [exit_event(300, oom_killed=True), exit_event(20, event_id="evt2", oom_killed=True)]
