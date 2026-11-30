@@ -45,10 +45,13 @@ workflow.
    only pushes to the PR's branch. Claude cannot edit `.github/`,
    `anteroom/VERSION` or `CHANGELOG.md`; a merge that conflicts in any of
    those paths is left to a person, with one note per head. For failed CI,
-   Claude reads the failed attempt's logs and reproduces the failure in a
-   detached checkout of the exact merge commit CI tested. It verifies the
-   repair there and pushes from the PR branch. If that checkout is
-   unavailable, the failure stays open. `post-autofix` then:
+   Claude reads the failed leaf jobs' logs (with post-job cleanup and service
+   container dumps stripped and budget shared across jobs) and reproduces the
+   failure in a detached checkout of the exact merge commit CI tested, using
+   the job's local Postgres 16 service via `review_bot.py run-pytest` when
+   testing Postgres or `ci_checkout`. It verifies the repair there and pushes
+   from the PR branch. If that checkout is unavailable, the failure stays open.
+   `post-autofix` then:
    - counts a finding, CI job or merge as fixed only when Claude's own commit
      is on the branch;
    - leaves failed CI jobs marked already addressed open for a passing CI run;

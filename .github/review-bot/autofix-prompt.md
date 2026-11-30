@@ -47,16 +47,20 @@ For every review finding:
    when the finding is about behavior. Never edit `.github/`, `anteroom/VERSION`
    or `CHANGELOG.md`, and never weaken a test to make it pass.
 3. Validate with the narrowest commands that cover the change, for example
-   `.venv/bin/python -m pytest -q <test file>` from `anteroom/`,
-   `npx vitest run <file>` from `anteroom/`, or
-   `node --test anteroom-extension/tests/<file>`. `./check.sh --fast` runs
-   everything CI checks for the changed components.
+   `.venv/bin/python -m pytest -q <test file>` from `anteroom/` (SQLite),
+   `python3 <bot scripts directory>/review_bot.py run-pytest --postgres -q <test file>`
+   (Postgres 16 is running in this job), `npx vitest run <file>` from
+   `anteroom/`, or `node --test anteroom-extension/tests/<file>`.
+   `./check.sh --fast` runs everything CI checks for the changed components.
 
 For every failed CI job in `ci-failures.json`:
 
 1. Read `ci-failed.log` and reproduce the failure in `ci_checkout` using the
    narrowest command that exercises it. The writable PR branch may lack code
-   from `main` that contributed to the failure.
+   from `main` that contributed to the failure. For backend pytest failures in
+   `ci_checkout`, run
+   `python3 <bot scripts directory>/review_bot.py run-pytest --ci-checkout -q <test>`
+   (add `--postgres` for `Studio backend Postgres` jobs).
 2. Make the smallest repair on the PR branch. Apply the same change in
    `ci_checkout` and run the reproduction again against the repaired merge.
    Record the tested SHA, command and result in `validation`. Commit and
