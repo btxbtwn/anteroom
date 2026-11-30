@@ -822,6 +822,8 @@ def test_general_category_fills_each_marketplace_category_on_a_hosted_save(cloud
 
 def test_hosted_inventory_reports_unsent_edits(cloud, signing_keys):  # noqa: F811
     from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services.hosted_revision_retention import _step
+    from test_revision_retention import seed_older_copies
 
     client, engine = cloud
     auth = headers(signing_keys)
@@ -838,7 +840,16 @@ def test_hosted_inventory_reports_unsent_edits(cloud, signing_keys):  # noqa: F8
     saved = client.put(path, headers=auth, json={'expected_revision_id': first['revision_id'],
         'listing': {**first['listing'], 'price': 30}})
     assert saved.status_code == 200
+    with Session(engine) as db:
+        original = db.get_one(ListingRevision, first['revision_id'])
+        seed_older_copies(db, original)
+    assert _step(engine, USER_ID, "") == identity
     assert row()['unsent_edits'] is True
+    history_url = f'/api/conversations/{identity}/revisions'
+    assert len(client.get(history_url, headers=auth).json()) == 23
+    published = client.get(f'{history_url}/{first["revision_id"]}', headers=auth)
+    assert published.status_code == 200
+    assert published.json()['listing']['price'] == 25
     assert client.get('/api/conversations', headers=headers(signing_keys, BOB)).json() == []
 
 

@@ -101,7 +101,16 @@ class SaleDelistFollowupTest(unittest.TestCase):
             self.assertEqual(self._still(), [])
 
     def test_the_follow_up_delists_what_is_due_and_never_the_marketplace_that_sold(self):
+        from anteroom.repositories.revision_retention import prune_listing
+        from anteroom.services.listing_persistence import save_revision
+        from test_revision_retention import seed_older_copies
+
+        rev = save_revision(self.db, self.conv.id, {"title": "Vintage tee", "quantity": 1, "price": 20},
+                            source="manual")
+        seed_older_copies(self.db, rev)
         self._sold()
+        self.assertEqual(prune_listing(self.db, self.conv.user_id, self.conv.id), 3)
+        self.db.commit()
         sales = self._sales()
         self._run()
         touched = sorted(call.args[2]["marketplace"] for call in self.bridge.call_args_list)
