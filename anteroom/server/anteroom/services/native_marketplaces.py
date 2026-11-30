@@ -915,7 +915,7 @@ async def prepare_mercari_relist(conv_id: str, revision_id: str, job_id: str) ->
 
     snapshot, photos = await in_worker_session(_preflight, conv_id, "mercari", ListRequest(revision_id=revision_id))
     binding = {"operation_id": job_id, "revision_id": revision_id}
-    payload = await asyncio.to_thread(_execute_payload, "mercari", "prepare_relist", binding, snapshot, photos, "")
+    payload = await asyncio.to_thread(_execute_payload, "mercari", "prepare_relist", binding, snapshot, photos)
 
     def pin_photos(db: Session) -> None:
         # Copy before checking out a connection. The same worker either attaches
