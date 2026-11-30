@@ -1,0 +1,1 @@
+- Opening inventory right after an update no longer makes the same photo thumbnail several times at once, so photos and drafts load with less waiting.

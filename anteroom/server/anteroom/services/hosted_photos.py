@@ -175,14 +175,62 @@ def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: st
         if kept is not None:
             _thumbs.move_to_end(entry)
             return kept
-    stored = size in KEPT_THUMB_SIZES
-    made = _stored_thumbnail(rendition_key(key, size), token) if stored else None
-    if made is None:
-        made = _make_thumbnail(storage_call('GET', key, token, owner=owner), size)
-        if stored:
-            _store_thumbnail(rendition_key(key, size), made, token)
-    _keep(entry, made)
+        build = _building.get(entry)
+        builder = build is None
+        if build is None:
+            build = _building[entry] = _Build()
+    if not builder:
+        # Another request is already making this one: take its answer instead of
+        # reading and decoding the same photo again.
+        if not build.done.wait(THUMB_WAIT_SECONDS):
+            raise HTTPException(503, 'Could not upload or load the photo. Please try again.')
+        if build.error is not None:
+            raise build.error
+        return build.made
+    keep_in_storage = False
+    try:
+        stored = size in KEPT_THUMB_SIZES
+        made = _stored_thumbnail(rendition_key(key, size), token) if stored else None
+        if made is None:
+            made = _make_thumbnail(storage_call('GET', key, token, owner=owner), size)
+            keep_in_storage = stored
+        _keep(entry, made)
+        build.made = made
+    except BaseException as error:
+        build.error = error
+        raise
+    finally:
+        # Out of the table before waking the others, so a request after a
+        # failure starts a fresh attempt instead of joining a finished one.
+        with _thumbs_lock:
+            _building.pop(entry, None)
+        build.done.set()
+    if keep_in_storage:
+        # After the waiting requests have their answer: they need the bytes, not the copy.
+        _store_thumbnail(rendition_key(key, size), made, token)
     return made
+
+
+# A request waits this long for another request's build of the same thumbnail.
+# Each Storage step of a build has its own deadline, but a photo that arrives
+# slowly can outlast them, and a waiting request must not hang with it.
+THUMB_WAIT_SECONDS = 60.0
+
+
+class _Build:
+    """One thumbnail being made; requests for the same one wait here for it."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.made = b''
+        self.error: BaseException | None = None
+
+
+# Thumbnails being made right now, guarded by ``_thumbs_lock``. A list screen
+# asks for the same cover from several requests at once after a deploy empties
+# ``_thumbs``; without this each one read the full photo, decoded it and tried
+# to store it, and Storage kept only the first (#2426).
+_building: dict[tuple[str, str, int], _Build] = {}
 
 
 def _stored_thumbnail(name: str, token: str) -> bytes | None:
