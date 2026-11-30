@@ -19,6 +19,21 @@ from anteroom.models.stock_location import StockLocation
 REQUIRED_FIELD = "stock_location"
 
 
+MOVED = "The item's stock location changed after scheduling; review where it ships from and reschedule before publishing."
+
+
+def _unschedule(db: Session, conversation_ids) -> None:
+    """A scheduled publish was approved for one ship-from. A different one needs the seller's review."""
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+
+    for conversation_id in conversation_ids:
+        unschedule_on_edit(db, conversation_id, reason=MOVED)
+
+
+def _stocked_at(db: Session, location_id: str) -> list[str]:
+    return [row[0] for row in db.query(Conversation.id).filter(Conversation.stock_location_id == location_id).all()]
+
+
 class StockLocationError(ValueError):
     """A name or ZIP the seller has to correct."""
 
@@ -63,6 +78,8 @@ def update_location(db: Session, location: StockLocation, name: object, postal_c
     text, postal = _clean(name, postal_code)
     if _taken(db, text, location.id):
         raise StockLocationError(f"You already have a location named {text}.")
+    if postal != location.postal_code:
+        _unschedule(db, _stocked_at(db, location.id))
     location.name, location.postal_code = text, postal
     db.commit()
     db.refresh(location)
@@ -71,6 +88,7 @@ def update_location(db: Session, location: StockLocation, name: object, postal_c
 
 def delete_location(db: Session, location: StockLocation) -> None:
     """Forget the location. Its items stay, with no location until the seller picks one."""
+    _unschedule(db, _stocked_at(db, location.id))
     db.query(Conversation).filter(Conversation.stock_location_id == location.id).update(
         {Conversation.stock_location_id: None})
     db.delete(location)
@@ -80,6 +98,8 @@ def delete_location(db: Session, location: StockLocation) -> None:
 def assign_location(db: Session, conv: Conversation, location_id: str | None) -> None:
     if location_id and get_location(db, location_id) is None:
         raise LookupError(location_id)
+    if (location_id or None) != conv.stock_location_id:
+        _unschedule(db, [conv.id])
     conv.stock_location_id = location_id or None
 
 

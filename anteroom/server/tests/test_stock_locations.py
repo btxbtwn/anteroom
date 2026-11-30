@@ -170,6 +170,53 @@ class ReadinessAgreesWithListTest(_Locations):
         self.assertEqual([gap["blocking"] for gap in note], [False])
 
 
+class ScheduledPublishNeedsReviewAfterAMoveTest(_Locations):
+    """A publish scheduled for one ship-from is not sent from another the seller never reviewed."""
+
+    def scheduled(self, location: StockLocation):
+        from datetime import UTC, datetime, timedelta
+
+        from anteroom.models.listing import Listing
+        from anteroom.services.listing_persistence import save_revision
+
+        conv = ConversationRepo(self.db).create(title="Tee")
+        save_revision(self.db, conv.id, dict(LISTING), "user_form")
+        conv.stock_location_id = location.id
+        listing = self.db.query(Listing).filter(Listing.conversation_id == conv.id).one()
+        listing.scheduled_status = "scheduled"
+        listing.scheduled_publish_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=2)
+        self.db.commit()
+        return conv, listing
+
+    def still_scheduled(self, listing) -> bool:
+        self.db.commit()
+        self.db.refresh(listing)
+        return listing.scheduled_status == "scheduled"
+
+    def test_moving_the_item_unschedules_it(self):
+        city_a, city_b = self.location("City A", "71101"), self.location("City B", "70112")
+        conv, listing = self.scheduled(city_a)
+        stock_locations.assign_location(self.db, conv, city_a.id)
+        self.assertTrue(self.still_scheduled(listing))
+        stock_locations.assign_location(self.db, conv, city_b.id)
+        self.assertFalse(self.still_scheduled(listing))
+
+    def test_changing_the_locations_zip_unschedules_its_items_but_a_rename_does_not(self):
+        city_a = self.location("City A", "71101")
+        _conv, listing = self.scheduled(city_a)
+        stock_locations.update_location(self.db, city_a, city_a.name + " shop", "71101")
+        self.assertTrue(self.still_scheduled(listing))
+        stock_locations.update_location(self.db, city_a, city_a.name, "71105")
+        self.assertFalse(self.still_scheduled(listing))
+
+    def test_removing_the_location_unschedules_its_items(self):
+        city_a = self.location("City A", "71101")
+        _conv, listing = self.scheduled(city_a)
+        self.made.remove(city_a.id)
+        stock_locations.delete_location(self.db, city_a)
+        self.assertFalse(self.still_scheduled(listing))
+
+
 class EbayItemLocationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
@@ -263,6 +310,12 @@ class StockLocationRoutesTest(_Locations):
         location = next(row for row in created.json()["locations"] if row["name"] == name)
         self.made.append(location["id"])
         self.assertEqual((location["postal_code"], location["items"]), ("71101", 0))
+
+        born_there = self.client.post("/api/conversations", json={"title": "Hat", "stock_location_id": location["id"]})
+        self.assertEqual(born_there.json()["stock_location_id"], location["id"])
+        self.client.delete(f"/api/conversations/{born_there.json()['id']}")
+        self.assertEqual(self.client.post("/api/conversations",
+                                          json={"title": "Hat", "stock_location_id": "missing"}).status_code, 404)
 
         conv = self.client.post("/api/conversations", json={"title": "Tee"}).json()
         placed = self.client.patch(f"/api/conversations/{conv['id']}", json={"stock_location_id": location["id"]})

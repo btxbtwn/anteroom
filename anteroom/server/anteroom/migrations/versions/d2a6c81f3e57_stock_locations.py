@@ -59,7 +59,7 @@ def upgrade() -> None:
             sa.Column("id", sa.String(), nullable=False),
             sa.Column("user_id", sa.String(36), nullable=False, server_default=LOCAL_OWNER),
             sa.Column("name", sa.String(80), nullable=False),
-            sa.Column("postal_code", sa.String(5), nullable=False),
+            sa.Column("postal_code", sa.String(), nullable=False),
             sa.Column("created_at", sa.DateTime(), nullable=False),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
             sa.PrimaryKeyConstraint("id"),

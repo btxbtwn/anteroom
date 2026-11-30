@@ -25,6 +25,6 @@ class StockLocation(SellerOwned, Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
-    postal_code: Mapped[str] = mapped_column(String(5), nullable=False)
+    postal_code: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)

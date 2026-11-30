@@ -43,6 +43,7 @@ class ConversationCreate(BaseModel):
     title: str | None = None
     notes: str | None = None
     box_id: str | None = None
+    stock_location_id: str | None = None
 
 
 @router.post("", response_model=Conversation, responses=NOT_FOUND)
@@ -50,7 +51,16 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
     repo = ConversationRepo(db)
     if body.box_id and boxes.get_box(db, body.box_id) is None:
         raise HTTPException(404, "Box not found")
+    if body.stock_location_id:
+        from anteroom.services import stock_locations
+
+        if stock_locations.get_location(db, body.stock_location_id) is None:
+            raise HTTPException(404, "Location not found")
     conv = repo.create(title=body.title, notes=body.notes, box_id=body.box_id)
+    if body.stock_location_id:
+        conv.stock_location_id = body.stock_location_id
+        db.commit()
+        db.refresh(conv)
     return _conv_response(conv)
 
 

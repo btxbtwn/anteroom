@@ -296,9 +296,14 @@ def edit_conversation(identity: str, body: contract.ConversationInput, db=Depend
     assert_idle(db, identity)
     if "box_id" in body.model_fields_set:
         check_box(db, body.box_id)
-    check_stock_location(db, body.stock_location_id)
     changes = body.model_dump(exclude_unset=True)
     note_changes = changes.pop('note_changes', None)
+    if 'stock_location_id' in changes:
+        from anteroom.services import stock_locations
+        try:
+            stock_locations.assign_location(db, row, changes.pop('stock_location_id'))
+        except LookupError as exc:
+            raise HTTPException(404, 'Location not found') from exc
     for key, value in changes.items():
         setattr(row, key, value)
     if note_changes:
