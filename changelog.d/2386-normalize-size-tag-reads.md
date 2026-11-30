@@ -1,0 +1,1 @@
+- Normalize spelled-out letter sizes (such as XLARGE, X-LARGE, EXTRA LARGE, and XXLARGE) to standard abbreviations (XL, XXL) when reading size tags.

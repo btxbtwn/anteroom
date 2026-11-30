@@ -12,11 +12,27 @@ from collections.abc import Iterable
 from typing import Any
 
 
+def canonical_size(size: Any) -> str:
+    """Shorten spelled-out US letter sizes (``XLARGE`` -> ``XL``, ``XXLARGE`` -> ``XXL``).
+
+    Leaves ranges (``XL (18/20)``), numeric/waist/shoe sizes (``34x32``, ``10.5``, ``0``),
+    petite/tall codes (``PS``, ``XLT``), and ``One Size`` unchanged.
+    """
+    text = "" if size is None else str(size).strip()
+    if not text or "(" in text:
+        return text
+    compact = re.sub(r"[\s.\-]+", "", text.upper())
+    short = _abbreviate_words(compact)
+    if short != compact:
+        return short
+    if _REPEATED_SIZE.fullmatch(compact) or _COUNTED_SIZE.fullmatch(compact) or compact == "M":
+        return compact
+    return text
+
+
 def size_key(size: Any) -> str:
     """A size as one spelling, so a tag reading ``Large (12/14)`` or ``2X`` matches ``L`` or ``2XL``."""
-    text = re.sub(r"[\s.\-]+", "", _TAG_RANGE.sub("", str(size or "")).upper())
-    text = _SIZE_WORDS.get(text, text)
-    text = _X_WORD.sub(lambda match: match.group(1) + match.group(2)[0], text)
+    text = _abbreviate_words(re.sub(r"[\s.\-]+", "", _TAG_RANGE.sub("", str(size or "")).upper()))
     if counted := _COUNTED_SIZE.match(text):
         return f"{counted.group(1)}X{counted.group(2) or 'L'}"
     if repeated := _REPEATED_SIZE.match(text):
@@ -95,6 +111,12 @@ def title_names_size(title: Any, size: Any) -> bool:
     return any(size_key(word) == key for word in (*words, *pairs))
 
 
+def _abbreviate_words(compact: str) -> str:
+    compact = _SIZE_WORDS.get(compact, compact)
+    compact = _EXTRA_WORD.sub(lambda match: "X" * (len(match.group(1)) // 5) + match.group(2)[0], compact)
+    return _X_WORD.sub(lambda match: match.group(1) + match.group(2)[0], compact)
+
+
 def _squashed(text: str) -> str:
     return re.sub(r"[\s.\-]+", "", text).casefold()
 
@@ -131,6 +153,8 @@ _SIZE_WORDS = {
     "EXTRASMALL": "XS", "XSMALL": "XS", "SMALL": "S", "MEDIUM": "M", "LARGE": "L",
     "EXTRALARGE": "XL", "XLARGE": "XL", "XXLARGE": "XXL", "XXXLARGE": "XXXL",
 }
+# Extra Extra Large and Extra Extra Small, as XXL and XXS.
+_EXTRA_WORD = re.compile(r"^((?:EXTRA){1,4})(LARGE|SMALL)$")
 # 3X-Large and XX-Small, as 3XL and XXS.
 _X_WORD = re.compile(r"^([2-9]?X+)(LARGE|SMALL)$")
 # 2XL, 3XS, and plus sizing's 2X, which is 2XL.
