@@ -1,1 +1,0 @@
-- Add a read-only check that tells a hosted worker out-of-memory kill, unexpected exit, restart or stall apart from saved Fly data and logs. Nothing runs it or sends alerts yet.

@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1346 — 2026-11-30
+
+- Add a read-only check that tells a hosted worker out-of-memory kill, unexpected exit, restart or stall apart from saved Fly data and logs. Nothing runs it or sends alerts yet.
+
 ## 0.1.1345 — 2026-11-30
 
 - Opening inventory right after an update no longer makes the same photo thumbnail several times at once, so photos and drafts load with less waiting.
