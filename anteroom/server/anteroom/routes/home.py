@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
@@ -47,6 +47,21 @@ def get_home_summary(
 ):
     response.headers["Cache-Control"] = "no-store"
     return home_dashboard.home_summary(db, tz_name=timezone)
+
+
+# The hosted app answers GET /api/home here, ahead of ``router``. Every open
+# screen asks again after each change, and the summary reads the whole shop,
+# so it is a snapshot kept per seller (hosted_read_snapshots): a repeat with
+# nothing changed costs a version check. The Mac reads its own database.
+hosted_router = APIRouter(prefix="/api/home", tags=["home"])
+
+
+@hosted_router.get("", response_model=HomeSummary)
+async def get_hosted_home_summary(request: Request, response: Response, timezone: str = Query("UTC", max_length=100)):
+    response.headers["Cache-Control"] = "no-store"
+    # Today's figures and snoozes also move with the clock.
+    return await request.app.state.seller_reads.read(
+        f"home:{timezone}", lambda db: home_dashboard.home_summary(db, tz_name=timezone), refresh_seconds=60)
 
 
 @router.post("/goals", response_model=GoalChangeResult)

@@ -65,6 +65,10 @@ class RequestTimingMiddleware:
                 # A command arriving during the poll wait returns 200; an empty wait returns 204.
                 if scope["method"] == "GET" and route == "/api/browser-relay/next" and message["status"] in (200, 204):
                     allowance += WAIT_S
+                # A snapshot read that waited for its seller's next build is
+                # not slow for that wait (hosted_read_snapshots.REBUILD_SECONDS).
+                held = details.get("held_ms", 0)
+                allowance += held / 1000 if isinstance(held, int) else 0
                 if elapsed >= allowance:
                     details.update(phases.snapshot())
                     log.warning("Slow response: %s %s %s %dms%s", scope["method"], route,

@@ -557,3 +557,92 @@ def test_open_screens_share_one_still_listed_read_per_seller(cloud, signing_keys
     other = client.get('/api/marketplace-sales/still-listed', headers=bob)
     assert other.json()['items'] == [{'saleId': 'sale-2'}]
     assert len(reads) == 2
+
+
+def test_a_burst_of_changes_rebuilds_once_per_interval_for_every_open_client(monkeypatch):
+    cache = snapshots.SellerReadSnapshots()
+    interval = 0.2
+    monkeypatch.setattr(snapshots, 'REBUILD_SECONDS', {'inventory': interval})
+    version, builds, late = [0], [], []
+    monkeypatch.setattr(snapshots, '_version', lambda *_: version[0])
+
+    def load(_owner, _read):
+        builds.append(version[0])
+        return version[0]
+
+    monkeypatch.setattr(snapshots, '_load', load)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        with use(context('alice')):
+            async def upload():
+                # Fifty photos, one commit every 20 ms.
+                for _ in range(50):
+                    version[0] += 1
+                    await asyncio.sleep(0.02)
+
+            async def screen(writer):
+                # Every open tab and phone asks again after each change it hears about.
+                while not writer.done():
+                    asked = version[0]
+                    if await cache.read('inventory', lambda db: None) < asked:
+                        late.append(asked)
+                    await asyncio.sleep(0.01)
+
+            started = loop.time()
+            writer = asyncio.create_task(upload())
+            await asyncio.gather(writer, *(screen(writer) for _ in range(4)))
+            # The read after the last change sees it.
+            assert await cache.read('inventory', lambda db: None) == 50
+            return loop.time() - started
+
+    elapsed = asyncio.run(run())
+    assert not late, 'No answer may be older than the request that asked for it'
+    assert len(builds) <= elapsed / interval + 2, (len(builds), elapsed)
+    assert len(builds) < 15
+    # A burst that ends is built once more, with nothing waiting after it.
+    assert builds[-1] == 50
+
+
+def test_the_interval_holds_one_seller_and_never_another(monkeypatch):
+    cache = snapshots.SellerReadSnapshots()
+    monkeypatch.setattr(snapshots, 'REBUILD_SECONDS', {'inventory': 30})
+    version, builds = [0], []
+    monkeypatch.setattr(snapshots, '_version', lambda owner, _name: (owner.seller_id, version[0]))
+    monkeypatch.setattr(snapshots, '_load', lambda owner, _read: builds.append(owner.seller_id) or owner.seller_id)
+
+    async def run():
+        with use(context('alice')):
+            assert await cache.read('inventory', lambda db: None) == 'alice'
+        version[0] += 1
+        with use(context('alice')):
+            held = asyncio.create_task(cache.read('inventory', lambda db: None))
+            await asyncio.sleep(0.05)
+            assert not held.done()
+        with use(context('bob')):
+            assert await asyncio.wait_for(cache.read('inventory', lambda db: None), 1) == 'bob'
+        held.cancel()
+
+    asyncio.run(run())
+    assert builds == ['alice', 'bob']
+
+
+def test_a_failed_build_holds_no_one(monkeypatch):
+    from fastapi import HTTPException
+
+    cache = snapshots.SellerReadSnapshots()
+    monkeypatch.setattr(snapshots, 'REBUILD_SECONDS', {'analytics': 30})
+    monkeypatch.setattr(snapshots, '_version', lambda *_: 1)
+    monkeypatch.setattr(snapshots, '_load', lambda owner, read: read(owner))
+
+    def refused(_db):
+        raise HTTPException(400, 'Unknown analytics range')
+
+    async def run():
+        with use(context('alice')):
+            for _ in range(2):
+                with pytest.raises(HTTPException):
+                    await asyncio.wait_for(cache.read('analytics:soon', refused), 1)
+            assert await asyncio.wait_for(cache.read('analytics:soon', lambda db: 'figures'), 1) == 'figures'
+
+    asyncio.run(run())

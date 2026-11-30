@@ -1,7 +1,7 @@
 """Local financial editing, reporting and exports. Never calls a marketplace."""
 from datetime import UTC, date, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,33 @@ def records(response: Response, start: date, end: date, marketplace: str | None 
             timezone: str = Query("UTC", max_length=100), db: Session = Depends(get_db, scope="function")):
     response.headers["Cache-Control"] = "no-store"
     return _run(lambda: sales_ledger.list_sales(db, start, end, marketplace, conversation_id, page, q, attention, sort, tz_name=timezone))
+
+
+# The hosted app answers GET /api/sales-ledger here, ahead of ``router``. The
+# whole ledger reads every sale and item, and every open screen asks again
+# after each change, so it is a snapshot kept per seller
+# (hosted_read_snapshots): a repeat with nothing changed costs a version check.
+# One item's sales stay a direct read. The Mac reads its own database.
+hosted_router = APIRouter(prefix="/api/sales-ledger", tags=["sales-ledger"])
+
+
+@hosted_router.get("")
+async def hosted_records(request: Request, response: Response, start: date, end: date, marketplace: str | None = None,
+                         conversation_id: str | None = None, page: int = Query(1, ge=1), q: str = "",
+                         attention: str = "all", sort: str = "newest", timezone: str = Query("UTC", max_length=100)):
+    from anteroom.services.hosted_database import in_seller_session
+
+    response.headers["Cache-Control"] = "no-store"
+
+    def load(db):
+        return _run(lambda: sales_ledger.list_sales(db, start, end, marketplace, conversation_id, page, q, attention, sort,
+                                                    tz_name=timezone))
+
+    if conversation_id is not None:
+        return await in_seller_session(request, load)
+    # The kind of each answer stays in the name; the search text is never logged.
+    return await request.app.state.seller_reads.read(
+        f"ledger:{start}:{end}:{marketplace}:{page}:{attention}:{sort}:{timezone}:{q}", load, refresh_seconds=60)
 
 
 @router.get("/export/sales.csv")

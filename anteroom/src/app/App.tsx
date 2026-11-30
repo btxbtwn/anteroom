@@ -156,7 +156,7 @@ export function App() {
   const { data: status } = useQuery({
     queryKey: ["status"],
     queryFn: ({ signal }) => api.status({ signal }),
-    refetchInterval: (query) => pollMs(query.state.data?.active_job_id ? BUSY_POLL_MS : IDLE_POLL_MS),
+    refetchInterval: (query) => pollMs(query.state.data?.active_job_id ? BUSY_POLL_MS : IDLE_POLL_MS, query),
   });
   useReloadStaleFrontend(status?.version);
   // Re-reading the whole inventory is the heaviest request Studio makes.
@@ -165,7 +165,7 @@ export function App() {
   const inventory = useQuery({
     queryKey: ["conversations"],
     queryFn: ({ signal }) => api.conversations.list({ signal }),
-    refetchInterval: (query) => inventoryPollMs(query.state.data),
+    refetchInterval: (query) => inventoryPollMs(query.state.data, query),
   });
   const conversations = inventory.data;
   const inventoryFailed = inventory.isError && conversations === undefined;
@@ -189,7 +189,7 @@ export function App() {
     queryKey: ["queue"],
     queryFn: ({ signal }) => api.jobs.queue({ signal }),
     refetchInterval: (query) =>
-      pollMs(hasOpenJob(query.state.data?.jobs) || query.state.data?.work.length ? BUSY_POLL_MS : IDLE_POLL_MS),
+      pollMs(hasOpenJob(query.state.data?.jobs) || query.state.data?.work.length ? BUSY_POLL_MS : IDLE_POLL_MS, query),
   });
   const inventoryLoaded = conversations !== undefined;
   // The runtime object is rebuilt on every render; its names are what matter here.
