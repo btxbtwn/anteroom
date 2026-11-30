@@ -15,6 +15,7 @@ import logging
 import re
 from pathlib import Path
 
+from anteroom.models.sizes import canonical_size
 from anteroom.services.measure_read import ask_vision_json, image_part, reader_name
 
 log = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ def _size_text(value) -> str:
         return ""
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    return _SPACES.sub(" ", str(value)).strip()
+    return canonical_size(_SPACES.sub(" ", str(value)).strip())
 
 
 def _same(size: str) -> str:

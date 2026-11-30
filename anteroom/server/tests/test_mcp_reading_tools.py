@@ -174,6 +174,28 @@ def test_read_size_tag_fills_a_blank_size_in_item_details(model):
     assert "gemini" not in json.dumps(read).casefold()
 
 
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    ("XLARGE", "XLARGE", "XL"),
+    ("X-LARGE", "X-LARGE", "XL"),
+    ("EXTRA LARGE", "EXTRA LARGE", "XL"),
+    ("XXLARGE", "XXLARGE", "XXL"),
+    ("XLARGE", "XL", "XL"),
+    ("34x32", "34x32", "34x32"),
+    ("10.5", "10.5", "10.5"),
+    ("One Size", "One Size", "One Size"),
+])
+def test_read_size_tag_saves_canonical_size_to_item_details(model, first, second, expected):
+    client = TestClient(app)
+    conv_id = _draft(client)
+    model(FakeProvider([_found(first), _found(second)]))
+
+    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    assert not error, read
+    assert (read["status"], read["size"], read["saved"]) == ("accepted", expected, True)
+    assert read["item_details_size"] == expected
+    assert _notes(conv_id)["size"] == expected
+
+
 def test_read_size_tag_keeps_a_size_already_set(model):
     client = TestClient(app)
     conv_id = _draft(client)
