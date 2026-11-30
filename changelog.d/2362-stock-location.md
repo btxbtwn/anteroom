@@ -1,0 +1,1 @@
+- Say where each item is stocked. Add your stock locations under Settings → Listings, pick one in Item Details, and its listings ship from that ZIP. With two or more locations, an item needs one before it can be listed, and eBay's item location is checked before anything goes live.

@@ -43,6 +43,8 @@ class Conversation(SellerOwned, Base):
         UniqueConstraint("user_id", "id", name="uq_conversations_seller_id"),
         ForeignKeyConstraint(["user_id", "box_id"], ["source_boxes.user_id", "source_boxes.id"],
             name="fk_conversations_seller_box_id", deferrable=True, initially="DEFERRED"),
+        ForeignKeyConstraint(["user_id", "stock_location_id"], ["stock_locations.user_id", "stock_locations.id"],
+            name="fk_conversations_seller_stock_location_id", deferrable=True, initially="DEFERRED"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
@@ -51,6 +53,10 @@ class Conversation(SellerOwned, Base):
     status: Mapped[str | None] = mapped_column(String, default="draft", nullable=True)
     # The wholesale box this item came out of, when the seller said so.
     box_id: Mapped[str | None] = mapped_column(String, ForeignKey("source_boxes.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Where the item physically is. Null until the seller says; it decides the ship-from on every List.
+    stock_location_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("stock_locations.id", ondelete="SET NULL", name="fk_conversations_stock_location_id"),
+        nullable=True, index=True)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Legacy Finished rows are conservatively seller-owned. Automatic settlement
     # explicitly records False; undoing a sale may only undo that ownership.

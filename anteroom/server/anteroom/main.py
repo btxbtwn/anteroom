@@ -14,6 +14,7 @@ from anteroom.database import init_db, SessionLocal
 from anteroom.static_files import FrontendFiles
 from anteroom.routes import health, conversations, photos, listings, jobs, settings, extension, chat, updates, desktop, listing_commands
 from anteroom.routes import ad_spend, analytics, etsy, assistant, attachments, backups, boxes, catalog, changelog, marketplace_accounts, measurements, sale_calendar, vendoo_api, suggestions
+from anteroom.routes import stock_locations
 from anteroom.version import app_version
 from anteroom.services.local_requests import LocalRequestMiddleware
 from anteroom.services.request_timing import RequestTimingMiddleware
@@ -274,6 +275,7 @@ app.include_router(chrome_import.router)
 app.include_router(import_reviews.router)
 app.include_router(similar_items.router)
 app.include_router(boxes.router)
+app.include_router(stock_locations.router)
 app.include_router(sale_calendar.router)
 app.include_router(ad_spend.router)
 app.include_router(assistant.router)

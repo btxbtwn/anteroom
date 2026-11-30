@@ -167,6 +167,13 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     searchTerms: ["zip", "zip code", "ships from", "ship from", "shipping", "shipping location", "inventory location", "item location", "ebay", "mercari", "depop"],
   },
   {
+    id: "stock-locations",
+    title: "Stock locations",
+    section: "listings",
+    targetId: "stock-locations",
+    searchTerms: ["stock location", "locations", "stock", "where items are", "city", "warehouse", "storage"],
+  },
+  {
     id: "hidden-fields",
     title: "Always hidden fields",
     section: "listings",

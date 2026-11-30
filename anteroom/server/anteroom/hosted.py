@@ -657,9 +657,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     from anteroom.routes.hosted_attachments import router as attachment_router
     app.include_router(attachment_router)
     from anteroom.routes import analytics, boxes, home, mcp, sale_calendar, sales_ledger
-    from anteroom.routes import business_expenses, plaid
+    from anteroom.routes import business_expenses, plaid, stock_locations
     for shared_router in (analytics.router, boxes.router, home.router, mcp.router, sale_calendar.router, sales_ledger.router,
-                          business_expenses.router, plaid.router):
+                          business_expenses.router, plaid.router, stock_locations.router):
         app.include_router(shared_router)
     from anteroom.routes.photos import edit_router
     app.include_router(edit_router)

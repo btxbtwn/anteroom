@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { addLabel, removeLabel, splitLabels } from "./itemLabels";
 import { BOXES_QUERY_KEY, boxStoreName } from "./boxPurchases";
+import { STOCK_LOCATIONS_QUERY_KEY } from "./settings/StockLocationsRow";
 import { GARMENTS, type Garment } from "./garmentMeasurements";
 import { applyReading, readingSuggestion } from "../measurementReading";
 import { useWorkspaceRuntime } from "../app/runtime";
@@ -227,6 +228,20 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
       void queryClient.invalidateQueries({ queryKey: BOXES_QUERY_KEY });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not save the box");
+    }
+  };
+
+  const { data: locationData } = useQuery({
+    queryKey: STOCK_LOCATIONS_QUERY_KEY, queryFn: api.stockLocations.list, enabled: part === "notes",
+  });
+  const locations = locationData?.locations ?? [];
+  const chooseLocation = async (locationId: string) => {
+    try {
+      const updated = await api.conversations.update(convId, { stock_location_id: locationId || null });
+      queryClient.setQueryData(["conversation", convId], updated);
+      void queryClient.invalidateQueries({ queryKey: STOCK_LOCATIONS_QUERY_KEY });
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Could not save the location");
     }
   };
 
@@ -482,6 +497,22 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
             {box?.cost_per_piece != null && (
               <p className="mt-1 text-xs text-muted-foreground">A blank Cost uses this box's ${box.cost_per_piece.toFixed(2)} per piece.</p>
             )}
+          </div>
+        ) : null}
+        {locations.length ? (
+          <div>
+            <FieldLabel htmlFor={`item-location-${convId}`}>Stock location</FieldLabel>
+            <NativeSelect
+              id={`item-location-${convId}`}
+              value={conv?.stock_location_id || ""}
+              onChange={(event) => void chooseLocation(event.target.value)}
+            >
+              <option value="">Not set</option>
+              {locations.map((row) => (
+                <option key={row.id} value={row.id}>{row.name} · {row.postal_code}</option>
+              ))}
+            </NativeSelect>
+            <p className="mt-1 text-xs text-muted-foreground">Where the item is. Its listings ship from this ZIP.</p>
           </div>
         ) : null}
         {status}

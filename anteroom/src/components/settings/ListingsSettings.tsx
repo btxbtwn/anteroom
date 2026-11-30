@@ -4,6 +4,7 @@ import { useWorkspaceRuntime } from "../../app/runtime";
 import { InventorySettings } from "./InventorySettings";
 import { DescriptionBuilder } from "./DescriptionBuilder";
 import { ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
+import { StockLocationsRow } from "./StockLocationsRow";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
@@ -200,6 +201,7 @@ function PackageDimensionsSection() {
         {saveMutation.isError ? <SettingsNote tone="error">{(saveMutation.error as Error).message}</SettingsNote> : null}
       </SettingsRow>
       <ShipsFromZipRow />
+      <StockLocationsRow />
     </SettingsSection>
   );
 }

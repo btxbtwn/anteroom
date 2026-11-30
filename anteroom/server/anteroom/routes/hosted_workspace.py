@@ -61,6 +61,13 @@ def check_box(db, box_id):
             raise HTTPException(404, 'Box not found')
 
 
+def check_stock_location(db, location_id):
+    if location_id:
+        from anteroom.services import stock_locations
+        if stock_locations.get_location(db, location_id) is None:
+            raise HTTPException(404, 'Location not found')
+
+
 def iso(value):
     return value.isoformat() if value else None
 
@@ -79,7 +86,7 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
         notes = parse_notes(row.notes)
     result = {'id': row.id, 'title': row.title, 'status': row.status,
             'scheduled_publish_at': scheduled_publish_iso(scheduled_publish_at),
-            'box_id': row.box_id, 'settled_at': iso(row.settled_at), 'unsettled_at': iso(row.unsettled_at),
+            'box_id': row.box_id, 'stock_location_id': row.stock_location_id, 'settled_at': iso(row.settled_at), 'unsettled_at': iso(row.unsettled_at),
             'created_at': iso(row.created_at) or '', 'updated_at': iso(row.updated_at) or '',
             'sku': (listing or {}).get('sku'), 'price': (listing or {}).get('price'),
             'quantity': (listing or {}).get('quantity'),
@@ -257,7 +264,9 @@ def inventory_response(db):
 @router.post('/conversations', response_model=contract.Conversation, responses=NOT_FOUND)
 def create_conversation(body: contract.ConversationInput, db=Depends(get_seller_db, scope="function")):
     check_box(db, body.box_id)
-    row = Conversation(title=body.title or 'New Listing', notes=body.notes or '', box_id=body.box_id, status='draft')
+    check_stock_location(db, body.stock_location_id)
+    row = Conversation(title=body.title or 'New Listing', notes=body.notes or '', box_id=body.box_id,
+                       stock_location_id=body.stock_location_id, status='draft')
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -288,6 +297,7 @@ def edit_conversation(identity: str, body: contract.ConversationInput, db=Depend
     assert_idle(db, identity)
     if "box_id" in body.model_fields_set:
         check_box(db, body.box_id)
+    check_stock_location(db, body.stock_location_id)
     changes = body.model_dump(exclude_unset=True)
     note_changes = changes.pop('note_changes', None)
     for key, value in changes.items():

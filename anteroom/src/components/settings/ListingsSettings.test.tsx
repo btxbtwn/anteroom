@@ -11,6 +11,10 @@ it("opens the shared listing controls in the hosted workspace", () => {
   client.setQueryData(["settings-marketplaces"], { available: [{ id: "depop", label: "Depop", fillable: true }], selected: ["depop"] });
   client.setQueryData(["settings-package-dimensions"], { length: 12, width: 10, height: 3 });
   client.setQueryData(["settings-ships-from-zip"], { zip: "70125" });
+  client.setQueryData(["stock-locations"], { locations: [
+    { id: "a", name: "City A", postal_code: "71101", items: 1 },
+    { id: "b", name: "City B", postal_code: "70112", items: 12 },
+  ] });
   client.setQueryData(["settings-hidden-fields"], {
     always: [
       { marketplace: "poshmark", field: "style tags", label: "Style tags" },
@@ -25,7 +29,7 @@ it("opens the shared listing controls in the hosted workspace", () => {
       <QueryClientProvider client={client}><SettingsPage section="listings" onOpenListing={() => {}} /></QueryClientProvider>
     </WorkspaceRuntimeProvider>,
   );
-  for (const text of ["Saved templates", "Where you list", "Depop", "Closet", "Shipping defaults", "70125", "Style tags", "eBay", "Poshmark", "General", "Show", "Shop title", "Shop description", "Find similar items"]) {
+  for (const text of ["Saved templates", "Where you list", "Depop", "Closet", "Shipping defaults", "70125", "Stock locations", "City A", "71101", "1 item", "12 items", "Add location", "Style tags", "eBay", "Poshmark", "General", "Show", "Shop title", "Shop description", "Find similar items"]) {
     expect(html).toContain(text);
   }
   expect(html).not.toContain('capitalize text-muted-foreground">ebay');

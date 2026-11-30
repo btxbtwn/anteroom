@@ -266,6 +266,8 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     var scheduledPublishAt: String?
     /// The wholesale box this item came out of.
     var boxID: String?
+    /// Where the item is stocked, which decides its ship-from.
+    var stockLocationID: String?
     var settledAt: String?
     var unsettledAt: String?
     var createdAt: String
@@ -328,6 +330,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         case id, title, status, sku, price, quantity, favorite, notes
         case scheduledPublishAt = "scheduled_publish_at"
         case boxID = "box_id"
+        case stockLocationID = "stock_location_id"
         case settledAt = "settled_at"
         case unsettledAt = "unsettled_at"
         case createdAt = "created_at"
@@ -366,6 +369,7 @@ extension Conversation {
         status = try values.decode(String.self, forKey: .status)
         scheduledPublishAt = try values.decodeIfPresent(String.self, forKey: .scheduledPublishAt)
         boxID = try values.decodeIfPresent(String.self, forKey: .boxID)
+        stockLocationID = try values.decodeIfPresent(String.self, forKey: .stockLocationID)
         settledAt = try values.decodeIfPresent(String.self, forKey: .settledAt)
         unsettledAt = try values.decodeIfPresent(String.self, forKey: .unsettledAt)
         createdAt = try values.decode(String.self, forKey: .createdAt)
@@ -402,7 +406,8 @@ extension Conversation {
 }
 
 /// A new listing, or the fields of one to change. A field left out stays as it is;
-/// a null ``box_id`` takes the listing out of its box.
+/// a null ``box_id`` takes the listing out of its box, and a null ``stock_location_id``
+/// leaves the item with no stock location.
 struct ConversationInput: Codable, Hashable, Sendable {
     var title: String?
     var notes: String?
@@ -410,11 +415,13 @@ struct ConversationInput: Codable, Hashable, Sendable {
     /// the server wrote since the notes were read survive. Measurements merge per field.
     var noteChanges: [String: JSONValue]?
     var boxID: String?
+    var stockLocationID: String?
 
     enum CodingKeys: String, CodingKey {
         case title, notes
         case noteChanges = "note_changes"
         case boxID = "box_id"
+        case stockLocationID = "stock_location_id"
     }
 }
 
@@ -428,6 +435,8 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     var scheduledPublishAt: String?
     /// The wholesale box this item came out of.
     var boxID: String?
+    /// Where the item is stocked, which decides its ship-from.
+    var stockLocationID: String?
     var settledAt: String?
     var unsettledAt: String?
     var createdAt: String
@@ -489,6 +498,7 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
         case id, title, status, sku, price, quantity, favorite
         case scheduledPublishAt = "scheduled_publish_at"
         case boxID = "box_id"
+        case stockLocationID = "stock_location_id"
         case settledAt = "settled_at"
         case unsettledAt = "unsettled_at"
         case createdAt = "created_at"
@@ -527,6 +537,7 @@ extension ConversationSummary {
         status = try values.decode(String.self, forKey: .status)
         scheduledPublishAt = try values.decodeIfPresent(String.self, forKey: .scheduledPublishAt)
         boxID = try values.decodeIfPresent(String.self, forKey: .boxID)
+        stockLocationID = try values.decodeIfPresent(String.self, forKey: .stockLocationID)
         settledAt = try values.decodeIfPresent(String.self, forKey: .settledAt)
         unsettledAt = try values.decodeIfPresent(String.self, forKey: .unsettledAt)
         createdAt = try values.decode(String.self, forKey: .createdAt)

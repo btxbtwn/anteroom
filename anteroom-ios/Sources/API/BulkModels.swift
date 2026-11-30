@@ -216,6 +216,34 @@ struct MarkdownResult: Decodable, Sendable {
     let skipped: [BulkSkipped]
 }
 
+/// A place the seller keeps stock: a name and the ZIP it ships from.
+struct StockLocation: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let postalCode: String
+
+    /// What the web's location picker shows (ItemDetails.tsx).
+    var label: String { "\(name) · \(postalCode)" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case postalCode = "postal_code"
+    }
+}
+
+/// An item's stock location to save. A nil location is sent as null, which clears it;
+/// leaving the key out would change nothing.
+struct StockLocationChoice: Encodable {
+    let stockLocationID: String?
+
+    enum CodingKeys: String, CodingKey { case stockLocationID = "stock_location_id" }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(stockLocationID, forKey: .stockLocationID)
+    }
+}
+
 /// A wholesale box the seller bought stock in (GET /api/boxes).
 struct SourceBox: Decodable, Identifiable, Hashable, Sendable {
     let id: String

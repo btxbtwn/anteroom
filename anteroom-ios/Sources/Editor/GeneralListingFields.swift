@@ -11,6 +11,8 @@ struct GeneralListingFields: View {
     var options = GeneralOptions()
     /// Loads the shared category tree. Without it, Category is a text field.
     var api: AnteroomAPI?
+    /// The saved listing, for fields that save on their own (the stock location).
+    var listingID: String? = nil
     var focusPath: String? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsMoreDetails = false
@@ -59,6 +61,9 @@ struct GeneralListingFields: View {
             NumberField("Package Weight (oz)", text: $form.weightOz, placeholder: "Ounces").fieldAnchor("weight_oz")
             TextRow("Package Dimensions (LxWxH in)", text: $form.fields.packageDimensionsIn, placeholder: "L × W × H").fieldAnchor("package_dimensions_in")
             TextRow("Inventory location", text: $form.fields.zipCode, placeholder: "ZIP code").fieldAnchor("zipCode")
+            if let api, let listingID {
+                StockLocationField(api: api, listingID: listingID)
+            }
         }
         ListingInspectorSection("More details", isExpanded: $showsMoreDetails) {
             pair {
