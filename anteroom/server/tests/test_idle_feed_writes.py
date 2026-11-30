@@ -189,6 +189,32 @@ def test_a_sale_check_that_finds_a_change_announces_it_at_once(shop, monkeypatch
             assert announced == []
 
 
+def test_a_restamp_that_puts_seller_amounts_up_for_review_announces_it(shop):
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.services.sales_ledger import financial_values, order_basis
+
+    _, engine, _, _ = shop
+    asyncio.run(_sale_check())
+    with Session(engine) as db:
+        sale = db.scalars(select(MarketplaceSale).where(MarketplaceSale.order_id == f'order-{OPEN[0]}')).one()
+        # The seller corrected the amounts on this open order.
+        sale.financials = {**sale.financials, 'item_revenue': '40.00', 'order_basis': order_basis(sale),
+                           'source': 'seller'}
+        db.commit()
+        assert financial_values(sale)[1] is False
+    before = feed(engine)
+    asyncio.run(_sale_check())
+    after = feed(engine)
+    assert after['sales'] > before['sales']
+    with Session(engine) as db:
+        sale = db.scalars(select(MarketplaceSale).where(MarketplaceSale.order_id == f'order-{OPEN[0]}')).one()
+        assert sale.financials['item_revenue'] == '40.00'
+        assert financial_values(sale)[1] is True
+    # Already up for review: the next unchanged read announces nothing.
+    asyncio.run(_sale_check())
+    assert feed(engine) == after
+
+
 def test_a_promotion_pass_that_finds_a_like_announces_it(shop):
     _, engine, now, market = shop
     asyncio.run(_promotion_check())
