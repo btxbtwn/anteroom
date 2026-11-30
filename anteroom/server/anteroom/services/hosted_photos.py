@@ -182,20 +182,20 @@ def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: st
     if not builder:
         # Another request is already making this one: take its answer instead of
         # reading and decoding the same photo again.
-        build.done.wait()
+        if not build.done.wait(THUMB_WAIT_SECONDS):
+            raise HTTPException(503, 'Could not upload or load the photo. Please try again.')
         if build.error is not None:
             raise build.error
         return build.made
+    keep_in_storage = False
     try:
         stored = size in KEPT_THUMB_SIZES
         made = _stored_thumbnail(rendition_key(key, size), token) if stored else None
         if made is None:
             made = _make_thumbnail(storage_call('GET', key, token, owner=owner), size)
-            if stored:
-                _store_thumbnail(rendition_key(key, size), made, token)
+            keep_in_storage = stored
         _keep(entry, made)
         build.made = made
-        return made
     except BaseException as error:
         build.error = error
         raise
@@ -205,6 +205,16 @@ def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: st
         with _thumbs_lock:
             _building.pop(entry, None)
         build.done.set()
+    if keep_in_storage:
+        # After the waiting requests have their answer: they need the bytes, not the copy.
+        _store_thumbnail(rendition_key(key, size), made, token)
+    return made
+
+
+# A request waits this long for another request's build of the same thumbnail.
+# Each Storage step of a build has its own deadline, but a photo that arrives
+# slowly can outlast them, and a waiting request must not hang with it.
+THUMB_WAIT_SECONDS = 60.0
 
 
 class _Build:
