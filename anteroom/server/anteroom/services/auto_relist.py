@@ -1399,6 +1399,10 @@ async def run_auto_relist(
     Once ``time_budget`` is spent, no further relist starts; the next pass takes
     the rest, oldest first.
     """
+    from anteroom import sandbox
+
+    if not dry_run and sandbox.enabled():
+        raise AutoRelistError(sandbox.LISTING_DETAIL, 403)
     moment = _as_naive_utc(now) or _now()
     plan = await in_worker_session(
         lambda db: _load_enabled_rules_and_candidates(

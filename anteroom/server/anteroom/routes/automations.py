@@ -157,9 +157,12 @@ def _fail_executing(db: Session, approval_id: str) -> None:
 @router.post("/approvals/{approval_id}/approve")
 async def approve_listing(approval_id: str, body: ConfirmBody):
     """Perform the one item/action/revision/marketplace set the seller reviewed."""
+    from anteroom import sandbox
     from anteroom.services.automation_actions import perform, publish_revision
     from anteroom.services.pricing_rules import active_rules, freeze_active_rules
 
+    if sandbox.enabled():
+        raise HTTPException(403, sandbox.LISTING_DETAIL)
     if body.confirm is not True:
         raise HTTPException(400, "Confirm this item's marketplace action.")
     with freeze_active_rules(await asyncio.to_thread(active_rules)):
@@ -180,6 +183,7 @@ async def approve_listing(approval_id: str, body: ConfirmBody):
             await asyncio.shield(in_worker_session(_fail_executing, approval_id))
             raise HTTPException(409, str(exc) or "A marketplace job is running. Review a new action after it finishes.") from exc
         except AutomationError as exc:
+            await asyncio.shield(in_worker_session(_fail_executing, approval_id))
             raise _fail(exc) from exc
         except BaseException:
             await asyncio.shield(in_worker_session(_fail_executing, approval_id))

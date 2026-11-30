@@ -184,7 +184,7 @@ def preview(db: Session, body: PreviewRequest) -> dict:
 
 async def perform(body: PerformRequest) -> dict:
     """One reviewed item. Every marketplace named is tried once; nothing retries."""
-    from anteroom.services.automations import AutomationBusy
+    from anteroom.services.automations import AutomationBusy, AutomationError
     from anteroom.services.pricing_rules import active_rules, freeze_active_rules
 
     if body.confirm is not True:
@@ -201,6 +201,8 @@ async def perform(body: PerformRequest) -> dict:
                 result = await _dispatch(body)
             except AutomationBusy as exc:
                 raise HTTPException(409, str(exc) or "A marketplace job is running. Wait for it to finish.") from exc
+            except AutomationError as exc:
+                raise HTTPException(exc.status_code, exc.detail) from exc
     finally:
         _running.discard(key)
     return {"conversation_id": body.conversation_id, "action": body.action, "marketplaces": list(body.marketplaces),

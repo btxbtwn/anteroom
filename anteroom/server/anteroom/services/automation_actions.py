@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import in_worker_session
 from anteroom.repositories.queries import JobRepo
 from anteroom.services.automation_scheduler import db_slot
-from anteroom.services.automations import DOWN_STATE, AutomationBusy
+from anteroom.services.automations import DOWN_STATE, AutomationBusy, AutomationError
 
 log = logging.getLogger("anteroom.automations")
 
@@ -38,11 +38,16 @@ def _active_job(db: Session) -> bool:
 
 async def perform(item: dict, action: dict, marketplaces: list[str], revision_id: str | None, *, confirm: bool = False,
                   confirmed_ebay_ad_rate: str | None = None) -> dict:
-    if action["type"] in {"delist", "relist"} and confirm is not True:
-        return {"ok": False, "error": "Review and confirm this item’s marketplace action first."}
+    from anteroom import sandbox
+
+    kind = action["type"]
+    if kind in {"delist", "relist"}:
+        if sandbox.enabled():
+            raise AutomationError(sandbox.LISTING_DETAIL, 403)
+        if confirm is not True:
+            return {"ok": False, "error": "Review and confirm this item’s marketplace action first."}
     if await _db_work(_active_job):
         raise AutomationBusy()
-    kind = action["type"]
     if kind == "delist":
         return await _delist(item["conversation_id"], marketplaces)
     if kind == "relist":
@@ -58,6 +63,8 @@ async def _delist(conv_id: str, marketplaces: list[str]) -> dict:
     try:
         result = await delist(conv_id, marketplaces, True)
     except DelistError as exc:
+        if exc.status_code == 403:
+            raise AutomationError(str(exc), 403) from exc
         if exc.status_code == 409 and "another automation" in str(exc).lower():
             raise AutomationBusy() from exc
         return {"ok": False, "error": str(exc)}
@@ -129,6 +136,10 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
     An existing live listing needs a separate Relist approval; List never
     takes it down as a side effect. Sold items are refused outright.
     """
+    from anteroom import sandbox
+
+    if sandbox.enabled():
+        raise AutomationError(sandbox.LISTING_DETAIL, 403)
     if not marketplaces:
         return {"ok": False, "error": "Name the marketplaces. An automation does not publish everywhere by default."}
     if not revision_id:
@@ -268,6 +279,8 @@ async def _native_one(conv_id: str, name: str, revision_id: str, kind: str, *,
             else:
                 result = await start(conv_id, target, body)
         except NativeMarketplaceError as exc:
+            if exc.status_code == 403:
+                raise AutomationError(str(exc), 403) from exc
             return {"ok": False, "marketplace": name, "error": str(exc)}
         except PlanLimitError as exc:
             return {"ok": False, "marketplace": name, "error": str(exc.detail)}
@@ -373,6 +386,10 @@ async def update_revision(conv_id: str, marketplaces: list[str], revision_id: st
     Each named marketplace is tried once, all at the same time. A failed update leaves that
     live listing as it was; nothing is listed, delisted or retried.
     """
+    from anteroom import sandbox
+
+    if sandbox.enabled():
+        raise AutomationError(sandbox.LISTING_DETAIL, 403)
     if not marketplaces:
         return {"ok": False, "error": "Name the marketplaces. An update never goes everywhere by default."}
     if not revision_id:
