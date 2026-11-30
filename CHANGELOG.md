@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1356 — 2026-11-30
+
+- Center the item and trim excess padding when you use Remove background on its own in AI Studio.
+
 ## 0.1.1355 — 2026-11-30
 
 - An AI agent's listing check now includes each marketplace's saved form, so a draft it calls ready is no longer refused when you schedule it.
