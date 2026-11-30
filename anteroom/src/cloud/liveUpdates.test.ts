@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IDLE_POLL_MS, LIVE_IDLE_POLL_MS, pollMs, setLiveUpdates } from "../api/polling";
+import { BUSY_POLL_MS, IDLE_POLL_MS, LIVE_IDLE_POLL_MS, pollMs, setLiveUpdates } from "../api/polling";
 import { createStudioQueryClient, LIVE_STALE_MS, STALE_MS } from "../api/queryClient";
 import { INVENTORY_REFRESH_MS } from "../api/inventoryRefresh";
 import { followSellerChanges, invalidateTopics, queryKeyMatchesTopic, TOPIC_QUERY_KEYS } from "./liveUpdates";
@@ -8,7 +9,7 @@ import { followSellerChanges, invalidateTopics, queryKeyMatchesTopic, TOPIC_QUER
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  setLiveUpdates(false);
+  setLiveUpdates(null);
 });
 
 describe("queryKeyMatchesTopic", () => {
@@ -181,6 +182,8 @@ describe("followSellerChanges", () => {
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
+    await vi.advanceTimersByTimeAsync(0);
+    invalidate.mockClear();
     fake.change("jobs");
     fake.change("jobs");
     fake.change(42);
@@ -210,34 +213,96 @@ describe("followSellerChanges", () => {
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
+    // The subscription's own catch-up read, then only what the bursts ask for.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inventory).toHaveBeenCalledTimes(2);
+    inventory.mockClear();
+    jobs.mockClear();
     // Ten bursts, one every 400 ms: jobs follow each one, the list at most every five seconds.
     for (let burst = 0; burst < 10; burst += 1) {
       fake.change("jobs");
       await vi.advanceTimersByTimeAsync(400);
     }
-    expect(jobs).toHaveBeenCalledTimes(11);
-    // The first read, then the first burst's.
-    expect(inventory).toHaveBeenCalledTimes(2);
+    expect(jobs).toHaveBeenCalledTimes(10);
+    // The first burst's.
+    expect(inventory).toHaveBeenCalledTimes(1);
     // The last change is still fetched once the window passes, and nothing after it.
     await vi.advanceTimersByTimeAsync(INVENTORY_REFRESH_MS);
-    expect(inventory).toHaveBeenCalledTimes(3);
+    expect(inventory).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(INVENTORY_REFRESH_MS * 2);
-    expect(inventory).toHaveBeenCalledTimes(3);
+    expect(inventory).toHaveBeenCalledTimes(2);
     stop();
     unsubscribe.forEach((off) => off());
   });
 
-  it("catches up on everything after the channel reconnects", async () => {
+  it("sends no timed whole-shop read while subscribed, and polls again once the feed drops", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", { hasFocus: () => true });
+    const fake = fakeSupabase();
+    const client = new QueryClient();
+    const reads = { conversations: 0, queue: 0, ledger: 0, sessions: 0 };
+    const observe = (queryKey: string[], ms: () => number, key: keyof typeof reads) =>
+      new QueryObserver(client, {
+        queryKey, staleTime: Infinity, refetchInterval: (query) => pollMs(ms(), query),
+        queryFn: async () => { reads[key] += 1; return []; },
+      });
+    let sending = false;
+    const observers = [
+      observe(["conversations"], () => IDLE_POLL_MS, "conversations"),
+      observe(["sales-ledger", "page-1"], () => 15000, "ledger"),
+      // A send in progress keeps its fast rate.
+      observe(["queue"], () => (sending ? BUSY_POLL_MS : IDLE_POLL_MS), "queue"),
+      // The extension's status is not on the feed: it keeps a (stretched) idle pass.
+      observe(["extension-status"], () => IDLE_POLL_MS, "sessions"),
+    ];
+    const unsubscribe = observers.map((observer) => observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
+    await Promise.resolve();
+    fake.status("SUBSCRIBED");
+    await vi.advanceTimersByTimeAsync(0);
+    const before = { ...reads };
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(reads.conversations).toBe(before.conversations);
+    expect(reads.ledger).toBe(before.ledger);
+    expect(reads.queue).toBe(before.queue);
+    expect(reads.sessions - before.sessions).toBe(5);
+    // A change on the feed still re-reads the screen at once.
+    fake.change("sales");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reads.ledger).toBe(before.ledger + 1);
+    // Work in progress polls at its own rate.
+    sending = true;
+    await observers[2].refetch();
+    const queued = reads.queue;
+    await vi.advanceTimersByTimeAsync(BUSY_POLL_MS * 3);
+    expect(reads.queue).toBe(queued + 3);
+    sending = false;
+    await vi.advanceTimersByTimeAsync(BUSY_POLL_MS);
+    // A dropped feed brings the idle pass back.
+    fake.status("CHANNEL_ERROR");
+    const dropped = { ...reads };
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+    expect(reads.conversations).toBe(dropped.conversations + 1);
+    expect(reads.queue).toBe(dropped.queue + 1);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(reads.ledger).toBe(dropped.ledger + 1);
+    stop();
+    unsubscribe.forEach((off) => off());
+  });
+
+  it("catches up on everything when the channel comes up and after it reconnects", async () => {
     const fake = fakeSupabase();
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
-    expect(invalidate).not.toHaveBeenCalled();
+    // A change between the first reads and the subscription was never announced.
+    expect(invalidate).toHaveBeenCalledTimes(1);
     fake.status("TIMED_OUT");
     fake.status("SUBSCRIBED");
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(2);
     stop();
   });
 });

@@ -1,0 +1,4 @@
+- An open Anteroom tab no longer re-reads your whole shop on a timer while live updates are connected; changes still show right away, and the timer comes back if live updates drop.
+- Home, Analytics, the sales overview and the sales ledger answer a repeat visit with nothing changed without re-reading every item and sale.
+- While you make many changes in a row, such as a bulk photo upload, the sidebar refreshes at most every 5 seconds and Home, Analytics and the sales ledger at most every 15 seconds, and always once more after your last change.
+- A sale you edit or remove in the sales ledger updates in the list at once.

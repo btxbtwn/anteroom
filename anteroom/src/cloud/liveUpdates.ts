@@ -46,6 +46,28 @@ export function queryKeyMatchesTopic(topic: string, queryKey: QueryKey): boolean
     key.endsWith("*") ? head.startsWith(key.slice(0, -1)) : head === key);
 }
 
+/** Whether some change on the feed re-reads this query. */
+export function feedAnnounces(queryKey: QueryKey): boolean {
+  return Object.keys(TOPIC_QUERY_KEYS).some((topic) => queryKeyMatchesTopic(topic, queryKey));
+}
+
+/**
+ * A query keeps the timer its last read chose. When the feed comes up or
+ * drops, ask every mounted query for its rate again, so a whole-shop read
+ * stops polling at once, or polls again before its data goes stale.
+ */
+function reschedulePolling(queryClient: QueryClient): void {
+  for (const query of queryClient.getQueryCache().getAll()) {
+    for (const observer of query.observers) observer.setOptions(observer.options);
+  }
+}
+
+function setLive(queryClient: QueryClient, live: boolean): void {
+  setLiveUpdates(live ? feedAnnounces : null);
+  setLiveFreshness(queryClient, live);
+  reschedulePolling(queryClient);
+}
+
 /**
  * Re-reads every query a set of topics covers; screens not on display only go
  * stale. `except` leaves one query key out, for a caller that refreshes it on
@@ -66,7 +88,8 @@ type ChannelStatus = "SUBSCRIBED" | "TIMED_OUT" | "CLOSED" | "CHANNEL_ERROR";
 
 /**
  * Follows the signed-in seller's change feed. Returns the cleanup that
- * unsubscribes. Polling relaxes only while the channel is subscribed.
+ * unsubscribes. Polling relaxes only while the channel is subscribed, and
+ * whole-shop reads the feed announces stop polling until it drops.
  */
 export function followSellerChanges(
   supabase: Pick<SupabaseClient, "channel" | "removeChannel" | "realtime">,
@@ -77,7 +100,6 @@ export function followSellerChanges(
   let stopped = false;
   let pending = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let wasSubscribed = false;
   const flush = () => {
     timer = undefined;
     const topics = pending;
@@ -104,21 +126,16 @@ export function followSellerChanges(
     channel.subscribe((status: ChannelStatus) => {
       if (stopped) return;
       const live = status === "SUBSCRIBED";
-      setLiveUpdates(live);
-      setLiveFreshness(queryClient, live);
-      // Changes made while the channel was down were never announced.
-      if (live && wasSubscribed) invalidateTopics(queryClient, Object.keys(TOPIC_QUERY_KEYS));
-      wasSubscribed ||= live;
+      setLive(queryClient, live);
+      // Changes made before the channel came up, or while it was down, were
+      // never announced, and the reads it covers no longer poll for them.
+      if (live) void invalidateTopics(queryClient, Object.keys(TOPIC_QUERY_KEYS)).catch(() => {});
     });
-  }).catch(() => {
-    setLiveUpdates(false);
-    setLiveFreshness(queryClient, false);
-  });
+  }).catch(() => setLive(queryClient, false));
   return () => {
     stopped = true;
     if (timer) clearTimeout(timer);
-    setLiveUpdates(false);
-    setLiveFreshness(queryClient, false);
+    setLive(queryClient, false);
     void supabase.removeChannel(channel);
   };
 }

@@ -53,6 +53,15 @@ def test_unrelated_feed_write_skips_whole_shop_queries(cloud, signing_keys):  # 
     assert rows == []
 
 
+# The hosted whole-shop reads kept as snapshots, by kind.
+WHOLE_SHOP_SNAPSHOTS = (
+    ('home', '/api/home?timezone=UTC'),
+    ('analytics', '/api/analytics?range=30d'),
+    ('overview', '/api/analytics/overview?start=2026-06-01&end=2026-11-29'),
+    ('ledger', '/api/sales-ledger?start=2026-06-01&end=2026-11-29&q=&attention=all&sort=newest&page=1'),
+)
+
+
 def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # noqa: F811
     client, engine = cloud
     alice = headers(signing_keys)
@@ -62,7 +71,8 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
     def listener(_conn, _cursor, statement, *_args):
         statements.append(statement)
 
-    for name, path in [('inventory', '/api/conversations')]:
+    for name, path in [('inventory', '/api/conversations'), ('still_listed', '/api/marketplace-sales/still-listed'),
+                       *WHOLE_SHOP_SNAPSHOTS]:
         client.get(path, headers=alice)
         client.app.state.seller_reads.completed.clear()
         inventory_analytics._inputs_cache.clear()  # Observe the full read, not the kept one.
@@ -377,3 +387,62 @@ def test_the_inventory_build_uses_its_own_version_for_the_analytics_read(cloud, 
     again, response = _statements(engine, lambda: client.get('/api/conversations', headers=auth))
     assert response.status_code == 200
     assert not [statement for statement in again if 'pg_input_is_valid(conversations.notes' in statement]
+
+
+# Every whole-shop read an open screen repeats, on a timer or after each change.
+REPEATED_READS = (
+    '/api/status', '/api/conversations', '/api/jobs/queue', '/api/marketplace-sales/still-listed',
+    *(path for _name, path in WHOLE_SHOP_SNAPSHOTS),
+)
+# Before this change (origin/main at b8156e217, this test's shop on local
+# Postgres 16), rows Postgres sent for one repeat request with nothing changed:
+# /api/home 5,619 (2.39 MB), /api/analytics and /api/sales-ledger 762 each
+# (252 KB, every sale). The others already sent the feed only (3 to 12 rows).
+
+
+def test_every_repeated_whole_shop_read_costs_a_version_check(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    auth = headers(signing_keys)
+    _seed_shop(engine)
+    sent = {}
+    for path in REPEATED_READS:
+        # The first read also settles one-time archive work.
+        for _ in range(2):
+            assert client.get(path, headers=auth).status_code == 200
+        sent[path], status = _bytes_sent(engine, lambda path=path: client.get(path, headers=auth).status_code)
+        assert status == 200
+    print('\n'.join(f'repeat {path}: {value["rows"]} rows, {value["bytes"]} bytes' for path, value in sent.items()))
+    # The change feed and the busy items, never the shop's rows.
+    assert {path: value for path, value in sent.items() if value['rows'] > 15 or value['bytes'] > 1000} == {}
+
+
+def test_photos_and_job_progress_rebuild_only_the_screens_that_show_them(cloud, signing_keys, monkeypatch):  # noqa: F811
+    client, engine = cloud
+    # Only changes count here, not the reads that also refresh on the clock.
+    monkeypatch.setattr(hosted_read_snapshots, 'monotonic', lambda: 0.0)
+    auth = headers(signing_keys)
+    _seed_shop(engine)
+    kept = ('/api/marketplace-sales/still-listed', *(path for name, path in WHOLE_SHOP_SNAPSHOTS if name != 'home'))
+    shop_rows = []
+
+    def count(_conn, cursor, statement, *_args):
+        # Rows of the shop itself, not the feed or a new connection's role checks.
+        if re.search(r'\bFROM (conversations|listings|listing_revisions|marketplace_listings|marketplace_sales)\b',
+                     statement):
+            shop_rows.append((cursor.rowcount, statement[:120]))
+
+    # Two passes over every read: the first settles one-time archive work.
+    for _ in range(2):
+        for path in kept:
+            assert client.get(path, headers=auth).status_code == 200
+    event.listen(engine, 'after_cursor_execute', count)
+    try:
+        for topic in ('photos', 'jobs'):
+            with Session(engine) as db:
+                db.merge(SellerChange(user_id=USER_ID, topic=topic, changed_at=datetime.now(UTC)))
+                db.commit()
+            for path in kept:
+                assert client.get(path, headers=auth).status_code == 200
+                assert shop_rows == [], (topic, path, shop_rows)
+    finally:
+        event.remove(engine, 'after_cursor_execute', count)

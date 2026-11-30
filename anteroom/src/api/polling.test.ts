@@ -20,8 +20,11 @@ function focusWindow(focused: boolean) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  setLiveUpdates(false);
+  setLiveUpdates(null);
 });
+
+const shop = { queryKey: ["conversations"] };
+const announcesShop = (queryKey: readonly unknown[]) => queryKey[0] === "conversations";
 
 describe("hasOpenJob", () => {
   it("is true only while a send is still moving", () => {
@@ -48,15 +51,27 @@ describe("pollMs", () => {
 describe("live updates", () => {
   it("stretch only the idle pass while subscribed, and polling returns when they stop", () => {
     focusWindow(true);
-    setLiveUpdates(true);
+    setLiveUpdates(announcesShop);
     expect(jobsPollMs([{ status: "completed" }])).toBe(LIVE_IDLE_POLL_MS);
     expect(jobsPollMs([{ status: "queued" }])).toBe(BUSY_POLL_MS);
     expect(activityPollMs(true)).toBe(LIVE_POLL_MS);
     focusWindow(false);
     expect(pollMs(LIVE_POLL_MS)).toBe(IDLE_POLL_MS);
-    setLiveUpdates(false);
+    setLiveUpdates(null);
     focusWindow(true);
     expect(jobsPollMs([{ status: "completed" }])).toBe(IDLE_POLL_MS);
+  });
+
+  it("stop the idle pass of a whole-shop read the feed announces, and only while subscribed", () => {
+    focusWindow(true);
+    setLiveUpdates(announcesShop);
+    expect(pollMs(IDLE_POLL_MS, shop)).toBe(false);
+    expect(pollMs(15000, shop)).toBe(false);
+    // Work in progress keeps its rate; a read the feed does not announce keeps the stretched pass.
+    expect(pollMs(BUSY_POLL_MS, shop)).toBe(BUSY_POLL_MS);
+    expect(pollMs(IDLE_POLL_MS, { queryKey: ["extension-status"] })).toBe(LIVE_IDLE_POLL_MS);
+    setLiveUpdates(null);
+    expect(pollMs(IDLE_POLL_MS, shop)).toBe(IDLE_POLL_MS);
   });
 });
 
@@ -75,13 +90,13 @@ describe("query poll rules", () => {
 describe("inventoryPollMs", () => {
   it("polls a little faster only while a row is being sent and nothing live announces it", () => {
     focusWindow(true);
-    expect(inventoryPollMs(undefined)).toBe(IDLE_POLL_MS);
-    expect(inventoryPollMs([{ status: "draft" }, { status: "active" }])).toBe(IDLE_POLL_MS);
-    expect(inventoryPollMs([{ status: "draft" }, { status: "listing" }])).toBe(INVENTORY_BUSY_POLL_MS);
-    setLiveUpdates(true);
-    expect(inventoryPollMs([{ status: "listing" }])).toBe(LIVE_IDLE_POLL_MS);
-    setLiveUpdates(false);
+    expect(inventoryPollMs(undefined, shop)).toBe(IDLE_POLL_MS);
+    expect(inventoryPollMs([{ status: "draft" }, { status: "active" }], shop)).toBe(IDLE_POLL_MS);
+    expect(inventoryPollMs([{ status: "draft" }, { status: "listing" }], shop)).toBe(INVENTORY_BUSY_POLL_MS);
+    setLiveUpdates(announcesShop);
+    expect(inventoryPollMs([{ status: "listing" }], shop)).toBe(false);
+    setLiveUpdates(null);
     focusWindow(false);
-    expect(inventoryPollMs([{ status: "listing" }])).toBe(IDLE_POLL_MS);
+    expect(inventoryPollMs([{ status: "listing" }], shop)).toBe(IDLE_POLL_MS);
   });
 });
