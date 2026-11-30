@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1358 — 2026-11-30
+
+- Normalize spelled-out letter sizes (such as XLARGE, X-LARGE, EXTRA LARGE, and XXLARGE) to standard abbreviations (XL, XXL) when reading size tags.
+
 ## 0.1.1357 — 2026-11-30
 
 - Fix the browser-check configuration tests so they pass on Macs as well as release build servers.
