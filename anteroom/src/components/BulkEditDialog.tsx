@@ -58,7 +58,7 @@ export function BulkEditDialog({ conversationIds, onClose }: { conversationIds: 
     onSuccess: (result, edits) => { setReview({ edits, rows: result.rows }); setSkips(new Set()); } });
   const apply = useMutation({ mutationFn: () => api.bulkEdit.apply(review!.edits, bulkReviewTokens(review!.rows.filter((row) => !skips.has(row.conversation_id)))), retry: false,
     onSuccess: (result) => {
-      for (const key of ["conversations", "suggestions", "analytics", "sales-ledger", "size-audit"]) void client.invalidateQueries({ queryKey: [key] });
+      for (const key of ["conversations", "analytics", "sales-ledger", "size-audit"]) void client.invalidateQueries({ queryKey: [key] });
       for (const row of result.applied) {
         for (const key of ["listing", "revisions", "price-drop-preview", "marketplace-listings"]) void client.invalidateQueries({ queryKey: [key, row.conversation_id] });
       }

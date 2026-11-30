@@ -16,9 +16,7 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.database import Base, load_models
 from anteroom.services import hosted_photos
-from anteroom.services.hosted_context import HostedSettingsStore
-from anteroom.services.service_context import ServiceContext, use
-from anteroom.services.suggestions import list_suggestions
+from anteroom.services.service_context import ServiceContext
 
 
 @pytest.mark.parametrize('part', ['screen', 'listing', 'photos', 'messages', 'activity', 'marketplace-listings', 'copy-preview'])
@@ -302,50 +300,6 @@ def test_generation_downloads_photos_without_a_draft_connection(single_connectio
         db.commit()
     assert asyncio.run(chat.generate_listing('draft')) == 'started'
     assert downloaded == ['tee.jpg']
-
-
-def test_suggestions_read_settings_before_holding_the_inventory_connection(tmp_path):
-    load_models()
-    engine = create_engine(f"sqlite:///{tmp_path / 'pool.db'}", poolclass=QueuePool,
-                           pool_size=1, max_overflow=0, pool_timeout=0.05)
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(bind=engine)
-    context = ServiceContext(USER_ID, sessions, HostedSettingsStore(sessions), MagicMock(), MagicMock())
-    try:
-        with use(context), sessions() as db:
-            assert list_suggestions(db) == []
-    finally:
-        engine.dispose()
-
-
-def test_suggestion_ranking_releases_its_connection_before_cpu_work(single_connection, monkeypatch):
-    from sqlalchemy import text
-    from anteroom.models.conversation import Conversation
-    from anteroom.models.listing import Listing, ListingRevision
-    from anteroom.services import suggestions
-
-    with single_connection() as db:
-        db.add(Conversation(id='ranked-tee', title='Cotton tee'))
-        db.commit()
-        db.add(ListingRevision(id='ranked-revision', conversation_id='ranked-tee', source='test',
-                               listing_json={'title': 'Cotton tee', 'category_path': 'Men > Shirts > Tees'}))
-        db.add(Listing(conversation_id='ranked-tee', current_revision_id='ranked-revision'))
-        db.commit()
-    seasons = suggestions._seasons
-    ranked = []
-
-    def rank_without_holding_connection(*args):
-        with single_connection() as other:
-            assert other.scalar(text('SELECT 1')) == 1
-        ranked.append(True)
-        return seasons(*args)
-
-    monkeypatch.setattr('anteroom.services.user_settings.get_stale_listing_days', lambda: 90)
-    monkeypatch.setattr(suggestions, '_seasons', rank_without_holding_connection)
-    with single_connection() as db:
-        cards = suggestions.list_suggestions(db)
-        assert [(card['conversation_id'], card['title']) for card in cards] == [('ranked-tee', 'Cotton tee')]
-    assert ranked == [True]
 
 
 @pytest.mark.parametrize('route', ['draft', 'bytes', 'photo', 'thumb'])

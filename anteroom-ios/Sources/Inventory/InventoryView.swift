@@ -108,8 +108,8 @@ struct InventoryView: View {
 
     /// The web's phone row (sidebar/ListingRow.tsx): no disclosure chevron, and
     /// the row's actions behind one full-size "…" button.
-    private func link(_ listing: ConversationSummary, hint: String?) -> some View {
-        let row = ListingRow(api: model.api, listing: listing, hint: hint, selling: model.preferredMarketplaces)
+    private func link(_ listing: ConversationSummary) -> some View {
+        let row = ListingRow(api: model.api, listing: listing, selling: model.preferredMarketplaces)
         return HStack(spacing: 0) {
             if sideBySide {
                 Button {
@@ -225,8 +225,6 @@ struct InventoryView: View {
         @Bindable var model = model
         let counts = model.counts(search: search)
         let rows = model.rows(search: search)
-        let hints = Suggestion.hints(model.suggestions)
-        let stale = model.staleListingIDs
         let activeMarketplace = model.activeTab.marketplace
         let initialWindow = Array(rows.prefix(50))
         let initialWindowKey = initialWindow.map { "\($0.id):\($0.updatedAt)" }.joined(separator: ",")
@@ -250,21 +248,11 @@ struct InventoryView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             }
-            // Suggestions show on each listing's own row; only the batch markdown needs a place of its own.
-            if activeMarketplace == nil && !selecting && !stale.isEmpty {
-                Button(stale.count == 1 ? "Mark down 1 stale listing" : "Mark down \(stale.count) stale listings",
-                       systemImage: "tag") { bulk = .markdown(stale) }
-                    .font(.footnote)
-                    .accessibilityHint("Review a lower price for each stale listing. Saves in Anteroom only.")
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
             ForEach(rows) { listing in
                 inventoryListRow(
                     listing,
                     rows: rows,
-                    activeMarketplace: activeMarketplace,
-                    hints: hints
+                    activeMarketplace: activeMarketplace
                 )
             }
         }
@@ -390,8 +378,7 @@ struct InventoryView: View {
             case .copy(let ids):
                 BulkCopyView(api: model.api, ids: ids) { finishBulk() }
             case .markdown(let ids):
-                BulkMarkdownView(api: model.api, ids: ids, titles: model.titles(for: ids),
-                                 prefetched: model.markdownReview(for: ids)) { finishBulk() }
+                BulkMarkdownView(api: model.api, ids: ids, titles: model.titles(for: ids)) { finishBulk() }
             case .regenerate(let ids):
                 BulkRegenerateView(api: model.api, listings: ids.compactMap { id in model.listings.first { $0.id == id } }) { finishBulk() }
             }
@@ -535,8 +522,7 @@ struct InventoryView: View {
     private func inventoryListRow(
         _ listing: ConversationSummary,
         rows: [ConversationSummary],
-        activeMarketplace: String?,
-        hints: [String: String]
+        activeMarketplace: String?
     ) -> some View {
         Group {
             if let market = activeMarketplace {
@@ -545,7 +531,7 @@ struct InventoryView: View {
                         prefetchSheetWindow(marketplace: market, listing: listing, rows: rows)
                     }
             } else {
-                link(listing, hint: hints[listing.id])
+                link(listing)
             }
         }
         .listRowSeparator(activeMarketplace == nil ? .hidden : .visible)
@@ -620,8 +606,6 @@ struct InventoryView: View {
     private func finishBulk() {
         selecting = false
         selected = []
-        // Prices or listings changed: the next markdown review is read again.
-        model.forgetMarkdownReview()
         Task { await model.reload() }
     }
 
@@ -1045,12 +1029,11 @@ private struct StatusPillStyle: ViewModifier {
 struct ListingRow: View {
     let api: AnteroomAPI
     let listing: ConversationSummary
-    var hint: String?
     var selling: [String] = []
     @Environment(AppearanceModel.self) private var appearance
 
     var body: some View {
-        ListingRowContent(listing: listing, bySKU: appearance.listingNames == .sku, hint: hint, selling: selling) {
+        ListingRowContent(listing: listing, bySKU: appearance.listingNames == .sku, selling: selling) {
             if let cover = listing.coverPhotoID {
                 RemotePhoto(api: api, photoID: cover, maxPixels: 192, version: listing.coverPhotoVersion, urgent: false)
             } else {
@@ -1068,17 +1051,15 @@ struct ListingRow: View {
 struct ListingRowContent<Thumbnail: View>: View {
     let listing: ConversationSummary
     var bySKU = false
-    var hint: String?
     /// The marketplaces the seller sells on; the logos show only these.
     var selling: [String] = []
     let thumbnail: Thumbnail
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(listing: ConversationSummary, bySKU: Bool = false, hint: String? = nil, selling: [String] = [],
+    init(listing: ConversationSummary, bySKU: Bool = false, selling: [String] = [],
          @ViewBuilder thumbnail: () -> Thumbnail) {
         self.listing = listing
         self.bySKU = bySKU
-        self.hint = hint
         self.selling = selling
         self.thumbnail = thumbnail()
     }
@@ -1140,9 +1121,6 @@ struct ListingRowContent<Thumbnail: View>: View {
                             .foregroundStyle(WorkspaceStyle.mutedText)
                             .accessibilityLabel("Inactive on "
                                 + listing.inactiveMarketplaces.map(Marketplaces.name).joined(separator: ", "))
-                    }
-                    if let hint {
-                        Text("· \(hint)").foregroundStyle(WorkspaceStyle.mutedText).lineLimit(1)
                     }
                 }
                 .font(.subheadline)

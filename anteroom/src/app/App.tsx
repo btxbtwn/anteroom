@@ -31,8 +31,6 @@ import { PanelResizeHandle, usePanelCollapsed, usePanelWidth, type PanelWidthLim
 import { WorkspaceTopbar, stopTitlebarDrag } from "../components/WorkspaceTopbar";
 import { MarketplaceActivity } from "../components/MarketplaceActivity";
 import { workspaceCrumbs, type WorkspaceView } from "../components/workspaceCrumbs";
-import { SuggestionsPage } from "../components/SuggestionsPage";
-import { SuggestionsPanel } from "../components/SuggestionsPanel";
 import { isConfirmDialogOpen } from "../ui/confirmDialog";
 import { dismissSetupGuide, isSetupGuideDismissed } from "../onboarding";
 import { toastManager } from "../components/ui/toast";
@@ -107,8 +105,6 @@ export function App() {
     dispatchOpenListing({ type: "open", id });
   }, []);
   const clearListingWorkspace = (id: string) => dispatchOpenListing({ type: "clear", id });
-  const [suggestionsVisited, setSuggestionsVisited] = useState(false);
-  const [returnToSuggestions, setReturnToSuggestions] = useState(false);
   const shellView = selectedConvId || !runtime.views.has("assistant") ? "listings" : "assistant";
   const launchView = !selectedConvId && runtime.views.has("home") ? "home" : shellView;
   const [activeView, setActiveView] = useState<WorkspaceView>(() =>
@@ -302,7 +298,7 @@ export function App() {
   const selectedListing = conversations?.find((listing: { id: string }) => listing.id === selectedConvId);
   const workspaceTitle = activeView === "home"
     ? "Today"
-    : activeView === "suggestions" ? "Suggestions" : activeView === "settings"
+    : activeView === "settings"
     ? SETTINGS_SECTION_LABELS[settingsSection]
     : activeView === "analytics"
       ? "Analytics"
@@ -423,7 +419,6 @@ export function App() {
   };
 
   const openListing = useCallback((id: string, tab?: string) => {
-    setReturnToSuggestions(false);
     preloadListingCode();
     void prefetchListingReads(queryClient, id);
     dispatchOpenListing({ type: "open", id, tab });
@@ -466,18 +461,6 @@ export function App() {
       closeMobileSidebar();
     }
   }, [activeView, closeMobileSidebar, openListing, runtime.hosted, runtime.views]);
-
-  const openSuggestions = () => {
-    if (!runtime.features.has("suggestions")) return;
-    setSuggestionsVisited(true);
-    setActiveView("suggestions");
-    setMobilePane("workspace");
-    closeMobileSidebar();
-  };
-  const openSuggestedListing = (id: string) => {
-    openListing(id);
-    setReturnToSuggestions(true);
-  };
 
   const handleSettingsSectionChange = (section: SettingsSectionId) => {
     setSettingsSection(section);
@@ -877,7 +860,6 @@ export function App() {
             onDelete={deleteListing}
             onCreate={createListing}
             creating={createConv.isPending}
-            onOpenSuggestions={openSuggestions}
             onToggleInventoryTable={toggleInventoryTable}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onCloseSettings={closeSettings}
@@ -955,21 +937,11 @@ export function App() {
             ) : null}
           </header>
           {isMobile && listingSchedule}
-          {isMobile && activeView === "listings" && returnToSuggestions && (
-            <div className="shrink-0 border-b border-border px-3 py-2">
-              <Button variant="ghost" size="sm" className="min-h-11" onClick={openSuggestions}><ArrowLeftIcon /> Back to suggestions</Button>
-            </div>
-          )}
           <div className="workspace-body">
             <main className="panel main-panel" ref={mainPanelRef}>
               {!isMobile && listingSchedule}
-              {!isMobile && activeView === "listings" && returnToSuggestions && (
-                <div className="shrink-0 border-b border-border px-3 py-2">
-                  <Button variant="ghost" size="sm" onClick={openSuggestions}><ArrowLeftIcon /> Back to suggestions</Button>
-                </div>
-              )}
               <ErrorBoundary label="This page" resetKey={activeView === "settings" ? `settings:${settingsSection}` : activeView}>
-                {activeView === "suggestions" ? null : activeView === "home" ? (
+                {activeView === "home" ? (
                   <Suspense fallback={pageLoading}>
                     <HomePage onNavigateAttention={navigateAttention} />
                   </Suspense>
@@ -1042,10 +1014,6 @@ export function App() {
                       <EmptyTitle>{inventoryEmptyTitle(conversations?.length)}</EmptyTitle>
                     </EmptyHeader>
                     <EmptyContent className="max-w-md">
-                      {runtime.features.has("suggestions") && <SuggestionsPanel
-                        selectedConvId={selectedConvId}
-                        onSelect={openListing}
-                      />}
                       <Button
                         type="button"
                         size="sm"
@@ -1060,7 +1028,6 @@ export function App() {
                   </Empty>
                 )}
               </ErrorBoundary>
-              {suggestionsVisited && <SuggestionsPage active={activeView === "suggestions"} onOpenListing={openSuggestedListing} conversations={conversations} bulk={bulk} />}
               {selectedConvId && (
                 <div hidden={activeView !== "listings"} className="listing-workspace">
                   {openListingState && (

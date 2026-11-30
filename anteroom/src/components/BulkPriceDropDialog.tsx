@@ -61,7 +61,6 @@ export function BulkPriceDropDialog({
     onSuccess: (result) => {
       setOutcomes(markdownOutcomes(drafts || [], result));
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      void queryClient.invalidateQueries({ queryKey: ["suggestions"] });
       for (const row of result.applied) {
         void queryClient.invalidateQueries({ queryKey: ["listing", row.conversation_id] });
         void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", row.conversation_id] });

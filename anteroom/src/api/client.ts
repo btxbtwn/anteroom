@@ -78,7 +78,6 @@ import type {
   SimilarItems,
   SimilarMerge,
   MarketplaceForm,
-  SuggestionsResponse,
   EtsyNotAllowedResponse,
   AnalyticsRange,
   InventoryAnalytics,
@@ -634,9 +633,6 @@ export const api = {
       request<{ coverage: string; complete: boolean; nodes: {
         id?: string; parent_id?: string; path: string; label: string; is_leaf?: boolean; has_children?: boolean;
       }[] }>(`/catalog/categories?marketplace=${encodeURIComponent(marketplace)}`),
-  },
-  suggestions: {
-    list: () => request<SuggestionsResponse>("/suggestions"),
   },
   chromeImport: {
     importCandidates: (marketplace: ChromeImportMarketplace, cursor: string | null) =>

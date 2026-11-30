@@ -25,7 +25,6 @@ from anteroom.services.service_context import current
 # worker-owned busy membership, which can change outside the ORM feed.
 _SIDEBAR_TOPICS = {
     'inventory': ('listings', 'photos', 'settings', 'sales'),
-    'suggestions': ('listings', 'photos', 'settings'),
 }
 
 
@@ -113,8 +112,6 @@ async def _in_thread(function, *args):
 # Fixed names only: never SQL text, parameters, seller IDs or row contents.
 INVENTORY_STEPS = ('analytics', 'reconcile', 'conversations', 'covers', 'listings',
                    'direct', 'unsent', 'prices', 'assemble')
-SUGGESTION_STEPS = ('preferences', 'covers', 'photo_counts', 'listing_rows',
-                    'direct', 'conversations', 'busy', 'ranking')
 
 
 @contextmanager
@@ -126,7 +123,7 @@ def snapshot_step(db, name: str):
     autoflush statements. No additional queries or connections are acquired.
     """
     phases = _build_phases.get()
-    if phases is None or name not in (*INVENTORY_STEPS, *SUGGESTION_STEPS):
+    if phases is None or name not in INVENTORY_STEPS:
         yield
         return
     calls = 0
@@ -205,9 +202,7 @@ class SellerReadSnapshots:
                  build_commits=last_build.get('commits', 0), rows_le=last_build.get('rows_le', 0),
                  pool_start=pool_start, pool_end=_pool_use(),
                  **({f'inv_{step}_{metric}': last_build.get(f'step_{step}_{metric}', 0)
-                    for step in INVENTORY_STEPS for metric in ('ms', 'orm_calls')} if name == 'inventory' else
-                    {f'sug_{step}_{metric}': last_build.get(f'step_{step}_{metric}', 0)
-                     for step in SUGGESTION_STEPS for metric in ('ms', 'orm_calls')} if name == 'suggestions' else {}))
+                    for step in INVENTORY_STEPS for metric in ('ms', 'orm_calls')} if name == 'inventory' else {}))
 
         async def check():
             version, queued, ran = await _in_thread(_version, context, name)

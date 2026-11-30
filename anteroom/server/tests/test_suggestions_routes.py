@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import unittest
 
 from fastapi.testclient import TestClient
@@ -7,24 +8,12 @@ from fastapi.testclient import TestClient
 from anteroom.main import app
 
 
-class SuggestionsRouteTest(unittest.TestCase):
-    def test_lists_suggestions(self):
+class SuggestionsRouteRemovedTest(unittest.TestCase):
+    def test_desktop_suggestions_route_and_service_are_removed(self):
         client = TestClient(app)
-        response = client.get("/api/suggestions")
-        self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertIn("suggestions", body)
-        self.assertIsInstance(body["suggestions"], list)
-        for card in body["suggestions"]:
-            self.assertIn(card["kind"], {
-                "failed",
-                "ready_to_generate",
-                "fix_validation",
-                "stale_active",
-                "ready_to_review",
-            })
-            self.assertEqual(card["action"], "open")
-            self.assertIn("conversation_id", card)
+        self.assertEqual(client.get("/api/suggestions").status_code, 404)
+        self.assertIsNone(importlib.util.find_spec("anteroom.services.suggestions"))
+        self.assertIsNone(importlib.util.find_spec("anteroom.routes.suggestions"))
 
 
 if __name__ == "__main__":

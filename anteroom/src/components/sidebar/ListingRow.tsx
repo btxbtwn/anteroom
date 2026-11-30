@@ -32,7 +32,6 @@ export const ListingRow = memo(function ListingRow({
   settled,
   visibleMarketplaces,
   nameBySku = false,
-  hint,
   warnMissingSku = false,
   selecting = false,
   checked = false,
@@ -47,8 +46,6 @@ export const ListingRow = memo(function ListingRow({
   settled: boolean;
   visibleMarketplaces?: Set<string>;
   nameBySku?: boolean;
-  /** What Anteroom suggests doing next, such as "Ready to generate". */
-  hint?: string;
   /** The seller turned on the missing-SKU warning in Settings → Listings. */
   warnMissingSku?: boolean;
   selecting?: boolean;
@@ -304,7 +301,6 @@ export const ListingRow = memo(function ListingRow({
             ) : null}
             {partial ? <span className="truncate text-xs text-sidebar-muted-foreground">{partial}</span> : null}
             {quantity ? <span className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground">· {quantity}</span> : null}
-            {hint ? <span className="min-w-0 truncate text-xs text-sidebar-muted-foreground" title={hint}>· {hint}</span> : null}
             {settledAt ? <span className="text-xs font-medium text-sidebar-muted-foreground">{settledAt}</span> : null}
             {price ? <span className="ml-auto shrink-0 pl-1 text-xs font-medium tabular-nums text-sidebar-foreground/80">{price}</span> : null}
           </div>
