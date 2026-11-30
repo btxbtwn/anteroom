@@ -81,7 +81,7 @@ export function BulkMarketplaceDialog({
     retry: false,
     onSettled: (_result, _error, approved) => {
       setActiveIds(new Set());
-      for (const key of ["conversations", "analytics", "automation-approvals", "listing-sheet"]) void client.invalidateQueries({ queryKey: [key] });
+      for (const key of ["conversations", "analytics", "automation-approvals", "listing-sheet", "home"]) void client.invalidateQueries({ queryKey: [key] });
       for (const task of approved) {
         for (const key of ["marketplace-listings", "native-marketplaces", "listing"]) void client.invalidateQueries({ queryKey: [key, task.id] });
       }

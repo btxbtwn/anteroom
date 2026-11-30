@@ -701,13 +701,17 @@ export function useSheetListMutation(marketplace: NativeMarketplace) {
       invalidateSheetForListing(queryClient, convId, marketplace);
       void queryClient.invalidateQueries({ queryKey: ["native-marketplaces", convId] });
       void queryClient.invalidateQueries({ queryKey: ["marketplace-listings", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
     },
-    onError: (error: Error) => {
+    onError: (error: Error, { convId }) => {
       toastManager.add({
         type: "error",
         title: `Could not list on ${marketLabel}`,
         description: error.message || "Check the listing and try again.",
       });
+      refreshInventory(queryClient);
+      void queryClient.invalidateQueries({ queryKey: ["native-marketplaces", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
     },
   });
 }

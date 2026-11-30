@@ -1,0 +1,2 @@
+- Filter the Listings sidebar, Inventory table, and iPhone inventory by multiple marketplaces an item is not listed on at the same time (for example, not listed on Mercari and Depop together), alongside Listed on and Not listed anywhere.
+- Surface every failed or unconfirmed marketplace publish in Home → Needs attention without letting another failure hide it, and add a Needs action filter and row tag in the inventory to find failed listings quickly.

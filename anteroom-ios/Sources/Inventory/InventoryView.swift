@@ -656,7 +656,9 @@ private struct InventoryFilterMenu: View {
     var body: some View {
         let source = model.facetSource(search: search)
         let options = model.marketplaceOptions()
-        let counts = InventoryQuery.marketplaceCounts(source, options: options, notListed: model.filters.notListed)
+        let notListedOptions = model.notListedMarketplaceOptions()
+        let counts = InventoryQuery.marketplaceCounts(source, options: options, notListed: false)
+        let notListedCounts = InventoryQuery.marketplaceCounts(source, options: notListedOptions, notListed: true)
         return Menu {
             Section {
                 Button { model.filters.favorites.toggle() } label: {
@@ -664,7 +666,7 @@ private struct InventoryFilterMenu: View {
                 }
                 .accessibilityAddTraits(model.filters.favorites ? .isSelected : [])
             }
-            Section(model.filters.notListed ? "Not listed on" : "Marketplaces") {
+            Section("Listed on") {
                 // Checkmarked rows, not switches: a Toggle in a menu drew with
                 // blank gaps and pushed the last marketplace off screen.
                 ForEach(options, id: \.self) { id in
@@ -672,17 +674,34 @@ private struct InventoryFilterMenu: View {
                     Button { model.toggleMarketplace(id) } label: {
                         CheckedLabel(title: "\(Marketplaces.name(id))  \(counts[id] ?? 0)", on: on)
                     }
+                    .accessibilityLabel("Listed on \(Marketplaces.name(id)), \(counts[id] ?? 0)")
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
                 if options.isEmpty {
                     Text("No listing is live on a marketplace yet")
                 }
             }
-            Section {
-                Button { model.filters.notListed.toggle() } label: {
-                    CheckedLabel(title: "Not listed  \(InventoryQuery.notListedCount(source))", on: model.filters.notListed)
+            Section("Not listed on") {
+                Button { model.toggleNotListedAnywhere() } label: {
+                    CheckedLabel(title: "Anywhere  \(InventoryQuery.notListedCount(source))", on: model.filters.notListed)
                 }
+                .accessibilityLabel("Not listed anywhere, \(InventoryQuery.notListedCount(source))")
                 .accessibilityAddTraits(model.filters.notListed ? .isSelected : [])
+                ForEach(notListedOptions, id: \.self) { id in
+                    let on = model.filters.notListedMarketplaces.contains(id)
+                    Button { model.toggleNotListedMarketplace(id) } label: {
+                        CheckedLabel(title: "\(Marketplaces.name(id))  \(notListedCounts[id] ?? 0)", on: on)
+                    }
+                    .accessibilityLabel("Not listed on \(Marketplaces.name(id)), \(notListedCounts[id] ?? 0)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            Section {
+                let needsAction = InventoryQuery.needsActionCount(source)
+                Button { model.filters.needsAction.toggle() } label: {
+                    CheckedLabel(title: "Needs action  \(needsAction)", on: model.filters.needsAction)
+                }
+                .accessibilityAddTraits(model.filters.needsAction ? .isSelected : [])
                 let inactive = source.filter { !$0.inactiveMarketplaces.isEmpty }.count
                 if inactive > 0 || model.filters.inactive {
                     Button { model.filters.inactive.toggle() } label: {
@@ -718,7 +737,9 @@ private struct InventoryFilterMenu: View {
                 Button("Clear filters", role: .destructive) {
                     model.filters.favorites = false
                     model.filters.marketplaces = []
+                    model.filters.notListedMarketplaces = []
                     model.filters.notListed = false
+                    model.filters.needsAction = false
                     model.filters.labels = []
                     model.filters.excludeLabels = []
                     model.filters.inactive = false

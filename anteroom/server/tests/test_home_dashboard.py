@@ -1025,3 +1025,50 @@ def test_resolved_failed_listing_returns_when_a_new_attempt_fails_the_same_way()
         row.job_id = "job-second"
         db.commit()
     assert item["key"] in {i["key"] for i in _attention(client)["needs_attention"]}
+
+
+def test_failed_marketplace_publishes_all_surface_in_needs_attention_without_job_duplicate():
+    """Every failed or unconfirmed marketplace publish surfaces in Needs attention,
+    even when a failed Job exists on the same item, without suppressing another
+    marketplace's failure or duplicating the same job (#2442)."""
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services.ebay_listing_promotion import UNCONFIRMED, WARNING_CODE
+
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-multi-fail", title="Vintage Carhartt Jacket", status="active")
+        warn_conv = Conversation(id="conv-ebay-warn", title="Wool Sweater", status="active")
+        db.add_all([conv, warn_conv])
+        db.flush()
+        _add_listing(db, conv, {"title": "Vintage Carhartt Jacket", "price": 85.0})
+        _add_listing(db, warn_conv, {"title": "Wool Sweater", "price": 45.0})
+        # Live on eBay, failed on Mercari (with matching latest failed Job) and unconfirmed on Depop.
+        db.add(Job(id="job-mercari-fail", conversation_id=conv.id, approved_revision_id="rev-1",
+                   listing_snapshot={}, status="failed", last_error="Mercari rejected brand",
+                   created_at=now, updated_at=now))
+        db.add_all([
+            MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="published",
+                               listing_url="https://www.ebay.com/itm/123", listed_at=now - timedelta(days=1)),
+            MarketplaceListing(conversation_id=conv.id, marketplace="mercari", state="not_saved",
+                               job_id="job-mercari-fail", error="Mercari rejected brand"),
+            MarketplaceListing(conversation_id=conv.id, marketplace="depop", state="unknown",
+                               job_id="job-depop-unknown", error=None),
+            # Live eBay listing with only a non-blocking promoted-listing warning: not a failure.
+            MarketplaceListing(conversation_id=warn_conv.id, marketplace="ebay", state="published",
+                               listing_url="https://www.ebay.com/itm/456", listed_at=now - timedelta(days=1),
+                               error=UNCONFIRMED, error_code=WARNING_CODE),
+        ])
+        db.commit()
+        summaries = MarketplaceListingRepo(db).summaries([conv.id, warn_conv.id])
+
+    assert summaries[conv.id]["mercari"]["failed"] is True
+    assert summaries[conv.id]["depop"]["state"] == "unknown"
+    assert summaries[warn_conv.id]["ebay"]["failed"] is False
+
+    items = [item for item in _attention(client)["needs_attention"] if item["kind"] == "failed_job"]
+    keys = {item["key"] for item in items}
+    assert f"publish-error:{conv.id}:mercari" in keys
+    assert f"publish-error:{conv.id}:depop" in keys
+    assert f"failed-job:{conv.id}:job-mercari-fail" not in keys
+    assert f"publish-error:{warn_conv.id}:ebay" not in keys

@@ -69,6 +69,7 @@ export type FilterableListing = {
   vendoo_labels?: string[];
   vendoo_marketplaces?: string[];
   direct_marketplaces?: string[];
+  direct_records?: Record<string, { state?: string; failed?: boolean }>;
   sold_marketplaces?: string[];
   removed_marketplaces?: string[];
   sold_at?: string | null;
@@ -89,16 +90,18 @@ export interface ListingFilters {
   status: ListingStatusFilter;
   /** Keep only listings the seller starred. */
   favorites: boolean;
+  /** Marketplaces the listing must be on (any selected marketplace matches). */
   marketplaces: string[];
+  /** Marketplaces the listing must be missing from (must be absent from ALL selected). */
+  notListedMarketplaces: string[];
   /** Labels a listing must wear one of (✓). */
   labels: string[];
   /** Labels a listing must not wear (✗), alongside the included ones. */
   excludeLabels: string[];
-  /**
-   * Turns the marketplace picks around: keep the listings missing from one of
-   * them, or, with none picked, the listings no marketplace carries.
-   */
+  /** Keep only listings no marketplace carries. */
   notListed: boolean;
+  /** Keep only listings that failed to list/update on a marketplace or need attention. */
+  needsAction: boolean;
   /** Keep only listings edited here since they were last sent to a marketplace. */
   unsent: boolean;
   /** Keep only listings whose sale is missing details, such as fees or the sale date. */
@@ -118,9 +121,11 @@ export const DEFAULT_LISTING_FILTERS: ListingFilters = {
   status: "active",
   favorites: false,
   marketplaces: [],
+  notListedMarketplaces: [],
   labels: [],
   excludeLabels: [],
   notListed: false,
+  needsAction: false,
   unsent: false,
   missingSale: false,
   inactive: false,
@@ -228,14 +233,10 @@ export function matchesFilters(
   if (!inStatusTab(listing, filters.status)) return false;
   if (filters.favorites && !listing.favorite) return false;
   const listed = listedOn(listing);
-  if (filters.notListed) {
-    // Vendoo's "View Not Listed" asks for the items no marketplace carries.
-    // Picking marketplaces narrows the question to those: what still has to go
-    // up on any one of them.
-    if (!filters.marketplaces.length) {
-      if (listed.length) return false;
-    } else if (filters.marketplaces.every((id) => listed.includes(id))) return false;
-  } else if (filters.marketplaces.length && !filters.marketplaces.some((id) => listed.includes(id))) return false;
+  if (filters.notListed && listed.length) return false;
+  if (filters.marketplaces.length && !filters.marketplaces.some((id) => listed.includes(id))) return false;
+  if (filters.notListedMarketplaces?.length && filters.notListedMarketplaces.some((id) => listed.includes(id))) return false;
+  if (filters.needsAction && !needsAction(listing)) return false;
   if (filters.labels.length || filters.excludeLabels?.length) {
     const own = new Set((listing.vendoo_labels || []).map(lower));
     if (filters.labels.length && !filters.labels.some((label) => own.has(lower(label)))) return false;
@@ -398,8 +399,10 @@ export function activeFilterCount(filters: ListingFilters): number {
   // The selected status tab already shows itself, so the Filters badge counts
   // only the menu filters underneath it.
   return (
-    // "Not listed on eBay" is one narrowing, not two.
-    Math.max(filters.marketplaces.length, filters.notListed ? 1 : 0) +
+    filters.marketplaces.length +
+    (filters.notListedMarketplaces?.length || 0) +
+    (filters.notListed ? 1 : 0) +
+    (filters.needsAction ? 1 : 0) +
     (filters.favorites ? 1 : 0) +
     filters.labels.length +
     (filters.excludeLabels?.length || 0) +
@@ -426,6 +429,41 @@ export function compactCount(value: number): string {
 
 export function toggleValue(values: string[], value: string): string[] {
   return values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
+}
+
+type MarketplaceFilterSlice = Pick<ListingFilters, "marketplaces" | "notListedMarketplaces" | "notListed">;
+
+/** Toggle a "Listed on" marketplace, clearing contradictions in Not listed on / Anywhere. */
+export function toggleMarketplaceFilter<T extends MarketplaceFilterSlice>(filters: T, id: string): T {
+  const adding = !filters.marketplaces.includes(id);
+  const marketplaces = toggleValue(filters.marketplaces, id);
+  if (!adding) return { ...filters, marketplaces };
+  return {
+    ...filters,
+    marketplaces,
+    notListedMarketplaces: filters.notListedMarketplaces.filter((entry) => entry !== id),
+    notListed: false,
+  };
+}
+
+/** Toggle a "Not listed on" marketplace, clearing contradictions in Listed on / Anywhere. */
+export function toggleNotListedMarketplaceFilter<T extends MarketplaceFilterSlice>(filters: T, id: string): T {
+  const adding = !filters.notListedMarketplaces.includes(id);
+  const notListedMarketplaces = toggleValue(filters.notListedMarketplaces, id);
+  if (!adding) return { ...filters, notListedMarketplaces };
+  return {
+    ...filters,
+    notListedMarketplaces,
+    marketplaces: filters.marketplaces.filter((entry) => entry !== id),
+    notListed: false,
+  };
+}
+
+/** Toggle "Not listed anywhere", clearing specific marketplace picks when turning it on. */
+export function toggleNotListedAnywhere<T extends MarketplaceFilterSlice>(filters: T): T {
+  return filters.notListed
+    ? { ...filters, notListed: false }
+    : { ...filters, notListed: true, marketplaces: [], notListedMarketplaces: [] };
 }
 
 /** How many of these listings each marketplace carries, for the filter rows. */
@@ -486,6 +524,23 @@ export function missingSaleCount(listings: FilterableListing[]): number {
 /** Listings no marketplace carries. */
 export function notListedCount(listings: FilterableListing[]): number {
   return listings.filter((listing) => listedOn(listing).length === 0).length;
+}
+
+/** Marketplaces where the last direct action failed or remained unconfirmed. */
+export function failedMarketplaces(listing: FilterableListing): string[] {
+  return Object.entries(listing.direct_records || {})
+    .filter(([, record]) => Boolean(record?.failed) || record?.state === "unknown")
+    .map(([id]) => id);
+}
+
+/** True when a listing failed to list/update on a marketplace or its status is failed. */
+export function needsAction(listing: FilterableListing): boolean {
+  return String(listing.status || "") === "failed" || failedMarketplaces(listing).length > 0;
+}
+
+/** Listings that need action after a failed or unconfirmed marketplace publish. */
+export function needsActionCount(listings: FilterableListing[]): number {
+  return listings.filter(needsAction).length;
 }
 
 /** A listing with no SKU to find it by on the shelf. */

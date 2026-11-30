@@ -23,6 +23,7 @@ import {
   marketplaceCounts,
   marketplaceOptions,
   favoriteCount,
+  needsActionCount,
   notListedCount,
   notListedOnCounts,
   unsentCount,
@@ -200,16 +201,24 @@ export function ListingSidebar({
     [searched, filters.status, keptOpenId],
   );
   const filterMarketplaces = useMemo(
-    () => marketplaceOptions(conversations || [], marketplaceSettings?.selected || [], filters.notListed),
-    [conversations, marketplaceSettings, filters.notListed],
+    () => marketplaceOptions(conversations || [], marketplaceSettings?.selected || [], false),
+    [conversations, marketplaceSettings],
   );
-  // Under "Not listed" a marketplace row keeps what is missing from it.
+  const filterNotListedMarketplaces = useMemo(
+    () => marketplaceOptions(conversations || [], marketplaceSettings?.selected || [], true),
+    [conversations, marketplaceSettings],
+  );
   const filterMarketplaceCounts = useMemo(
-    () => (filters.notListed ? notListedOnCounts(facetSource, filterMarketplaces) : marketplaceCounts(facetSource)),
-    [facetSource, filterMarketplaces, filters.notListed],
+    () => marketplaceCounts(facetSource),
+    [facetSource],
+  );
+  const filterNotListedMarketplaceCounts = useMemo(
+    () => notListedOnCounts(facetSource, filterNotListedMarketplaces),
+    [facetSource, filterNotListedMarketplaces],
   );
   const filterLabelCounts = useMemo(() => labelCounts(facetSource), [facetSource]);
   const filterNotListedCount = useMemo(() => notListedCount(facetSource), [facetSource]);
+  const filterNeedsActionCount = useMemo(() => needsActionCount(facetSource), [facetSource]);
   const staleThreshold = uiPrefs?.stale_listing_days;
   const filterStaleCounts = useMemo(() => staleCounts(facetSource, undefined, staleThreshold), [facetSource, staleThreshold]);
   const filterFavoriteCount = useMemo(() => favoriteCount(facetSource), [facetSource]);
@@ -408,7 +417,10 @@ export function ListingSidebar({
             labelColors={uiPrefs?.label_colors}
             marketplaces={filterMarketplaces}
             marketplaceCounts={filterMarketplaceCounts}
+            notListedMarketplaces={filterNotListedMarketplaces}
+            notListedMarketplaceCounts={filterNotListedMarketplaceCounts}
             notListedCount={filterNotListedCount}
+            needsActionCount={filterNeedsActionCount}
             favoriteCount={filterFavoriteCount}
             unsentCount={filterUnsentCount}
             missingSaleCount={filterMissingSaleCount}

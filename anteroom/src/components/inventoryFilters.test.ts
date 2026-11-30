@@ -21,6 +21,12 @@ import {
   marketplaceCounts,
   notListedCount,
   notListedOnCounts,
+  needsAction,
+  needsActionCount,
+  failedMarketplaces,
+  toggleMarketplaceFilter,
+  toggleNotListedAnywhere,
+  toggleNotListedMarketplaceFilter,
   staleCounts,
   unsentCount,
   missingSaleCount,
@@ -149,22 +155,93 @@ describe("filterListings", () => {
     expect(filterListings(inventory, "", withFilters({ labels: ["to list"] }))).toEqual([tee]);
   });
 
-  it("shows only unlisted items when no marketplace is picked", () => {
+  it("shows only unlisted items when Not listed anywhere is on", () => {
     expect(filterListings(inventory, "", withFilters({ status: "draft", notListed: true }))).toEqual([draft]);
   });
 
-  it("shows what is missing from any picked marketplace", () => {
-    expect(filterListings(inventory, "", withFilters({ status: "draft", notListed: true, marketplaces: ["ebay"] }))).toEqual([draft]);
-    expect(filterListings(inventory, "", withFilters({ status: "draft", notListed: true, marketplaces: ["ebay", "poshmark"] }))).toEqual([draft]);
-    expect(filterListings(inventory, "", withFilters({ status: "sold", notListed: true, marketplaces: ["ebay"] }))).toEqual([boots]);
-    expect(filterListings(inventory, "", withFilters({ notListed: true, marketplaces: ["ebay", "depop"] }))).toEqual([tee]);
+  it("shows only items missing from ALL selected Not listed on marketplaces at once", () => {
+    const onEbayPosh = { ...tee, id: "ebay-posh", vendoo_marketplaces: ["ebay", "poshmark"] };
+    const onEbayPoshMercari = { ...tee, id: "ebay-posh-mercari", vendoo_marketplaces: ["ebay", "poshmark", "mercari"] };
+    const onEbayPoshDepop = { ...tee, id: "ebay-posh-depop", vendoo_marketplaces: ["ebay", "poshmark", "depop"] };
+    const onAllFour = { ...tee, id: "all-four", vendoo_marketplaces: ["ebay", "poshmark", "mercari", "depop"] };
+    const crossList = [onEbayPosh, onEbayPoshMercari, onEbayPoshDepop, onAllFour];
+
+    expect(
+      filterListings(crossList, "", withFilters({ notListedMarketplaces: ["mercari", "depop"] })),
+    ).toEqual([onEbayPosh]);
+    expect(
+      filterListings(crossList, "", withFilters({ marketplaces: ["ebay", "poshmark"], notListedMarketplaces: ["mercari", "depop"] })),
+    ).toEqual([onEbayPosh]);
+    expect(
+      filterListings(inventory, "", withFilters({ status: "draft", notListedMarketplaces: ["ebay", "poshmark"] })),
+    ).toEqual([draft]);
+    expect(
+      filterListings(inventory, "", withFilters({ status: "sold", notListedMarketplaces: ["ebay"] })),
+    ).toEqual([boots]);
   });
 
-  it("keeps the other filters working under Not listed", () => {
+  it("keeps Listed on, Not listed on and Not listed anywhere from contradicting each other", () => {
+    let f = toggleNotListedMarketplaceFilter(DEFAULT_LISTING_FILTERS, "mercari");
+    f = toggleNotListedMarketplaceFilter(f, "depop");
+    expect(f.notListedMarketplaces).toEqual(["mercari", "depop"]);
+    // Picking eBay under Listed on keeps Mercari & Depop under Not listed on.
+    f = toggleMarketplaceFilter(f, "ebay");
+    expect(f.marketplaces).toEqual(["ebay"]);
+    expect(f.notListedMarketplaces).toEqual(["mercari", "depop"]);
+    // Picking Mercari under Listed on removes it from Not listed on.
+    f = toggleMarketplaceFilter(f, "mercari");
+    expect(f.marketplaces).toEqual(["ebay", "mercari"]);
+    expect(f.notListedMarketplaces).toEqual(["depop"]);
+    // Turning on Not listed anywhere clears specific marketplace picks.
+    f = toggleNotListedAnywhere(f);
+    expect(f.notListed).toBe(true);
+    expect(f.marketplaces).toEqual([]);
+    expect(f.notListedMarketplaces).toEqual([]);
+    // Picking a specific Not listed on marketplace turns off Anywhere.
+    f = toggleNotListedMarketplaceFilter(f, "depop");
+    expect(f.notListed).toBe(false);
+    expect(f.notListedMarketplaces).toEqual(["depop"]);
+  });
+
+  it("keeps the other filters working alongside Not listed on", () => {
     expect(
-      filterListings(inventory, "", withFilters({ notListed: true, marketplaces: ["depop"], labels: ["A19"] })),
+      filterListings(inventory, "", withFilters({ notListedMarketplaces: ["depop"], labels: ["A19"] })),
     ).toEqual([tee]);
     expect(filterListings(inventory, "", withFilters({ notListed: true, labels: ["A19"] }))).toEqual([]);
+  });
+
+  it("filters and counts listings that failed to list on a marketplace (Needs action)", () => {
+    const healthy: FilterableListing = {
+      ...tee,
+      id: "healthy",
+      direct_records: { ebay: { state: "published", failed: false } },
+    };
+    const mercariFailed: FilterableListing = {
+      ...tee,
+      id: "mercari-failed",
+      direct_records: {
+        ebay: { state: "published", failed: false },
+        mercari: { state: "not_saved", failed: true },
+      },
+    };
+    const depopUnknown: FilterableListing = {
+      ...tee,
+      id: "depop-unknown",
+      direct_records: { depop: { state: "unknown", failed: false } },
+    };
+    const failedDraft: FilterableListing = { ...draft, id: "failed-draft", status: "failed" };
+
+    expect(needsAction(healthy)).toBe(false);
+    expect(needsAction(mercariFailed)).toBe(true);
+    expect(needsAction(depopUnknown)).toBe(true);
+    expect(needsAction(failedDraft)).toBe(true);
+    expect(failedMarketplaces(mercariFailed)).toEqual(["mercari"]);
+    expect(failedMarketplaces(depopUnknown)).toEqual(["depop"]);
+    expect(needsActionCount([healthy, mercariFailed, depopUnknown])).toBe(2);
+    expect(
+      filterListings([healthy, mercariFailed, depopUnknown], "", withFilters({ needsAction: true })),
+    ).toEqual([mercariFailed, depopUnknown]);
+    expect(activeFilterCount(withFilters({ needsAction: true }))).toBe(1);
   });
 
   it("combines search with the filters", () => {
@@ -324,9 +401,9 @@ describe("filter options", () => {
     // The selected tab is already visible; it is not a menu filter.
     expect(activeFilterCount(withFilters({ status: "sold" }))).toBe(0);
     expect(activeFilterCount(withFilters({ status: "sold", labels: ["A19"], notListed: true }))).toBe(2);
-    // "Not listed on eBay" is one narrowing; a second marketplace is a second.
-    expect(activeFilterCount(withFilters({ notListed: true, marketplaces: ["ebay"] }))).toBe(1);
-    expect(activeFilterCount(withFilters({ notListed: true, marketplaces: ["ebay", "etsy"] }))).toBe(2);
+    expect(activeFilterCount(withFilters({ notListedMarketplaces: ["ebay"] }))).toBe(1);
+    expect(activeFilterCount(withFilters({ notListedMarketplaces: ["mercari", "depop"] }))).toBe(2);
+    expect(activeFilterCount(withFilters({ marketplaces: ["ebay"], notListedMarketplaces: ["mercari", "depop"] }))).toBe(3);
   });
 
   it("counts what each marketplace and label row would keep", () => {

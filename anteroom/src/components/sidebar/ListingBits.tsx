@@ -97,13 +97,17 @@ export function ListingStatusLabel({ status, title }: { status: string; title?: 
   );
 }
 
-/** A small rounded tag beside the status: unsent edits, needs relist. */
-export function ListingTag({ tone, title, children }: { tone: "info" | "warning"; title?: string; children: ReactNode }) {
+/** A small rounded tag beside the status: unsent edits, needs relist, needs action. */
+export function ListingTag({ tone, title, children }: { tone: "info" | "warning" | "destructive"; title?: string; children: ReactNode }) {
   return (
     <span
       className={cn(
         "shrink-0 whitespace-nowrap rounded-full px-1.5 py-px text-2xs font-medium leading-tight",
-        tone === "info" ? "bg-primary/12 text-primary" : "bg-warning/14 text-warning-foreground",
+        tone === "destructive"
+          ? "bg-destructive/14 text-destructive-foreground"
+          : tone === "info"
+            ? "bg-primary/12 text-primary"
+            : "bg-warning/14 text-warning-foreground",
       )}
       title={title}
     >

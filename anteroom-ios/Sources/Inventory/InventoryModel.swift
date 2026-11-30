@@ -387,15 +387,23 @@ final class InventoryModel {
     }
 
     func marketplaceOptions() -> [String] {
-        InventoryQuery.marketplaceOptions(listings, preferred: preferredMarketplaces, includeUnused: filters.notListed)
+        InventoryQuery.marketplaceOptions(listings, preferred: preferredMarketplaces, includeUnused: false)
+    }
+
+    func notListedMarketplaceOptions() -> [String] {
+        InventoryQuery.marketplaceOptions(listings, preferred: preferredMarketplaces, includeUnused: true)
     }
 
     func toggleMarketplace(_ id: String) {
-        if let index = filters.marketplaces.firstIndex(of: id) {
-            filters.marketplaces.remove(at: index)
-        } else {
-            filters.marketplaces.append(id)
-        }
+        filters.toggleMarketplace(id)
+    }
+
+    func toggleNotListedMarketplace(_ id: String) {
+        filters.toggleNotListedMarketplace(id)
+    }
+
+    func toggleNotListedAnywhere() {
+        filters.toggleNotListedAnywhere()
     }
 
     /// Creates an untitled draft and returns it for the editor to open.
