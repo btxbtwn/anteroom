@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1349 — 2026-11-30
+
+- Filter the Listings sidebar, Inventory table, and iPhone inventory by multiple marketplaces an item is not listed on at the same time (for example, not listed on Mercari and Depop together), alongside Listed on and Not listed anywhere.
+- Surface every failed or unconfirmed marketplace publish in Home → Needs attention without letting another failure hide it, and add a Needs action filter and row tag in the inventory to find failed listings quickly.
+
 ## 0.1.1348 — 2026-11-30
 
 - Show eBay listing errors once instead of repeating the same message with raw parameter indices.
