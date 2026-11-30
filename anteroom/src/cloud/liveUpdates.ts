@@ -99,7 +99,6 @@ export function followSellerChanges(
   let stopped = false;
   let pending = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let wasSubscribed = false;
   const flush = () => {
     timer = undefined;
     const topics = pending;
@@ -127,9 +126,9 @@ export function followSellerChanges(
       if (stopped) return;
       const live = status === "SUBSCRIBED";
       setLive(queryClient, live);
-      // Changes made while the channel was down were never announced.
-      if (live && wasSubscribed) invalidateTopics(queryClient, Object.keys(TOPIC_QUERY_KEYS));
-      wasSubscribed ||= live;
+      // Changes made before the channel came up, or while it was down, were
+      // never announced, and the reads it covers no longer poll for them.
+      if (live) void invalidateTopics(queryClient, Object.keys(TOPIC_QUERY_KEYS)).catch(() => {});
     });
   }).catch(() => setLive(queryClient, false));
   return () => {

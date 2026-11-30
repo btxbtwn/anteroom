@@ -179,6 +179,8 @@ describe("followSellerChanges", () => {
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
+    await vi.advanceTimersByTimeAsync(0);
+    invalidate.mockClear();
     fake.change("jobs");
     fake.change("jobs");
     fake.change(42);
@@ -208,19 +210,24 @@ describe("followSellerChanges", () => {
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
+    // The subscription's own catch-up read, then only what the bursts ask for.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inventory).toHaveBeenCalledTimes(2);
+    inventory.mockClear();
+    jobs.mockClear();
     // Ten bursts, one every 400 ms: jobs follow each one, the list at most every five seconds.
     for (let burst = 0; burst < 10; burst += 1) {
       fake.change("jobs");
       await vi.advanceTimersByTimeAsync(400);
     }
-    expect(jobs).toHaveBeenCalledTimes(11);
-    // The first read, then the first burst's.
-    expect(inventory).toHaveBeenCalledTimes(2);
+    expect(jobs).toHaveBeenCalledTimes(10);
+    // The first burst's.
+    expect(inventory).toHaveBeenCalledTimes(1);
     // The last change is still fetched once the window passes, and nothing after it.
     await vi.advanceTimersByTimeAsync(INVENTORY_REFRESH_MS);
-    expect(inventory).toHaveBeenCalledTimes(3);
+    expect(inventory).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(INVENTORY_REFRESH_MS * 2);
-    expect(inventory).toHaveBeenCalledTimes(3);
+    expect(inventory).toHaveBeenCalledTimes(2);
     stop();
     unsubscribe.forEach((off) => off());
   });
@@ -250,6 +257,7 @@ describe("followSellerChanges", () => {
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
+    await vi.advanceTimersByTimeAsync(0);
     const before = { ...reads };
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(reads.conversations).toBe(before.conversations);
@@ -280,17 +288,18 @@ describe("followSellerChanges", () => {
     unsubscribe.forEach((off) => off());
   });
 
-  it("catches up on everything after the channel reconnects", async () => {
+  it("catches up on everything when the channel comes up and after it reconnects", async () => {
     const fake = fakeSupabase();
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const stop = followSellerChanges(fake.client as never, "seller-1", "token", client);
     await Promise.resolve();
     fake.status("SUBSCRIBED");
-    expect(invalidate).not.toHaveBeenCalled();
+    // A change between the first reads and the subscription was never announced.
+    expect(invalidate).toHaveBeenCalledTimes(1);
     fake.status("TIMED_OUT");
     fake.status("SUBSCRIBED");
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(2);
     stop();
   });
 });
