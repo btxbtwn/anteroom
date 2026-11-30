@@ -36,6 +36,7 @@ from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
 from anteroom.services import (
     boxes,
+    draft_scheduling,
     home_dashboard,
     inventory_labels,
     listing_editor,
@@ -50,6 +51,7 @@ from anteroom.services import (
     mcp_photo_tools,
     mcp_reading_tools,
     mcp_tokens,
+    native_contract,
 )
 from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
 from anteroom.services.etsy_audit import etsy_not_allowed_live
@@ -66,7 +68,7 @@ from anteroom.services.marketplace_delist import removed_marketplaces
 from anteroom.services.offer_analytics import offer_analytics, offer_log
 from anteroom.services.photos import cover_thumb_url
 from anteroom.services.unsent_edits import unsent_edits
-from anteroom.services.validation import validate_listing
+from anteroom.services.marketplaces import KNOWN_MARKETPLACES, get_selected_marketplaces
 from anteroom.services.vendoo_import import merge_notes, parse_notes
 from anteroom.version import app_version
 
@@ -991,6 +993,13 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     }
 
 
+def _checked_marketplaces(doc: dict[str, Any]) -> list[str]:
+    forms = doc.get(native_contract.KEY)
+    saved = [market for market in forms if market in KNOWN_MARKETPLACES] if isinstance(forms, dict) else []
+    chosen = set(get_selected_marketplaces()) | set(saved)
+    return [market for market in KNOWN_MARKETPLACES if market in chosen]
+
+
 def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     conv = ConversationRepo(db).get(conv_id)
@@ -1025,7 +1034,11 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         for p in photos
     ]
 
-    validation = validate_listing(copy.deepcopy(editable), len(photos), require_photos=True, include_formula_details=False)
+    # The saved version as scheduling and publishing check it, marketplace forms
+    # included, for every marketplace the seller sells on or has a form for.
+    checked = _checked_marketplaces(raw_doc)
+    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked,
+                                                 include_formula_details=False)
     notes = parse_notes(conv.notes)
     labels = inventory_labels.item_labels(notes, editable)
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
@@ -1048,6 +1061,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
             "can_send": validation.can_send,
             "errors": validation.errors,
             "warnings": validation.warnings,
+            "marketplaces": checked,
         },
         "etsy_eligible": etsy_eligible(editable),
         "marketplaces": direct,

@@ -77,6 +77,7 @@ from anteroom.models.schema import (
 )
 from anteroom.services.marketplaces import (
     FILLABLE_MARKETPLACES,
+    MARKETPLACE_CATALOG,
     get_selected_marketplaces,
 )
 
@@ -940,9 +941,11 @@ def validate_listing(
             continue
         if market == "etsy" and not etsy_eligible(payload):
             continue
+        name = next((label for key, label, _fillable in MARKETPLACE_CATALOG if key == market), market)
         for item in native_form_gaps(payload, market):
             if not any(error["field"] == item["field"] for error in result.errors):
-                add_issue(result, item["field"], item["message"])
+                # General's checks cover every marketplace at once; say which form refused.
+                add_issue(result, item["field"], f"{name}: {item['message']}")
     from anteroom.services.user_settings import get_listing_warnings
 
     if not str(payload.get("sku") or "").strip() and get_listing_warnings()["missing_sku"]:
