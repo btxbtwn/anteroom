@@ -18,14 +18,17 @@ import hashlib
 import json
 import logging
 from contextvars import ContextVar
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import update
+from sqlalchemy import func, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
-from anteroom.models.automation import ScheduledPublishLog
+from anteroom.models.automation import DraftScheduleCadence, ScheduledPublishLog
 from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
@@ -43,7 +46,429 @@ SCHEDULABLE_MARKETPLACES = MARKETPLACES
 MAX_BULK_SCHEDULE = 100
 ABANDONED_PUBLISH_GRACE = timedelta(minutes=15)
 LIVE_PUBLISH_STATES = frozenset({"published", "pending_review"})
+SCHEDULE_MODES = frozenset({"specific", "cadence"})
+DEFAULT_CADENCE_DAILY_LIMIT = 5
+DEFAULT_CADENCE_WINDOW_START = "09:00"
+DEFAULT_CADENCE_WINDOW_END = "17:00"
+DEFAULT_CADENCE_WEEKDAYS = (0, 1, 2, 3, 4, 5, 6)
+MAX_CADENCE_SEARCH_DAYS = 3650
 _active_claim: ContextVar[dict[str, Any] | None] = ContextVar("scheduled_publish_claim", default=None)
+
+
+@dataclass(frozen=True)
+class _CadenceConfig:
+    daily_limit: int
+    window_start: str
+    window_end: str
+    weekdays: tuple[int, ...]
+    timezone: str
+    start_next_day: bool
+    configured: bool
+
+
+def _validate_hhmm(value: str, label: str) -> tuple[str, int]:
+    raw = str(value or "").strip()
+    parts = raw.split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        raise SchedulePublishError(f"{label} must be a 24-hour time like 09:00.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise SchedulePublishError(f"{label} must be between 00:00 and 23:59.")
+    return f"{hour:02d}:{minute:02d}", hour * 60 + minute
+
+
+def _validate_weekdays(weekdays: list[int] | tuple[int, ...]) -> tuple[int, ...]:
+    cleaned: set[int] = set()
+    for day in weekdays or []:
+        if isinstance(day, bool) or not isinstance(day, int) or not (0 <= day <= 6):
+            raise SchedulePublishError("Active days must be weekdays from Monday (0) through Sunday (6).")
+        cleaned.add(day)
+    if not cleaned:
+        raise SchedulePublishError("Choose at least one active day for the publishing cadence.")
+    return tuple(sorted(cleaned))
+
+
+def _validate_timezone(tz_name: str | None) -> tuple[str, ZoneInfo]:
+    name = str(tz_name or "UTC").strip() or "UTC"
+    try:
+        return name, ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise SchedulePublishError(f"Unsupported timezone: {name}") from exc
+
+
+def _validate_cadence_fields(
+    *,
+    daily_limit: int,
+    window_start: str,
+    window_end: str,
+    weekdays: list[int] | tuple[int, ...],
+    timezone: str,
+    start_next_day: bool,
+) -> _CadenceConfig:
+    if isinstance(daily_limit, bool) or not isinstance(daily_limit, int) or not (1 <= daily_limit <= MAX_BULK_SCHEDULE):
+        raise SchedulePublishError(f"Drafts per day must be between 1 and {MAX_BULK_SCHEDULE}.")
+    start_str, start_min = _validate_hhmm(window_start, "Window start")
+    end_str, end_min = _validate_hhmm(window_end, "Window end")
+    if end_min < start_min:
+        raise SchedulePublishError("Window end time must be at or after the window start time.")
+    days = _validate_weekdays(weekdays)
+    tz_name, _tz = _validate_timezone(timezone)
+    return _CadenceConfig(
+        daily_limit=daily_limit,
+        window_start=start_str,
+        window_end=end_str,
+        weekdays=days,
+        timezone=tz_name,
+        start_next_day=bool(start_next_day),
+        configured=True,
+    )
+
+
+def _effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _CadenceConfig:
+    row = db.query(DraftScheduleCadence).first()
+    if row is None:
+        tz_name = "UTC"
+        if fallback_timezone:
+            try:
+                tz_name, _ = _validate_timezone(fallback_timezone)
+            except SchedulePublishError:
+                tz_name = "UTC"
+        return _CadenceConfig(
+            daily_limit=DEFAULT_CADENCE_DAILY_LIMIT,
+            window_start=DEFAULT_CADENCE_WINDOW_START,
+            window_end=DEFAULT_CADENCE_WINDOW_END,
+            weekdays=DEFAULT_CADENCE_WEEKDAYS,
+            timezone=tz_name,
+            start_next_day=True,
+            configured=False,
+        )
+    days = tuple(sorted({d for d in (row.weekdays or []) if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6}))
+    if not days:
+        days = DEFAULT_CADENCE_WEEKDAYS
+    try:
+        tz_name, _ = _validate_timezone(row.timezone)
+    except SchedulePublishError:
+        tz_name = "UTC"
+    return _CadenceConfig(
+        daily_limit=max(1, min(int(row.daily_limit or DEFAULT_CADENCE_DAILY_LIMIT), MAX_BULK_SCHEDULE)),
+        window_start=row.window_start or DEFAULT_CADENCE_WINDOW_START,
+        window_end=row.window_end or DEFAULT_CADENCE_WINDOW_END,
+        weekdays=days,
+        timezone=tz_name,
+        start_next_day=bool(row.start_next_day),
+        configured=True,
+    )
+
+
+def _local_date(naive_utc: datetime, tz: ZoneInfo) -> date:
+    return naive_utc.replace(tzinfo=UTC).astimezone(tz).date()
+
+
+def _day_slots(day: date, daily_limit: int, window_start: str, window_end: str, tz: ZoneInfo) -> list[datetime]:
+    """Return ``daily_limit`` naive-UTC datetimes evenly spaced across ``window_start..window_end`` on ``day``."""
+    _, start_min = _validate_hhmm(window_start, "Window start")
+    _, end_min = _validate_hhmm(window_end, "Window end")
+    span = max(0, end_min - start_min)
+    if daily_limit <= 1:
+        offsets = [0]
+    else:
+        offsets = [round(i * span / (daily_limit - 1)) for i in range(daily_limit)]
+    slots: list[datetime] = []
+    for offset in offsets:
+        hour, minute = divmod(start_min + offset, 60)
+        local_dt = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+        slots.append(local_dt.astimezone(UTC).replace(tzinfo=None))
+    return slots
+
+
+def _published_today_count(db: Session, today_local: date, tz: ZoneInfo) -> int:
+    day_start_utc = datetime(today_local.year, today_local.month, today_local.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+    next_day = today_local + timedelta(days=1)
+    day_end_utc = datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+    return (
+        db.query(ScheduledPublishLog.id)
+        .filter(
+            ScheduledPublishLog.status == "published",
+            ScheduledPublishLog.scheduled_for >= day_start_utc,
+            ScheduledPublishLog.scheduled_for < day_end_utc,
+        )
+        .count()
+    )
+
+
+def _open_slots_for_day(
+    day: date,
+    cfg: _CadenceConfig,
+    tz: ZoneInfo,
+    moment: datetime,
+    occupied_times: list[datetime],
+    extra_used: int = 0,
+) -> list[datetime]:
+    capacity = max(0, cfg.daily_limit - (len(occupied_times) + extra_used))
+    if capacity <= 0:
+        return []
+    future_slots = [slot for slot in _day_slots(day, cfg.daily_limit, cfg.window_start, cfg.window_end, tz) if slot > moment]
+    if not future_slots:
+        return []
+    occupied_minutes = {(t.year, t.month, t.day, t.hour, t.minute) for t in occupied_times}
+    non_colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) not in occupied_minutes]
+    colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) in occupied_minutes]
+    return sorted((non_colliding + colliding)[:capacity])
+
+
+def _allocate_slots(
+    cfg: _CadenceConfig,
+    *,
+    count: int,
+    moment: datetime,
+    occupied_by_day: dict[date, list[datetime]],
+    published_today: int,
+) -> list[datetime]:
+    if count <= 0:
+        return []
+    _, tz = _validate_timezone(cfg.timezone)
+    today_local = _local_date(moment, tz)
+    cursor = today_local + timedelta(days=1) if cfg.start_next_day else today_local
+    allocated: list[datetime] = []
+    for _ in range(MAX_CADENCE_SEARCH_DAYS):
+        if cursor.weekday() in cfg.weekdays:
+            extra_used = published_today if cursor == today_local else 0
+            day_open = _open_slots_for_day(
+                cursor, cfg, tz, moment, occupied_by_day.get(cursor, []), extra_used=extra_used,
+            )
+            for slot in day_open:
+                allocated.append(slot)
+                if len(allocated) >= count:
+                    return allocated
+        cursor += timedelta(days=1)
+    raise SchedulePublishError("Could not find open cadence slots within the scheduling horizon.")
+
+
+def _occupied_by_day(
+    db: Session,
+    tz: ZoneInfo,
+    *,
+    exclude_ids: set[str] | None = None,
+) -> dict[date, list[datetime]]:
+    query = db.query(Listing.conversation_id, Listing.scheduled_publish_at).filter(
+        Listing.scheduled_status.in_(("scheduled", "publishing")),
+        Listing.scheduled_publish_at.isnot(None),
+    )
+    occupied: dict[date, list[datetime]] = {}
+    excluded = exclude_ids or set()
+    for conv_id, when in query.all():
+        if conv_id in excluded or when is None:
+            continue
+        day = _local_date(when, tz)
+        occupied.setdefault(day, []).append(when)
+    return occupied
+
+
+def _cadence_view(
+    db: Session,
+    cfg: _CadenceConfig,
+    *,
+    moment: datetime,
+    preview_count: int = 5,
+    reflowed_count: int | None = None,
+) -> dict[str, Any]:
+    _, tz = _validate_timezone(cfg.timezone)
+    today_local = _local_date(moment, tz)
+    occupied = _occupied_by_day(db, tz)
+    published_today = 0 if cfg.start_next_day else _published_today_count(db, today_local, tz)
+    next_slots = _allocate_slots(
+        cfg,
+        count=max(1, min(preview_count, cfg.daily_limit, 20)),
+        moment=moment,
+        occupied_by_day=occupied,
+        published_today=published_today,
+    )
+    cadence_count = (
+        db.query(Listing.conversation_id)
+        .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
+        .count()
+    )
+    payload: dict[str, Any] = {
+        "configured": cfg.configured,
+        "daily_limit": cfg.daily_limit,
+        "window_start": cfg.window_start,
+        "window_end": cfg.window_end,
+        "weekdays": list(cfg.weekdays),
+        "timezone": cfg.timezone,
+        "start_next_day": cfg.start_next_day,
+        "next_slots": [_iso(slot) for slot in next_slots],
+        "cadence_count": cadence_count,
+    }
+    if reflowed_count is not None:
+        payload["reflowed_count"] = reflowed_count
+    return payload
+
+
+def get_cadence(
+    db: Session,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+    preview_count: int = 5,
+) -> dict[str, Any]:
+    moment = _as_naive_utc(now) if now is not None else _now()
+    cfg = _effective_cadence(db, fallback_timezone=timezone)
+    return _cadence_view(db, cfg, moment=moment, preview_count=preview_count)
+
+
+def _upsert_cadence_row(db: Session, cfg: _CadenceConfig, moment: datetime) -> DraftScheduleCadence:
+    row = db.query(DraftScheduleCadence).with_for_update().first()
+    if row is None:
+        try:
+            with db.begin_nested():
+                row = DraftScheduleCadence(
+                    id=new_id(),
+                    daily_limit=cfg.daily_limit,
+                    window_start=cfg.window_start,
+                    window_end=cfg.window_end,
+                    weekdays=list(cfg.weekdays),
+                    timezone=cfg.timezone,
+                    start_next_day=cfg.start_next_day,
+                    created_at=moment,
+                    updated_at=moment,
+                )
+                db.add(row)
+                db.flush()
+            return row
+        except IntegrityError:
+            row = db.query(DraftScheduleCadence).with_for_update().first()
+            if row is None:
+                raise
+    row.daily_limit = cfg.daily_limit
+    row.window_start = cfg.window_start
+    row.window_end = cfg.window_end
+    row.weekdays = list(cfg.weekdays)
+    row.timezone = cfg.timezone
+    row.start_next_day = cfg.start_next_day
+    row.updated_at = moment
+    db.flush()
+    return row
+
+
+def save_cadence(
+    db: Session,
+    *,
+    daily_limit: int,
+    window_start: str,
+    window_end: str,
+    weekdays: list[int],
+    timezone: str,
+    start_next_day: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    moment = _as_naive_utc(now) if now is not None else _now()
+    cfg = _validate_cadence_fields(
+        daily_limit=daily_limit,
+        window_start=window_start,
+        window_end=window_end,
+        weekdays=weekdays,
+        timezone=timezone,
+        start_next_day=start_next_day,
+    )
+    _upsert_cadence_row(db, cfg, moment)
+    moved = reflow_cadence(db, now=moment, commit=False)
+    db.commit()
+    return _cadence_view(db, cfg, moment=moment, reflowed_count=moved)
+
+
+def _lock_cadence_queue(db: Session) -> None:
+    """Serialize cadence reflows for this seller until the transaction ends (Postgres only;
+    SQLite already allows one writer at a time)."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    owner = getattr(db, "user_id", None) or "local"
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
+        {"identity": f"anteroom-schedule-cadence:{owner}"},
+    )
+
+
+def reflow_cadence(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    commit: bool = False,
+) -> int:
+    """Recompute publish times for active cadence drafts so freed or added slots auto-adjust.
+
+    Individually pinned drafts keep their chosen times and count toward each day's daily cap.
+    Already-due drafts (``<= now``) and drafts already scheduled for today when
+    ``start_next_day`` is enabled stay untouched so today's queue is never pushed backward.
+
+    Callers have usually already written their own listing row, so two reflows for one
+    seller must never wait on each other's rows (that deadlocks on Postgres). Reflows are
+    serialized per seller on a transaction lock, and the scan skips rows another
+    transaction holds: those keep their committed slot, and a transaction that changes
+    a cadence row reflows again after this one commits, seeing the result.
+    """
+    _lock_cadence_queue(db)
+    cadence_rows = (
+        db.query(Listing)
+        .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
+        .with_for_update(skip_locked=True)
+        .all()
+    )
+    if not cadence_rows:
+        return 0
+    moment = _as_naive_utc(now) if now is not None else _now()
+    cfg = _effective_cadence(db)
+    _, tz = _validate_timezone(cfg.timezone)
+    today_local = _local_date(moment, tz)
+
+    reflowable: list[Listing] = []
+    for row in cadence_rows:
+        when = row.scheduled_publish_at
+        if when is not None and (when <= moment or (cfg.start_next_day and _local_date(when, tz) <= today_local)):
+            continue
+        reflowable.append(row)
+
+    reflowable.sort(
+        key=lambda r: (
+            r.scheduled_queue_position is None,
+            r.scheduled_queue_position or 0,
+            r.scheduled_confirmed_at or datetime.max,
+            r.conversation_id,
+        )
+    )
+
+    moved = 0
+    if reflowable:
+        reflowable_ids = {row.conversation_id for row in reflowable}
+        occupied = _occupied_by_day(db, tz, exclude_ids=reflowable_ids)
+        published_today = 0 if cfg.start_next_day else _published_today_count(db, today_local, tz)
+        slots = _allocate_slots(
+            cfg,
+            count=len(reflowable),
+            moment=moment,
+            occupied_by_day=occupied,
+            published_today=published_today,
+        )
+        for row, slot in zip(reflowable, slots, strict=True):
+            previous = row.scheduled_publish_at
+            if previous != slot:
+                if previous is not None:
+                    moved += 1
+                row.scheduled_publish_at = slot
+                row.updated_at = moment
+
+    ordered = sorted(
+        cadence_rows,
+        key=lambda r: (r.scheduled_publish_at or datetime.max, r.conversation_id),
+    )
+    for idx, row in enumerate(ordered, start=1):
+        if row.scheduled_queue_position != idx:
+            row.scheduled_queue_position = idx
+
+    db.flush()
+    if commit:
+        db.commit()
+    return moved
 
 
 class SchedulePublishError(ValueError):
@@ -432,7 +857,12 @@ def schedule_view(listing: Listing | None, conv: Conversation | None = None) -> 
             "scheduled_confirmed_at": None,
             "scheduled_status": None,
             "scheduled_error": None,
+            "scheduled_mode": None,
+            "scheduled_queue_position": None,
         }
+    mode = listing.scheduled_mode
+    if mode is None and listing.scheduled_status == "scheduled" and listing.scheduled_publish_at is not None:
+        mode = "specific"
     return {
         "conversation_id": listing.conversation_id,
         "title": conv.title if conv else None,
@@ -443,6 +873,8 @@ def schedule_view(listing: Listing | None, conv: Conversation | None = None) -> 
         "scheduled_confirmed_at": _iso(listing.scheduled_confirmed_at),
         "scheduled_status": listing.scheduled_status,
         "scheduled_error": listing.scheduled_error,
+        "scheduled_mode": mode,
+        "scheduled_queue_position": listing.scheduled_queue_position if mode == "cadence" else None,
     }
 
 
@@ -477,7 +909,9 @@ def set_ready_to_list(db: Session, conv_id: str, ready: bool) -> dict[str, Any]:
         if listing.scheduled_status == "publishing":
             raise SchedulePublishError("This draft is currently publishing and cannot be turned off yet.", 409)
         if listing.scheduled_status == "scheduled":
-            _clear_schedule(db, listing, reason="Unscheduled because Ready to list was turned off.")
+            if _clear_schedule(db, listing, reason="Unscheduled because Ready to list was turned off."):
+                db.flush()
+                reflow_cadence(db, commit=False)
         listing.ready_to_list = False
     db.commit()
     db.refresh(listing)
@@ -507,6 +941,8 @@ def _clear_schedule(db: Session, listing: Listing, *, reason: str | None = None)
     listing.scheduled_content_digest = None
     listing.scheduled_requested_by = None
     listing.scheduled_ebay_ad_rate = None
+    listing.scheduled_mode = None
+    listing.scheduled_queue_position = None
     return was_scheduled
 
 
@@ -514,24 +950,34 @@ def schedule_draft(
     db: Session,
     conv_id: str,
     *,
-    publish_at: datetime | str,
+    publish_at: datetime | str | None = None,
     marketplaces: list[str],
     confirm: bool,
     now: datetime | None = None,
     requested_by: str | None = None,
     confirmed_ebay_ad_rate: str | None = None,
+    mode: str = "specific",
+    timezone: str | None = None,
 ) -> dict[str, Any]:
     """Schedule a validated draft for future publishing to named marketplaces.
 
+    ``mode="specific"`` pins the draft to ``publish_at``. ``mode="cadence"`` appends
+    the draft to the seller's daily publishing cadence queue and assigns the next open slot.
     ``requested_by`` names the agent the seller allowed to schedule it; the log keeps it.
     """
     if confirm is not True:
-        raise SchedulePublishError("Confirm the marketplaces and publish time to schedule this draft.")
+        raise SchedulePublishError("Confirm the marketplaces and publish schedule to schedule this draft.")
+    if mode not in SCHEDULE_MODES:
+        raise SchedulePublishError("Schedule mode must be 'specific' or 'cadence'.")
     markets = _normalize_marketplaces(marketplaces)
     moment = _as_naive_utc(now) if now is not None else _now()
-    when = _as_naive_utc(publish_at)
-    if when <= moment:
-        raise SchedulePublishError("Choose a future date and time to schedule publishing.")
+    when: datetime | None = None
+    if mode == "specific":
+        if publish_at is None:
+            raise SchedulePublishError("Choose a future date and time to schedule publishing.")
+        when = _as_naive_utc(publish_at)
+        if when <= moment:
+            raise SchedulePublishError("Choose a future date and time to schedule publishing.")
     listing, revision = _validate_ready(db, conv_id, marketplaces=markets)
     rate = _confirmed_ebay_rate(revision.listing_json, markets, confirmed_ebay_ad_rate)
     if listing.scheduled_status == "publishing":
@@ -539,7 +985,6 @@ def schedule_draft(
     conv = db.get(Conversation, conv_id)
     digest, _rules = _schedule_content_digest(db, conv_id, markets)
     listing.ready_to_list = True
-    listing.scheduled_publish_at = when
     listing.scheduled_marketplaces = markets
     listing.scheduled_revision_id = revision.id
     listing.scheduled_confirmed_at = moment
@@ -548,6 +993,56 @@ def schedule_draft(
     listing.scheduled_content_digest = digest
     listing.scheduled_requested_by = requested_by
     listing.scheduled_ebay_ad_rate = rate
+
+    if mode == "cadence":
+        if timezone and db.query(DraftScheduleCadence.id).first() is None:
+            tz_name, _ = _validate_timezone(timezone)
+            default_cfg = _CadenceConfig(
+                daily_limit=DEFAULT_CADENCE_DAILY_LIMIT,
+                window_start=DEFAULT_CADENCE_WINDOW_START,
+                window_end=DEFAULT_CADENCE_WINDOW_END,
+                weekdays=DEFAULT_CADENCE_WEEKDAYS,
+                timezone=tz_name,
+                start_next_day=True,
+                configured=True,
+            )
+            _upsert_cadence_row(db, default_cfg, moment)
+        keep_pos = (
+            listing.scheduled_mode == "cadence"
+            and listing.scheduled_queue_position is not None
+        )
+        if not keep_pos:
+            max_pos = (
+                db.query(func.max(Listing.scheduled_queue_position))
+                .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
+                .scalar()
+                or 0
+            )
+            listing.scheduled_queue_position = int(max_pos) + 1
+        listing.scheduled_mode = "cadence"
+        listing.scheduled_publish_at = None
+        db.flush()
+        reflow_cadence(db, now=moment, commit=False)
+        when = listing.scheduled_publish_at
+        if when is None:
+            raise SchedulePublishError("Could not assign an open cadence slot for this draft.")
+    else:
+        assert when is not None
+        listing.scheduled_mode = "specific"
+        listing.scheduled_queue_position = None
+        listing.scheduled_publish_at = when
+        db.flush()
+        reflow_cadence(db, now=moment, commit=False)
+
+    log_results = {
+        key: value
+        for key, value in {
+            "requested_by": requested_by,
+            "confirmed_ebay_ad_rate": rate,
+            "mode": mode,
+        }.items()
+        if value is not None
+    }
     db.add(ScheduledPublishLog(
         id=new_id(),
         conversation_id=conv_id,
@@ -555,9 +1050,7 @@ def schedule_draft(
         marketplaces=markets,
         scheduled_for=when,
         status="scheduled",
-        results={key: value for key, value in {
-            "requested_by": requested_by, "confirmed_ebay_ad_rate": rate,
-        }.items() if value is not None} or None,
+        results=log_results or None,
         created_at=moment,
     ))
     db.commit()
@@ -565,7 +1058,7 @@ def schedule_draft(
     return schedule_view(listing, conv)
 
 
-def unschedule_draft(db: Session, conv_id: str, *, reason: str | None = None) -> dict[str, Any]:
+def unschedule_draft(db: Session, conv_id: str, *, reason: str | None = None, now: datetime | None = None) -> dict[str, Any]:
     conv = db.get(Conversation, conv_id)
     if conv is None:
         raise SchedulePublishError("Listing not found.", 404)
@@ -574,7 +1067,9 @@ def unschedule_draft(db: Session, conv_id: str, *, reason: str | None = None) ->
         return schedule_view(None, conv)
     if listing.scheduled_status == "publishing":
         raise SchedulePublishError("This draft is currently publishing and cannot be unscheduled.", 409)
-    _clear_schedule(db, listing, reason=reason or "Unscheduled by seller.")
+    if _clear_schedule(db, listing, reason=reason or "Unscheduled by seller."):
+        db.flush()
+        reflow_cadence(db, now=now, commit=False)
     db.commit()
     db.refresh(listing)
     return schedule_view(listing, conv)
@@ -588,11 +1083,15 @@ def unschedule_on_edit(db: Session, conv_id: str, *, reason: str | None = None) 
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
     if listing is None or listing.scheduled_status != "scheduled":
         return False
-    return _clear_schedule(
+    cleared = _clear_schedule(
         db,
         listing,
         reason=reason or "Draft was edited after scheduling; review your changes and reschedule before publishing.",
     )
+    if cleared:
+        db.flush()
+        reflow_cadence(db, commit=False)
+    return cleared
 
 
 def unschedule_on_sale(db: Session, conv_id: str | None) -> bool:
@@ -613,24 +1112,32 @@ def unschedule_on_sale(db: Session, conv_id: str | None) -> bool:
         return False
     if not _is_sold_or_has_sale(db, conv):
         return False
-    return _clear_schedule(
+    cleared = _clear_schedule(
         db,
         listing,
         reason="Scheduled publish cancelled because this item already sold.",
     )
+    if cleared:
+        db.flush()
+        reflow_cadence(db, commit=False)
+    return cleared
 
 
 def bulk_schedule(
     db: Session,
     conv_ids: list[str],
     *,
-    publish_at: datetime | str,
+    publish_at: datetime | str | None = None,
     marketplaces: list[str],
     confirm: bool,
     now: datetime | None = None,
+    mode: str = "specific",
+    timezone: str | None = None,
 ) -> dict[str, Any]:
     if confirm is not True:
-        raise SchedulePublishError("Confirm the marketplaces and publish time to schedule drafts.")
+        raise SchedulePublishError("Confirm the marketplaces and publish schedule to schedule drafts.")
+    if mode not in SCHEDULE_MODES:
+        raise SchedulePublishError("Schedule mode must be 'specific' or 'cadence'.")
     unique_ids = list(dict.fromkeys(str(item) for item in conv_ids if item))[:MAX_BULK_SCHEDULE]
     if not unique_ids:
         raise SchedulePublishError("Select at least one draft to schedule.")
@@ -638,7 +1145,18 @@ def bulk_schedule(
     failed: list[dict[str, str]] = []
     for conv_id in unique_ids:
         try:
-            scheduled.append(schedule_draft(db, conv_id, publish_at=publish_at, marketplaces=marketplaces, confirm=True, now=now))
+            scheduled.append(
+                schedule_draft(
+                    db,
+                    conv_id,
+                    publish_at=publish_at,
+                    marketplaces=marketplaces,
+                    confirm=True,
+                    now=now,
+                    mode=mode,
+                    timezone=timezone,
+                )
+            )
         except SchedulePublishError as exc:
             db.rollback()
             failed.append({"conversation_id": conv_id, "error": exc.detail})
@@ -808,6 +1326,8 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
     if ok:
         values["scheduled_publish_at"] = None
         values["scheduled_confirmed_at"] = None
+        values["scheduled_mode"] = None
+        values["scheduled_queue_position"] = None
     # Guard by the exact claimed schedule identity so a replacement schedule saved
     # while this publish was in flight is never overwritten.
     db.execute(

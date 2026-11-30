@@ -1273,6 +1273,22 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         })
         self.assertEqual((outcome["state"], outcome["error"], outcome["error_code"]), ("published", "Poshmark left Smart Pricing on.", None))
 
+    def test_a_depop_update_over_its_photo_limit_completes(self):
+        # Depop keeps 8 photos. That note belongs in the editor, not on a finished update.
+        for _ in range(8):
+            listing_persistence.add_photo(self.db, self.conv.id, "back.jpg", "back.jpg", "image/jpeg", 1)
+        self.live_on("depop", "fixture-shirt-durable-123", LIVE["depop"])
+        self.bridge.side_effect = lambda *args, **_kw: {
+            "ok": True, "state": "published", "listing_url": LIVE["depop"],
+            **({"warning": args[2]["photo_warning"]} if args[2].get("photo_warning") else {}),
+        }
+        updated = self.update("depop")
+        payload = self.bridge.call_args.args[2]
+        self.assertEqual(len(payload["photos"]), 8)
+        self.assertNotIn("photo_warning", payload)
+        self.assertEqual((updated["state"], updated.get("error")), ("published", None))
+        self.assertEqual(JobRepo(self.db).get(updated["job_id"]).status, "completed")
+
     def test_a_depop_category_change_keeps_the_rewritten_slug(self):
         old = "https://www.depop.com/products/vassarette-womens-tan-vest/"
         new = "https://www.depop.com/products/vassarette-womens-tan-sweater/"

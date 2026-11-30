@@ -94,6 +94,14 @@ def _empty_photo_cache(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _snapshots_rebuild_at_once(monkeypatch):
+    """Tests write and read a seller's data back to back; the burst limit has tests of its own."""
+    from anteroom.services import hosted_read_snapshots
+
+    monkeypatch.setattr(hosted_read_snapshots, "REBUILD_SECONDS", {})
+
+
+@pytest.fixture(autouse=True)
 def _not_draining():
     """A hosted app's shutdown leaves the process draining; every test starts as a fresh process."""
     from anteroom.services import process_handoff

@@ -1,3 +1,5 @@
+import type { QueryKey } from "@tanstack/react-query";
+
 /** How often queries re-read while something is running: a send, a generation, a sign-in. */
 export const BUSY_POLL_MS = 2000;
 /** Live progress while generation streams or a send fills fields. */
@@ -19,14 +21,16 @@ export function hasOpenJob(jobs: { status?: string | null }[] | undefined): bool
   return Boolean(jobs?.some((job) => isOpenJobStatus(job.status)));
 }
 
-let liveUpdates = false;
+/** Which queries the change feed refreshes, while it is subscribed. */
+let liveUpdates: ((queryKey: QueryKey) => boolean) | null = null;
 
 /**
- * The hosted workspace turns this on while its change feed is subscribed and
- * off whenever it drops, so the idle pass is back to normal without it.
+ * The hosted workspace sets this while its change feed is subscribed (the
+ * feed names the queries each change refreshes) and clears it whenever the
+ * feed drops, so the idle pass is back to normal without it.
  */
-export function setLiveUpdates(live: boolean): void {
-  liveUpdates = live;
+export function setLiveUpdates(announces: ((queryKey: QueryKey) => boolean) | null): void {
+  liveUpdates = announces;
 }
 
 /**
@@ -34,8 +38,13 @@ export function setLiveUpdates(live: boolean): void {
  * webview still counts as visible, so React Query would keep the fast rate;
  * cap it at the idle pass instead, and refetch when the window comes back.
  * Live updates stretch only the idle pass; anything running keeps its rate.
+ * A whole-shop read passes its `query`: while the feed announces its changes,
+ * it has no idle pass at all, since each change re-reads it at once.
  */
-export function pollMs(ms: number): number {
+export function pollMs(ms: number): number;
+export function pollMs(ms: number, query: { queryKey: QueryKey }): number | false;
+export function pollMs(ms: number, query?: { queryKey: QueryKey }): number | false {
+  if (liveUpdates && ms >= IDLE_POLL_MS && query && liveUpdates(query.queryKey)) return false;
   const value = liveUpdates && ms >= IDLE_POLL_MS ? Math.max(ms, LIVE_IDLE_POLL_MS) : ms;
   // Server rendering has no window to focus; the client re-evaluates on its first tick.
   const focused = typeof document === "undefined" || document.hasFocus();
@@ -65,7 +74,7 @@ export function activityPollMs(busy: boolean): number {
  */
 export const INVENTORY_BUSY_POLL_MS = 5000;
 
-export function inventoryPollMs(rows: { status?: string | null }[] | undefined): number {
+export function inventoryPollMs(rows: { status?: string | null }[] | undefined, query: { queryKey: QueryKey }): number | false {
   const sending = !liveUpdates && Boolean(rows?.some((row) => row.status === "listing"));
-  return pollMs(sending ? INVENTORY_BUSY_POLL_MS : IDLE_POLL_MS);
+  return pollMs(sending ? INVENTORY_BUSY_POLL_MS : IDLE_POLL_MS, query);
 }

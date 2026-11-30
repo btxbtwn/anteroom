@@ -727,6 +727,10 @@ class DraftSchedule(ContractModel):
     scheduled_status: str | None = None
     scheduled_error: str | None = None
     """Why the last scheduled publish failed or was cancelled."""
+    scheduled_mode: Literal["specific", "cadence"] | None = None
+    """Whether the publish time is pinned ("specific") or managed by the daily cadence ("cadence")."""
+    scheduled_queue_position: int | None = None
+    """Order in the publishing cadence queue when scheduled_mode is "cadence"."""
 
 
 class ReadyToListInput(ContractModel):
@@ -736,11 +740,15 @@ class ReadyToListInput(ContractModel):
 
 class DraftScheduleInput(ContractModel):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
-    publish_at: str = Field(min_length=1)
-    """A future time, ISO 8601 with its offset."""
+    publish_at: str | None = Field(default=None, min_length=1)
+    """A future time, ISO 8601 with its offset. Required when mode is "specific"; omitted for "cadence"."""
     marketplaces: list[str] = Field(min_length=1, max_length=7)
     """Named marketplaces only; never "all"."""
     confirm: bool = False
-    """True only after the seller confirmed these marketplaces and this time."""
+    """True only after the seller confirmed these marketplaces and this schedule."""
     confirmed_ebay_ad_rate: str | None = None
     """The saved eBay promotion percentage the seller confirmed, without a percent sign."""
+    mode: Literal["specific", "cadence"] = "specific"
+    """Choose "specific" for a pinned date/time or "cadence" to fill the next open cadence slot."""
+    timezone: str | None = Field(default=None, max_length=64)
+    """Optional IANA timezone used to initialize default cadence settings when none are saved yet."""

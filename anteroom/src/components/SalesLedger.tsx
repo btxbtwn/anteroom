@@ -8,7 +8,7 @@ import { localDay, localLastThirtyDays, salesLedgerQuery, salesOverviewQuery, sh
 import { downloadFile } from "./downloadFile";
 import { dayRange, formatCurrency } from "./analyticsFormat";
 import { MissingAmountsNotice } from "./MissingAmounts";
-import { SALE_FORM_FIELDS, type SaleFormField, type SalesLedgerPage, type SalesLedgerRow } from "../api/salesLedger";
+import { SALE_FORM_FIELDS, showSaleChange, type SaleFormField, type SalesLedgerPage, type SalesLedgerRow } from "../api/salesLedger";
 import { pollMs } from "../api/polling";
 import { marketplaceName } from "./marketplaceNames";
 import { SalesOverview } from "./SalesOverview";
@@ -77,12 +77,12 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const filters = { start, end, q, attention, sort, timezone, ...(marketplace !== "all" ? { marketplace } : {}) };
   const valid = Boolean(start && end && start >= "1970-01-01" && start <= end && end <= today);
   const query = useQuery({ ...salesLedgerQuery(filters, page),
-    enabled: valid, refetchInterval: () => pollMs(15000) });
+    enabled: valid, refetchInterval: (ledger) => pollMs(15000, ledger) });
   const data = valid ? query.data : undefined;
   const allTime = period === "all";
   const overview = useQuery({
     ...salesOverviewQuery(allTime ? null : start, end, marketplace, timezone),
-    enabled: valid, placeholderData: keepPreviousData, refetchInterval: () => pollMs(15000),
+    enabled: valid, placeholderData: keepPreviousData, refetchInterval: (figures) => pollMs(15000, figures),
   });
   const filtered = search || attention !== "all" || marketplace !== "all" || sort !== "newest" || period !== "30";
   const clearFilters = () => { setSearch(""); setAttention("all"); setMarketplace("all"); setSort("newest"); setPeriod("30"); setEnd(today); setStart(shiftIsoDay(today, -29)); setPage(1); };
@@ -103,7 +103,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   };
   // Only a sale the seller recorded can go: a marketplace's own sale would come back on its next check.
   const remove = useMutation({ mutationFn: (row: SalesLedgerRow) => api.salesLedger.remove(row.id, row.financial_revision),
-    retry: false, onSuccess: (_result, row) => refreshSales(row.conversation_id) });
+    retry: false, onSuccess: (_result, row) => { showSaleChange(queryClient, { removed: row.id }); refreshSales(row.conversation_id); } });
   const askRemove = async (row: SalesLedgerRow) => {
     const what = `${row.title || "this item"} on ${marketplaceName(row.marketplace)}, ${row.sold_at ? row.sold_at.slice(0, 10) : "no date"}`;
     if (await confirmDialog(`Delete this sale record?\nThe sale you recorded for ${what} is removed from Sales records and Analytics. Nothing changes on any marketplace.`,
@@ -194,14 +194,15 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
       </PageSection>
     </> : null}
     {selected ? <FinancialEditor key={`${selected.id}:${editor}`} row={selected} onClose={() => setSelected(null)}
-      onReload={(row) => { setSelected(row); setEditor((value) => value + 1); }} onSaved={() => {
+      onReload={(row) => { setSelected(row); setEditor((value) => value + 1); }} onSaved={(saved) => {
+        showSaleChange(queryClient, { saved });
         refreshSales(selected.conversation_id);
         setSelected(null);
       }} /> : null}
   </>;
 }
 
-function FinancialEditor({ row, onClose, onSaved, onReload }: { row: SalesLedgerRow; onClose: () => void; onSaved: () => void; onReload: (row: SalesLedgerRow) => void }) {
+function FinancialEditor({ row, onClose, onSaved, onReload }: { row: SalesLedgerRow; onClose: () => void; onSaved: (row: SalesLedgerRow) => void; onReload: (row: SalesLedgerRow) => void }) {
   const [today] = useState(() => localDay());
   const initialSoldOn = formatSaleDay(row.sold_at);
   const [soldOn, setSoldOn] = useState(initialSoldOn);

@@ -370,6 +370,8 @@ def schedule_draft_publish(conv_id: str, body: DraftScheduleInput, db: Session =
             marketplaces=body.marketplaces,
             confirm=body.confirm,
             confirmed_ebay_ad_rate=body.confirmed_ebay_ad_rate,
+            mode=body.mode,
+            timezone=body.timezone,
         )
     except draft_scheduling.SchedulePublishError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc

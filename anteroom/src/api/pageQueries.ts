@@ -63,6 +63,13 @@ export const automationsQuery = { queryKey: ["automations"] as const, queryFn: (
 export const automationApprovalsQuery = { queryKey: ["automation-approvals"] as const, queryFn: () => api.automations.approvals(), gcTime: KEEP_MS };
 export const automationGapsQuery = { queryKey: ["automation-gaps"] as const, queryFn: () => api.errors.list(), gcTime: KEEP_MS };
 export const scheduledDraftsQuery = { queryKey: ["scheduled-drafts"] as const, queryFn: () => api.automations.scheduledDrafts(), gcTime: KEEP_MS };
+export function scheduledDraftCadenceQuery(timezone = browserTimeZone()) {
+  return {
+    queryKey: ["scheduled-draft-cadence", timezone] as const,
+    queryFn: () => api.automations.scheduledDraftCadence(timezone),
+    gcTime: KEEP_MS,
+  };
+}
 export const autoRelistRulesQuery = { queryKey: ["auto-relist-rules"] as const, queryFn: () => api.automations.autoRelistRules(), gcTime: KEEP_MS };
 export const ebayOffersQuery = { queryKey: ["ebay-offers"] as const, queryFn: api.ebayOffers.status, gcTime: KEEP_MS };
 export const promotionAutomationsQuery = { queryKey: ["promotion-automations"] as const, queryFn: api.promotionAutomations.list, gcTime: KEEP_MS };
@@ -133,6 +140,7 @@ export async function prefetchPageReads(client: QueryClient, runtime: Runtime, n
       () => prefetch(automationApprovalsQuery),
       () => prefetch(automationGapsQuery),
       () => prefetch(scheduledDraftsQuery),
+      () => prefetch(scheduledDraftCadenceQuery()),
       () => prefetch(autoRelistRulesQuery),
     );
     if (runtime.features.has("ebay_offers")) tasks.push(() => prefetch(ebayOffersQuery));

@@ -675,6 +675,10 @@ struct DraftSchedule: Codable, Hashable, Sendable {
     var scheduledStatus: String?
     /// Why the last scheduled publish failed or was cancelled.
     var scheduledError: String?
+    /// Whether the publish time is pinned ("specific") or managed by the daily cadence ("cadence").
+    var scheduledMode: String?
+    /// Order in the publishing cadence queue when scheduled_mode is "cadence".
+    var scheduledQueuePosition: Int?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -686,6 +690,8 @@ struct DraftSchedule: Codable, Hashable, Sendable {
         case scheduledConfirmedAt = "scheduled_confirmed_at"
         case scheduledStatus = "scheduled_status"
         case scheduledError = "scheduled_error"
+        case scheduledMode = "scheduled_mode"
+        case scheduledQueuePosition = "scheduled_queue_position"
     }
 }
 
@@ -701,21 +707,27 @@ extension DraftSchedule {
         scheduledConfirmedAt = try values.decodeIfPresent(String.self, forKey: .scheduledConfirmedAt)
         scheduledStatus = try values.decodeIfPresent(String.self, forKey: .scheduledStatus)
         scheduledError = try values.decodeIfPresent(String.self, forKey: .scheduledError)
+        scheduledMode = try values.decodeIfPresent(String.self, forKey: .scheduledMode)
+        scheduledQueuePosition = try values.decodeIfPresent(Int.self, forKey: .scheduledQueuePosition)
     }
 }
 
 struct DraftScheduleInput: Codable, Hashable, Sendable {
-    /// A future time, ISO 8601 with its offset.
-    var publishAt: String
+    /// A future time, ISO 8601 with its offset. Required when mode is "specific"; omitted for "cadence".
+    var publishAt: String?
     /// Named marketplaces only; never "all".
     var marketplaces: [String]
-    /// True only after the seller confirmed these marketplaces and this time.
+    /// True only after the seller confirmed these marketplaces and this schedule.
     var confirm: Bool = false
     /// The saved eBay promotion percentage the seller confirmed, without a percent sign.
     var confirmedEbayAdRate: String?
+    /// Choose "specific" for a pinned date/time or "cadence" to fill the next open cadence slot.
+    var mode: String = "specific"
+    /// Optional IANA timezone used to initialize default cadence settings when none are saved yet.
+    var timezone: String?
 
     enum CodingKeys: String, CodingKey {
-        case marketplaces, confirm
+        case marketplaces, confirm, mode, timezone
         case publishAt = "publish_at"
         case confirmedEbayAdRate = "confirmed_ebay_ad_rate"
     }
@@ -724,10 +736,12 @@ struct DraftScheduleInput: Codable, Hashable, Sendable {
 extension DraftScheduleInput {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        publishAt = try values.decode(String.self, forKey: .publishAt)
+        publishAt = try values.decodeIfPresent(String.self, forKey: .publishAt)
         marketplaces = try values.decode([String].self, forKey: .marketplaces)
         confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
         confirmedEbayAdRate = try values.decodeIfPresent(String.self, forKey: .confirmedEbayAdRate)
+        mode = try values.decodeIfPresent(String.self, forKey: .mode) ?? "specific"
+        timezone = try values.decodeIfPresent(String.self, forKey: .timezone)
     }
 }
 

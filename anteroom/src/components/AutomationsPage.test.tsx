@@ -21,7 +21,8 @@ vi.mock("@tanstack/react-query", () => ({
         ? { automations: data.promotions, supported: {}, awaiting_capture: {}, speeds: [], orders: [], max_daily_cap: 6000, shipping_labels: [] }
       : queryKey[0] === "automations" ? data.automations
         : queryKey[0] === "automation-approvals" ? data.approvals
-          : [],
+          : queryKey[0] === "scheduled-draft-cadence" ? undefined
+            : [],
     isLoading: false,
     error: null,
   }),

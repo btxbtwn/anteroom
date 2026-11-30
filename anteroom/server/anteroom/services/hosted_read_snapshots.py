@@ -21,11 +21,38 @@ from anteroom.services.request_timing import note
 from anteroom.services.service_context import current
 
 
-# Other snapshots keep the complete feed. Both sidebar builds also depend on
-# worker-owned busy membership, which can change outside the ORM feed.
+# The topics each snapshot reads; a change to any other topic keeps it.
+# Snapshots not named here keep the complete feed. Every build also depends
+# on worker-owned busy membership, which can change outside the ORM feed.
 _SIDEBAR_TOPICS = {
     'inventory': ('listings', 'photos', 'settings', 'sales'),
+    # Sales, stock and listings, and the seller's delist setting: a photo or
+    # a job's progress cannot change which sold items are still listed.
+    'still_listed': ('listings', 'sales', 'settings'),
+    # Today and Needs attention: failed sends, sessions, approvals, goals,
+    # and the photos similar-item checks compare.
+    'home': ('automations', 'jobs', 'listings', 'photos', 'sales', 'settings'),
+    # Analytics, the sales overview and the sales ledger read items, sales and
+    # the seller's preferences; photos and jobs never change them.
+    'analytics': ('listings', 'sales', 'settings'),
+    'overview': ('listings', 'sales', 'settings'),
+    'ledger': ('listings', 'sales', 'settings'),
 }
+
+# The shortest time between two builds of one seller's snapshot. A burst of
+# changes (a 50-photo upload commits one after another) moves the version
+# with every commit, and each open screen asks again; without this every
+# request would rebuild the whole shop. A request that finds its snapshot
+# out of date inside the interval waits for the next build, holding no
+# connection, so no answer is older than the request and the change after
+# the last one is always built.
+REBUILD_SECONDS = {'inventory': 5.0, 'still_listed': 15.0, 'home': 15.0, 'analytics': 15.0,
+                   'overview': 15.0, 'ledger': 15.0}
+
+
+def family(name: str) -> str:
+    """A snapshot's kind: ``home:UTC`` and ``home:America/Chicago`` are both ``home``."""
+    return name.partition(':')[0]
 
 
 def _version(context, name):
@@ -34,7 +61,7 @@ def _version(context, name):
     if engine.dialect.name != 'postgresql':
         raise HTTPException(503, 'The cloud database is not configured')
     with context.session_factory() as db:
-        return seller_changes(db, _SIDEBAR_TOPICS.get(name))
+        return seller_changes(db, _SIDEBAR_TOPICS.get(family(name)))
 
 
 def seller_changes(db, topics: tuple[str, ...] | None = None):
@@ -180,6 +207,8 @@ class SellerReadSnapshots:
     def __init__(self):
         self.completed: OrderedDict[tuple[str, str], tuple[Any, Any, float]] = OrderedDict()
         self.pending: dict[tuple[str, str], asyncio.Task] = {}
+        # When each seller's snapshot last started a build, cached or not.
+        self.built: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     async def read(self, name: str, load: Callable, *, refresh_seconds: float | None = None):
         requested_at = perf_counter()
@@ -189,14 +218,17 @@ class SellerReadSnapshots:
         key = context.seller_id, name
         # Per request: how often it checked the version, waited on another
         # request's build or built itself, and the last build it depended on.
-        timing = dict.fromkeys(('checks', 'waits', 'stale_peers', 'builds', 'uncached'), 0)
-        seconds = dict.fromkeys(('check', 'queue', 'wait'), 0.0)
+        timing = dict.fromkeys(('checks', 'waits', 'stale_peers', 'builds', 'uncached', 'held'), 0)
+        seconds = dict.fromkeys(('check', 'queue', 'wait', 'held'), 0.0)
+        kind = family(name)
+        interval = REBUILD_SECONDS.get(kind, 0.0)
         last_build: dict[str, Any] = {}
         pool_start = _pool_use()
 
         def report():
-            note(snapshot=name, **timing, check_ms=_ms(seconds['check']), queue_ms=_ms(seconds['queue']),
-                 wait_ms=_ms(seconds['wait']),
+            # The kind only: a name can carry the seller's own search text.
+            note(snapshot=kind, **timing, check_ms=_ms(seconds['check']), queue_ms=_ms(seconds['queue']),
+                 wait_ms=_ms(seconds['wait']), held_ms=_ms(seconds['held']),
                  **{f'build_{phase}_ms': _ms(last_build.get(phase, 0.0))
                     for phase in ('total', 'queue', 'connect', 'db', 'assemble', 'recheck')},
                  build_commits=last_build.get('commits', 0), rows_le=last_build.get('rows_le', 0),
@@ -239,11 +271,23 @@ class SellerReadSnapshots:
                     if phases['started'] >= requested_at or phases['version'] == version:
                         return result
                     continue
+                # Inside the interval, wait for the next build slot and ask
+                # again: a peer may build it first, or nothing changed since.
+                held = self.built.get(key, float('-inf')) + interval - monotonic()
+                if held > 0:
+                    timing['held'] += 1
+                    seconds['held'] += held
+                    await asyncio.sleep(held)
+                    continue
+                self.built[key] = monotonic()
+                self.built.move_to_end(key)
+                while len(self.built) > 256:
+                    self.built.popitem(last=False)
 
                 async def build(snapshot_version=version):
                     phases: dict[str, Any] = {}
                     _build_phases.set(phases)
-                    _build_version.set((context.seller_id, _SIDEBAR_TOPICS.get(name), snapshot_version))
+                    _build_version.set((context.seller_id, _SIDEBAR_TOPICS.get(kind), snapshot_version))
                     started = perf_counter()
                     try:
                         result, queued, _ran = await _in_thread(_load, context, load)
@@ -254,12 +298,16 @@ class SellerReadSnapshots:
                         if cached:
                             self.completed[key] = snapshot_version, result, monotonic()
                             self.completed.move_to_end(key)
-                            while len(self.completed) > 64:
+                            while len(self.completed) > 128:
                                 self.completed.popitem(last=False)
                         phases.update(cached=cached, version=snapshot_version, started=started,
                                       queue=queued, recheck=perf_counter() - rechecked,
                                       total=perf_counter() - started, rows_le=_rows_at_most(result))
                         return result, phases
+                    except BaseException:
+                        # A failed build holds nobody: the next request asks again at once.
+                        self.built.pop(key, None)
+                        raise
                     finally:
                         self.pending.pop(key, None)
 

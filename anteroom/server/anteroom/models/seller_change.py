@@ -71,6 +71,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "automation_runs": "automations",
     "item_price_baselines": "automations",
     "scheduled_publish_logs": "automations",
+    "draft_schedule_cadences": "automations",
     "marketplace_relist_rules": "automations",
     "marketplace_relist_logs": "automations",
     "ebay_actions": "automations",

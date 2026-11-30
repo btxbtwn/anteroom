@@ -1,3 +1,5 @@
+import type { QueryClient } from "@tanstack/react-query";
+
 const FINANCIAL_FIELDS = ["item_revenue", "shipping_credit", "refunds", "fees", "shipping_cost", "item_cost"] as const;
 export type FinancialField = (typeof FINANCIAL_FIELDS)[number];
 /** Editable amounts needed to complete a sale record. */
@@ -86,4 +88,19 @@ export function salesOverviewParams(filters: { start: string | null; end: string
   if (filters.marketplace) params.set("marketplace", filters.marketplace);
   if (filters.timezone) params.set("timezone", filters.timezone);
   return params.toString();
+}
+
+/**
+ * The seller's own save or removal shows in every cached ledger page at once.
+ * The hosted ledger is rebuilt at most every few seconds while the shop keeps
+ * changing; the re-read that follows brings the totals.
+ */
+export function showSaleChange(client: QueryClient, change: { saved: SalesLedgerRow } | { removed: string }): void {
+  client.setQueriesData<SalesLedgerPage>({ queryKey: ["sales-ledger"] }, (page) => {
+    if (!Array.isArray(page?.rows)) return page;
+    const rows = "saved" in change
+      ? page.rows.map((row) => (row.id === change.saved.id ? change.saved : row))
+      : page.rows.filter((row) => row.id !== change.removed);
+    return { ...page, rows };
+  });
 }

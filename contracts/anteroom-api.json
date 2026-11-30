@@ -1712,6 +1712,22 @@
             "title": "Scheduled Marketplaces",
             "type": "array"
           },
+          "scheduled_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "specific",
+                  "cadence"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the publish time is pinned (\"specific\") or managed by the daily cadence (\"cadence\").",
+            "title": "Scheduled Mode"
+          },
           "scheduled_publish_at": {
             "anyOf": [
               {
@@ -1723,6 +1739,18 @@
             ],
             "description": "When the publish is due, in UTC; null when nothing is scheduled.",
             "title": "Scheduled Publish At"
+          },
+          "scheduled_queue_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Order in the publishing cadence queue when scheduled_mode is \"cadence\".",
+            "title": "Scheduled Queue Position"
           },
           "scheduled_revision_id": {
             "anyOf": [
@@ -1769,7 +1797,7 @@
         "properties": {
           "confirm": {
             "default": false,
-            "description": "True only after the seller confirmed these marketplaces and this time.",
+            "description": "True only after the seller confirmed these marketplaces and this schedule.",
             "title": "Confirm",
             "type": "boolean"
           },
@@ -1795,15 +1823,44 @@
             "title": "Marketplaces",
             "type": "array"
           },
-          "publish_at": {
-            "description": "A future time, ISO 8601 with its offset.",
-            "minLength": 1,
-            "title": "Publish At",
+          "mode": {
+            "default": "specific",
+            "description": "Choose \"specific\" for a pinned date/time or \"cadence\" to fill the next open cadence slot.",
+            "enum": [
+              "specific",
+              "cadence"
+            ],
+            "title": "Mode",
             "type": "string"
+          },
+          "publish_at": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A future time, ISO 8601 with its offset. Required when mode is \"specific\"; omitted for \"cadence\".",
+            "title": "Publish At"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional IANA timezone used to initialize default cadence settings when none are saved yet.",
+            "title": "Timezone"
           }
         },
         "required": [
-          "publish_at",
           "marketplaces"
         ],
         "title": "DraftScheduleInput",

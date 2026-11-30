@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -177,11 +177,14 @@ def get_analytics(
     timezone: str = Query("UTC", max_length=100),
     db: Session = Depends(get_db, scope="function"),
 ):
+    return AnalyticsResponse.model_validate(_analytics(db, span, start, end, timezone))
+
+
+def _analytics(db: Session, span: str, start: date | None, end: date | None, timezone: str) -> dict:
     try:
-        payload = inventory_analytics(db, range_id=span, start=start, end=end, tz_name=timezone)
+        return inventory_analytics(db, range_id=span, start=start, end=end, tz_name=timezone)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Unknown analytics range, or a custom range without a start on or before its end.") from exc
-    return AnalyticsResponse.model_validate(payload)
 
 
 class OverviewFigures(BaseModel):
@@ -239,18 +242,61 @@ def get_overview(
     db: Session = Depends(get_db, scope="function"),
 ):
     """Sales figures for whole calendar days in ``timezone`` from ``start`` (all time when absent) through ``end``."""
-    from anteroom.services.inventory_analytics import load_rows
+    _check_overview(start, end, marketplace)
+    response.headers["Cache-Control"] = "no-store"
+    return OverviewResponse.model_validate(_overview(db, start, end, marketplace, timezone))
+
+
+def _check_overview(start: date | None, end: date, marketplace: str | None) -> None:
     from anteroom.services.sales_ledger import SALE_MARKETPLACES
-    from anteroom.services.sales_overview import sales_overview
 
     if marketplace is not None and marketplace not in SALE_MARKETPLACES:
         raise HTTPException(status_code=400, detail="Choose a supported marketplace.")
     if start is not None and start > end:
         raise HTTPException(status_code=400, detail="Choose a start on or before the end.")
+
+
+def _overview(db: Session, start: date | None, end: date, marketplace: str | None, timezone: str) -> dict:
+    from anteroom.services.inventory_analytics import load_rows
+    from anteroom.services.sales_overview import sales_overview
+
+    return sales_overview(load_rows(db), start=start, end=end, marketplace=marketplace, tz_name=timezone)
+
+
+# The hosted app answers these two reads here, ahead of ``router``. Every open
+# screen asks again after each change and each reads the whole shop, so the
+# answers are snapshots kept per seller (hosted_read_snapshots): a repeat with
+# nothing changed costs a version check. The Mac reads its own database.
+hosted_router = APIRouter(prefix="/api/analytics", tags=["analytics"])
+
+
+@hosted_router.get("", response_model=AnalyticsResponse)
+async def get_hosted_analytics(
+    request: Request,
+    span: str = Query("12m", alias="range"),
+    start: date | None = None,
+    end: date | None = None,
+    timezone: str = Query("UTC", max_length=100),
+):
+    # A range like the last 30 days moves with the clock, not only with changes.
+    return await request.app.state.seller_reads.read(
+        f"analytics:{span}:{start}:{end}:{timezone}", lambda db: _analytics(db, span, start, end, timezone),
+        refresh_seconds=60)
+
+
+@hosted_router.get("/overview", response_model=OverviewResponse)
+async def get_hosted_overview(
+    request: Request,
+    end: date,
+    response: Response,
+    start: date | None = None,
+    marketplace: str | None = None,
+    timezone: str = Query("UTC", max_length=100),
+):
+    _check_overview(start, end, marketplace)
     response.headers["Cache-Control"] = "no-store"
-    return OverviewResponse.model_validate(
-        sales_overview(load_rows(db), start=start, end=end, marketplace=marketplace, tz_name=timezone),
-    )
+    return await request.app.state.seller_reads.read(
+        f"overview:{start}:{end}:{marketplace}:{timezone}", lambda db: _overview(db, start, end, marketplace, timezone))
 
 
 @router.get("/generation-timings")
