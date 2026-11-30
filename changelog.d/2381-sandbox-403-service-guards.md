@@ -1,0 +1,1 @@
+- Refuse price pushes, automation approvals, and live auto-relist runs with 403 in sandbox mode before reaching marketplace code, while keeping local price edits and auto-relist dry runs working.

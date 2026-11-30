@@ -700,8 +700,12 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
     """
     from types import SimpleNamespace
 
+    from anteroom import sandbox
     from anteroom.database import in_worker_session
     from anteroom.services.sale_delist_followup import _enabled
+
+    if sandbox.enabled():
+        raise DelistError(403, sandbox.LISTING_DETAIL)
 
     names, known, job_id, cloud_names = await in_worker_session(
         _open_delist, conv_id, marketplaces, confirm, expected, sale_id, requested_by, relist_rule_id

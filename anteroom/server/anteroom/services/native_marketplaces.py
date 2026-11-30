@@ -516,7 +516,11 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
                  promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True) -> dict:
     """Check, ask Chrome or eBay, then open the job. Each database step runs on a worker thread
     with its own session, so no pooled connection is held while Chrome or eBay answers."""
+    from anteroom import sandbox
     from anteroom.services import subscriptions
+
+    if kind != "save_draft" and sandbox.enabled():
+        raise NativeMarketplaceError(403, sandbox.LISTING_DETAIL)
 
     enforced_plan_listing = (
         kind == "list"
