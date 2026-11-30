@@ -28,6 +28,9 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("automations", ["offer-log"])).toBe(true);
     expect(queryKeyMatchesTopic("automations", ["offer-analytics", "2026-11-16"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["boxes"])).toBe(true);
+    // A cadence saved, or a draft scheduled, on another device moves the next open slots.
+    expect(queryKeyMatchesTopic("automations", ["scheduled-draft-cadence", "America/Chicago"])).toBe(true);
+    expect(queryKeyMatchesTopic("listings", ["scheduled-draft-cadence", "America/Chicago"])).toBe(true);
   });
 
   it("leaves other screens and unknown topics alone", () => {
