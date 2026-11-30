@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1363 — 2026-11-30
+
+- AI assistants can now create untitled drafts for listing generation so generated titles are written from the photos instead of keeping a placeholder title, and can unlock seller-locked fields on existing drafts before regenerating.
+
 ## 0.1.1362 — 2026-11-30
 
 - Fixed tapping **Looks right** on Poshmark's closest-match category hint on a phone so it clears the hint and keeps the category instead of being intercepted by the **Fill Category with Ant** button's touch target.
