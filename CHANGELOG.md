@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1345 — 2026-11-30
+
+- Opening inventory right after an update no longer makes the same photo thumbnail several times at once, so photos and drafts load with less waiting.
+
 ## 0.1.1344 — 2026-11-30
 
 - Ask your connected agent to review a saved draft against its item photos and show the evidence for each field.
