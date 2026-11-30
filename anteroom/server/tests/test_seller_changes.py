@@ -238,3 +238,46 @@ def test_reading_a_committed_row_does_not_take_a_pooled_connection_back(feed_eng
         db.commit()
         assert message.id == "held" and message.text == "hi"
         assert not db.in_transaction()
+
+
+def test_a_stamp_alone_announces_nothing_and_a_seller_visible_change_still_does(feed_engine):
+    """A timed check's last-used and last-seen stamps are not changes to any screen (#2496)."""
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.cloud_session import CloudMarketplaceSession
+    from anteroom.models.marketplace_sale import MarketplaceSale
+
+    def changed_at(topic):
+        with Session(feed_engine) as db:
+            return db.scalar(select(SellerChange.changed_at).where(SellerChange.user_id == ALICE, SellerChange.topic == topic))
+
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(CloudMarketplaceSession(id="posh", marketplace="poshmark", state="connected"))
+        db.add(MarketplaceSale(id="sale", marketplace="depop", order_id="o", line_id="l",
+                               financials={"currency": "USD", "item_revenue": "40.00", "updated_at": "a", "order_basis": "b"}))
+        db.commit()
+    settings, sales = changed_at("settings"), changed_at("sales")
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.get(CloudMarketplaceSession, "posh").last_used_at = later
+        sale = db.get(MarketplaceSale, "sale")
+        sale.order_observed_at = later.replace(tzinfo=None)
+        sale.financials = {**sale.financials, "updated_at": "c", "order_basis": "d"}
+        db.commit()
+    assert (changed_at("settings"), changed_at("sales")) == (settings, sales)
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.get(CloudMarketplaceSession, "posh").state = "expired"
+        db.commit()
+    assert changed_at("settings") > settings
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        sale = db.get(MarketplaceSale, "sale")
+        sale.financials = {**sale.financials, "item_revenue": "35.00", "updated_at": "e"}
+        db.commit()
+    assert changed_at("sales") > sales
+    sales = changed_at("sales")
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.get(MarketplaceSale, "sale").order_status = "cancelled"
+        db.commit()
+    assert changed_at("sales") > sales

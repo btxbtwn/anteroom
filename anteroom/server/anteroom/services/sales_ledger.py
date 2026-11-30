@@ -67,9 +67,19 @@ def _iso(value):
     return value.replace(tzinfo=UTC).isoformat() if isinstance(value, datetime) else value
 
 
-def order_basis(sale: MarketplaceSale) -> str:
-    values = [_iso(getattr(sale, field)) for field in BASIS_FIELDS]
+def order_basis(sale: MarketplaceSale, fields: tuple[str, ...] = BASIS_FIELDS) -> str:
+    values = [_iso(getattr(sale, field)) for field in fields]
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def edit_basis(sale: MarketplaceSale) -> str:
+    """The order a ledger edit was made against: ``order_basis`` without when a read last saw the order.
+
+    Every order-history read restamps ``order_observed_at`` on the open orders it
+    sees, and a restamp alone announces no change (#2496), so the ledger keeps
+    the value it read: an edit made since still saves.
+    """
+    return order_basis(sale, tuple(field for field in BASIS_FIELDS if field != "order_observed_at"))
 
 
 def financial_values(sale: MarketplaceSale) -> tuple[dict | None, bool]:
@@ -108,7 +118,7 @@ def sale_out(sale: MarketplaceSale, title: str | None) -> dict:
             "alert_state": sale.state, "conversation_id": sale.conversation_id, "title": title,
             "sold_at": _iso(sale.sold_at), "received_at": _iso(sale.received_at),
             "financials": financials, "financials_stale": stale, "financial_revision": sale.financial_revision,
-            "financials_updated_at": raw.get("updated_at"), "order_basis": order_basis(sale),
+            "financials_updated_at": raw.get("updated_at"), "order_basis": edit_basis(sale),
             "net_revenue": net, "profit": profit}
 
 
@@ -137,7 +147,7 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: 
         sale = db.get(MarketplaceSale, sale_id, populate_existing=True)
         if sale is None:
             raise LedgerError("Sale record not found.", 404)
-        if order_basis(sale) != body.expected_order_basis:
+        if edit_basis(sale) != body.expected_order_basis:
             raise LedgerError("The order or its item link changed. Reload the record before saving.", 409)
         data = body.model_dump(exclude={"expected_revision", "expected_order_basis", "sold_on"})
         # The record form asks what Mark as sold asks. Amounts it leaves out

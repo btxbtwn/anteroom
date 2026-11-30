@@ -176,6 +176,42 @@ def test_marketplace_order_keeps_seller_corrections_when_replacing_manual_sale(l
         assert sale.financials[field] == corrected[field]
 
 
+def test_an_order_reread_unchanged_keeps_an_open_ledger_edit_valid(ledger):
+    """Each order-history read restamps the open orders it sees; only a real change stops an older editor (#2496)."""
+    from decimal import Decimal
+
+    from anteroom.services.order_history import Line, Order, save_orders
+
+    slug = "shop-wool-coat-136d"
+    ledger.sale.marketplace, ledger.sale.order_id, ledger.sale.line_id, ledger.sale.listing_id = "depop", "receipt", "line", slug
+    ledger.db.commit()
+    sold = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=1)
+
+    def read(revenue="40.00"):
+        totals = {field: Decimal("0") for field in ("shipping_credit", "refunds", "fees", "shipping_cost")}
+        order = Order("receipt", "paid", False, sold, "USD",
+                      {**totals, "item_revenue": Decimal(revenue)}, (Line("line", slug, (), Decimal("1"), None),))
+        save_orders(ledger.db, "depop", [order], datetime.now(UTC).replace(tzinfo=None))
+
+    read()
+    opened = record(ledger)
+    read()  # Nothing new: the order is restamped as seen again.
+    assert record(ledger)["financial_revision"] == opened["financial_revision"]
+    assert not record(ledger)["financials_stale"]
+    body = {**opened["financials"], "item_cost": "12.00", "expected_revision": opened["financial_revision"],
+            "expected_order_basis": opened["order_basis"]}
+    saved = ledger.client.put(f"/api/sales-ledger/{ledger.sale.id}/financials", json=body)
+    assert saved.status_code == 200, saved.text
+
+    opened = record(ledger)
+    ledger.sale.financials = {**ledger.sale.financials, "source": "marketplace"}
+    ledger.db.commit()
+    read("38.00")  # New amounts from the marketplace: the older editor must reload.
+    body = {**opened["financials"], "expected_revision": opened["financial_revision"],
+            "expected_order_basis": opened["order_basis"]}
+    assert ledger.client.put(f"/api/sales-ledger/{ledger.sale.id}/financials", json=body).status_code == 409
+
+
 def test_local_financials_take_precedence_and_missing_vendoo_fees_stay_unknown(ledger):
     imported_sale(ledger, fees=None)
     row = report(ledger)["rows"][0]
