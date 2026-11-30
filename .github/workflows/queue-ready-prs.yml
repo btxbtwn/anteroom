@@ -1,0 +1,52 @@
+name: Queue ready pull requests
+
+# Queues open pull requests that meet the bar for auto-merge, so the full CI
+# stage starts without anyone remembering to queue them, including after the
+# Claude auto-fix bot repaired one (it pauses auto-merge and leaves it off).
+# GitHub then merges each one when its required CI check passes. This never
+# merges, pushes or edits a pull request. See .github/scripts/queue-ready-prs.py
+# and docs/ci.md.
+on:
+  # A pull request becomes ready when its quick checks or its review finish.
+  workflow_run:
+    workflows: [CI, Claude review]
+    types: [completed]
+  # Resolving the last review thread starts no workflow; this picks it up.
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  queue:
+    name: Queue ready pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One pass at a time: two passes must not each queue a migration.
+    concurrency:
+      group: queue-ready-prs
+      cancel-in-progress: false
+    # MERGE_LANE_TOKEN lives in this environment, which only main may use.
+    environment: merge-lane
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      # Always main: workflow_run and schedule run this file from the default
+      # branch, and the script and main's Alembic head are read from it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Queue ready pull requests
+        env:
+          # Reads use the workflow token. Queuing needs MERGE_LANE_TOKEN: an
+          # event the workflow token causes starts no workflow, so the full
+          # stage and the merge's own CI and release would never run.
+          GH_TOKEN: ${{ github.token }}
+          MERGE_LANE_TOKEN: ${{ secrets.MERGE_LANE_TOKEN }}
+        run: python3 .github/scripts/queue-ready-prs.py --repo "$GITHUB_REPOSITORY"

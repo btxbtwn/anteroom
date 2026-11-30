@@ -529,3 +529,133 @@ def test_ci_artifact_upload_steps_have_bounded_timeouts() -> None:
     assert continue_on_error_steps == [
         ("studio-browser", "Upload verified sandbox browser profile"),
     ]
+
+
+def _check(name: str, conclusion: str | None, started: str = "2026-11-29T10:00:00Z") -> dict:
+    return {"name": name, "status": "COMPLETED" if conclusion else "IN_PROGRESS", "conclusion": conclusion, "startedAt": started}
+
+
+def _pull(number: int = 1, **changes) -> dict:
+    """An open pull request that is ready to queue; `changes` makes it not."""
+    checks = changes.pop("checks", [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS")])
+    pull = {
+        "number": number, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": f"{number:040x}",
+        "baseRefName": "main", "isCrossRepository": False, "author": {"login": "btxbtwn"}, "autoMergeRequest": None,
+        "labels": {"nodes": []},
+        "files": {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "anteroom/src/app/App.tsx", "changeType": "MODIFIED"}]},
+        "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": True}]},
+        "comments": {"nodes": []},
+        "commits": {"nodes": [{"commit": {
+            "committedDate": "2026-11-29T09:00:00Z",
+            "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": checks}},
+        }}]},
+    }
+    pull.update(changes)
+    return pull
+
+
+_REVISION = {"path": "anteroom/server/anteroom/migrations/versions/abc_new.py", "changeType": "ADDED"}
+
+
+def _with_revision(number: int, **changes) -> dict:
+    return _pull(number, files={"pageInfo": {"hasNextPage": False}, "nodes": [_REVISION]}, **changes)
+
+
+def test_a_ready_pull_request_is_queued() -> None:
+    lane = _load_script("queue-ready-prs")
+    assert lane.blocker(_pull()) is None
+
+
+@pytest.mark.parametrize(
+    ("changes", "why"),
+    [
+        ({"autoMergeRequest": {"enabledAt": "2026-11-29T09:30:00Z"}}, "already queued"),
+        ({"isDraft": True}, "draft"),
+        ({"isCrossRepository": True}, "from a fork"),
+        ({"baseRefName": "release"}, "based on release"),
+        ({"author": {"login": "dependabot"}}, "opened by a dependency bot"),
+        ({"labels": {"nodes": [{"name": "hold-merge"}]}}, "labelled hold-merge"),
+        ({"mergeable": "CONFLICTING"}, "mergeable is CONFLICTING"),
+        ({"mergeable": "UNKNOWN"}, "mergeable is UNKNOWN"),
+        ({"checks": [_check("Claude review", "SUCCESS")]}, "Quick checks is missing"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", "FAILURE")]}, "Claude review is FAILURE"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", None)]}, "Claude review is PENDING"),
+        # The quick run a full run replaced is cancelled; only the newest run counts.
+        ({"checks": [_check("Quick checks", "SUCCESS", "2026-11-29T10:00:00Z"), _check("Quick checks", "CANCELLED", "2026-11-29T10:05:00Z"),
+                     _check("Claude review", "SUCCESS")]}, "Quick checks is CANCELLED"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS"), _check("CI", "FAILURE")]},
+         "CI is FAILURE on this head"),
+        ({"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": False}]}}, "1 open review thread(s)"),
+        # A list cut short could hide a failed check or an open finding.
+        ({"reviewThreads": {"pageInfo": {"hasNextPage": True}, "nodes": []}}, "too many review threads to read in one page"),
+        ({"comments": {"nodes": [{"createdAt": "2026-11-29T09:30:00Z", "body": "Disarmed: CI failed."}]}},
+         "disarmed by a comment since its last commit"),
+    ],
+)
+def test_a_pull_request_that_is_not_ready_stays_out_of_the_queue(changes: dict, why: str) -> None:
+    lane = _load_script("queue-ready-prs")
+    assert lane.blocker(_pull(**changes)) == why
+
+
+def test_a_newer_commit_or_a_passing_full_run_clears_what_blocked_before() -> None:
+    lane = _load_script("queue-ready-prs")
+    # Disarmed before the head commit: the push answered it.
+    assert lane.blocker(_pull(comments={"nodes": [{"createdAt": "2026-11-29T08:00:00Z", "body": "Disarmed: CI failed."}]})) is None
+    rerun = [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS"),
+             _check("CI", "FAILURE", "2026-11-29T10:00:00Z"), _check("CI", "SUCCESS", "2026-11-29T11:00:00Z")]
+    assert lane.blocker(_pull(checks=rerun)) is None
+
+
+def test_revision_pull_requests_are_queued_one_at_a_time_on_mains_head() -> None:
+    lane = _load_script("queue-ready-prs")
+    parents = {2: ["head"], 3: ["head"], 4: ["head"], 5: ["older"]}
+
+    def plan(prs: list[dict], main_head: str | None = "head"):
+        queue, skipped = lane.plan(prs, main_head, lambda pr, path: parents[pr["number"]])
+        return [pr["number"] for pr in queue], dict(skipped)
+
+    # Two ready revisions: the lower number goes, the other waits for it to land.
+    assert plan([_with_revision(3), _pull(1), _with_revision(2)]) == (
+        [1, 2], {3: "another queued pull request adds an Alembic revision"})
+    # One is already queued: no second one joins it.
+    queued = _with_revision(2, autoMergeRequest={"enabledAt": "2026-11-29T09:30:00Z"})
+    assert plan([queued, _with_revision(3)]) == (
+        [], {2: "already queued", 3: "another queued pull request adds an Alembic revision"})
+    # Not re-parented on main's head yet: it waits, and never counts as the queued one.
+    assert plan([_with_revision(5), _with_revision(4)]) == ([4], {5: "another queued pull request adds an Alembic revision"})
+    assert plan([_with_revision(5)]) == ([], {5: "its Alembic revision is not on main's head head"})
+    parents[4] = ["older"]
+    assert plan([_with_revision(4), _with_revision(5)]) == ([], {
+        4: "its Alembic revision is not on main's head head", 5: "its Alembic revision is not on main's head head"})
+    assert plan([_with_revision(2)], None) == ([], {2: "main does not have a single Alembic head"})
+
+
+def test_mains_alembic_head_is_read_from_its_revision_files(tmp_path: Path) -> None:
+    lane = _load_script("queue-ready-prs")
+    (tmp_path / "a.py").write_text('revision = "a"\ndown_revision = None\n')
+    (tmp_path / "b.py").write_text("revision: str = 'b'\ndown_revision: str | None = 'a'\n")
+    assert lane.head_revision(tmp_path) == "b"
+    (tmp_path / "c.py").write_text('revision = "c"\ndown_revision = "a"\n')
+    assert lane.head_revision(tmp_path) is None
+    (tmp_path / "d.py").write_text('revision = "d"\ndown_revision = ("b", "c")\n')
+    assert lane.head_revision(tmp_path) == "d"
+    assert lane.head_revision(ROOT / "anteroom" / "server" / "anteroom" / "migrations" / "versions")
+
+
+def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None:
+    lane = workflow("queue-ready-prs.yml")
+    assert lane["on"]["workflow_run"] == {"workflows": ["CI", "Claude review"], "types": ["completed"]}
+    assert lane["on"]["schedule"]
+    assert lane["permissions"] == {"contents": "read"}
+    job = lane["jobs"]["queue"]
+    # An event the workflow token causes starts no workflow: the token that
+    # queues is a separate one, kept where only main can read it.
+    assert job["environment"] == "merge-lane"
+    assert set(job["permissions"].values()) == {"read"}
+    assert job["concurrency"] == {"group": "queue-ready-prs", "cancel-in-progress": "false"}
+    checkout, queue = job["steps"]
+    assert checkout["with"] == {"ref": "main", "persist-credentials": "false"}
+    assert queue["env"] == {"GH_TOKEN": "${{ github.token }}", "MERGE_LANE_TOKEN": "${{ secrets.MERGE_LANE_TOKEN }}"}
+    script = (ROOT / ".github" / "scripts" / "queue-ready-prs.py").read_text()
+    assert '"--auto", "--merge"' in script and "--match-head-commit" in script
+    assert "--admin" not in script and "--squash" not in script and "--rebase" not in script

@@ -352,9 +352,11 @@ Keep the merge lane moving:
 - A PR that adds an Alembic revision is queued only when no other queued PR
   adds one and its `down_revision` is `main`'s current head. Two that merge
   independently leave `main` with two migration heads.
-- The scheduled merge lane keeper queues PRs that meet its checks and skips
-  any with the `hold-merge` label (see [docs/ci.md](docs/ci.md)). Use that
-  label for a PR that must wait for the owner.
+- The **Queue ready pull requests** workflow queues a PR that meets its checks
+  (see [docs/ci.md](docs/ci.md)), including after the auto-fix bot repaired
+  it, so you rarely queue by hand. It skips a PR labelled `hold-merge`: use
+  that label for a PR that must wait for the owner, since a "Disarmed" comment
+  only holds until the next push.
 - When about ten PRs are open, finish and merge those before opening another.
   File new work as an issue meanwhile.
 
