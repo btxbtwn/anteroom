@@ -12,6 +12,7 @@ from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.models.marketplace_listing import (
     FIELDS,
     LIVE_STATES,
+    NON_FAILURE_WARNING_CODES,
     UNSETTLED_STATES,
     MarketplaceListing,
 )
@@ -210,7 +211,8 @@ class MarketplaceListingRepo:
         """
         query = select(MarketplaceListing.conversation_id, MarketplaceListing.marketplace,
                        MarketplaceListing.state, MarketplaceListing.listing_url,
-                       MarketplaceListing.error, MarketplaceListing.error_fields, MarketplaceListing.listed_price,
+                       MarketplaceListing.error, MarketplaceListing.error_code,
+                       MarketplaceListing.error_fields, MarketplaceListing.listed_price,
                        MarketplaceListing.listed_at, MarketplaceListing.listing_id,
                        MarketplaceListing.inventory_observation).order_by(
                            _active_rank().asc(), MarketplaceListing.updated_at.asc(),
@@ -220,12 +222,14 @@ class MarketplaceListingRepo:
         elif conv_ids is not None:
             query = query.where(MarketplaceListing.conversation_id.in_(list(conv_ids)))
         grouped: dict[str, dict[str, dict]] = {}
-        for (conversation_id, marketplace, state, url, error, fields, price, listed_at, listing_id,
+        for (conversation_id, marketplace, state, url, error, error_code, fields, price, listed_at, listing_id,
              observation) in self.db.execute(query):
+            effective_state = _read_state(marketplace, state, url)
+            warning_only = state in LIVE_STATES and error_code in NON_FAILURE_WARNING_CODES
             record = grouped.setdefault(conversation_id, {})[marketplace] = {
-                "state": _read_state(marketplace, state, url),
+                "state": effective_state,
                 "listing_url": url,
-                "failed": bool(error) or _read_state(marketplace, state, url) != state,
+                "failed": (bool(error) and not warning_only) or effective_state != state,
                 "fields": len(fields) if isinstance(fields, list) else 0,
                 "price": price,
                 "listed_at": (listed_at if listed_at.tzinfo else listed_at.replace(tzinfo=UTC)).isoformat()

@@ -30,7 +30,9 @@ import {
   cycleLabelFilter,
   labelFilterState,
   statusForSort,
-  toggleValue,
+  toggleMarketplaceFilter,
+  toggleNotListedAnywhere,
+  toggleNotListedMarketplaceFilter,
   type ListingFilters as Filters,
   type ListingSortId,
 } from "./inventoryFilters";
@@ -40,6 +42,7 @@ export function FilterRow({
   checked,
   disabled,
   title,
+  ariaLabel,
   count,
   glyph,
   label,
@@ -48,6 +51,7 @@ export function FilterRow({
   checked: boolean;
   disabled?: boolean;
   title?: string;
+  ariaLabel?: string;
   count: number;
   glyph: ReactNode;
   label: string;
@@ -58,6 +62,7 @@ export function FilterRow({
       checked={checked}
       disabled={disabled}
       title={title}
+      aria-label={ariaLabel}
       closeOnClick={false}
       onCheckedChange={onSelect}
     >
@@ -103,15 +108,98 @@ export function LabelRow({ label, count, glyph, state, onSelect }: {
   );
 }
 
-export function Dot({ tone = "muted" }: { tone?: "muted" | "warning" | "info" }) {
+export function Dot({ tone = "muted" }: { tone?: "muted" | "warning" | "info" | "destructive" }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
         "mx-[3px] size-2 shrink-0 rounded-full",
-        tone === "warning" ? "bg-warning" : tone === "info" ? "bg-primary" : "bg-muted-foreground/40",
+        tone === "destructive"
+          ? "bg-destructive"
+          : tone === "warning"
+            ? "bg-warning"
+            : tone === "info"
+              ? "bg-primary"
+              : "bg-muted-foreground/40",
       )}
     />
+  );
+}
+
+type MarketplaceSlice = Pick<Filters, "marketplaces" | "notListedMarketplaces" | "notListed">;
+
+/** Shared "Listed on" + multi-choice "Not listed on" menu groups for sidebar and inventory table. */
+export function MarketplaceFilterGroups<T extends MarketplaceSlice>({
+  filters,
+  marketplaces,
+  marketplaceCounts,
+  notListedMarketplaces,
+  notListedMarketplaceCounts,
+  notListedCount,
+  onChange,
+}: {
+  filters: T;
+  marketplaces: string[];
+  marketplaceCounts: Record<string, number>;
+  notListedMarketplaces: string[];
+  notListedMarketplaceCounts: Record<string, number>;
+  notListedCount: number;
+  onChange: (next: T) => void;
+}) {
+  return (
+    <>
+      <MenuGroup>
+        <MenuGroupLabel>Listed on</MenuGroupLabel>
+        {marketplaces.length ? (
+          marketplaces.map((id) => {
+            const name = marketplaceLabel(id);
+            const count = marketplaceCounts[id] || 0;
+            return (
+              <FilterRow
+                key={id}
+                checked={filters.marketplaces.includes(id)}
+                count={count}
+                ariaLabel={`Listed on ${name}, ${count}`}
+                glyph={<MarketplaceLogo id={id} label={name} size={14} />}
+                label={name}
+                onSelect={() => onChange(toggleMarketplaceFilter(filters, id))}
+              />
+            );
+          })
+        ) : (
+          <p className="px-2 py-1 text-xs text-muted-foreground">Nothing listed yet</p>
+        )}
+      </MenuGroup>
+      <MenuSeparator />
+      <MenuGroup>
+        <MenuGroupLabel>Not listed on</MenuGroupLabel>
+        <FilterRow
+          checked={filters.notListed}
+          count={notListedCount}
+          ariaLabel={`Not listed anywhere, ${notListedCount}`}
+          title="Listings no marketplace carries"
+          glyph={<Dot />}
+          label="Anywhere"
+          onSelect={() => onChange(toggleNotListedAnywhere(filters))}
+        />
+        {notListedMarketplaces.map((id) => {
+          const name = marketplaceLabel(id);
+          const count = notListedMarketplaceCounts[id] || 0;
+          return (
+            <FilterRow
+              key={id}
+              checked={filters.notListedMarketplaces.includes(id)}
+              count={count}
+              ariaLabel={`Not listed on ${name}, ${count}`}
+              title={`Missing from ${name} — pick multiple to match items missing from all of them`}
+              glyph={<MarketplaceLogo id={id} label={name} size={14} />}
+              label={name}
+              onSelect={() => onChange(toggleNotListedMarketplaceFilter(filters, id))}
+            />
+          );
+        })}
+      </MenuGroup>
+    </>
   );
 }
 
@@ -123,7 +211,10 @@ export function ListingFilters({
   labelColors,
   marketplaces,
   marketplaceCounts,
+  notListedMarketplaces = marketplaces,
+  notListedMarketplaceCounts = {},
   notListedCount,
+  needsActionCount = 0,
   favoriteCount = 0,
   unsentCount,
   missingSaleCount,
@@ -142,9 +233,15 @@ export function ListingFilters({
   /** Colors the seller gave labels in Settings. */
   labelColors?: Record<string, LabelColor>;
   marketplaces: string[];
-  /** What each marketplace row would keep: listed there, or missing from there under Not listed. */
+  /** How many listings each marketplace carries. */
   marketplaceCounts: Record<string, number>;
+  /** Marketplaces offered under "Not listed on" (including unused enabled marketplaces). */
+  notListedMarketplaces?: string[];
+  /** How many listings are missing from each marketplace. */
+  notListedMarketplaceCounts?: Record<string, number>;
   notListedCount: number;
+  /** How many listings failed to list or update on a marketplace. */
+  needsActionCount?: number;
   /** How many listings the seller starred. */
   favoriteCount?: number;
   /** How many listings hold edits not yet sent to a marketplace. */
@@ -228,41 +325,23 @@ export function ListingFilters({
               onSelect={() => onChange({ ...filters, favorites: !filters.favorites })}
             />
             <MenuSeparator />
-            <MenuGroup>
-              <MenuGroupLabel>{filters.notListed ? "Not listed on" : "Marketplaces"}</MenuGroupLabel>
-              {marketplaces.length ? (
-                marketplaces.map((id) => (
-                  <FilterRow
-                    key={id}
-                    checked={filters.marketplaces.includes(id)}
-                    count={marketplaceCounts[id] || 0}
-                    glyph={<MarketplaceLogo id={id} label={marketplaceLabel(id)} size={14} />}
-                    label={marketplaceLabel(id)}
-                    onSelect={() => onChange({ ...filters, marketplaces: toggleValue(filters.marketplaces, id) })}
-                  />
-                ))
-              ) : (
-                <p className="px-2 py-1 text-xs text-muted-foreground">Nothing listed yet</p>
-              )}
-            </MenuGroup>
+            <MarketplaceFilterGroups
+              filters={filters}
+              marketplaces={marketplaces}
+              marketplaceCounts={marketplaceCounts}
+              notListedMarketplaces={notListedMarketplaces}
+              notListedMarketplaceCounts={notListedMarketplaceCounts}
+              notListedCount={notListedCount}
+              onChange={onChange}
+            />
             <MenuSeparator />
             <FilterRow
-              checked={filters.notListed}
-              count={notListedCount}
-              // "Not listed" asks the opposite question of the marketplace
-              // rows, so it turns them around rather than fighting them.
-              title="Listings no marketplace carries — pick marketplaces above to see what is missing from them"
-              glyph={<Dot />}
-              label="Not listed"
-              // Turning it off drops the picks: a marketplace nothing sits
-              // on has no row to untick once the question is "listed on".
-              onSelect={() =>
-                onChange(
-                  filters.notListed
-                    ? { ...filters, notListed: false, marketplaces: [] }
-                    : { ...filters, notListed: true },
-                )
-              }
+              checked={filters.needsAction}
+              count={needsActionCount}
+              title="Listings that failed to list or update on a marketplace"
+              glyph={<Dot tone="destructive" />}
+              label="Needs action"
+              onSelect={() => onChange({ ...filters, needsAction: !filters.needsAction })}
             />
             <FilterRow
               checked={filters.unsent}

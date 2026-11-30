@@ -422,10 +422,12 @@ export function MarketplacesLayout({
       wasRunning.current = { convId, runningKey };
       return;
     }
-    // An action just ended: what is live, and the job list, changed with it.
+    // An action just ended: what is live, Needs attention, and the job list changed with it.
     if (wasRunning.current.runningKey && wasRunning.current.runningKey !== runningKey) {
       void queryClient.invalidateQueries({ queryKey: ["marketplace-listings", convId] });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
     }
     wasRunning.current = { convId, runningKey };
   }, [convId, runningKey, queryClient]);
@@ -528,6 +530,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: ["native-editor-form", convId] });
       void queryClient.invalidateQueries({ queryKey: liveKey });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
     },
   });
   const delist = useMutation({

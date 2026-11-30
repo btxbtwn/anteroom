@@ -98,10 +98,14 @@ struct InventoryFilters: Equatable, Sendable {
     var status: StatusTab = .active
     /// Only the listings the seller starred.
     var favorites = false
+    /// Marketplaces the listing must be on (any selected marketplace matches).
     var marketplaces: [String] = []
-    /// Turns the marketplace picks around: keep listings missing from one of
-    /// them, or, with none picked, the listings no marketplace carries.
+    /// Marketplaces the listing must be missing from (must be absent from ALL selected).
+    var notListedMarketplaces: [String] = []
+    /// Keep only listings no marketplace carries.
     var notListed = false
+    /// Keep only listings that failed to list/update on a marketplace or have a failed status.
+    var needsAction = false
     /// Labels a listing must wear one of (✓), and labels it must not wear (✗), as on the web.
     var labels: [String] = []
     var excludeLabels: [String] = []
@@ -120,8 +124,39 @@ struct InventoryFilters: Equatable, Sendable {
 
     /// The status tab shows itself, so this counts only the menu filters.
     var activeCount: Int {
-        max(marketplaces.count, notListed ? 1 : 0) + labels.count + excludeLabels.count
+        marketplaces.count + notListedMarketplaces.count + (notListed ? 1 : 0) + (needsAction ? 1 : 0)
+            + labels.count + excludeLabels.count
             + (inactive ? 1 : 0) + (priceDrift ? 1 : 0) + (favorites ? 1 : 0)
+    }
+
+    mutating func toggleMarketplace(_ id: String) {
+        if let index = marketplaces.firstIndex(of: id) {
+            marketplaces.remove(at: index)
+        } else {
+            marketplaces.append(id)
+            notListedMarketplaces.removeAll { $0 == id }
+            notListed = false
+        }
+    }
+
+    mutating func toggleNotListedMarketplace(_ id: String) {
+        if let index = notListedMarketplaces.firstIndex(of: id) {
+            notListedMarketplaces.remove(at: index)
+        } else {
+            notListedMarketplaces.append(id)
+            marketplaces.removeAll { $0 == id }
+            notListed = false
+        }
+    }
+
+    mutating func toggleNotListedAnywhere() {
+        if notListed {
+            notListed = false
+        } else {
+            notListed = true
+            marketplaces = []
+            notListedMarketplaces = []
+        }
     }
 
     enum LabelState: Equatable, Sendable { case none, include, exclude }
@@ -385,12 +420,20 @@ enum InventoryQuery {
         if filters.excludeLabels.contains(where: { own.contains($0.lowercased()) }) { return false }
         if filters.inactive, listing.inactiveMarketplaces.isEmpty { return false }
         if filters.priceDrift, listing.priceDrift.isEmpty { return false }
+        if filters.needsAction, !needsAction(listing) { return false }
         let listed = listing.filterMarketplaces
-        if filters.notListed {
-            if filters.marketplaces.isEmpty { return listed.isEmpty }
-            return !filters.marketplaces.allSatisfy(listed.contains)
-        }
-        return filters.marketplaces.isEmpty || filters.marketplaces.contains(where: listed.contains)
+        if filters.notListed, !listed.isEmpty { return false }
+        if !filters.marketplaces.isEmpty, !filters.marketplaces.contains(where: listed.contains) { return false }
+        if !filters.notListedMarketplaces.isEmpty, filters.notListedMarketplaces.contains(where: listed.contains) { return false }
+        return true
+    }
+
+    static func needsAction(_ listing: ConversationSummary) -> Bool {
+        listing.status == "failed" || listing.directRecords.values.contains { $0.failed || $0.state == "unknown" }
+    }
+
+    static func needsActionCount(_ listings: [ConversationSummary]) -> Int {
+        listings.filter(needsAction).count
     }
 
     /// Finished listings stay out of the working list; search and Sold still find them.

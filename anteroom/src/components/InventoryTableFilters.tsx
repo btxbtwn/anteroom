@@ -1,9 +1,9 @@
-/** The inventory table's filter menu: labels to include or exclude, and the guardrail flags. */
+/** The inventory table's filter menu: marketplaces, Needs action, labels and guardrail flags. */
 import { ListFilterIcon, XIcon } from "lucide-react";
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 import { cn } from "../lib/utils";
 import { FavoriteStar } from "./favorites";
-import { Dot, FilterRow, LabelRow } from "./ListingFilters";
+import { Dot, FilterRow, LabelRow, MarketplaceFilterGroups } from "./ListingFilters";
 import {
   cycleLabelFilter,
   favoriteCount,
@@ -11,7 +11,12 @@ import {
   labelCounts,
   labelFilterState,
   labelOptions,
+  marketplaceCounts,
+  marketplaceOptions,
   missingSkuCount,
+  needsActionCount,
+  notListedCount,
+  notListedOnCounts,
   priceDriftCount,
   type FilterableListing,
   type ListingFilters,
@@ -19,20 +24,54 @@ import {
 import { Button } from "./ui/button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu";
 
-export type TableFilters = Pick<ListingFilters, "favorites" | "labels" | "excludeLabels" | "inactive" | "priceDrift" | "missingSku">;
+export type TableFilters = Pick<
+  ListingFilters,
+  "favorites" | "marketplaces" | "notListedMarketplaces" | "notListed" | "needsAction"
+  | "labels" | "excludeLabels" | "inactive" | "priceDrift" | "missingSku"
+>;
 
 export const NO_TABLE_FILTERS: TableFilters = {
-  favorites: false, labels: [], excludeLabels: [], inactive: false, priceDrift: false, missingSku: false,
+  favorites: false,
+  marketplaces: [],
+  notListedMarketplaces: [],
+  notListed: false,
+  needsAction: false,
+  labels: [],
+  excludeLabels: [],
+  inactive: false,
+  priceDrift: false,
+  missingSku: false,
 };
 
 export function tableFilterCount(filters: TableFilters): number {
-  return Number(filters.favorites) + filters.labels.length + filters.excludeLabels.length
-    + Number(filters.inactive) + Number(filters.priceDrift) + Number(filters.missingSku);
+  return Number(filters.favorites)
+    + filters.marketplaces.length
+    + filters.notListedMarketplaces.length
+    + Number(filters.notListed)
+    + Number(filters.needsAction)
+    + filters.labels.length
+    + filters.excludeLabels.length
+    + Number(filters.inactive)
+    + Number(filters.priceDrift)
+    + Number(filters.missingSku);
 }
 
-export function InventoryTableFilters({ listings, filters, labelColors, pricingRulesOn, warnMissingSku, onChange }: {
+export function InventoryTableFilters({
+  listings,
+  allListings = listings,
+  preferredMarketplaces = [],
+  filters,
+  labelColors,
+  pricingRulesOn,
+  warnMissingSku,
+  onChange,
+}: {
   /** The listings on the current status tab, for the counts beside each row. */
   listings: FilterableListing[];
+  /** Whole inventory, so marketplace options stay stable across tabs. */
+  allListings?: FilterableListing[];
+  /** Marketplaces enabled in Settings, shown under Not listed on even when unused. */
+  preferredMarketplaces?: string[];
   filters: TableFilters;
   labelColors?: Record<string, LabelColor>;
   pricingRulesOn: boolean;
@@ -42,6 +81,10 @@ export function InventoryTableFilters({ listings, filters, labelColors, pricingR
   const chosen = tableFilterCount(filters);
   const labels = labelOptions(listings);
   const counts = labelCounts(listings);
+  const listedMarkets = marketplaceOptions(allListings, preferredMarketplaces, false);
+  const notListedMarkets = marketplaceOptions(allListings, preferredMarketplaces, true);
+  const listedMarketCounts = marketplaceCounts(listings);
+  const notListedMarketCounts = notListedOnCounts(listings, notListedMarkets);
   // The label helpers take whole sidebar filters; the table keeps only its part.
   const asFilters = { ...filters } as ListingFilters;
   return (
@@ -56,8 +99,21 @@ export function InventoryTableFilters({ listings, filters, labelColors, pricingR
           glyph={<FavoriteStar on className="size-3.5 shrink-0 text-muted-foreground" />}
           onSelect={() => onChange({ ...filters, favorites: !filters.favorites })} />
         <MenuSeparator />
+        <MarketplaceFilterGroups
+          filters={filters}
+          marketplaces={listedMarkets}
+          marketplaceCounts={listedMarketCounts}
+          notListedMarketplaces={notListedMarkets}
+          notListedMarketplaceCounts={notListedMarketCounts}
+          notListedCount={notListedCount(listings)}
+          onChange={onChange}
+        />
+        <MenuSeparator />
         <MenuGroup>
           <MenuGroupLabel>Warnings</MenuGroupLabel>
+          <FilterRow checked={filters.needsAction} count={needsActionCount(listings)} glyph={<Dot tone="destructive" />} label="Needs action"
+            title="Listings that failed to list or update on a marketplace"
+            onSelect={() => onChange({ ...filters, needsAction: !filters.needsAction })} />
           <FilterRow checked={filters.inactive} count={inactiveCount(listings)} glyph={<Dot />} label="Inactive"
             title="Still on a marketplace but not for sale there"
             onSelect={() => onChange({ ...filters, inactive: !filters.inactive })} />

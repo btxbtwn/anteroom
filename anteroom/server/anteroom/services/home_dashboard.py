@@ -24,7 +24,7 @@ from anteroom.models.home import GOAL_METRICS, GOAL_PERIODS, AttentionDismissal,
 from anteroom.models.job import Job
 from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
-from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
 from anteroom.models.ownership import LOCAL_USER_ID
 
 DISMISS_TTL_DAYS = 7
@@ -33,7 +33,7 @@ DISMISS_TTL_DAYS = 7
 _DUPLICATE_KIND = "duplicate_listing"
 _SENT_PROMOTION_STATES = ("sent", "confirmed", "completed")
 _DISCONNECTED_CLOUD_STATES = ("expired", "error", "revoked")
-_FAILED_LISTING_STATES = ("failed", "error")
+_FAILED_LISTING_STATES = ("failed", "error", "unknown")
 _PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 _MARKETPLACE_LABELS = {
     "ebay": "eBay",
@@ -475,10 +475,50 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
     conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at).all()
     conv_by_id = {conv.id: conv for conv in conversations}
 
-    # 3. Failed jobs / listing publish errors. Select only the latest job per
-    # item in SQL and return only failed ones, never reading listing_snapshot or
-    # historical jobs.
-    seen_failed_convs: set[str] = set()
+    # 3. Failed marketplace publishes and failed jobs. Surface every failed or
+    # unconfirmed marketplace listing first so one failure never hides another
+    # marketplace's error on the same item; then include any latest failed Job
+    # not already covered by a marketplace publish-error alert, never reading
+    # listing_snapshot or historical jobs.
+    failed_listings = (
+        db.query(MarketplaceListing)
+        .filter(
+            (MarketplaceListing.state.in_(_FAILED_LISTING_STATES))
+            | (MarketplaceListing.error.is_not(None))
+        )
+        .all()
+    )
+    covered_failed_job_ids: set[str] = set()
+    for ml in failed_listings:
+        if not ml.error and ml.state not in _FAILED_LISTING_STATES:
+            continue
+        if ml.state in LIVE_STATES and ml.error_code in NON_FAILURE_WARNING_CODES:
+            continue
+        conv = conv_by_id.get(ml.conversation_id)
+        if conv is None:
+            continue
+        if ml.job_id:
+            covered_failed_job_ids.add(ml.job_id)
+        default_detail = (
+            f"{_market_name(ml.marketplace)} listing result was not confirmed."
+            if ml.state == "unknown"
+            else f"{_market_name(ml.marketplace)} listing error."
+        )
+        detail = (ml.error or default_detail).strip()
+        items.append({
+            "key": f"publish-error:{ml.conversation_id}:{ml.marketplace}",
+            "kind": "failed_job",
+            "priority": "high",
+            "title": conv.title or "Untitled listing",
+            "detail": f"{_market_name(ml.marketplace)}: {detail[:180]}",
+            "action_label": "Fix listing",
+            "target": {"view": "listings", "conversation_id": ml.conversation_id},
+            "occurred_at": _iso(ml.updated_at),
+            # A new attempt runs as a new job; background saves (a price or
+            # inventory read) touch updated_at and must not undo a Resolve.
+            "fingerprint": _fingerprint(ml.state, ml.error, ml.job_id),
+        })
+
     ranked_jobs = (
         select(
             Job.id,
@@ -511,13 +551,14 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
         .where(ranked_jobs.c.position == 1, ranked_jobs.c.status == "failed")
     ).all()
     for job in failed_latest_jobs:
+        if job.id in covered_failed_job_ids:
+            continue
         conv_id = job.conversation_id
         conv = conv_by_id.get(conv_id)
         if conv is None:
             continue
         if _delist_resolved(job.current_step, job.last_error, job.notes):
             continue
-        seen_failed_convs.add(conv_id)
         detail = (job.last_error or "A recent listing job failed.").strip()
         items.append({
             "key": f"failed-job:{conv_id}:{job.id}",
@@ -529,37 +570,6 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             "target": {"view": "listings", "conversation_id": conv_id},
             "occurred_at": _iso(job.updated_at or job.created_at),
             "fingerprint": _fingerprint(job.id, job.current_step, job.last_error),
-        })
-
-    failed_listings = (
-        db.query(MarketplaceListing)
-        .filter(
-            (MarketplaceListing.state.in_(_FAILED_LISTING_STATES))
-            | (MarketplaceListing.error.is_not(None))
-        )
-        .all()
-    )
-    for ml in failed_listings:
-        if not ml.error and ml.state not in _FAILED_LISTING_STATES:
-            continue
-        conv = conv_by_id.get(ml.conversation_id)
-        if conv is None:
-            continue
-        if ml.conversation_id in seen_failed_convs and ml.state not in _FAILED_LISTING_STATES:
-            continue
-        detail = (ml.error or f"{_market_name(ml.marketplace)} listing error.").strip()
-        items.append({
-            "key": f"publish-error:{ml.conversation_id}:{ml.marketplace}",
-            "kind": "failed_job",
-            "priority": "high",
-            "title": conv.title or "Untitled listing",
-            "detail": f"{_market_name(ml.marketplace)}: {detail[:180]}",
-            "action_label": "Fix listing",
-            "target": {"view": "listings", "conversation_id": ml.conversation_id},
-            "occurred_at": _iso(ml.updated_at),
-            # A new attempt runs as a new job; background saves (a price or
-            # inventory read) touch updated_at and must not undo a Resolve.
-            "fingerprint": _fingerprint(ml.state, ml.error, ml.job_id),
         })
 
     # 4. Listings with unsent live edits

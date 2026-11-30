@@ -14,6 +14,7 @@ import { confirmDialog } from "../../ui/confirmDialog";
 import { DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
 import { displayCoverUrl } from "./coverSrc";
 import { statusIsListed } from "../fillLog/marketplaces";
+import { failedMarketplaces } from "../inventoryFilters";
 import { inventoryStatus, listedFromImport, listingRowPrice, marketplacesLabel, partialSale, quantityLabel, statusHint, withDirectListings } from "./listingStatus";
 import { compactRelativeTime, type Listing } from "./listingShelves";
 import { prefetchListingReads } from "../../api/navigationQueries";
@@ -128,9 +129,12 @@ export const ListingRow = memo(function ListingRow({
     .map((row) => (inactive.has(row.id) && row.status !== "SOLD" && row.status !== "SHIPPED"
       ? { ...row, status: "INACTIVE" } : row));
   const drift = listing.price_drift || [];
+  const failedOn = failedMarketplaces(listing);
   const missingSkuWarning = warnMissingSku && status !== "sold" && !String(listing.sku || "").trim();
   // One short tag keeps the status readable in a narrow sidebar; its tooltip lists every warning.
-  const rowWarnings: { label: string; detail: string; tone: "info" | "warning" }[] = [
+  const rowWarnings: { label: string; detail: string; tone: "info" | "warning" | "destructive" }[] = [
+    ...(failedOn.length && status !== "failed" ? [{ label: "Needs action", tone: "destructive" as const,
+      detail: `Failed to list on ${failedOn.map(marketplaceName).join(", ")}` }] : []),
     ...(drift.length ? [{ label: "Price check", tone: "warning" as const,
       detail: `Price inconsistency: ${drift.map((row) => `${marketplaceName(row.marketplace)} ${row.price} (rules say ${row.expected})`).join(", ")}` }] : []),
     ...(missingSkuWarning ? [{ label: "No SKU", tone: "warning" as const, detail: "This listing has no SKU" }] : []),

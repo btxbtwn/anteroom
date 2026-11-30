@@ -50,15 +50,33 @@ struct InventoryTests {
         precondition(ids(InventoryQuery.rows(rows, search: "b-1", filters: filters)) == ["d"])
         precondition(ids(InventoryQuery.rows(rows, search: "coat", filters: filters)).isEmpty)
 
-        // Marketplace filter, and Not listed with and without picks.
+        // Marketplace filter, multi-choice Not listed on (ALL semantics), Anywhere, and Needs action.
         filters.status = .active
         filters.marketplaces = ["ebay"]
         precondition(ids(InventoryQuery.rows(rows, search: "", filters: filters)) == ["b"])
-        filters.status = .draft
-        filters.notListed = true
+        filters = InventoryFilters(status: .draft, notListed: true)
         precondition(ids(InventoryQuery.rows(rows, search: "", filters: filters)) == ["d", "a", "e"])
-        filters.marketplaces = []
-        precondition(ids(InventoryQuery.rows(rows, search: "", filters: filters)) == ["d", "a", "e"])
+        let crossList = try JSONDecoder().decode([ConversationSummary].self, from: Data(#"""
+        [
+          {"id":"ep","title":"EP","status":"active","created_at":"2026-10-01T00:00:00","updated_at":"2026-10-01T00:00:00","direct_marketplaces":["ebay","poshmark"]},
+          {"id":"epm","title":"EPM","status":"active","created_at":"2026-10-01T00:00:00","updated_at":"2026-10-01T00:00:00","direct_marketplaces":["ebay","poshmark","mercari"]},
+          {"id":"epd","title":"EPD","status":"active","created_at":"2026-10-01T00:00:00","updated_at":"2026-10-01T00:00:00","direct_marketplaces":["ebay","poshmark","depop"],
+           "direct_records":{"mercari":{"state":"not_saved","failed":true}}},
+          {"id":"all","title":"All","status":"active","created_at":"2026-10-01T00:00:00","updated_at":"2026-10-01T00:00:00","direct_marketplaces":["ebay","poshmark","mercari","depop"]}
+        ]
+        """#.utf8))
+        var multiNot = InventoryFilters()
+        multiNot.toggleNotListedMarketplace("mercari")
+        multiNot.toggleNotListedMarketplace("depop")
+        precondition(ids(InventoryQuery.rows(crossList, search: "", filters: multiNot)) == ["ep"])
+        multiNot.toggleMarketplace("ebay")
+        precondition(ids(InventoryQuery.rows(crossList, search: "", filters: multiNot)) == ["ep"])
+        precondition(multiNot.activeCount == 3)
+        multiNot.toggleMarketplace("mercari")
+        precondition(multiNot.notListedMarketplaces == ["depop"])
+        let failedOnly = InventoryFilters(needsAction: true)
+        precondition(ids(InventoryQuery.rows(crossList, search: "", filters: failedOnly)) == ["epd"])
+        precondition(InventoryQuery.needsActionCount(crossList) == 1)
         precondition(InventoryQuery.marketplaceOptions(rows, preferred: ["poshmark", "etsy"], includeUnused: false) == ["poshmark", "ebay"])
         precondition(InventoryQuery.marketplaceOptions(rows, preferred: ["poshmark", "etsy"], includeUnused: true) == ["poshmark", "etsy", "ebay"])
         precondition(InventoryQuery.marketplaceCounts(rows, options: ["etsy"], notListed: true)["etsy"] == 5)

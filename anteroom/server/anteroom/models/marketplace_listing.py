@@ -38,6 +38,8 @@ BUSY_STATES = ("saving", "publishing", "updating")
 UNSETTLED_STATES = (*BUSY_STATES, "unknown")
 # Published, or submitted and waiting on the marketplace. Inventory treats both as listed.
 LIVE_STATES = ("published", "pending_review")
+# Warnings saved on a live listing that do not mean the listing failed to publish.
+NON_FAILURE_WARNING_CODES = frozenset({"ebay_promotion_unconfirmed"})
 
 
 class MarketplaceListing(SellerOwned, Base):

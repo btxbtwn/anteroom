@@ -289,4 +289,80 @@ describe("InventoryTablePage", () => {
       }
     },
   );
+
+  it("filters the inventory table by multiple Not listed on marketplaces and Needs action", async () => {
+    const ebayPoshOnly: Listing = {
+      ...sampleListing,
+      id: "conv-ep",
+      title: "eBay Poshmark Jacket",
+      direct_marketplaces: ["ebay", "poshmark"],
+      direct_records: {
+        ebay: { state: "published", listing_url: null, failed: false, fields: 0 },
+        poshmark: { state: "published", listing_url: null, failed: false, fields: 0 },
+      },
+    };
+    const plusMercari: Listing = {
+      ...sampleListing,
+      id: "conv-epm",
+      title: "Already On Mercari Coat",
+      direct_marketplaces: ["ebay", "poshmark", "mercari"],
+      direct_records: {
+        ebay: { state: "published", listing_url: null, failed: false, fields: 0 },
+        poshmark: { state: "published", listing_url: null, failed: false, fields: 0 },
+        mercari: { state: "published", listing_url: null, failed: false, fields: 0 },
+      },
+    };
+    const failedDepop: Listing = {
+      ...sampleListing,
+      id: "conv-failed",
+      title: "Failed Depop Boots",
+      direct_marketplaces: ["ebay"],
+      direct_records: {
+        ebay: { state: "published", listing_url: null, failed: false, fields: 0 },
+        depop: { state: "not_saved", listing_url: null, failed: true, fields: 0 },
+      },
+    };
+    const view = await mountPage({
+      conversations: [ebayPoshOnly, plusMercari, failedDepop],
+      onOpenListing: () => {},
+    });
+    try {
+      const filtersButton = [...view.container.querySelectorAll("button")].find(
+        (button) => button.getAttribute("aria-label") === "Filters",
+      );
+      expect(filtersButton).toBeDefined();
+      await act(async () => {
+        filtersButton?.click();
+      });
+
+      const notListedMercari = document.querySelector('[role="menuitemcheckbox"][aria-label^="Not listed on Mercari"]');
+      const notListedDepop = document.querySelector('[role="menuitemcheckbox"][aria-label^="Not listed on Depop"]');
+      expect(notListedMercari).not.toBeNull();
+      expect(notListedDepop).not.toBeNull();
+
+      await act(async () => {
+        (notListedMercari as HTMLElement).click();
+      });
+      await act(async () => {
+        (notListedDepop as HTMLElement).click();
+      });
+      // Both ebayPoshOnly and failedDepop are missing from Mercari AND Depop; plusMercari is hidden.
+      expect(view.container.textContent).toContain("eBay Poshmark Jacket");
+      expect(view.container.textContent).toContain("Failed Depop Boots");
+      expect(view.container.textContent).not.toContain("Already On Mercari Coat");
+
+      // Turn on Needs action to isolate only the item that failed to list on Depop.
+      const needsActionItem = [...document.querySelectorAll('[role="menuitemcheckbox"]')].find(
+        (item) => item.textContent?.includes("Needs action"),
+      );
+      expect(needsActionItem).not.toBeNull();
+      await act(async () => {
+        (needsActionItem as HTMLElement).click();
+      });
+      expect(view.container.textContent).toContain("Failed Depop Boots");
+      expect(view.container.textContent).not.toContain("eBay Poshmark Jacket");
+    } finally {
+      await view.unmount();
+    }
+  });
 });

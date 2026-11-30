@@ -35,7 +35,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { useInventoryReadiness } from "./useInventoryReadiness";
 import { FavoriteToggle } from "./favorites";
-import { InventoryTableFilters, NO_TABLE_FILTERS, type TableFilters } from "./InventoryTableFilters";
+import { InventoryTableFilters, NO_TABLE_FILTERS, tableFilterCount, type TableFilters } from "./InventoryTableFilters";
 import { inStatusTab } from "./inventoryFilters";
 import { EmptyRow, Panel, WorkspacePage } from "./WorkspacePage";
 import { setListingSearch, useListingSearch } from "./sidebar/listingSearch";
@@ -137,6 +137,8 @@ export function InventoryTablePage({
   const rows = useMemo(() => inventoryRows(all, needle, status, sort, tableFilters), [all, needle, status, sort, tableFilters]);
   const tabListings = useMemo(() => searched.filter((listing) => inStatusTab(listing, status)), [searched, status]);
   const listed = useMemo(() => listedCounts(rows, marketplaces), [rows, marketplaces]);
+  const hasTableFilters = tableFilterCount(tableFilters) > 0;
+  const emptyListMessage = hasTableFilters ? "No matching listings" : emptyTabLabel(status);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line react/incompatible-library -- The app does not use the React Compiler; nothing memoizes this component.
@@ -209,6 +211,8 @@ export function InventoryTablePage({
           </ToggleGroup>
           <InventoryTableFilters
             listings={tabListings}
+            allListings={all}
+            preferredMarketplaces={marketplaceSettings?.selected ?? marketplaces}
             filters={tableFilters}
             labelColors={uiPrefs?.label_colors}
             pricingRulesOn={Boolean(pricingRules?.enabled)}
@@ -239,7 +243,7 @@ export function InventoryTablePage({
                     <PhoneOverviewSkeleton />
                   ) : rows.length === 0 ? (
                     <div className="p-4">
-                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyTabLabel(status)}</EmptyRow>
+                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyListMessage}</EmptyRow>
                     </div>
                   ) : (
                     <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
@@ -318,7 +322,7 @@ export function InventoryTablePage({
                     {loading ? (
                       <InventoryRowsSkeleton columns={columns} marketplaces={marketplaces.length} />
                     ) : rows.length === 0 ? (
-                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyTabLabel(status)}</EmptyRow>
+                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyListMessage}</EmptyRow>
                     ) : (
                       <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                         {visible.map((item) => {
@@ -387,7 +391,7 @@ export function InventoryTablePage({
               rows={rows}
               allCount={all.length}
               needle={needle}
-              emptyLabel={emptyTabLabel(status)}
+              emptyLabel={emptyListMessage}
               loading={loading}
               loadFailed={loadFailed}
               loadError={loadError}
