@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1367 — 2026-11-30
+
+- Say where each item is stocked. Add your stock locations under Settings → Listings, pick one in Item Details, and its listings ship from that ZIP. With two or more locations, an item needs one before it can be listed, and eBay's item location is checked before anything goes live.
+
 ## 0.1.1366 — 2026-11-30
 
 - An open Anteroom tab no longer re-reads your whole shop on a timer while live updates are connected; changes still show right away, and the timer comes back if live updates drop.
