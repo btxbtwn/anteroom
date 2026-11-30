@@ -49,6 +49,26 @@ def record_correction(db: Session, conv_id: str, revision_id: str, listing: dict
                                  brand=str(listing.get("brand") or ""), changes=changes, source=source))
 
 
+def clear_corrections(db: Session, conv_id: str, fields: set[str]) -> None:
+    """Drop recorded seller corrections for explicitly unlocked fields on this listing."""
+    if not fields:
+        return
+    rows = db.query(ListingCorrection).filter_by(conversation_id=conv_id).all()
+    for row in rows:
+        if not isinstance(row.changes, dict):
+            continue
+        remaining = {
+            key: value for key, value in row.changes.items()
+            if key not in fields and not any(key.startswith(f"{field}.") for field in fields)
+        }
+        if len(remaining) == len(row.changes):
+            continue
+        if remaining:
+            row.changes = remaining
+        else:
+            db.delete(row)
+
+
 def corrections_context(db: Session, conv_id: str, listing: dict) -> dict:
     own = db.query(ListingCorrection).filter_by(conversation_id=conv_id).order_by(ListingCorrection.created_at.desc()).limit(30).all()
     corrections = {}

@@ -338,3 +338,186 @@ def test_hosted_queues_the_sellers_durable_generate_task(cloud, signing_keys, st
     # Queued leaves the listing a draft: get_listing's generation field says what is happening.
     listing, error = _call(client, "get_listing", {"conversation_id": conv_id}, alice)
     assert not error and listing["generation"]["state"] in {"queued", "running", "completed", "failed"}
+
+
+# ---------------------------------------------------------------------------
+# Sandbox end-to-end: optional draft title and unlocking seller-locked fields (#2388)
+# ---------------------------------------------------------------------------
+
+
+async def _async_call(client, name: str, arguments: dict):
+    resp = await client.post("/api/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    assert resp.status_code == 200, resp.text
+    result = resp.json()["result"]
+    assert [item["type"] for item in result["content"]] == ["text"], result
+    text = result["content"][0]["text"]
+    if result["isError"]:
+        return {"error": text}, True
+    return json.loads(text), False
+
+
+async def _wait_for_generation(client, conv_id: str, timeout: float = 15.0) -> dict:
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        detail, error = await _async_call(client, "get_listing", {"conversation_id": conv_id})
+        assert not error, detail
+        state = detail["generation"]["state"]
+        if state == "completed":
+            return detail
+        if state in {"failed", "cancelled"}:
+            raise AssertionError(f"Generation ended in {state}: {detail['generation']}")
+        await asyncio.sleep(0.05)
+    raise AssertionError("Timed out waiting for sandbox generation to complete")
+
+
+def _stub_sandbox_categories(monkeypatch, category_path: str) -> None:
+    from anteroom.services import category_selection
+
+    async def _select(*_args, **_kwargs):
+        return {"general": category_path}
+
+    monkeypatch.setattr(category_selection, "select_categories", _select)
+
+
+def test_create_draft_without_title_generates_titles_across_marketplaces_in_sandbox(monkeypatch):
+    """Creating a draft without a title lets generation write General and marketplace titles (#2388)."""
+    import asyncio
+
+    import httpx
+
+    from anteroom import sandbox
+    from anteroom.providers.sandbox import LISTING as SANDBOX_LISTING
+    from anteroom.services import listing_generation, streaming
+    from anteroom.services.seller_overrides import marketplace_text
+
+    create_def = next(t for t in mcp_http.tool_definitions() if t["name"] == "create_draft_listing")
+    assert "title" not in (create_def["inputSchema"].get("required") or [])
+    desc = create_def["description"].lower()
+    assert "title" in desc and "kept" in desc and "generation" in desc
+
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    monkeypatch.setattr(listing_generation, "comps_search_available", lambda: False)
+    _stub_sandbox_categories(monkeypatch, str(SANDBOX_LISTING["category_path"]))
+
+    async def scenario():
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
+            ) as client:
+                created, error = await _async_call(client, "create_draft_listing", {
+                    "sku": "A10-1", "private_notes": "Bin A10",
+                })
+                assert not error, created
+                conv_id = created["conversation_id"]
+                assert "title" not in (created["listing"].get("seller_fields") or [])
+                assert "sku" in (created["listing"].get("seller_fields") or [])
+
+                added, error = await _async_call(client, "add_listing_photos", {
+                    "conversation_id": conv_id, "photos": [{"data": _jpeg()}],
+                })
+                assert not error, added
+
+                started_res, error = await _async_call(client, "generate_listings", {
+                    "conversation_ids": [conv_id],
+                })
+                assert not error, started_res
+                assert started_res["started"] == [conv_id]
+
+                detail = await _wait_for_generation(client, conv_id)
+                listing = detail["listing"]
+                expected_title = SANDBOX_LISTING["title"]
+                assert listing["title"] == expected_title
+                assert "title" not in (listing.get("seller_fields") or [])
+                assert listing["sku"] == "A10-1"
+                for market in ("ebay", "poshmark", "mercari", "etsy"):
+                    market_title = marketplace_text(listing, market, "title")
+                    assert market_title == expected_title, (market, market_title)
+                    for placeholder in ("A10-1", "Draft listing", "New Listing"):
+                        assert placeholder not in market_title
+        finally:
+            await streaming.reset_generations()
+
+    asyncio.run(scenario())
+
+
+def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_it(monkeypatch):
+    """Unlocking a seller-locked title via edit_listing lets generate_listings overwrite it (#2388)."""
+    import asyncio
+
+    import httpx
+
+    from anteroom import sandbox
+    from anteroom.providers.sandbox import LISTING as SANDBOX_LISTING
+    from anteroom.services import listing_generation, streaming
+    from anteroom.services.item_context import item_decisions_prompt
+    from anteroom.services.seller_overrides import marketplace_text
+
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    monkeypatch.setattr(listing_generation, "comps_search_available", lambda: False)
+    _stub_sandbox_categories(monkeypatch, str(SANDBOX_LISTING["category_path"]))
+
+    async def scenario():
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
+            ) as client:
+                created, error = await _async_call(client, "create_draft_listing", {"title": "A10-1"})
+                assert not error, created
+                conv_id = created["conversation_id"]
+                assert "title" in (created["listing"].get("seller_fields") or [])
+
+                added, error = await _async_call(client, "add_listing_photos", {
+                    "conversation_id": conv_id, "photos": [{"data": _jpeg()}],
+                })
+                assert not error, added
+
+                started_res, error = await _async_call(client, "generate_listings", {
+                    "conversation_ids": [conv_id],
+                })
+                assert not error and started_res["started"] == [conv_id]
+
+                first = await _wait_for_generation(client, conv_id)
+                # Locked placeholder title was preserved on the first generation.
+                assert first["listing"]["title"] == "A10-1"
+                assert "title" in (first["listing"].get("seller_fields") or [])
+
+                # Unlock the title lock and clear the placeholder.
+                unlocked, error = await _async_call(client, "edit_listing", {
+                    "conversation_id": conv_id,
+                    "fields": {"title": ""},
+                    "unlock_fields": ["title"],
+                })
+                assert not error, unlocked
+                assert "title" not in (unlocked["listing"].get("seller_fields") or [])
+                assert unlocked["listing"].get("title", "") == ""
+
+                # Neither seller_fields nor recorded corrections should feed the placeholder back to the model.
+                with SessionLocal() as db:
+                    prompt = item_decisions_prompt(db, conv_id)
+                assert "A10-1" not in prompt
+
+                # Regenerate: generation now writes the real title everywhere.
+                started_again, error = await _async_call(client, "generate_listings", {
+                    "conversation_ids": [conv_id],
+                })
+                assert not error and started_again["started"] == [conv_id]
+
+                second = await _wait_for_generation(client, conv_id)
+                listing = second["listing"]
+                expected_title = SANDBOX_LISTING["title"]
+                assert listing["title"] == expected_title
+                assert "title" not in (listing.get("seller_fields") or [])
+                for market in ("ebay", "poshmark", "mercari", "etsy"):
+                    market_title = marketplace_text(listing, market, "title")
+                    assert market_title == expected_title, (market, market_title)
+                    assert "A10-1" not in market_title
+        finally:
+            await streaming.reset_generations()
+
+    asyncio.run(scenario())

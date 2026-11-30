@@ -1710,3 +1710,79 @@ def test_mcp_category_change_clears_the_old_category_answers():
     assert not err
     assert stored["listing"]["direct_category_ids"]["ebay"] == "53159"
     assert not (stored["listing"].get("ebay_specifics") or {}).get("style")
+
+
+def test_mcp_create_draft_optional_title_and_edit_listing_unlock_fields():
+    """Drafts can be created without a title, and edit_listing can release seller-field locks (#2388)."""
+    from anteroom.services import native_contract
+
+    client = TestClient(app)
+
+    # 1) Create draft without title (omitted or blank): no title lock, no placeholder.
+    bare, err = _call_tool(client, "create_draft_listing", {})
+    assert not err, bare
+    bare_id = bare["conversation_id"]
+    assert "title" not in (bare["listing"].get("seller_fields") or [])
+    with SessionLocal() as db:
+        assert db.get(Conversation, bare_id).title is None
+
+    blank, err = _call_tool(client, "create_draft_listing", {"title": "   ", "sku": "BIN-9"})
+    assert not err, blank
+    blank_id = blank["conversation_id"]
+    assert blank["listing"].get("seller_fields") == ["sku"]
+    with SessionLocal() as db:
+        assert db.get(Conversation, blank_id).title is None
+
+    # Editing an unrelated field on an untitled draft must not invent or lock a title.
+    edited_bare, err = _call_tool(client, "edit_listing", {
+        "conversation_id": bare_id,
+        "fields": {"sku": "A10-1"},
+    })
+    assert not err, edited_bare
+    assert edited_bare["listing"].get("seller_fields") == ["sku"]
+    assert not edited_bare["listing"].get("title")
+
+    # 2) Unlock a single locked field via unlock_fields (without needing fields).
+    locked, err = _call_tool(client, "create_draft_listing", {"title": "A10-2", "price": 25.0})
+    assert not err, locked
+    conv_id = locked["conversation_id"]
+    assert set(locked["listing"].get("seller_fields") or []) == {"title", "price"}
+
+    unlocked, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "unlock_fields": ["title"],
+    })
+    assert not err, unlocked
+    assert unlocked["listing"].get("seller_fields") == ["price"]
+
+    # 3) Clearing seller_fields via fields={"seller_fields": []} also releases locks (even with _native_forms).
+    with SessionLocal() as db:
+        from anteroom.repositories.queries import ListingRepo
+
+        repo = ListingRepo(db)
+        cur = repo.get_current(conv_id)
+        rev = repo.get_revision(cur.current_revision_id)
+        with_forms = dict(rev.listing_json)
+        with_forms["seller_fields"] = ["title", "price"]
+        with_forms[native_contract.KEY] = {"ebay": {"marketplace": "ebay", "native": True, "known": True, "fields": []}}
+        rev.listing_json = with_forms
+        db.commit()
+
+    cleared, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {"seller_fields": []},
+    })
+    assert not err, cleared
+    assert not (cleared["listing"].get("seller_fields") or [])
+
+    # 4) Validation errors on bad inputs.
+    bad_empty, err = _call_tool(client, "edit_listing", {"conversation_id": conv_id})
+    assert err and "fields" in bad_empty["error"].lower()
+
+    bad_unlock, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id, "unlock_fields": [],
+    })
+    assert err
+
+    bad_title, err = _call_tool(client, "create_draft_listing", {"title": 123})
+    assert err and "title" in bad_title["error"].lower()

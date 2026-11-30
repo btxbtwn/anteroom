@@ -1,0 +1,1 @@
+- AI assistants can now create untitled drafts for listing generation so generated titles are written from the photos instead of keeping a placeholder title, and can unlock seller-locked fields on existing drafts before regenerating.

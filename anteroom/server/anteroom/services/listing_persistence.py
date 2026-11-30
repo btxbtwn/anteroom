@@ -224,20 +224,16 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
     # locks and drop that price, so it is kept as written, like a schema refresh.
     if not verbatim and source not in {"native_schema", "auto_relist"} and (native_contract.KEY in before or use_saved_defaults):
         listing_json = native_contract.copy_listing(listing_json)
-        if source in FILL_ON_SOURCES and native_contract.KEY in before:
+        if source in (FILL_ON_SOURCES | {"mcp"}) and native_contract.KEY in before:
             listing_json[native_contract.KEY] = choice_lists.compact_contracts(before[native_contract.KEY])
             listing_json[native_contract.EVIDENCE_KEY] = copy.deepcopy(before.get(native_contract.EVIDENCE_KEY) or {})
             native_contract.invalidate_dependents(before, listing_json)
-            if source != "user_form":
+            if source not in {"user_form", "mcp"}:
                 native_contract.constrain_generated(listing_json, before, freeze_categories=False,
                                                     use_saved_defaults=use_saved_defaults)
         else:
-            # An agent's edit over MCP sets categories on purpose, like the seller's own (#2076),
-            # so the old category's answers are cleared as on the seller's own save.
-            if source == "mcp":
-                native_contract.invalidate_dependents(before, listing_json)
             native_contract.constrain_generated(listing_json, before, freeze_categories=source not in {
-                "native_fields", "native_categories", "vendoo_prepare", "category_analysis", "category_schema_cache", "mcp"},
+                "native_fields", "native_categories", "vendoo_prepare", "category_analysis", "category_schema_cache"},
                 keep_evidence=source == "native_fields", use_saved_defaults=use_saved_defaults)
     elif native_contract.KEY in listing_json:
         compacted = choice_lists.compact_contracts(listing_json[native_contract.KEY])
