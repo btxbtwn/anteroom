@@ -1786,3 +1786,101 @@ def test_mcp_create_draft_optional_title_and_edit_listing_unlock_fields():
 
     bad_title, err = _call_tool(client, "create_draft_listing", {"title": 123})
     assert err and "title" in bad_title["error"].lower()
+
+
+def test_mcp_edit_still_validates_native_form_options_and_unlock_clears_notes_and_nested_corrections():
+    """Review regressions for #2388: constrain_generated stays active on MCP saves, unlocking clears
+    Item Details overrides (askingPrice/categoryOverride), and nested unlocked fields are pruned
+    from parent-object ListingCorrection rows."""
+    from anteroom.models.listing_evidence import ListingCorrection
+    from anteroom.repositories.queries import ListingRepo
+    from anteroom.services import native_contract
+    from anteroom.services.vendoo_import import parse_notes
+
+    client = TestClient(app)
+    created, err = _call_tool(client, "create_draft_listing", {
+        "title": "A10-9",
+        "price": 45.0,
+        "category_path": "Men > Shirts",
+        "ebay_specifics": {"title": "A10-9", "style": "Basic"},
+    })
+    assert not err, created
+    conv_id = created["conversation_id"]
+
+    # Confirm Item Details mirrored askingPrice and categoryOverride on create.
+    with SessionLocal() as db:
+        notes = parse_notes(db.get(Conversation, conv_id).notes)
+        assert notes.get("askingPrice") == "45.00"
+        assert notes.get("categoryOverride") == "Men > Shirts"
+
+    # Attach a captured eBay form with a constrained Style dropdown and Title field.
+    with SessionLocal() as db:
+        repo = ListingRepo(db)
+        cur = repo.get_current(conv_id)
+        rev = repo.get_revision(cur.current_revision_id)
+        with_forms = dict(rev.listing_json)
+        with_forms[native_contract.KEY] = {
+            "ebay": {
+                "marketplace": "ebay",
+                "native": True,
+                "known": True,
+                "fields": [
+                    {"path": "ebay_specifics.title", "type": "text", "required": True},
+                    {
+                        "path": "ebay_specifics.style",
+                        "type": "select",
+                        "selection_only": True,
+                        "required": False,
+                        "options": ["Basic", "Pullover"],
+                    },
+                ],
+            }
+        }
+        rev.listing_json = with_forms
+        db.commit()
+
+    # 1) Invalid dropdown choice written via MCP must still be dropped by constrain_generated
+    #    both when previously unlocked and when newly written without unlock_fields.
+    bogus_edit, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {"ebay_specifics": {"style": "Bogus"}},
+        "unlock_fields": ["ebay_specifics.style"],
+    })
+    assert not err, bogus_edit
+    assert (bogus_edit["listing"].get("ebay_specifics") or {}).get("style") != "Bogus"
+    assert "ebay_specifics.style" not in (bogus_edit["listing"].get("seller_fields") or [])
+
+    bogus_again, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {"ebay_specifics": {"style": "Bogus"}},
+    })
+    assert not err, bogus_again
+    assert (bogus_again["listing"].get("ebay_specifics") or {}).get("style") != "Bogus"
+    assert "ebay_specifics.style" not in (bogus_again["listing"].get("seller_fields") or [])
+
+    # 2) Unlocking price, category_path, and ebay_specifics.title clears note overrides
+    #    and prunes ebay_specifics.title from parent-object ListingCorrection rows.
+    unlocked, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {"ebay_specifics": {"title": ""}},
+        "unlock_fields": ["price", "category_path", "ebay_specifics.title"],
+    })
+    assert not err, unlocked
+    assert (unlocked["listing"].get("ebay_specifics") or {}).get("title") in (None, "")
+    assert "price" not in (unlocked["listing"].get("seller_fields") or [])
+    assert "category_path" not in (unlocked["listing"].get("seller_fields") or [])
+    assert "ebay_specifics.title" not in (unlocked["listing"].get("seller_fields") or [])
+
+    with SessionLocal() as db:
+        notes = parse_notes(db.get(Conversation, conv_id).notes)
+        assert not notes.get("askingPrice")
+        assert not notes.get("categoryOverride")
+
+        rows = db.query(ListingCorrection).filter_by(conversation_id=conv_id).all()
+        for row in rows:
+            changes = row.changes or {}
+            assert "ebay_specifics.title" not in changes
+            if "ebay_specifics" in changes:
+                after = changes["ebay_specifics"].get("after")
+                assert not isinstance(after, dict) or "title" not in after
+                assert isinstance(after, dict) and after.get("style") == "Basic"

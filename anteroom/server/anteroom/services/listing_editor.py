@@ -156,7 +156,7 @@ def save_listing_edit(
 
     photo_count = len(conv_repo.get_photos(conv_id))
     reject_corrupt_listing(listing_data)
-    from anteroom.services.listing_evidence import clear_corrections, explicit_changes, record_correction
+    from anteroom.services.listing_evidence import clear_corrections, explicit_changes, prune_changes, record_correction
 
     previous = listing_repo.get_revision(current.current_revision_id) if current and current.current_revision_id else None
     previous_json = previous.listing_json if previous and isinstance(previous.listing_json, dict) else {}
@@ -175,10 +175,7 @@ def save_listing_edit(
     unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
     changes = explicit_changes(previous_json, listing_data)
     if unlock:
-        changes = {
-            key: value for key, value in changes.items()
-            if key not in unlock and not any(key.startswith(f"{field}.") for field in unlock)
-        }
+        changes, _ = prune_changes(changes, unlock)
     from anteroom.services import activity
 
     if activity.edit_fields.get() is None:
@@ -243,6 +240,20 @@ def save_listing_edit(
         note_updates["cog"] = "" if listing_data.get("cost") is None else str(listing_data["cost"])
     if listing_data.get("labels") != previous_json.get("labels"):
         note_updates["vendooLabels"] = ", ".join(str(label) for label in listing_data.get("labels") or [])
+    if unlock:
+        unlock_note_keys = {
+            "price": "askingPrice",
+            "category_path": "categoryOverride",
+            "sku": "sku",
+            "size": "size",
+            "package_dimensions_in": "packageDimensions",
+            "cost": "cog",
+            "labels": "vendooLabels",
+        }
+        existing_notes = parse_notes(conv.notes)
+        for field, note_key in unlock_note_keys.items():
+            if field in unlock and (note_key in note_updates or str(existing_notes.get(note_key) or "").strip()):
+                note_updates[note_key] = ""
     if note_updates:
         from anteroom.services.vendoo_import import merge_notes
 
