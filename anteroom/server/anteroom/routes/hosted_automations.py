@@ -18,6 +18,8 @@ for path, handler, methods in (
     ('/approvals', automations.list_approvals, ['GET']),
     ('/scheduled-drafts', automations.list_scheduled_drafts, ['GET']),
     ('/scheduled-drafts/logs', automations.list_scheduled_draft_logs, ['GET']),
+    ('/scheduled-drafts/cadence', automations.get_scheduled_draft_cadence, ['GET']),
+    ('/scheduled-drafts/cadence', automations.save_scheduled_draft_cadence, ['PUT']),
     ('/scheduled-drafts/bulk-schedule', automations.bulk_schedule_drafts, ['POST']),
     ('/scheduled-drafts/bulk-unschedule', automations.bulk_unschedule_drafts, ['POST']),
     ('/auto-relist', automations.list_auto_relist_rules, ['GET']),

@@ -29,6 +29,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -263,4 +264,24 @@ class MarketplaceRelistLog(SellerOwned, Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class DraftScheduleCadence(SellerOwned, Base):
+    """Per-seller daily publishing cadence for opt-in scheduled drafts."""
+
+    __tablename__ = "draft_schedule_cadences"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_draft_schedule_cadences_seller"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
+    daily_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
+    window_start: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00", server_default="09:00")
+    window_end: Mapped[str] = mapped_column(String(5), nullable=False, default="17:00", server_default="17:00")
+    # 0 = Monday .. 6 = Sunday (matches Python date.weekday() and AutomationsPage WEEKDAY_LABELS).
+    weekdays: Mapped[Any] = mapped_column(JSON, nullable=False, default=lambda: [0, 1, 2, 3, 4, 5, 6])
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC", server_default="UTC")
+    start_next_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 

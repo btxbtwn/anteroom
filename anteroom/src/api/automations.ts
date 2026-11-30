@@ -173,6 +173,30 @@ export interface DraftScheduleState extends Required<DraftSchedule> {
   conversation_id: string;
 }
 
+export type DraftScheduleMode = "specific" | "cadence";
+
+export interface DraftScheduleCadence {
+  configured: boolean;
+  daily_limit: number;
+  window_start: string;
+  window_end: string;
+  weekdays: number[];
+  timezone: string;
+  start_next_day: boolean;
+  next_slots: string[];
+  cadence_count: number;
+  reflowed_count?: number;
+}
+
+export interface DraftScheduleCadenceBody {
+  daily_limit: number;
+  window_start: string;
+  window_end: string;
+  weekdays: number[];
+  timezone: string;
+  start_next_day: boolean;
+}
+
 export interface ScheduledPublishLog {
   id: string;
   conversation_id: string;

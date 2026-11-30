@@ -52,6 +52,9 @@ class Listing(SellerOwned, Base):
     # The MCP agent that scheduled it ("mcp:<name>"), carried onto the jobs that publish it; null for the seller.
     scheduled_requested_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     scheduled_ebay_ad_rate: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "specific" (pinned time) or "cadence" (managed by the seller's daily publishing cadence).
+    scheduled_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    scheduled_queue_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=True)
 
     conversation: Mapped[Conversation] = relationship("Conversation", back_populates="listing", primaryjoin="and_(Conversation.id == foreign(Listing.conversation_id), Conversation.user_id == Listing.user_id)")

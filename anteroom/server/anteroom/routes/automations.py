@@ -194,15 +194,27 @@ async def approve_listing(approval_id: str, body: ConfirmBody):
 class BulkScheduleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_ids: list[str] = Field(min_length=1, max_length=200)
-    publish_at: str = Field(min_length=1)
+    publish_at: str | None = Field(default=None, min_length=1)
     marketplaces: list[str] = Field(min_length=1, max_length=7)
     confirm: bool = False
+    mode: Literal["specific", "cadence"] = "specific"
+    timezone: str | None = Field(default=None, max_length=64)
 
 
 class BulkUnscheduleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_ids: list[str] = Field(min_length=1, max_length=200)
     reason: str | None = Field(default=None, max_length=500)
+
+
+class DraftScheduleCadenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    daily_limit: int = Field(ge=1, le=100)
+    window_start: str = Field(min_length=5, max_length=5)
+    window_end: str = Field(min_length=5, max_length=5)
+    weekdays: list[int] = Field(min_length=1, max_length=7)
+    timezone: str = Field(min_length=1, max_length=64)
+    start_next_day: bool = True
 
 
 class AutoRelistFiltersBody(BaseModel):
@@ -250,6 +262,36 @@ def list_scheduled_draft_logs(limit: int = 100, db: Session = Depends(get_db, sc
     return {"logs": draft_scheduling.list_publish_logs(db, limit=min(max(limit, 1), 200))}
 
 
+@router.get("/scheduled-drafts/cadence")
+def get_scheduled_draft_cadence(timezone: str | None = None, db: Session = Depends(get_db, scope="function")):
+    """Return the seller's daily publishing cadence settings and next open slots."""
+    from anteroom.services import draft_scheduling
+
+    try:
+        return draft_scheduling.get_cadence(db, timezone=timezone)
+    except draft_scheduling.SchedulePublishError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put("/scheduled-drafts/cadence")
+def save_scheduled_draft_cadence(body: DraftScheduleCadenceBody, db: Session = Depends(get_db, scope="function")):
+    """Save daily publishing cadence settings and reflow queued cadence drafts."""
+    from anteroom.services import draft_scheduling
+
+    try:
+        return draft_scheduling.save_cadence(
+            db,
+            daily_limit=body.daily_limit,
+            window_start=body.window_start,
+            window_end=body.window_end,
+            weekdays=body.weekdays,
+            timezone=body.timezone,
+            start_next_day=body.start_next_day,
+        )
+    except draft_scheduling.SchedulePublishError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
 @router.post("/scheduled-drafts/bulk-schedule")
 def bulk_schedule_drafts(body: BulkScheduleBody, db: Session = Depends(get_db, scope="function")):
     """Schedule multiple validated drafts for future publishing to named marketplaces."""
@@ -262,6 +304,8 @@ def bulk_schedule_drafts(body: BulkScheduleBody, db: Session = Depends(get_db, s
             publish_at=body.publish_at,
             marketplaces=body.marketplaces,
             confirm=body.confirm,
+            mode=body.mode,
+            timezone=body.timezone,
         )
     except draft_scheduling.SchedulePublishError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc

@@ -33,6 +33,8 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
               scheduled_confirmed_at: "2026-11-22T15:00:00Z",
               scheduled_status: "scheduled",
               scheduled_error: null,
+              scheduled_mode: "cadence",
+              scheduled_queue_position: 1,
             },
             {
               conversation_id: "conv-2",
@@ -44,8 +46,26 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
               scheduled_confirmed_at: null,
               scheduled_status: "failed",
               scheduled_error: "Mercari session expired.",
+              scheduled_mode: null,
+              scheduled_queue_position: null,
             },
           ],
+        };
+      }
+      if (queryKey[0] === "scheduled-draft-cadence") {
+        return {
+          isLoading: false,
+          data: {
+            configured: true,
+            daily_limit: 5,
+            window_start: "09:00",
+            window_end: "17:00",
+            weekdays: [0, 1, 2, 3, 4, 5, 6],
+            timezone: "America/Chicago",
+            start_next_day: true,
+            next_slots: ["2026-12-01T15:00:00Z"],
+            cadence_count: 1,
+          },
         };
       }
       if (queryKey[0] === "scheduled-draft-logs") {
@@ -73,6 +93,9 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
 
     const html = renderToStaticMarkup(<ScheduledDraftsSection onOpenListing={() => undefined} />);
     expect(html).toContain("Scheduled draft publishing");
+    expect(html).toContain("Publishing cadence");
+    expect(html).toContain("5/day · 9:00 AM–5:00 PM · Every day · Starts next day");
+    expect(html).toContain("Cadence · Scheduled for");
     expect(html).toContain("Patagonia Fleece");
     expect(html).toContain("Nike Running Shoes");
     expect(html).toContain("Mercari session expired.");
