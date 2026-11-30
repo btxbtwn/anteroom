@@ -53,20 +53,42 @@ rollout: `test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu` checks
 `deploy/fly/fly.toml` against the limit that failed three rollouts in #2396.
 `fly config validate` does not check Machine sizes.
 
-A scheduled task, the merge lane keeper, runs every 15 minutes on the
-owner's Mac and queues open PRs so that nobody has to remember to. It queues a
-PR (`gh pr merge <n> --auto --merge`) when it is not a draft, has no conflict,
-its **Quick checks** and **Claude review** passed on the current head, no review
-thread is open, it has no `hold-merge` label, and nobody disarmed it with a
-comment since its last push. It never pushes, merges directly, edits a PR or
-resolves a thread. Put `hold-merge` on a PR that must wait for the owner.
+The **Queue ready pull requests** workflow (`.github/workflows/queue-ready-prs.yml`,
+`.github/scripts/queue-ready-prs.py`) queues open PRs so that nobody has to
+remember to. It runs when CI or the Claude review finishes and every 15
+minutes, always from `main`. It queues a PR (`gh pr merge <n> --auto --merge`,
+pinned to the head it read) when all of these hold:
+
+- it is open, not a draft, from this repository, based on `main`, with no
+  conflict;
+- **Quick checks** and **Claude review** passed on its current head (the
+  newest run of each), and no `CI` run failed on that head;
+- no review thread is open;
+- it has no `hold-merge` label, and no comment starting "Disarmed" is newer
+  than its head commit;
+- a dependency bot did not open it: those wait for a person.
+
+It never merges directly, pushes, edits a PR or resolves a thread, and its run
+summary gives the reason for every PR it left alone. The Claude auto-fix bot
+still pauses auto-merge before it pushes a fix and leaves it off; this workflow
+queues the PR again once the fixed head passes the same checks. Put
+`hold-merge` on a PR that must wait for the owner.
+
+It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
+(pull requests and contents: read and write) kept in the `merge-lane`
+environment, which only `main` can use. The workflow's own token must not be
+used for this: GitHub starts no workflow from an event that token causes, so
+queuing would not start the full stage, and the merge to `main` would start
+neither CI, the Version bump nor the hosted deploy. Without the token the
+workflow only reports what it would have queued.
 
 PRs that add an Alembic revision merge one at a time. Two such PRs each pass
 alone, and `main` does not require a branch to be up to date, so merging both
-leaves two migration heads and stops the hosted deploy. The keeper queues one
-only when no other queued PR adds a revision and its `down_revision` is
-`main`'s current head; otherwise it comments once that the revision needs
-re-parenting. Agents follow the same rule when queuing by hand.
+leaves two migration heads and stops the hosted deploy. The workflow queues
+one only when no queued PR adds a revision and its `down_revision` is `main`'s
+head, lowest PR number first. A queued PR with more files than one page counts
+as adding one, and if `main` moved while the pass was running, revision PRs
+wait for the next pass. Agents follow the same rule when queuing by hand.
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
