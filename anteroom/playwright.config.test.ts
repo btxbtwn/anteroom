@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,8 +44,10 @@ type ConfigCase = (typeof CONFIGS)[number];
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+function makeTempDir(prefix: string, baseDir = tmpdir()): string {
+  // Resolve symlinks (e.g. macOS's /var -> /private/var) so GITHUB_WORKSPACE
+  // matches the real paths Playwright reports for spec files.
+  const dir = realpathSync(mkdtempSync(join(baseDir, prefix)));
   tempDirs.push(dir);
   return dir;
 }
@@ -313,5 +315,16 @@ describe("Playwright GitHub Actions reporter configuration (#2343)", () => {
     expect(ciWorkflow).toContain("npm run e2e -- --list --reporter=../.github/scripts/browser-evidence-reporter.mjs");
     expect(ciWorkflow).not.toMatch(/--project="\$PROJECT"[^\n]*--reporter/);
     expect(ciWorkflow).toContain("npm run e2e:hosted");
+  });
+
+  it("resolves symlinked temp directories so workspace-relative annotations work on macOS", () => {
+    const realBase = makeTempDir("pw-symlink-real-");
+    const linkParent = makeTempDir("pw-symlink-parent-");
+    const symlinkBase = join(linkParent, "var-link");
+    symlinkSync(realBase, symlinkBase, "dir");
+
+    const dir = makeTempDir("pw-workspace-", symlinkBase);
+    expect(dir).toBe(realpathSync(dir));
+    expect(dirname(dir)).toBe(realBase);
   });
 });
