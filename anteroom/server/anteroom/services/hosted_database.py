@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from anteroom.models.ownership import LOCAL_USER_ID, SellerOwned
-from anteroom.models.seller_change import TOPIC_BY_TABLE, SellerChange
+from anteroom.models.seller_change import TOPIC_BY_TABLE, UNANNOUNCED, SellerChange
 from anteroom.services.error_alerts import note_cause
 from anteroom.services.seller_sessions import SellerIdentity
 
@@ -275,8 +275,33 @@ def _assign_owner(session, flush_context, instances):
     note_changes(session, *(
         inspect(obj).mapper.local_table.name for obj in session.new | session.deleted
     ), *(
-        inspect(obj).mapper.local_table.name for obj in session.dirty if session.is_modified(obj)
+        inspect(obj).mapper.local_table.name for obj in session.dirty if _announces(session, obj)
     ))
+
+
+def _announces(session: Session, obj) -> bool:
+    """Whether an update changes more than the stamps ``UNANNOUNCED`` names for its table."""
+    state = inspect(obj)
+    stamps = UNANNOUNCED.get(state.mapper.local_table.name)
+    if stamps is None:
+        return session.is_modified(obj)
+    for attr in state.attrs:
+        history = attr.history
+        if not history.has_changes() or attr.key in stamps and stamps[attr.key] is None:
+            continue
+        if not _same_but(history, stamps.get(attr.key)):
+            return True
+    return False
+
+
+def _same_but(history, keys: tuple[str, ...] | None) -> bool:
+    """Whether a JSON value changed only in ``keys``. An old value that was never loaded counts as a change."""
+    if not keys or len(history.deleted) != 1 or len(history.added) != 1:
+        return False
+    old, new = history.deleted[0], history.added[0]
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    return {k: v for k, v in old.items() if k not in keys} == {k: v for k, v in new.items() if k not in keys}
 
 
 # The change feed. Other devices subscribe to seller_changes (Supabase

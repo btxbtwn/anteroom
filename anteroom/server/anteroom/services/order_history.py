@@ -178,11 +178,20 @@ def _placeholders(db: Session, marketplace: str, listing_ids: list[str]) -> list
         if row.source == "marketplace" and row.order_id == row.line_id == row.listing_id]
 
 
+def _amounts(financials: dict) -> dict:
+    """A sale's stored amounts without the stamps of the read that saved them."""
+    from anteroom.models.seller_change import UNANNOUNCED
+
+    stamps = UNANNOUNCED["marketplace_sales"]["financials"] or ()
+    return {key: value for key, value in financials.items() if key not in stamps}
+
+
 def save_orders(db: Session, marketplace: str, orders: list[Order], observed: datetime) -> dict:
     """Store each order line once, replacing what stood in for it. Returns counts and the sales to announce."""
     from anteroom.services.relay_sales import find_listing
     from anteroom.services.sale_matching import carry_over, replace_stand_in
-    from anteroom.services.sales_ledger import order_basis
+    from anteroom.services.hosted_database import note_changes
+    from anteroom.services.sales_ledger import edit_basis, financial_values, order_basis
 
     counts = {"recorded": 0, "updated": 0, "replaced": 0}
     announce: list[str] = []
@@ -201,6 +210,8 @@ def save_orders(db: Session, marketplace: str, orders: list[Order], observed: da
                 db.delete(row)
             db.flush()
             fresh = sale is None
+            before = None if sale is None else (edit_basis(sale), sale.sold_at)
+            was_stale = sale is not None and financial_values(sale)[1]
             if sale is None:
                 recent = order.sold_at is not None and observed - order.sold_at <= ANNOUNCE_WITHIN
                 sale = MarketplaceSale(marketplace=marketplace, order_id=order.order_id, line_id=line.line_id,
@@ -227,12 +238,23 @@ def save_orders(db: Session, marketplace: str, orders: list[Order], observed: da
             counts["replaced"] += replaced
             raw = sale.financials if isinstance(sale.financials, dict) else {}
             if raw.get("source") != "seller":
-                sale.financials = {"currency": order.currency,
-                                   **{field: format(value, "f") if value is not None else None for field, value in money.items()},
-                                   "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
-                                   "updated_at": observed.replace(tzinfo=UTC).isoformat(),
-                                   "source": "marketplace", "order_final": order.final}
-                sale.financial_revision = (sale.financial_revision or 0) + 1
+                financials = {"currency": order.currency,
+                              **{field: format(value, "f") if value is not None else None for field, value in money.items()},
+                              "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
+                              "updated_at": observed.replace(tzinfo=UTC).isoformat(),
+                              "source": "marketplace", "order_final": order.final}
+                # Every read restamps when it saw an open order. A read that found
+                # the order and its amounts as they were is no new revision, so
+                # a ledger edit open meanwhile still saves.
+                if (placeholders or before != (edit_basis(sale), sale.sold_at)
+                        or _amounts(financials) != _amounts(raw)):
+                    sale.financial_revision = (sale.financial_revision or 0) + 1
+                sale.financials = financials
+            elif financial_values(sale)[1] != was_stale:
+                # The seller's amounts were saved against the order as it stood.
+                # A restamp alone announces nothing (#2496), but this one turns
+                # them into amounts to review, so open screens must hear of it.
+                note_changes(db, MarketplaceSale.__tablename__)
             counts["recorded" if fresh else "updated"] += 1
             if fresh and sale.state == "new":
                 announce.append(sale.id)

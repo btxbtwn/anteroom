@@ -106,3 +106,16 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "vendoo_draft_cache": None,
     "seller_changes": None,
 }
+
+# Stamps a timed check writes on every pass, even when it found nothing new.
+# An update that changes only these announces no topic: no screen shows them,
+# and announcing them made each open tab rebuild the whole shop once a minute
+# (#2496). A column named with keys is JSON: only those keys inside it are
+# stamps, and a change to any other key still announces.
+UNANNOUNCED: dict[str, dict[str, tuple[str, ...] | None]] = {
+    # Every cloud marketplace call notes when the session was last used.
+    "cloud_marketplace_sessions": {"last_used_at": None, "updated_at": None},
+    # Every order-history read notes when it saw each open order, and the
+    # order's amounts note when and against which reading they were saved.
+    "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis")},
+}
