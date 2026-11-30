@@ -6,6 +6,8 @@ Create Date: 2026-11-29 20:10:00.000000
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from alembic import op
 import sqlalchemy as sa
 
@@ -47,38 +49,69 @@ def _enable_rls(bind) -> None:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    op.create_table(
-        TABLE,
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("user_id", sa.String(36), nullable=False, server_default=LOCAL_OWNER),
-        sa.Column("name", sa.String(80), nullable=False),
-        sa.Column("postal_code", sa.String(5), nullable=False),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
-        sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("user_id", "id", name="uq_stock_locations_seller_id"),
-        sa.UniqueConstraint("user_id", "name", name="uq_stock_locations_seller_name"),
-    )
-    op.create_index("ix_stock_locations_user_id", TABLE, ["user_id"])
-    with op.batch_alter_table("conversations") as batch:
-        batch.add_column(sa.Column("stock_location_id", sa.String(), nullable=True))
-        batch.create_foreign_key(
-            "fk_conversations_stock_location_id", TABLE, ["stock_location_id"], ["id"], ondelete="SET NULL",
+    inspector = sa.inspect(bind)
+    postgres = bind.dialect.name == "postgresql"
+    # A database from before migrations is built from the models first, so every step checks what is there.
+    created = "stock_locations" not in set(inspector.get_table_names())
+    if created:
+        op.create_table(
+            "stock_locations",
+            sa.Column("id", sa.String(), nullable=False),
+            sa.Column("user_id", sa.String(36), nullable=False, server_default=LOCAL_OWNER),
+            sa.Column("name", sa.String(80), nullable=False),
+            sa.Column("postal_code", sa.String(5), nullable=False),
+            sa.Column("created_at", sa.DateTime(), nullable=False),
+            sa.Column("updated_at", sa.DateTime(), nullable=False),
+            sa.PrimaryKeyConstraint("id"),
+            sa.UniqueConstraint("user_id", "id", name="uq_stock_locations_seller_id"),
+            sa.UniqueConstraint("user_id", "name", name="uq_stock_locations_seller_name"),
         )
-        batch.create_foreign_key(
-            "fk_conversations_seller_stock_location_id", TABLE,
-            ["user_id", "stock_location_id"], ["user_id", "id"], deferrable=True, initially="DEFERRED",
-        )
-        batch.create_index("ix_conversations_stock_location_id", ["stock_location_id"])
-    if bind.dialect.name == "postgresql":
+        op.create_index("ix_stock_locations_user_id", "stock_locations", ["user_id"])
+
+    columns = {col["name"] for col in inspector.get_columns("conversations")}
+    foreign_keys = {fk["name"] for fk in inspector.get_foreign_keys("conversations")}
+    needs_column = "stock_location_id" not in columns
+    needs_fk = "fk_conversations_stock_location_id" not in foreign_keys
+    needs_seller_fk = "fk_conversations_seller_stock_location_id" not in foreign_keys
+    if needs_column or needs_fk or needs_seller_fk:
+        with op.batch_alter_table("conversations") as batch:
+            if needs_column:
+                batch.add_column(sa.Column("stock_location_id", sa.String(), nullable=True))
+            if needs_fk:
+                batch.create_foreign_key(
+                    "fk_conversations_stock_location_id", "stock_locations", ["stock_location_id"], ["id"],
+                    ondelete="SET NULL",
+                )
+            if needs_seller_fk:
+                batch.create_foreign_key(
+                    "fk_conversations_seller_stock_location_id", "stock_locations",
+                    ["user_id", "stock_location_id"], ["user_id", "id"], deferrable=True, initially="DEFERRED",
+                )
+
+    if postgres and created:
         _enable_rls(bind)
+
+    # Build the index on the live conversations table concurrently so listings are never locked.
+    inspector = sa.inspect(bind)
+    name = "ix_conversations_stock_location_id"
+    if postgres:
+        valid = bind.scalar(sa.text("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)"), {"name": name})
+        ready = valid is True
+    else:
+        valid = None
+        ready = name in {index["name"] for index in inspector.get_indexes("conversations")}
+    with op.get_context().autocommit_block() if postgres else nullcontext():
+        if valid is False:
+            op.drop_index(name, table_name="conversations", postgresql_concurrently=True)
+        if not ready:
+            op.create_index(name, "conversations", ["stock_location_id"], postgresql_concurrently=True)
 
 
 def downgrade() -> None:
+    op.drop_index("ix_conversations_stock_location_id", table_name="conversations")
     with op.batch_alter_table("conversations") as batch:
-        batch.drop_index("ix_conversations_stock_location_id")
         batch.drop_constraint("fk_conversations_seller_stock_location_id", type_="foreignkey")
         batch.drop_constraint("fk_conversations_stock_location_id", type_="foreignkey")
         batch.drop_column("stock_location_id")
-    op.drop_index("ix_stock_locations_user_id", table_name=TABLE)
-    op.drop_table(TABLE)
+    op.drop_index("ix_stock_locations_user_id", table_name="stock_locations")
+    op.drop_table("stock_locations")
