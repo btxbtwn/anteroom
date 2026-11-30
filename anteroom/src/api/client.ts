@@ -90,7 +90,8 @@ import { readSse } from "./sse";
 import { AssistantRefused, type AssistantMemory, type AssistantMessage, type AssistantStreamHandlers, type AssistantThread } from "./assistant";
 import type {
   Automation, AutomationApproval, AutomationBody, AutomationDraft, AutomationHistory, AutomationPreview, AutomationRun,
-  AutoRelistLog, AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody, BulkScheduleResult, DraftScheduleState,
+  AutoRelistLog, AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody, BulkScheduleResult,
+  DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleState,
   RelistGap, ScheduledPublishLog,
 } from "./automations";
 import type { SaleCalendarData, SaleEventStatus, SalePlan, SaleRecord } from "./saleCalendar";
@@ -811,10 +812,39 @@ export const api = {
     scheduledDrafts: (options?: ReadOptions) => read<{ drafts: DraftScheduleState[] }>("/automations/scheduled-drafts", options).then((r) => r.drafts),
     scheduledDraftLogs: (limit = 50) =>
       request<{ logs: ScheduledPublishLog[] }>(`/automations/scheduled-drafts/logs?limit=${limit}`).then((r) => r.logs),
-    bulkScheduleDrafts: (conversationIds: string[], publishAt: string, marketplaces: string[]) =>
+    scheduledDraftCadence: (timezone?: string, options?: ReadOptions) => {
+      const qs = timezone ? `?timezone=${encodeURIComponent(timezone)}` : "";
+      return read<DraftScheduleCadence>(`/automations/scheduled-drafts/cadence${qs}`, options);
+    },
+    saveScheduledDraftCadence: (body: DraftScheduleCadenceBody) =>
+      request<DraftScheduleCadence>("/automations/scheduled-drafts/cadence", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    bulkScheduleDrafts: (
+      conversationIds: string[],
+      marketplaces: string[],
+      options: { mode: "cadence"; timezone?: string } | { mode?: "specific"; publishAt: string },
+    ) =>
       request<BulkScheduleResult>("/automations/scheduled-drafts/bulk-schedule", {
         method: "POST",
-        body: JSON.stringify({ conversation_ids: conversationIds, publish_at: publishAt, marketplaces, confirm: true }),
+        body: JSON.stringify(
+          options.mode === "cadence"
+            ? {
+                conversation_ids: conversationIds,
+                mode: "cadence",
+                marketplaces,
+                confirm: true,
+                timezone: options.timezone,
+              }
+            : {
+                conversation_ids: conversationIds,
+                mode: "specific",
+                publish_at: options.publishAt,
+                marketplaces,
+                confirm: true,
+              },
+        ),
       }),
     bulkUnscheduleDrafts: (conversationIds: string[]) =>
       request<BulkScheduleResult>("/automations/scheduled-drafts/bulk-unschedule", {
@@ -857,10 +887,31 @@ export const api = {
         method: "PUT",
         body: JSON.stringify({ ready_to_list: readyToList } satisfies ReadyToListInput),
       }),
-    schedule: (convId: string, publishAt: string, marketplaces: string[], confirmedEbayAdRate?: string) =>
+    schedule: (
+      convId: string,
+      options:
+        | { mode: "cadence"; marketplaces: string[]; confirmedEbayAdRate?: string; timezone?: string }
+        | { mode?: "specific"; publishAt: string; marketplaces: string[]; confirmedEbayAdRate?: string },
+    ) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, {
         method: "POST",
-        body: JSON.stringify({ publish_at: publishAt, marketplaces, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies DraftScheduleInput),
+        body: JSON.stringify(
+          options.mode === "cadence"
+            ? ({
+                mode: "cadence",
+                marketplaces: options.marketplaces,
+                confirm: true,
+                confirmed_ebay_ad_rate: options.confirmedEbayAdRate,
+                timezone: options.timezone,
+              } satisfies DraftScheduleInput)
+            : ({
+                mode: "specific",
+                publish_at: options.publishAt,
+                marketplaces: options.marketplaces,
+                confirm: true,
+                confirmed_ebay_ad_rate: options.confirmedEbayAdRate,
+              } satisfies DraftScheduleInput),
+        ),
       }),
     unschedule: (convId: string) =>
       request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, { method: "DELETE" }),

@@ -3,8 +3,9 @@
  * the listing's actions. It is offered only on a draft that is not live (or
  * one already scheduled, so it can be unscheduled).
  *
- * Editing a scheduled draft automatically unschedules it so stale revisions
- * are never published unexpectedly; this control surfaces that warning clearly.
+ * Sellers can either pin a draft to a specific date and time or add it to
+ * their automatic daily publishing cadence. Editing a scheduled draft
+ * automatically unschedules it so stale revisions are never published.
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,8 +13,11 @@ import { CalendarClockIcon } from "lucide-react";
 
 import { api } from "../api/client";
 import { refreshInventory } from "../api/inventoryRefresh";
-import { scheduledDraftsQuery } from "../api/pageQueries";
+import { scheduledDraftCadenceQuery, scheduledDraftsQuery } from "../api/pageQueries";
+import type { DraftScheduleMode } from "../api/automations";
 import { confirmDialog } from "../ui/confirmDialog";
+import { browserTimezone } from "./automationsFormat";
+import { formatCadenceSummary, formatSlotWhen } from "./draftCadenceFormat";
 import { marketplaceName } from "./marketplaceNames";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -21,6 +25,7 @@ import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, Dial
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
+import { Toggle, ToggleGroup } from "./ui/toggle-group";
 
 const MARKETS = ["ebay", "etsy", "poshmark", "mercari", "depop"] as const;
 
@@ -46,8 +51,6 @@ function shortWhen(iso: string): string {
 /**
  * The listing's scheduling entry point. `draft` is false once the item is live
  * or sold anywhere; a schedule already set still shows, so it can be cancelled.
- * `render` draws the trigger, so the same dialog opens from a toolbar button
- * on a desktop and from the listing's menu on a phone.
  */
 export function useDraftScheduleEntry(convId: string, draft: boolean, ebayAdRate?: string) {
   const [open, setOpen] = useState(false);
@@ -60,7 +63,7 @@ export function useDraftScheduleEntry(convId: string, draft: boolean, ebayAdRate
       <DialogPopup className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Schedule publishing</DialogTitle>
-          <DialogDescription>Publish this draft later, on the marketplaces you pick.</DialogDescription>
+          <DialogDescription>Add this draft to your daily cadence or pick a specific time.</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <DraftScheduleControl convId={convId} ebayAdRate={ebayAdRate} />
@@ -73,15 +76,23 @@ export function useDraftScheduleEntry(convId: string, draft: boolean, ebayAdRate
 
 function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRate?: string }) {
   const queryClient = useQueryClient();
+  const timezone = browserTimezone();
   const scheduleQuery = useDraftSchedule(convId);
+  const cadenceQuery = useQuery(scheduledDraftCadenceQuery(timezone));
+  const [modeOverride, setModeOverride] = useState<DraftScheduleMode | null>(null);
   const [whenInput, setWhenInput] = useState(defaultFuture);
   const [markets, setMarkets] = useState<string[]>(["poshmark"]);
   const [error, setError] = useState("");
+
+  const cadence = cadenceQuery.data && typeof cadenceQuery.data.daily_limit === "number" ? cadenceQuery.data : undefined;
+  const mode: DraftScheduleMode = modeOverride ?? (cadence?.configured ? "cadence" : "specific");
+  const nextSlot = cadence?.next_slots?.[0] ?? null;
 
   const refresh = () => {
     refreshInventory(queryClient);
     void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
     void queryClient.invalidateQueries({ queryKey: scheduledDraftsQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: ["scheduled-draft-cadence"] });
   };
 
   const setReady = useMutation({
@@ -91,8 +102,22 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
   });
 
   const schedule = useMutation({
-    mutationFn: ({ at, targets, adRate }: { at: string; targets: string[]; adRate?: string }) =>
-      api.draftSchedule.schedule(convId, at, targets, adRate),
+    mutationFn: (payload:
+      | { mode: "cadence"; targets: string[]; adRate?: string }
+      | { mode: "specific"; at: string; targets: string[]; adRate?: string }) =>
+      payload.mode === "cadence"
+        ? api.draftSchedule.schedule(convId, {
+            mode: "cadence",
+            marketplaces: payload.targets,
+            confirmedEbayAdRate: payload.adRate,
+            timezone,
+          })
+        : api.draftSchedule.schedule(convId, {
+            mode: "specific",
+            publishAt: payload.at,
+            marketplaces: payload.targets,
+            confirmedEbayAdRate: payload.adRate,
+          }),
     onSuccess: () => { setError(""); refresh(); },
     onError: (err: Error) => setError(err.message),
   });
@@ -111,18 +136,32 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
       setError("Choose at least one marketplace.");
       return;
     }
+    const adRate = markets.includes("ebay") ? ebayAdRate : undefined;
+    const marketLabels = markets.map(marketplaceName).join(", ");
+    const adNote = adRate ? `\n\nConfirm eBay ad rate of ${adRate}% on attributed sales.` : "";
+
+    if (mode === "cadence") {
+      const slotNote = nextSlot ? ` Next open slot: ${formatSlotWhen(nextSlot)}.` : "";
+      const ok = await confirmDialog(
+        `Add this draft to your publishing cadence on ${marketLabels}?${slotNote} Cadence times adjust automatically as other drafts change; editing this draft unschedules it.${adNote}`,
+        { confirmLabel: "Add to cadence" },
+      );
+      if (!ok) return;
+      schedule.mutate({ mode: "cadence", targets: markets, adRate });
+      return;
+    }
+
     const parsed = new Date(whenInput);
     if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
       setError("Choose a future publish date and time.");
       return;
     }
-    const adRate = markets.includes("ebay") ? ebayAdRate : undefined;
     const ok = await confirmDialog(
-      `Schedule this draft to publish on ${markets.map(marketplaceName).join(", ")} at ${parsed.toLocaleString()}? If you edit this draft before then, Anteroom will unschedule it automatically.${adRate ? `\n\nConfirm eBay ad rate of ${adRate}% on attributed sales.` : ""}`,
+      `Schedule this draft to publish on ${marketLabels} at ${parsed.toLocaleString()}? If you edit this draft before then, Anteroom will unschedule it automatically.${adNote}`,
       { confirmLabel: "Schedule publish" },
     );
     if (!ok) return;
-    schedule.mutate({ at: parsed.toISOString(), targets: markets, adRate });
+    schedule.mutate({ mode: "specific", at: parsed.toISOString(), targets: markets, adRate });
   };
 
   if (scheduleQuery.isLoading || !state || typeof state.ready_to_list !== "boolean") return null;
@@ -148,11 +187,14 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
       {state.scheduled_publish_at ? (
         <div className="space-y-2 border-t pt-3">
           <p className="font-medium text-foreground">
+            {state.scheduled_mode === "cadence" ? "In cadence · " : ""}
             Scheduled for {new Date(state.scheduled_publish_at).toLocaleString()} on{" "}
             {state.scheduled_marketplaces.map(marketplaceName).join(", ")}
           </p>
           <p className="text-muted-foreground text-xs">
-            Editing this draft unschedules it, so unreviewed changes never go live.
+            {state.scheduled_mode === "cadence"
+              ? "Time adjusts automatically as other drafts change. Editing this draft unschedules it."
+              : "Editing this draft unschedules it, so unreviewed changes never go live."}
           </p>
           {state.scheduled_status === "failed" && state.scheduled_error ? (
             <p className="text-destructive-foreground">Last publish error: {state.scheduled_error}</p>
@@ -179,20 +221,56 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
               </label>
             ))}
           </fieldset>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="datetime-local"
-              className="w-52"
-              aria-label="Scheduled publish time"
-              value={whenInput}
-              disabled={busy}
-              onChange={(e) => setWhenInput(e.target.value)}
-            />
-            <Button size="sm" disabled={busy} onClick={() => void handleSchedule()}>
-              {schedule.isPending ? <Spinner size="sm" /> : <CalendarClockIcon className="size-3.5" />}
-              Schedule publish
-            </Button>
+
+          <div className="space-y-2">
+            <span className="block font-medium text-muted-foreground text-xs">Schedule</span>
+            <ToggleGroup
+              aria-label="Schedule mode"
+              value={[mode]}
+              onValueChange={(next) => {
+                const chosen = next[0];
+                if (chosen === "cadence" || chosen === "specific") {
+                  setError("");
+                  setModeOverride(chosen);
+                }
+              }}
+            >
+              <Toggle value="cadence" disabled={busy}>Cadence</Toggle>
+              <Toggle value="specific" disabled={busy}>Specific time</Toggle>
+            </ToggleGroup>
           </div>
+
+          {mode === "cadence" ? (
+            <div className="space-y-2.5">
+              <div className="space-y-0.5 text-xs">
+                <p className="font-medium text-foreground tabular-nums">
+                  {nextSlot ? `Next open slot: ${formatSlotWhen(nextSlot)}` : "Assigns the next open cadence slot"}
+                </p>
+                {cadence ? (
+                  <p className="text-muted-foreground">{formatCadenceSummary(cadence)}</p>
+                ) : null}
+              </div>
+              <Button size="sm" disabled={busy} onClick={() => void handleSchedule()}>
+                {schedule.isPending ? <Spinner size="sm" /> : <CalendarClockIcon className="size-3.5" />}
+                Add to cadence
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="datetime-local"
+                className="w-52"
+                aria-label="Scheduled publish time"
+                value={whenInput}
+                disabled={busy}
+                onChange={(e) => setWhenInput(e.target.value)}
+              />
+              <Button size="sm" disabled={busy} onClick={() => void handleSchedule()}>
+                {schedule.isPending ? <Spinner size="sm" /> : <CalendarClockIcon className="size-3.5" />}
+                Schedule publish
+              </Button>
+            </div>
+          )}
         </div>
       ) : null}
     </div>

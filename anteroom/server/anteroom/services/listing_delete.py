@@ -141,8 +141,16 @@ def delete_listing(db: Session, conv_id: str) -> tuple[int, int]:
     if active_jobs:
         raise ListingBusy("Cannot delete a listing with an active automation job")
 
+    from anteroom.models.listing import Listing
+    from anteroom.services import activity, draft_scheduling
+
+    was_scheduled = (
+        db.query(Listing.conversation_id)
+        .filter(Listing.conversation_id == conv_id, Listing.scheduled_status == "scheduled")
+        .first()
+        is not None
+    )
     deleted_jobs, deleted_photos = wipe_contents(db, conv_id)
-    from anteroom.services import activity
 
     activity.clear_agents(conv_id)
     db.expire_all()
@@ -153,5 +161,8 @@ def delete_listing(db: Session, conv_id: str) -> tuple[int, int]:
     for model in (ListingCorrection, SaleSnapshot):
         db.query(model).filter_by(conversation_id=conv_id).delete(synchronize_session=False)
     db.delete(conv)
+    if was_scheduled:
+        db.flush()
+        draft_scheduling.reflow_cadence(db, commit=False)
     db.commit()
     return deleted_jobs, deleted_photos

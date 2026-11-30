@@ -361,17 +361,25 @@ export interface DraftSchedule {
   scheduled_status?: string | null;
   /** Why the last scheduled publish failed or was cancelled. */
   scheduled_error?: string | null;
+  /** Whether the publish time is pinned ("specific") or managed by the daily cadence ("cadence"). */
+  scheduled_mode?: "specific" | "cadence" | null;
+  /** Order in the publishing cadence queue when scheduled_mode is "cadence". */
+  scheduled_queue_position?: number | null;
 }
 
 export interface DraftScheduleInput {
-  /** A future time, ISO 8601 with its offset. */
-  publish_at: string;
+  /** A future time, ISO 8601 with its offset. Required when mode is "specific"; omitted for "cadence". */
+  publish_at?: string | null;
   /** Named marketplaces only; never "all". */
   marketplaces: string[];
-  /** True only after the seller confirmed these marketplaces and this time. */
+  /** True only after the seller confirmed these marketplaces and this schedule. */
   confirm?: boolean;
   /** The saved eBay promotion percentage the seller confirmed, without a percent sign. */
   confirmed_ebay_ad_rate?: string | null;
+  /** Choose "specific" for a pinned date/time or "cadence" to fill the next open cadence slot. */
+  mode?: "specific" | "cadence";
+  /** Optional IANA timezone used to initialize default cadence settings when none are saved yet. */
+  timezone?: string | null;
 }
 
 /** What a refused request answers: one sentence for the seller. */

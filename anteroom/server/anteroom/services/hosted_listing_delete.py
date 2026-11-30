@@ -71,17 +71,30 @@ def _attachment_keys(db, identity) -> set[str]:
 
 def remove_unsent_draft(db, identity) -> set[str]:
     """Delete the locked, idle draft's rows and return its Storage keys. The caller commits."""
+    from anteroom.services import draft_scheduling
     from anteroom.services.background_tasks import delete_history
 
     reason = blocker(db, identity)
     if reason:
         raise ValueError(reason)
+    was_scheduled = (
+        db.scalar(
+            select(Listing.conversation_id).where(
+                Listing.conversation_id == identity,
+                Listing.scheduled_status == "scheduled",
+            )
+        )
+        is not None
+    )
     keys = _photo_keys(db, identity) | _attachment_keys(db, identity) | _video_keys(db, identity)
     delete_history(db, identity)
     # Evidence rows reference the item without a cascade, as on the Mac (listing_delete.py).
     for model in (Listing, ListingRevision, Photo, Message, ListingCorrection, SaleSnapshot):
         db.execute(delete(model).where(model.conversation_id == identity))
     db.execute(delete(Conversation).where(Conversation.id == identity))
+    if was_scheduled:
+        db.flush()
+        draft_scheduling.reflow_cadence(db, commit=False)
     return keys
 
 

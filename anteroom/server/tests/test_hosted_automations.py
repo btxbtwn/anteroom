@@ -187,3 +187,27 @@ def test_hosted_edit_unschedules_a_scheduled_draft(cloud, signing_keys):  # noqa
     after = DraftSchedule.model_validate(client.get(path, headers=alice).json())
     assert after.scheduled_publish_at is None and after.scheduled_marketplaces == []
     assert after.ready_to_list is True
+
+
+def test_web_draft_schedule_cadence_is_seller_scoped(cloud, signing_keys):  # noqa: F811
+    client, _engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    path = '/api/automations/scheduled-drafts/cadence'
+    assert client.get(path).status_code == 401
+    saved = client.put(path, headers=alice, json={
+        'daily_limit': 3,
+        'window_start': '10:00',
+        'window_end': '16:00',
+        'weekdays': [0, 1, 2, 3, 4],
+        'timezone': 'America/Chicago',
+        'start_next_day': True,
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['configured'] is True
+    assert saved.json()['daily_limit'] == 3
+
+    # Another seller still sees unconfigured defaults, isolated by RLS.
+    bob_view = client.get(path, headers=bob)
+    assert bob_view.status_code == 200, bob_view.text
+    assert bob_view.json()['configured'] is False
+    assert bob_view.json()['daily_limit'] == 5

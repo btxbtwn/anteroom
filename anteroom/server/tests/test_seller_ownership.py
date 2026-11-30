@@ -102,6 +102,8 @@ LISTING_SCHEDULE_DEFAULTS = {
     "scheduled_content_digest": None,
     "scheduled_requested_by": None,
     "scheduled_ebay_ad_rate": None,
+    "scheduled_mode": None,
+    "scheduled_queue_position": None,
 }
 
 
