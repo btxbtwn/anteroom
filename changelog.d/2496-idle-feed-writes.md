@@ -1,2 +1,0 @@
-- An open Anteroom tab no longer reloads your whole shop every minute while background sale and promotion checks find nothing new.
-- Saving amounts on a sale that hasn't settled yet no longer asks you to reload the record just because Anteroom checked your orders again.

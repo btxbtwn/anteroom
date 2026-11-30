@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1369 — 2026-11-30
+
+- An open Anteroom tab no longer reloads your whole shop every minute while background sale and promotion checks find nothing new.
+- Saving amounts on a sale that hasn't settled yet no longer asks you to reload the record just because Anteroom checked your orders again.
+
 ## 0.1.1368 — 2026-11-30
 
 - Your hosted account's timed sharing, offer and auto-relist checks now read only what they need from each listing, so they use far less of the hosted database's bandwidth. When and what they send is unchanged.
