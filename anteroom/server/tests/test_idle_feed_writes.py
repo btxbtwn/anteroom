@@ -152,6 +152,27 @@ def test_a_timed_pass_that_finds_nothing_new_announces_nothing(shop, name):
                                      else 'marketplace.sales_history') == 3
 
 
+def test_linking_records_to_a_connection_announces_only_when_it_links_some(shop):
+    """Each timed check re-runs the link of older records to the shop's connection; with none left it is silent."""
+    from anteroom.database import SessionLocal
+    from anteroom.services import hosted_context, marketplace_connections
+    from anteroom.services.service_context import use
+
+    _, engine, _, _ = shop
+
+    def sync():
+        with use(hosted_context.for_seller(USER_ID)), SessionLocal() as db:
+            linked = marketplace_connections.sync_from_credentials(db, 'ebay', accounts={'ebay': {'accountId': 'shop-1'}})
+            db.commit()
+            return set(linked)
+
+    assert sync() == {'ebay'}  # Saves the connection and links what predates it, and says so.
+    before = feed(engine)
+    assert sync() == {'ebay'}
+    assert sync() == {'ebay'}
+    assert feed(engine) == before
+
+
 @pytest.mark.parametrize('change', ['new sale', 'cancelled', 'new amounts'])
 def test_a_sale_check_that_finds_a_change_announces_it_at_once(shop, monkeypatch, change):
     from anteroom.models.marketplace_sale import MarketplaceSale

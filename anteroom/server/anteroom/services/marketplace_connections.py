@@ -88,22 +88,28 @@ def backfill_records(db: Session, connection: MarketplaceConnection) -> None:
                 MarketplaceListing.etsy_shop_id == connection.account_id,
             )
         )
-    db.execute(
-        update(MarketplaceListing)
-        .where(*listing_pred)
-        .values(connection_id=connection.id)
-        .execution_options(synchronize_session=False)
-    )
-    db.execute(
-        update(MarketplaceSale)
-        .where(
-            MarketplaceSale.user_id == owner,
-            MarketplaceSale.marketplace == connection.marketplace,
-            MarketplaceSale.connection_id.is_(None),
+    sale_pred = [
+        MarketplaceSale.user_id == owner,
+        MarketplaceSale.marketplace == connection.marketplace,
+        MarketplaceSale.connection_id.is_(None),
+    ]
+    # Looked for first: this runs on every timed check, and on a hosted account
+    # an update announces its topic to every open screen even when it matches
+    # no rows (#2496).
+    if db.scalar(select(MarketplaceListing.id).where(*listing_pred).limit(1)) is not None:
+        db.execute(
+            update(MarketplaceListing)
+            .where(*listing_pred)
+            .values(connection_id=connection.id)
+            .execution_options(synchronize_session=False)
         )
-        .values(connection_id=connection.id)
-        .execution_options(synchronize_session=False)
-    )
+    if db.scalar(select(MarketplaceSale.id).where(*sale_pred).limit(1)) is not None:
+        db.execute(
+            update(MarketplaceSale)
+            .where(*sale_pred)
+            .values(connection_id=connection.id)
+            .execution_options(synchronize_session=False)
+        )
 
 
 def sync_from_credentials(
