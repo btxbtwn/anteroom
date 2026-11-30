@@ -16,9 +16,10 @@ import copy
 import logging
 import re
 import threading
+import weakref
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_, select
 
 from anteroom.services.direct_categories import direct_category_id, pick_etsy_leaf
 from anteroom.services.native_category_match import closest_row, evidence, match_row, native_rows
@@ -364,10 +365,12 @@ def _saved_message(saved: list[str], missing: list[str]) -> str:
     return " ".join(parts)
 
 
-# Each marketplace's leaves as last read, with the tree version they belong to.
-# The trees are public and the same for every seller, and a seed import stamps
-# a new ``content_hash`` when one changes (services/category_tree_seed.py).
-_leaves: dict[str, tuple[str, tuple[dict, ...]]] = {}
+# Each marketplace's leaves as last read from a database, with the tree version
+# they belong to. The trees are public and the same for every seller, and a seed
+# import stamps a new ``content_hash`` when one changes
+# (services/category_tree_seed.py). Kept per engine so two databases in one
+# process, as in tests, never share rows.
+_leaves: weakref.WeakKeyDictionary[Any, dict[str, tuple[str, tuple[dict, ...]]]] = weakref.WeakKeyDictionary()
 _leaves_lock = threading.Lock()
 
 
@@ -378,30 +381,40 @@ def tree_leaves(db, marketplace: str) -> list[dict]:
     """
     from anteroom.models.catalog import CategoryTree, CategoryTreeNode
 
-    tree = db.get(CategoryTree, marketplace)
-    if tree is None:
-        return []
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
     # eBay's tree is 18,000 leaves. Reading it for every generation and every
-    # category save kept a transaction open while the rows became Python
-    # objects: 14 s on a CPU-throttled worker (#2431). A tree with no hash was
-    # not written by a seed import, so nothing says when it changes.
-    version = tree.content_hash or ""
+    # category save keeps a transaction open while the rows become Python
+    # objects; in a sandbox with the worker held to 6% of a core that
+    # transaction sat idle for 14 s (#2431). So ask only for the version first. A column read, not ``db.get``: a tree this session loaded
+    # earlier would answer with the version it had then.
+    version = db.scalar(select(CategoryTree.content_hash).where(CategoryTree.marketplace == marketplace)) or ""
     if version:
         with _leaves_lock:
-            kept = _leaves.get(marketplace)
+            kept = _leaves.get(engine, {}).get(marketplace)
         if kept is not None and kept[0] == version:
             return list(kept[1])
     # Concurrent drafts need only these values. Hydrating every node before
     # filtering held the worker's pooled connections for seconds and starved
-    # progress writes and lease checks.
-    rows = db.query(CategoryTreeNode.category_id, CategoryTreeNode.path).filter(
-        CategoryTreeNode.marketplace == marketplace,
-        or_(CategoryTreeNode.is_leaf.is_(True), CategoryTreeNode.has_children.is_(False)),
+    # progress writes and lease checks. One statement reads the version with
+    # the leaves, so a seed imported between two reads cannot leave one tree's
+    # leaves kept under another's version (as routes/catalog.py does).
+    rows = db.execute(
+        select(CategoryTree.content_hash, CategoryTreeNode.category_id, CategoryTreeNode.path)
+        .select_from(CategoryTree)
+        .outerjoin(CategoryTreeNode, and_(
+            CategoryTreeNode.marketplace == CategoryTree.marketplace,
+            or_(CategoryTreeNode.is_leaf.is_(True), CategoryTreeNode.has_children.is_(False)),
+        ))
+        .where(CategoryTree.marketplace == marketplace)
     ).all()
-    leaves = tuple({"id": row.category_id, "path": row.path} for row in rows)
+    # No row: no tree. One row with no category: a tree with no leaves.
+    leaves = tuple({"id": row.category_id, "path": row.path} for row in rows if row.category_id is not None)
+    # A tree with no hash was not written by a seed import, so nothing says when it changes.
+    version = (rows[0].content_hash or "") if rows else ""
     if version:
         with _leaves_lock:
-            _leaves[marketplace] = (version, leaves)
+            _leaves.setdefault(engine, {})[marketplace] = (version, leaves)
     return list(leaves)
 
 
