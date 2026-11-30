@@ -1,0 +1,1 @@
+- Fix the browser-check configuration tests so they pass on Macs as well as release build servers.
