@@ -85,7 +85,7 @@ def seed_previous_release(engine):
 JOB_LEASE_DEFAULTS = {"lease_owner": None, "leased_until": None, "cancel_requested": False, "requested_by": None}
 # Revision d0e4f3a92b68: Finished items from older builds stay the seller's decision.
 # Revision e5c2a8f4d1b7 adds the star, off for every existing item.
-CONVERSATION_SETTLEMENT_DEFAULTS = {"settled_by_seller": True, "favorite": False}
+CONVERSATION_SETTLEMENT_DEFAULTS = {"settled_by_seller": True, "favorite": False, "stock_location_id": None}
 # A photo reading from before notes were recorded is not reused by a retry.
 MESSAGE_NOTES_DEFAULTS = {"notes_fingerprint": None}
 # Revision c7e4a9b2f108: Sales from older builds start without a connection reference until synced.
