@@ -78,7 +78,6 @@ import type {
   SimilarItems,
   SimilarMerge,
   MarketplaceForm,
-  SuggestionsResponse,
   EtsyNotAllowedResponse,
   AnalyticsRange,
   InventoryAnalytics,
@@ -636,9 +635,6 @@ export const api = {
         id?: string; parent_id?: string; path: string; label: string; is_leaf?: boolean; has_children?: boolean;
       }[] }>(`/catalog/categories?marketplace=${encodeURIComponent(marketplace)}`),
   },
-  suggestions: {
-    list: () => request<SuggestionsResponse>("/suggestions"),
-  },
   chromeImport: {
     importCandidates: (marketplace: ChromeImportMarketplace, cursor: string | null) =>
       request<MarketplaceImportPage>(`/chrome-import/${seg(marketplace)}/active${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
@@ -690,8 +686,8 @@ export const api = {
       request<import("./contract.gen").OfferAnalyticsResponse>(`/analytics/offers?${new URLSearchParams(filters)}`),
     offerLog: (before?: string | null) =>
       request<OfferLogResponse>(`/analytics/offers/log${before ? `?${new URLSearchParams({ before })}` : ""}`),
-    get: (range: AnalyticsRange, custom?: { start: string; end: string }) => {
-      const params = new URLSearchParams({ range });
+    get: (range: AnalyticsRange, custom?: { start: string; end: string }, timezone = browserTimeZone()) => {
+      const params = new URLSearchParams({ range, timezone });
       if (custom) {
         params.set("start", custom.start);
         params.set("end", custom.end);
@@ -699,7 +695,7 @@ export const api = {
       return request<InventoryAnalytics>(`/analytics?${params}`);
     },
     /** Sales figures, weekly sales and sales by marketplace for the Sales records filters. */
-    overview: (filters: { start: string | null; end: string; marketplace?: string }) =>
+    overview: (filters: { start: string | null; end: string; marketplace?: string; timezone?: string }) =>
       request<SalesOverview>(`/analytics/overview?${salesOverviewParams(filters)}`),
   },
   measurements: {
@@ -1131,7 +1127,10 @@ export const api = {
   salesLedger: {
     list: (filters: SalesLedgerFilters, page = 1) => request<SalesLedgerPage>(`/sales-ledger?${salesLedgerParams(filters, page)}`),
     get: (saleId: string) => request<SalesLedgerRow>(`/sales-ledger/${encodeURIComponent(saleId)}`),
-    save: (saleId: string, body: FinancialSave) => request<SalesLedgerRow>(`/sales-ledger/${encodeURIComponent(saleId)}/financials`, { method: "PUT", body: JSON.stringify(body) }),
+    save: (saleId: string, body: FinancialSave, timezone = browserTimeZone()) =>
+      request<SalesLedgerRow>(`/sales-ledger/${encodeURIComponent(saleId)}/financials?${new URLSearchParams({ timezone })}`, {
+        method: "PUT", body: JSON.stringify(body),
+      }),
     remove: (saleId: string, expectedRevision: number) => request<{ deleted: string }>(
       `/sales-ledger/${encodeURIComponent(saleId)}?${new URLSearchParams({ expected_revision: String(expectedRevision) })}`, { method: "DELETE" }),
     salesCsv: (filters: SalesLedgerFilters) => `${BASE}/sales-ledger/export/sales.csv?${salesLedgerParams(filters)}`,

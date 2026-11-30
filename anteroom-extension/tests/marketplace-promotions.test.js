@@ -115,6 +115,17 @@ test('check reads price, likers, the strictest offer rule and shipping discounts
   assert.equal(results[1].offer_price_cents, null);
 });
 
+test('a check on a post Poshmark removed says so in the form Anteroom holds, and reads nothing more', async () => {
+  // Poshmark answers a removed post with HTTP 200 and this error body. Anteroom's
+  // offer_preview_refusals.py matches this exact result to stop reading it every round (#2368).
+  const { c, requests, results } = worker({ [`GET ${posh}`]: [200, { error: { errorType: 'PostRemovedError' } }] });
+  await c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'poshmark', action: 'offer',
+    listing_id: POST, discount_percent: 15 } });
+  assert.deepEqual(results[0], { ok: false, safe_to_retry: true, error: 'Poshmark refused the read.', error_code: 'rejected',
+    marketplace_message: 'PostRemovedError' });
+  assert.deepEqual(requests, [`GET ${posh}`]);
+});
+
 test('offer to likers sends Poshmark’s own body and refuses below the floor or a changed price', async () => {
   const { c, bodies, results } = worker({ [`POST ${offer}`]: [200, { data: {} }] });
   await promote(c, { action: 'offer', price_cents: 5000, offer_price_cents: 4000, floor_cents: 3500, shipping_discount_id: DISCOUNT });

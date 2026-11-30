@@ -9,12 +9,15 @@ DEPOP = {"ok": False, "error": "Depop refused the request (HTTP 404).", "error_c
          "marketplace_message": "Product not found", "preview_step": "depop-product"}
 MERCARI = {"ok": False, "error": "Mercari refused the request.", "error_code": "rejected", "safe_to_retry": True,
            "marketplace_message": "Oops! Your offer can't be less than $1.00.", "preview_step": "mercari-eligibility"}
+POSHMARK = {"ok": False, "error": "Poshmark refused the read.", "error_code": "rejected", "safe_to_retry": True,
+            "marketplace_message": "PostRemovedError"}
 
 
 class OfferPreviewRefusalsTest(unittest.TestCase):
     def test_the_observed_replies_are_recognized(self):
         self.assertEqual(refusals.recognized("depop", CHECK, "offer", DEPOP), refusals.DEPOP_NOT_FOUND)
         self.assertEqual(refusals.recognized("mercari", CHECK, "offer", MERCARI), refusals.MERCARI_REFUSED)
+        self.assertEqual(refusals.recognized("poshmark", CHECK, "offer", POSHMARK), refusals.POSHMARK_REMOVED)
 
     def test_anything_else_is_not(self):
         cases = [
@@ -36,6 +39,22 @@ class OfferPreviewRefusalsTest(unittest.TestCase):
             ("mercari", CHECK, "offer", {**MERCARI, "ok": True}),
             ("mercari", CHECK, "offer", {**MERCARI, "marketplace_message": "You can make an offer again in 47 hours. (once every 3 days)"}),
             ("mercari", CHECK, "offer", "Mercari refused the request."),
+            # Only Poshmark's own "removed" on the post read: not another type, step, outcome or action.
+            ("poshmark", CHECK, "offer", {**POSHMARK, "marketplace_message": "NotFoundError"}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "marketplace_message": "PostRemovedError: try again"}),
+            ("poshmark", CHECK, "offer", {k: v for k, v in POSHMARK.items() if k != "marketplace_message"}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "error": "Poshmark refused shipping discounts."}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "error": "Poshmark had a problem answering (HTTP 503)."}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "preview_step": "poshmark-offer-shipping"}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "error_code": "rate_limited"}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "error_code": "signed_out"}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "error_code": "uncertain", "safe_to_retry": False}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "statusCode": 500}),
+            ("poshmark", CHECK, "offer", {**POSHMARK, "state": "unknown"}),
+            ("poshmark", CHECK, "share", POSHMARK),
+            ("poshmark", CHECK, "bundle_offer", POSHMARK),
+            ("poshmark", "marketplace.promote", "offer", POSHMARK),
+            ("depop", CHECK, "offer", POSHMARK),
         ]
         for marketplace, operation, action, result in cases:
             with self.subTest(marketplace=marketplace, operation=operation, action=action, result=result):

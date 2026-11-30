@@ -366,7 +366,7 @@ PYTHONPATH=server .venv/bin/python -m anteroom.hosted_sandbox
 
 Each seller gets drafts to generate, drafts to edit and extra inventory. An
 idle phase then runs every seller's browsing tabs (inventory, open a draft,
-save a field and the notes, suggestions, analytics, sales, status); a load
+save a field and the notes, analytics, sales, status); a load
 phase repeats it while each seller keeps three drafts generating, each with a
 second open stream. The report gives p50/p95/max per request and phase, HTTP
 errors, generation acknowledgement, database connections and transactions per

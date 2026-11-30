@@ -17,6 +17,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, inspect as sa_inspect, text
 
@@ -76,7 +77,7 @@ class AnalyticsItem:
     marketplace: str
     days_listed: int | None
     fees: float | None = None
-    shipping_cost: float = 0.0
+    shipping_cost: float | None = 0.0
     shipping_credit: float = 0.0
     box_id: str | None = None
     refunds: float = 0.0
@@ -98,11 +99,18 @@ class AnalyticsItem:
         return self.cost is not None
 
     @property
+    def shipping_net(self) -> float:
+        """Net shipping once the label cost is recorded; 0 while unrecorded so buyer shipping is not counted as profit."""
+        if self.shipping_cost is None:
+            return 0.0
+        return self.shipping_credit - self.shipping_cost
+
+    @property
     def net(self) -> float:
         """What the sale brought in before the item's own cost."""
         return (
-            (self.sold_price or 0.0) + self.shipping_credit - self.refunds
-            - (self.fees or 0.0) - self.shipping_cost
+            (self.sold_price or 0.0) + self.shipping_net - self.refunds
+            - (self.fees or 0.0)
         )
 
     @property
@@ -119,11 +127,12 @@ def inventory_analytics(
     rows: list[AnalyticsItem] | None = None,
     start: date | None = None,
     end: date | None = None,
+    tz_name: str | None = None,
 ) -> dict[str, Any]:
     """Totals for ``range_id`` (``wtd``, ``mtd``, ``ytd``, ``7d``, ``30d``, ``90d``, ``12m``, ``all``, or ``custom``).
 
     ``rows`` lets a caller that wants several ranges load the listings once.
-    ``custom`` takes the first and last day to include, both in UTC.
+    ``custom`` takes the first and last day to include, in ``tz_name`` (UTC by default).
     """
     if range_id == "custom":
         if start is None or end is None or start > end:
@@ -134,7 +143,7 @@ def inventory_analytics(
     if clock.tzinfo is None:
         clock = clock.replace(tzinfo=UTC)
     rows = load_rows(db) if rows is None else rows
-    return _range_payload(rows, _RangeInputs.read(db, rows), range_id, clock, start, end)
+    return _range_payload(rows, _RangeInputs.read(db, rows), range_id, clock, start, end, tz_name=tz_name)
 
 
 def analytics_ranges(
@@ -191,13 +200,13 @@ class _RangeInputs:
 
 def _range_payload(
     rows: list[AnalyticsItem], inputs: _RangeInputs, range_id: str, clock: datetime,
-    start: date | None = None, end: date | None = None,
+    start: date | None = None, end: date | None = None, *, tz_name: str | None = None,
 ) -> dict[str, Any]:
     from anteroom.services.ad_spend import summarize_ads
     from anteroom.services.sales_records import missing_counts
 
-    payload = summarize(rows, range_id=range_id, now=clock, events=inputs.events, start=start, end=end)
-    window_start, window_end = _window(range_id, clock, start, end)
+    payload = summarize(rows, range_id=range_id, now=clock, events=inputs.events, start=start, end=end, tz_name=tz_name)
+    window_start, window_end = _window(range_id, clock, start, end, tz_name=tz_name)
     incomplete = inputs.incomplete
     return {
         **payload,
@@ -471,7 +480,7 @@ def _ledger_row(base: AnalyticsItem, line, listed_text: str, days_between) -> An
         marketplace=line.marketplace,
         days_listed=days_between(listed_text, sold_at.isoformat()) if sold_at else None,
         fees=_amount(data.get("fees")),
-        shipping_cost=_amount(data.get("shipping_cost")) or 0.0,
+        shipping_cost=_amount(data.get("shipping_cost")),
         shipping_credit=_amount(data.get("shipping_credit")) or 0.0,
         refunds=refunds or 0.0,
         # A sale without its own item cost uses the item's Cost of Goods.
@@ -489,9 +498,11 @@ def summarize(
     events: list[EventWindow] | None = None,
     start: date | None = None,
     end: date | None = None,
+    tz_name: str | None = None,
 ) -> dict[str, Any]:
     """Group already-loaded rows. ``now`` keeps the window testable."""
-    window_start, window_end = _window(range_id, now, start, end)
+    tz = _zone(tz_name)
+    window_start, window_end = _window(range_id, now, start, end, tz_name=tz_name)
     include_undated = range_id == "all"
     sales = [
         item for item in items
@@ -500,7 +511,7 @@ def summarize(
     ]
     dated = [item for item in sales if item.sold_at is not None]
     buckets, truncated = _buckets(
-        range_id, window_start, window_end, [item.sold_at for item in dated if item.sold_at],
+        range_id, window_start, window_end, [item.sold_at for item in dated if item.sold_at], tz=tz,
     )
     period_sales: list[list[AnalyticsItem]] = [[] for _ in buckets]
     for item in dated:
@@ -517,18 +528,23 @@ def summarize(
     )
     previous = None
     if window_start is not None:
-        span = window_end - window_start
-        if range_id == "custom":
-            span += timedelta(microseconds=1)
-        previous_start = window_start - span
+        if range_id == "custom" and start is not None and end is not None:
+            full_end = (datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=1)).astimezone(UTC)
+            if full_end <= now:
+                before_start = start - timedelta(days=(end - start).days + 1)
+                previous_start = datetime(before_start.year, before_start.month, before_start.day, tzinfo=tz).astimezone(UTC)
+            else:
+                previous_start = window_start - (window_end - window_start + timedelta(microseconds=1))
+        else:
+            previous_start = window_start - (window_end - window_start)
         previous_sales = [
             item for item in items
             if item.status == "sold" and item.sold_at is not None
             and previous_start <= item.sold_at < window_start
         ]
         previous = {
-            "start": previous_start.isoformat(),
-            "end": window_start.isoformat(),
+            "start": previous_start.astimezone(tz).isoformat(),
+            "end": window_start.astimezone(tz).isoformat(),
             "sales": _sales_stats(previous_sales),
             "units_listed": sum(quantity for listed_at, quantity in listing_dates.values()
                                 if previous_start <= listed_at < window_start),
@@ -599,6 +615,7 @@ def _sales_stats(sales: list[AnalyticsItem]) -> dict[str, Any]:
         "profit": _money(profit) if profit_rows else None,
         "profit_known": len(profit_rows),
         "fees_known": sum(1 for item in profit_rows if item.fees is not None),
+        "shipping_known": sum(1 for item in profit_rows if item.shipping_cost is not None),
         "average_price": _money(revenue / len(priced)) if priced else None,
         "median_days": _median_days(days),
         "days_known": len(days),
@@ -874,31 +891,44 @@ def _oldest(items: list[AnalyticsItem], now: datetime) -> list[dict[str, Any]]:
     } for item in stale[:_RECENT] if item.listed_at is not None]
 
 
+_UTC_ZONE = ZoneInfo("UTC")
+
+
+def _zone(tz_name: str | None) -> ZoneInfo:
+    raw = (tz_name or "").strip() or "UTC"
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError):
+        return _UTC_ZONE
+
+
 def _window(
-    range_id: str, now: datetime, start: date | None, end: date | None,
+    range_id: str, now: datetime, start: date | None, end: date | None, *, tz_name: str | None = None,
 ) -> tuple[datetime | None, datetime]:
     """The sales window. A custom range ends at the close of its last day, or now if sooner."""
+    tz = _zone(tz_name)
     if range_id != "custom":
-        return _window_start(range_id, now), now
+        return _window_start(range_id, now, tz), now
     if start is None or end is None:
         raise ValueError("custom range needs a start and an end")
-    first = datetime(start.year, start.month, start.day, tzinfo=UTC)
-    last = datetime(end.year, end.month, end.day, tzinfo=UTC) + timedelta(days=1)
+    first = datetime(start.year, start.month, start.day, tzinfo=tz).astimezone(UTC)
+    last = (datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=1)).astimezone(UTC)
     return first, min(last - timedelta(microseconds=1), now)
 
 
-def _window_start(range_id: str, now: datetime) -> datetime | None:
-    """Start of the range. Calendar ranges start at UTC midnight (weeks on Monday)."""
-    today = datetime(now.year, now.month, now.day, tzinfo=UTC)
+def _window_start(range_id: str, now: datetime, tz: ZoneInfo = _UTC_ZONE) -> datetime | None:
+    """Start of the range. Calendar ranges start at local midnight in ``tz`` (weeks on Monday)."""
+    local_now = now.astimezone(tz)
+    today = datetime(local_now.year, local_now.month, local_now.day, tzinfo=tz)
     if range_id == "wtd":
-        return today - timedelta(days=today.weekday())
+        return (today - timedelta(days=today.weekday())).astimezone(UTC)
     if range_id == "mtd":
-        return today.replace(day=1)
+        return today.replace(day=1).astimezone(UTC)
     if range_id == "ytd":
-        return today.replace(month=1, day=1)
+        return today.replace(month=1, day=1).astimezone(UTC)
     if range_id == "12m":
-        year, month = _add_months(now.year, now.month, -11)
-        return datetime(year, month, 1, tzinfo=UTC)
+        year, month = _add_months(local_now.year, local_now.month, -11)
+        return datetime(year, month, 1, tzinfo=tz).astimezone(UTC)
     days = {"7d": 7, "30d": 30, "90d": 90}.get(range_id)
     if days is None:
         return None
@@ -918,18 +948,22 @@ def _buckets(
     start: datetime | None,
     now: datetime,
     dated: list[datetime],
+    *,
+    tz: ZoneInfo = _UTC_ZONE,
 ) -> tuple[list[tuple[datetime, datetime, str]], bool]:
     if range_id in ("wtd", "mtd"):
         assert start is not None
-        return _day_buckets(start, now), False
+        return _day_buckets(start, now, tz), False
+    local_now = now.astimezone(tz)
     if range_id == "custom":
         assert start is not None
-        if (now - start).days < _MAX_DAILY_DAYS:
-            return _day_buckets(start, now), False
-        count = (now.year * 12 + now.month) - (start.year * 12 + start.month) + 1
-        return _month_buckets(now, min(count, _MAX_MONTHS)), count > _MAX_MONTHS
+        local_start = start.astimezone(tz)
+        if (local_now.date() - local_start.date()).days < _MAX_DAILY_DAYS:
+            return _day_buckets(start, now, tz), False
+        count = (local_now.year * 12 + local_now.month) - (local_start.year * 12 + local_start.month) + 1
+        return _month_buckets(local_now, min(count, _MAX_MONTHS), tz), count > _MAX_MONTHS
     if range_id == "ytd":
-        return _month_buckets(now, now.month), False
+        return _month_buckets(local_now, local_now.month, tz), False
     if range_id == "7d":
         return _span_buckets(now, days=7, count=7), False
     if range_id == "30d":
@@ -937,15 +971,15 @@ def _buckets(
     if range_id == "90d":
         return _span_buckets(now, days=90, count=6), False
     if range_id == "12m":
-        return _month_buckets(now, 12), False
+        return _month_buckets(local_now, 12, tz), False
     if not dated:
         return [], False
-    earliest = min(dated)
+    earliest = min(dated).astimezone(tz)
     start_index = earliest.year * 12 + (earliest.month - 1)
-    end_index = now.year * 12 + (now.month - 1)
+    end_index = local_now.year * 12 + (local_now.month - 1)
     count = max(1, end_index - start_index + 1)
     truncated = count > _MAX_MONTHS
-    return _month_buckets(now, min(count, _MAX_MONTHS)), truncated
+    return _month_buckets(local_now, min(count, _MAX_MONTHS), tz), truncated
 
 
 def _span_buckets(now: datetime, *, days: int, count: int):
@@ -959,24 +993,28 @@ def _span_buckets(now: datetime, *, days: int, count: int):
     return buckets
 
 
-def _day_buckets(start: datetime, now: datetime):
+def _day_buckets(start: datetime, now: datetime, tz: ZoneInfo = _UTC_ZONE):
     buckets = []
-    day = start
-    while day <= now:
-        buckets.append((day, day + timedelta(days=1), f"{day.month}/{day.day}"))
-        day += timedelta(days=1)
+    day = start.astimezone(tz).date()
+    end_day = now.astimezone(tz).date()
+    while day <= end_day:
+        bucket_start = datetime(day.year, day.month, day.day, tzinfo=tz).astimezone(UTC)
+        next_day = day + timedelta(days=1)
+        bucket_end = datetime(next_day.year, next_day.month, next_day.day, tzinfo=tz).astimezone(UTC)
+        buckets.append((bucket_start, bucket_end, f"{day.month}/{day.day}"))
+        day = next_day
     return buckets
 
 
-def _month_buckets(now: datetime, count: int):
+def _month_buckets(local_now: datetime, count: int, tz: ZoneInfo = _UTC_ZONE):
     buckets = []
     for offset in range(count - 1, -1, -1):
-        year, month = _add_months(now.year, now.month, -offset)
-        start = datetime(year, month, 1, tzinfo=UTC)
+        year, month = _add_months(local_now.year, local_now.month, -offset)
+        start = datetime(year, month, 1, tzinfo=tz).astimezone(UTC)
         next_year, next_month = _add_months(year, month, 1)
-        end = datetime(next_year, next_month, 1, tzinfo=UTC)
+        end = datetime(next_year, next_month, 1, tzinfo=tz).astimezone(UTC)
         label = _MONTHS[month - 1]
-        if year != now.year:
+        if year != local_now.year:
             label = f"{label} '{year % 100:02d}"
         buckets.append((start, end, label))
     return buckets

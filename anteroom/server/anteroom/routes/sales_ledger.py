@@ -20,16 +20,18 @@ def _run(operation):
 
 @router.get("")
 def records(response: Response, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None,
-            page: int = Query(1, ge=1), q: str = "", attention: str = "all", sort: str = "newest", db: Session = Depends(get_db, scope="function")):
+            page: int = Query(1, ge=1), q: str = "", attention: str = "all", sort: str = "newest",
+            timezone: str = Query("UTC", max_length=100), db: Session = Depends(get_db, scope="function")):
     response.headers["Cache-Control"] = "no-store"
-    return _run(lambda: sales_ledger.list_sales(db, start, end, marketplace, conversation_id, page, q, attention, sort))
+    return _run(lambda: sales_ledger.list_sales(db, start, end, marketplace, conversation_id, page, q, attention, sort, tz_name=timezone))
 
 
 @router.get("/export/sales.csv")
 def export_sales(start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None,
                  q: str = "", attention: str = "all", sort: str = "newest",
+                 timezone: str = Query("UTC", max_length=100),
                  db: Session = Depends(get_db, scope="request")):
-    records = _run(lambda: sales_ledger.sale_records(db, start, end, marketplace, conversation_id, q, attention, sort))
+    records = _run(lambda: sales_ledger.sale_records(db, start, end, marketplace, conversation_id, q, attention, sort, tz_name=timezone))
     return _download(ledger_exports.sales_csv(records), "sales")
 
 
@@ -52,9 +54,10 @@ def record(sale_id: str, response: Response, db: Session = Depends(get_db, scope
 
 
 @router.put("/{sale_id}/financials")
-def save_financials(sale_id: str, body: sales_ledger.FinancialSave, response: Response, db: Session = Depends(get_db, scope="function")):
+def save_financials(sale_id: str, body: sales_ledger.FinancialSave, response: Response,
+                    timezone: str = Query("UTC", max_length=100), db: Session = Depends(get_db, scope="function")):
     response.headers["Cache-Control"] = "no-store"
-    return _run(lambda: sales_ledger.save_financials(db, sale_id, body))
+    return _run(lambda: sales_ledger.save_financials(db, sale_id, body, tz_name=timezone))
 
 
 @router.delete("/{sale_id}")

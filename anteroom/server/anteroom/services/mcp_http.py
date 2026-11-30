@@ -36,6 +36,7 @@ from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
 from anteroom.services import (
     boxes,
+    draft_scheduling,
     home_dashboard,
     inventory_labels,
     listing_editor,
@@ -50,6 +51,7 @@ from anteroom.services import (
     mcp_photo_tools,
     mcp_reading_tools,
     mcp_tokens,
+    native_contract,
 )
 from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
 from anteroom.services.etsy_audit import etsy_not_allowed_live
@@ -66,7 +68,7 @@ from anteroom.services.marketplace_delist import removed_marketplaces
 from anteroom.services.offer_analytics import offer_analytics, offer_log
 from anteroom.services.photos import cover_thumb_url
 from anteroom.services.unsent_edits import unsent_edits
-from anteroom.services.validation import validate_listing
+from anteroom.services.marketplaces import KNOWN_MARKETPLACES, get_selected_marketplaces
 from anteroom.services.vendoo_import import merge_notes, parse_notes
 from anteroom.version import app_version
 
@@ -430,6 +432,9 @@ def tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Create a new local draft listing in Anteroom. Does NOT publish to any "
                 "marketplace; publishing is publish_listing, and only when the seller allows it. "
+                "A title (or other field) passed here is locked as the seller's own value and "
+                "kept by generation; omit title when creating a draft for generate_listings so "
+                "generation writes the title from the photos. "
                 "To add photos afterwards, use add_listing_photos (inline base64) or "
                 "create_photo_upload_url (upload links for assistants that can run commands)."
                 + mcp_catalog_tools.WRITE_GUIDANCE
@@ -438,7 +443,14 @@ def tool_definitions() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "maxLength": 200},
+                    "title": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": (
+                            "Optional draft title. A title passed here is kept by generation; "
+                            "omit it to let generate_listings write the title."
+                        ),
+                    },
                     "description": {"type": "string", "maxLength": 20000},
                     "price": {"type": "number", "minimum": 0},
                     "originalPrice": {"type": "number", "minimum": 0},
@@ -467,7 +479,6 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "depop_specifics": {"type": "object"},
                     "etsy_specifics": {"type": "object"},
                 },
-                "required": ["title"],
                 "additionalProperties": False,
             },
         },
@@ -476,7 +487,10 @@ def tool_definitions() -> list[dict[str, Any]]:
             "title": "Edit listing",
             "description": (
                 "Stage local field edits on an existing listing (title, description, "
-                "condition, price, quantity, cost, SKU, category, marketplace attributes). "
+                "condition, price, quantity, cost, SKU, category, marketplace attributes), "
+                "or release seller-field locks with unlock_fields so generate_listings can "
+                "write those fields again. Any field set in fields is recorded in seller_fields "
+                "and kept by generation unless also listed in unlock_fields. "
                 "NEVER pushes to live marketplaces; edits on live listings stay as local "
                 "unsent edits until they are sent (send_unsent_edits, or the seller in Anteroom)."
                 + mcp_catalog_tools.WRITE_GUIDANCE
@@ -494,11 +508,22 @@ def tool_definitions() -> list[dict[str, Any]]:
                             "(title, description, condition, price, originalPrice, quantity, "
                             "cost, sku, brand, size, primaryColor, secondaryColor, category_path, "
                             "department, tags, material, style, care, flaws, measurements, "
-                            "labels, direct_category_ids, and <marketplace>_specifics)."
+                            "labels, direct_category_ids, seller_fields, and <marketplace>_specifics)."
+                        ),
+                    },
+                    "unlock_fields": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 200},
+                        "minItems": 1,
+                        "maxItems": 200,
+                        "description": (
+                            "Optional list of field paths to remove from seller_fields (e.g. ['title'] "
+                            "or ['title', 'ebay_specifics.title']) so generate_listings can rewrite them. "
+                            "Can be passed on its own or alongside fields (e.g. fields={'title': ''})."
                         ),
                     },
                 },
-                "required": ["conversation_id", "fields"],
+                "required": ["conversation_id"],
                 "additionalProperties": False,
             },
         },
@@ -991,6 +1016,13 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     }
 
 
+def _checked_marketplaces(doc: dict[str, Any]) -> list[str]:
+    forms = doc.get(native_contract.KEY)
+    saved = [market for market in forms if market in KNOWN_MARKETPLACES] if isinstance(forms, dict) else []
+    chosen = set(get_selected_marketplaces()) | set(saved)
+    return [market for market in KNOWN_MARKETPLACES if market in chosen]
+
+
 def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     conv = ConversationRepo(db).get(conv_id)
@@ -1025,7 +1057,11 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         for p in photos
     ]
 
-    validation = validate_listing(copy.deepcopy(editable), len(photos), require_photos=True, include_formula_details=False)
+    # The saved version as scheduling and publishing check it, marketplace forms
+    # included, for every marketplace the seller sells on or has a form for.
+    checked = _checked_marketplaces(raw_doc)
+    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked,
+                                                 include_formula_details=False)
     notes = parse_notes(conv.notes)
     labels = inventory_labels.item_labels(notes, editable)
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
@@ -1048,6 +1084,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
             "can_send": validation.can_send,
             "errors": validation.errors,
             "warnings": validation.warnings,
+            "marketplaces": checked,
         },
         "etsy_eligible": etsy_eligible(editable),
         "marketplaces": direct,
@@ -1293,8 +1330,31 @@ def _normalize_incoming_fields(raw_fields: dict[str, Any]) -> dict[str, Any]:
     return mapped
 
 
+def _normalize_unlock_fields(raw_unlock: Any) -> set[str]:
+    if raw_unlock is None:
+        return set()
+    if not isinstance(raw_unlock, list) or not raw_unlock or len(raw_unlock) > 200:
+        raise McpToolError("unlock_fields must be a non-empty list of up to 200 field paths.")
+    paths: set[str] = set()
+    for item in raw_unlock:
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > 200:
+            raise McpToolError("Each entry in unlock_fields must be a non-empty string of at most 200 characters.")
+        path = item.strip()
+        if path == "color":
+            path = "primaryColor"
+        elif path == "category":
+            path = "category_path"
+        paths.add(path)
+    return paths
+
+
 def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    title = _require_str(args, "title", max_len=200)
+    raw_title = args.get("title")
+    if raw_title is not None and not isinstance(raw_title, str):
+        raise McpToolError("title must be a string.")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if len(title) > 200:
+        raise McpToolError("title must be at most 200 characters.")
     private_notes = args.get("private_notes")
     box_id = str(args.get("box_id") or "").strip() or None
     if box_id is not None:
@@ -1303,9 +1363,10 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
         if db.get(SourceBox, box_id) is None:
             raise McpToolError("Sourcing box not found.")
 
-    raw_fields = {k: v for k, v in args.items() if k not in {"private_notes", "box_id"}}
+    raw_fields = {k: v for k, v in args.items() if k not in {"private_notes", "box_id", "title"}}
     listing_data = _normalize_incoming_fields(raw_fields)
-    listing_data["title"] = title
+    if title:
+        listing_data["title"] = title
     editable_listing(listing_data)
 
     initial_notes_dict: dict[str, Any] = {}
@@ -1317,7 +1378,7 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
         )
     notes_str = json.dumps(initial_notes_dict) if initial_notes_dict else None
 
-    conv = Conversation(title=title, notes=notes_str, box_id=box_id, status="draft")
+    conv = Conversation(title=title or None, notes=notes_str, box_id=box_id, status="draft")
     db.add(conv)
     db.flush()
 
@@ -1335,10 +1396,15 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
 
 
 def _tool_edit_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    from anteroom.services.seller_overrides import locked_paths
+
     conv_id = _require_str(args, "conversation_id")
     raw_fields = args.get("fields")
-    if not isinstance(raw_fields, dict) or not raw_fields:
-        raise McpToolError("fields must be a non-empty object of listing fields to update.")
+    if raw_fields is not None and not isinstance(raw_fields, dict):
+        raise McpToolError("fields must be an object of listing fields to update.")
+    unlock_paths = _normalize_unlock_fields(args.get("unlock_fields"))
+    if not raw_fields and not unlock_paths:
+        raise McpToolError("Provide fields to update and/or unlock_fields.")
     expected_revision_id = args.get("expected_revision_id")
     if expected_revision_id is not None and not isinstance(expected_revision_id, str):
         raise McpToolError("expected_revision_id must be a string.")
@@ -1348,14 +1414,17 @@ def _tool_edit_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         raise McpToolError("Listing not found.")
     _assert_not_busy(db, conv_id)
 
-    updates = _normalize_incoming_fields(raw_fields)
+    updates = _normalize_incoming_fields(raw_fields) if raw_fields else {}
 
     listing_repo = ListingRepo(db)
     current = listing_repo.get_current(conv_id)
     revision = listing_repo.get_revision(current.current_revision_id) if current and current.current_revision_id else None
-    merged = copy.deepcopy(revision.listing_json) if revision and isinstance(revision.listing_json, dict) else {}
-    if not merged.get("title") and conv.title:
-        merged["title"] = conv.title
+    previous_doc = revision.listing_json if revision and isinstance(revision.listing_json, dict) else {}
+    merged = copy.deepcopy(previous_doc)
+
+    if "seller_fields" in updates and isinstance(updates["seller_fields"], list):
+        requested = {str(path).strip() for path in updates["seller_fields"] if isinstance(path, str) and path.strip()}
+        unlock_paths |= locked_paths(previous_doc) - requested
 
     for key, value in updates.items():
         if key in _SPECIFICS_KEYS and isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -1377,10 +1446,13 @@ def _tool_edit_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         source="mcp",
         expected_revision_id=expected_revision_id,
         commit=False,
+        unlock_fields=unlock_paths or None,
     )
     new_title = str(saved["listing"].get("title") or "").strip()
     if new_title and new_title != conv.title:
         conv.title = new_title
+    elif "title" in updates and not new_title:
+        conv.title = None
     db.commit()
 
     has_live = bool(

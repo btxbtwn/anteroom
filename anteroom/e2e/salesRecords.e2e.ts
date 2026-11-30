@@ -41,11 +41,19 @@ test("sales search, completeness and loss filters update records and exports", a
   await expect(page.getByRole("searchbox", { name: "Search sales" })).toHaveValue("");
   await page.getByRole("combobox", { name: "Sales period" }).click();
   await page.getByRole("option", { name: "Custom dates", exact: true }).click();
-  await expect(page.getByLabel("Sales from (UTC)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Sales from", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-  await expect(page.getByLabel("Sales from (UTC)", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Sales from", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Sales period" })).toContainText("Last 30 days");
 });
+
+function localToday(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 test("recorded amounts appear in sales records and missing data marks sold inventory", async ({ page, request, phone, createConversation }, info) => {
   const today = new Date().toISOString().slice(0, 10);
@@ -147,7 +155,7 @@ test("historical sales can be corrected entirely in Anteroom", async ({ page, re
   await expect(page.getByLabel("Sale price", { exact: true })).toHaveValue("40");
   await page.getByLabel("Fees", { exact: true }).fill("9");
   await page.getByLabel("Cost of goods", { exact: true }).fill("5");
-  await page.getByLabel("Date", { exact: true }).fill(new Date().toISOString().slice(0, 10));
+  await page.getByLabel("Date", { exact: true }).fill(localToday());
   await page.screenshot({ path: info.outputPath("imported-vendoo-details.png") });
   await page.getByRole("button", { name: "Save amounts", exact: true }).click();
   await page.getByRole("combobox", { name: "Sales completeness" }).click();

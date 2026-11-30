@@ -6,6 +6,64 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1363 — 2026-11-30
+
+- AI assistants can now create untitled drafts for listing generation so generated titles are written from the photos instead of keeping a placeholder title, and can unlock seller-locked fields on existing drafts before regenerating.
+
+## 0.1.1362 — 2026-11-30
+
+- Fixed tapping **Looks right** on Poshmark's closest-match category hint on a phone so it clears the hint and keeps the category instead of being intercepted by the **Fill Category with Ant** button's touch target.
+
+## 0.1.1361 — 2026-11-30
+
+- Refuse price pushes, automation approvals, and live auto-relist runs with 403 in sandbox mode before reaching marketplace code, while keeping local price edits and auto-relist dry runs working.
+
+## 0.1.1360 — 2026-11-30
+
+- Remove Suggestions from the sidebar, inventory rows, empty state, and iPhone inventory.
+
+## 0.1.1359 — 2026-11-30
+
+- Fix profit calculations so orders without a recorded shipping label cost never count buyer-paid shipping as profit, and show when fees or shipping costs are missing on Today and Analytics.
+- Align Analytics and Sales records date ranges with your local time zone and add a Today period filter so Today and Analytics match for evening sales.
+
+## 0.1.1358 — 2026-11-30
+
+- Normalize spelled-out letter sizes (such as XLARGE, X-LARGE, EXTRA LARGE, and XXLARGE) to standard abbreviations (XL, XXL) when reading size tags.
+
+## 0.1.1357 — 2026-11-30
+
+- Fix the browser-check configuration tests so they pass on Macs as well as release build servers.
+
+## 0.1.1356 — 2026-11-30
+
+- Center the item and trim excess padding when you use Remove background on its own in AI Studio.
+
+## 0.1.1355 — 2026-11-30
+
+- An AI agent's listing check now includes each marketplace's saved form, so a draft it calls ready is no longer refused when you schedule it.
+- When a marketplace form stops a draft from being scheduled, the message now names the marketplace, for example "Mercari: Shipping label…".
+
+## 0.1.1354 — 2026-11-30
+
+- Generating drafts and changing a category no longer re-reads the whole eBay category list each time, so drafts tie up the database less while many are generating.
+
+## 0.1.1353 — 2026-11-30
+
+- Anteroom clears eligible older copies of hosted listings after keeping the 20 most recent unreferenced versions. Versions needed for publishing, sale handling, and price history stay available.
+
+## 0.1.1352 — 2026-11-30
+
+- AI assistants connected to Anteroom can ask each draft to read its size tag and measurements from its saved photos before it generates, like Bulk upload's read buttons. Only blank Item Details fields are filled, a conflicting tag saves nothing, and each draft reports how its reads went.
+
+## 0.1.1351 — 2026-11-30
+
+- A new draft that comes out of generation with no weight now takes the weight its Mercari package already has, instead of stopping on "Weight is required". A weight you set yourself is never replaced, and no weight is guessed when the package has none.
+
+## 0.1.1350 — 2026-11-30
+
+- Stop a Poshmark offer automation from re-reading a listing Poshmark reports as removed on every round: it is noted once in the automation's log as "Poshmark reports this listing was removed" and checked again a day later. Nothing is sent and the listing's status is not changed.
+
 ## 0.1.1349 — 2026-11-30
 
 - Filter the Listings sidebar, Inventory table, and iPhone inventory by multiple marketplaces an item is not listed on at the same time (for example, not listed on Mercari and Depop together), alongside Listed on and Not listed anywhere.

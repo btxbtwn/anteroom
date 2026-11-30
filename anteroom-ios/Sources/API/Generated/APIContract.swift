@@ -1008,6 +1008,10 @@ struct HomeToday: Codable, Hashable, Sendable {
     var profit: Double?
     /// How many of today's sales have their cost recorded.
     var profitKnown: Int
+    /// How many of today's sales with recorded cost also have fees recorded.
+    var feesKnown: Int = 0
+    /// How many of today's sales with recorded cost also have shipping cost recorded.
+    var shippingKnown: Int = 0
     var sharesSent: Int
     var offersSent: Int
     var automationActions: Int
@@ -1018,9 +1022,30 @@ struct HomeToday: Codable, Hashable, Sendable {
         case draftsCreated = "drafts_created"
         case unitsSold = "units_sold"
         case profitKnown = "profit_known"
+        case feesKnown = "fees_known"
+        case shippingKnown = "shipping_known"
         case sharesSent = "shares_sent"
         case offersSent = "offers_sent"
         case automationActions = "automation_actions"
+    }
+}
+
+extension HomeToday {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        date = try values.decode(String.self, forKey: .date)
+        timezone = try values.decode(String.self, forKey: .timezone)
+        unitsListed = try values.decode(Int.self, forKey: .unitsListed)
+        draftsCreated = try values.decode(Int.self, forKey: .draftsCreated)
+        unitsSold = try values.decode(Int.self, forKey: .unitsSold)
+        revenue = try values.decode(Double.self, forKey: .revenue)
+        profit = try values.decodeIfPresent(Double.self, forKey: .profit)
+        profitKnown = try values.decode(Int.self, forKey: .profitKnown)
+        feesKnown = try values.decodeIfPresent(Int.self, forKey: .feesKnown) ?? 0
+        shippingKnown = try values.decodeIfPresent(Int.self, forKey: .shippingKnown) ?? 0
+        sharesSent = try values.decode(Int.self, forKey: .sharesSent)
+        offersSent = try values.decode(Int.self, forKey: .offersSent)
+        automationActions = try values.decode(Int.self, forKey: .automationActions)
     }
 }
 
@@ -1695,7 +1720,7 @@ extension VirtualModel {
 struct WorkspaceRuntime: Codable, Hashable, Sendable {
     /// One of: hosted.
     var mode: String
-    /// One of: inventory, listing_fields, photos, preferences, generation, assistant, suggestions, marketplace_actions, marketplace_sessions, photo_edits, photo_background, chat_attachments, bulk_actions, bulk_edit, bulk_copy, bulk_delete, bulk_regenerate, bulk_markdowns, catalog_categories, ebay_offers, account_deletion, managed_ai, managed_photoroom, photo_studio, listing_videos.
+    /// One of: inventory, listing_fields, photos, preferences, generation, assistant, marketplace_actions, marketplace_sessions, photo_edits, photo_background, chat_attachments, bulk_actions, bulk_edit, bulk_copy, bulk_delete, bulk_regenerate, bulk_markdowns, catalog_categories, ebay_offers, account_deletion, managed_ai, managed_photoroom, photo_studio, listing_videos.
     var features: [String]
     var views: [String]
     /// Marketplaces whose native form the editor can show.

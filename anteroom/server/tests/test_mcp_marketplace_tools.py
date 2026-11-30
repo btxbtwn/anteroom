@@ -620,3 +620,43 @@ def test_hosted_connected_app_needs_the_seller_to_choose_marketplaces(cloud, sig
     assert not is_error, saved
     (_, kwargs), = services["save_draft"].calls
     assert kwargs["requested_by"] == "mcp:Claude" and kwargs["_seller"] == USER_ID
+
+
+def test_get_listing_and_scheduling_give_one_answer_naming_the_marketplace(monkeypatch, services):
+    """#2299: a draft get_listing calls ready is not refused when the agent schedules it."""
+    from test_draft_scheduling_and_auto_relist import _valid_listing_json
+
+    from anteroom.services import marketplaces, native_contract
+
+    monkeypatch.setattr(marketplaces, "read_settings", lambda: {"marketplaces": []})
+    listing = _valid_listing_json(direct_category_ids={"mercari": "303"},
+                                  mercari_specifics={"package": {"fitsShoebox": "yes"}})
+    fields = [{"path": "mercari_specifics.package.fitsShoebox", "label": "Will your item fit in a shoebox?",
+               "required": True, "options": ["Yes", "No"]}]
+    listing[native_contract.KEY] = native_contract.capture(
+        listing, {"mercari": {"category_id": "303", "fields": fields}}, ["mercari"])
+    listing["direct_category_ids"] = {"mercari": "999"}  # changed after the form was loaded
+    with SessionLocal() as db:
+        conv = ConversationRepo(db).create(title=listing["title"])
+        db.add(Photo(id=uuid.uuid4().hex[:12], conversation_id=conv.id, original_filename="a.jpg",
+                     stored_filename="a.jpg", mime_type="image/jpeg", size_bytes=1024, display_order=0))
+        db.commit()
+        conv_id = conv.id
+        revision_id = save_revision(db, conv_id, listing, "manual").id
+
+    client = TestClient(app)
+    _, bearer = _token(client, "Claude", marketplaces="publish")
+    read, is_error = _call(client, "get_listing", {"conversation_id": conv_id}, bearer)
+    assert not is_error, read
+    validation = read["validation"]
+    assert validation["valid"] is False and validation["marketplaces"] == ["mercari"]
+    stale = "Mercari: The form's category or dependent choices changed. Reload its fields before listing."
+    assert stale in [error["message"] for error in validation["errors"]]
+
+    when = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    refused, is_error = _call(client, "publish_listing", {
+        "conversation_id": conv_id, "marketplaces": ["mercari"], "expected_revision_id": revision_id,
+        "confirm": True, "publish_at": when}, bearer)
+    assert is_error
+    assert refused["error"] == f"Draft is not valid yet: {validation['errors'][0]['message']} Nothing was scheduled."
+    assert services["list_now"].calls == []

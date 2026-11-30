@@ -13,7 +13,6 @@ from anteroom.routes.hosted_workspace import inventory_response
 from anteroom.services import schema_migrations
 from anteroom.services.account_import import _row
 from anteroom.services.inventory_analytics import load_rows
-from anteroom.services.suggestions import _listing_rows
 
 
 def test_inventory_reads_do_not_extract_large_marketplace_forms(migration_engine):  # noqa: F811
@@ -46,7 +45,6 @@ def test_inventory_reads_do_not_extract_large_marketplace_forms(migration_engine
 
         event.listen(engine, "before_cursor_execute", capture)
         try:
-            suggestion = _listing_rows(db)[0]
             analytics = load_rows(db)[0]
             from anteroom.services import hosted_read_snapshots as snapshots
 
@@ -65,7 +63,6 @@ def test_inventory_reads_do_not_extract_large_marketplace_forms(migration_engine
             assert all(isinstance(value, int) and value >= 0 for value in phases.values())
         finally:
             event.remove(engine, "before_cursor_execute", capture)
-        assert suggestion[3:] == ("Example", ["Men", "Coats"], ["Winter"], "Wool coat", "Coat", ["Wool"])
         assert analytics.price == 42 and analytics.cost == 5
         assert summary["sku"] == "coat-1" and summary["price"] == 42 and summary["quantity"] == 2
         assert summary["scheduled_publish_at"] == "2030-01-02T15:30:00Z"
@@ -339,39 +336,6 @@ def test_analytics_reads_paid_lines_once(migration_engine, monkeypatch):  # noqa
         monkeypatch.setattr(item_status, "read_paid_lines", counted)
         inventory_analytics._read_analytics_inputs(db, None)
         assert calls == 1
-
-
-def test_suggestions_reads_compact_columns_without_listing_json(migration_engine):  # noqa: F811
-    from anteroom.services.suggestions import list_suggestions
-
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
-    with Session(engine) as db:
-        db.add(Conversation(id="item", title="Coat", status="draft"))
-        db.flush()
-        db.add(ListingRevision(id="rev", conversation_id="item", source="test", listing_json={
-            "title": "Wool coat", "brand": "Example",
-        }))
-        db.flush()
-        db.add(Listing(conversation_id="item", current_revision_id="rev", validation_status="error"))
-        db.commit()
-
-        statements: list[str] = []
-
-        def capture(_connection, _cursor, statement, _parameters, _context, _many):
-            if statement.lstrip().upper().startswith("SELECT"):
-                statements.append(statement)
-
-        event.listen(engine, "before_cursor_execute", capture)
-        try:
-            cards = list_suggestions(db)
-        finally:
-            event.remove(engine, "before_cursor_execute", capture)
-        assert [card["kind"] for card in cards] == ["fix_validation"]
-        assert not any("listing_json" in sql for sql in statements)
-        conv_queries = [sql for sql in statements if "conversations" in sql]
-        assert conv_queries
-        assert not any("updated_at" in sql or "box_id" in sql for sql in conv_queries)
 
 
 def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_cache(migration_engine):  # noqa: F811

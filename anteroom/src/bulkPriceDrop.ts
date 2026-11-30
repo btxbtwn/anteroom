@@ -5,7 +5,7 @@
  * Vendoo until the seller presses Update Vendoo on each listing.
  */
 
-import type { MarkdownApplyResult, MarkdownDropRequest, MarkdownPreviewRow, Suggestion } from "./api/types";
+import type { MarkdownApplyResult, MarkdownDropRequest, MarkdownPreviewRow } from "./api/types";
 
 export type MarkdownDraft = {
   id: string;
@@ -111,11 +111,6 @@ export function markdownSummary(outcomes: readonly MarkdownOutcome[]): string {
   if (saved) parts.push(`${saved} ${saved === 1 ? "price" : "prices"} dropped in Anteroom`);
   if (failed) parts.push(`${failed} not changed`);
   return parts.join(", ") || "No prices changed";
-}
-
-/** The stale listings the Suggestions feed is asking the seller to refresh or mark down. */
-export function staleSuggestionIds(suggestions: readonly Pick<Suggestion, "conversation_id" | "kind">[]): string[] {
-  return suggestions.filter((item) => item.kind === "stale_active").map((item) => item.conversation_id);
 }
 
 /** Refused rows must never be described as saved edits. */

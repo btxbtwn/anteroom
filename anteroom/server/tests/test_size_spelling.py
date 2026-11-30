@@ -3,7 +3,7 @@
 import pytest
 
 from anteroom.services.ebay_fields import ebay_size_for_type
-from anteroom.models.sizes import letter_size, size_choice
+from anteroom.models.sizes import canonical_size, letter_size, size_choice
 from anteroom.services.validation import validate_listing
 from anteroom.services.direct_preflight import _unresolved
 from anteroom.services.listing_generate import align_size_fields
@@ -13,10 +13,24 @@ EBAY_SIZES = {size: size for size in ("XS", "S", "M", "L", "XL", "2XL", "3XL", "
 
 
 @pytest.mark.parametrize(("size", "letters"), [
-    ("XXL", "2XL"), ("2X", "2XL"), ("xx-large", "2XL"), ("XXXL", "3XL"), ("XXS", "2XS"), ("Large", "L"), ("M", "M"),
+    ("XXL", "2XL"), ("2X", "2XL"), ("xx-large", "2XL"), ("Extra Extra Large", "2XL"),
+    ("XXXL", "3XL"), ("XXS", "2XS"), ("Extra Extra Small", "2XS"), ("Large", "L"), ("M", "M"),
 ])
 def test_letter_sizes_read_as_counted_letters(size, letters):
     assert letter_size(size) == letters
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("XLARGE", "XL"), ("X-LARGE", "XL"), ("EXTRA LARGE", "XL"), ("Extra-Large", "XL"),
+    ("XXLARGE", "XXL"), ("XX-LARGE", "XXL"), ("EXTRA EXTRA LARGE", "XXL"), ("XXXLARGE", "XXXL"),
+    ("2X-Large", "2XL"), ("3X-Large", "3XL"), ("Small", "S"), ("Medium", "M"), ("Large", "L"),
+    ("X-Small", "XS"), ("Extra Small", "XS"), ("XX-Small", "XXS"), ("Extra Extra Small", "XXS"),
+    ("xl", "XL"), ("m", "M"), ("xxl", "XXL"), ("2xl", "2XL"), ("2x", "2X"),
+    ("34x32", "34x32"), ("10.5", "10.5"), ("One Size", "One Size"), ("XL (18/20)", "XL (18/20)"),
+    ("0", "0"), ("00", "00"), ("PS", "PS"), ("2T", "2T"), ("IT 48", "IT 48"), ("", ""),
+])
+def test_canonical_size_shortens_spelled_out_letter_sizes_and_keeps_others(raw, expected):
+    assert canonical_size(raw) == expected
 
 
 @pytest.mark.parametrize("size", ["One Size", "34", "XL (18/20)", "IT 48", ""])

@@ -214,7 +214,10 @@ def _frame_cutout(data: bytes, background: str) -> bytes:
     except ValueError as exc:
         raise PhotoroomError("Photoroom returned an unreadable cutout.") from exc
     cutout = cutout.convert("RGBA")
-    bounds = cutout.getchannel("A").getbbox()
+    # Faint mask residue can reach the original borders. Ignore opacity below
+    # 6% for framing and keep the original alpha when compositing the crop.
+    alpha_lookup = [0 if opacity < 16 else 255 for opacity in range(256)]
+    bounds = cutout.getchannel("A").point(alpha_lookup).getbbox()
     if bounds is None:
         raise PhotoroomError("Photoroom returned an empty cutout.")
     subject = ImageOps.contain(cutout.crop(bounds), cutout.size, Image.Resampling.LANCZOS)

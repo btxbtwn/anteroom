@@ -234,11 +234,44 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         else:
             # An agent's edit over MCP sets categories on purpose, like the seller's own (#2076),
             # so the old category's answers are cleared as on the seller's own save.
+            seed = before
+            mcp_seller_fields: list[str] | None = None
+            mcp_present_before: set[str] = set()
             if source == "mcp":
+                from anteroom.services.seller_overrides import SELLER_FIELDS, get_path, locked_paths
+
                 native_contract.invalidate_dependents(before, listing_json)
-            native_contract.constrain_generated(listing_json, before, freeze_categories=source not in {
+                raw_mcp_locks = listing_json.get(SELLER_FIELDS)
+                mcp_seller_fields = copy.deepcopy(raw_mcp_locks) if isinstance(raw_mcp_locks, list) else []
+                mcp_present_before = {
+                    path for path in mcp_seller_fields if get_path(listing_json, path) is not None
+                }
+                # Drop any locks released by the MCP edit from `seed` so constrain_generated
+                # neither copies old locks back nor restores unlocked native values from `before`.
+                if before.get(SELLER_FIELDS):
+                    kept_locks = sorted(locked_paths(before) & locked_paths(listing_json))
+                    seed = dict(before)
+                    if kept_locks:
+                        seed[SELLER_FIELDS] = kept_locks
+                    else:
+                        seed.pop(SELLER_FIELDS, None)
+            native_contract.constrain_generated(listing_json, seed, freeze_categories=source not in {
                 "native_fields", "native_categories", "vendoo_prepare", "category_analysis", "category_schema_cache", "mcp"},
                 keep_evidence=source == "native_fields", use_saved_defaults=use_saved_defaults)
+            if source == "mcp":
+                from anteroom.services.seller_overrides import SELLER_FIELDS, get_path
+
+                if mcp_seller_fields:
+                    kept_after = [
+                        path for path in mcp_seller_fields
+                        if path not in mcp_present_before or get_path(listing_json, path) is not None
+                    ]
+                    if kept_after:
+                        listing_json[SELLER_FIELDS] = kept_after
+                    else:
+                        listing_json.pop(SELLER_FIELDS, None)
+                else:
+                    listing_json.pop(SELLER_FIELDS, None)
     elif native_contract.KEY in listing_json:
         compacted = choice_lists.compact_contracts(listing_json[native_contract.KEY])
         if compacted is not listing_json[native_contract.KEY]:

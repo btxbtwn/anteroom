@@ -32,7 +32,7 @@ export interface SalesLedgerRow {
   net_revenue: string | null;
   profit: string | null;
 }
-export interface SalesLedgerFilters { start: string; end: string; marketplace?: string; conversation_id?: string; q?: string; attention?: string; sort?: string }
+export interface SalesLedgerFilters { start: string; end: string; marketplace?: string; conversation_id?: string; q?: string; attention?: string; sort?: string; timezone?: string }
 /** Amounts left out keep their saved value. */
 export type FinancialSave = { currency: string } & Partial<Record<FinancialField, string | null>> & { expected_revision: number; expected_order_basis: string; sold_on?: string | null };
 export interface SalesLedgerPage {
@@ -53,7 +53,7 @@ export function salesLedgerParams(filters: SalesLedgerFilters, page?: number): s
   const params = new URLSearchParams({ start: filters.start, end: filters.end });
   if (filters.marketplace) params.set("marketplace", filters.marketplace);
   if (filters.conversation_id) params.set("conversation_id", filters.conversation_id);
-  for (const key of ["q", "attention", "sort"] as const) if (filters[key]) params.set(key, filters[key]);
+  for (const key of ["q", "attention", "sort", "timezone"] as const) if (filters[key]) params.set(key, filters[key]);
   if (page != null) params.set("page", String(page));
   return params.toString();
 }
@@ -64,6 +64,7 @@ export interface SalesOverviewFigures {
   profit: number | null;
   profit_known: number;
   fees_known: number;
+  shipping_known?: number;
   median_days: number | null;
   days_known: number;
   sell_through: number | null;
@@ -79,9 +80,10 @@ export interface SalesOverview {
   weeks_truncated: boolean;
   marketplaces: { id: string; count: number; revenue: number; revenue_known: number }[];
 }
-export function salesOverviewParams(filters: { start: string | null; end: string; marketplace?: string }): string {
+export function salesOverviewParams(filters: { start: string | null; end: string; marketplace?: string; timezone?: string }): string {
   const params = new URLSearchParams({ end: filters.end });
   if (filters.start) params.set("start", filters.start);
   if (filters.marketplace) params.set("marketplace", filters.marketplace);
+  if (filters.timezone) params.set("timezone", filters.timezone);
   return params.toString();
 }

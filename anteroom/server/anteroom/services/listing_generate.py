@@ -1324,6 +1324,36 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
         listing[f"{market}_specifics"] = block
 
 
+def _weight_from_mercari_package(listing: dict) -> bool:
+    """Give a generated listing with no weight the weight its Mercari package answers (#2306).
+
+    A General weight is whole pounds plus the ounces left over, so 1 lb 0 oz is a
+    weight; only 0 lb 0 oz (or none) is missing. Nothing is estimated: without a
+    package weight the listing stays without one and validation asks for it.
+    """
+    import math
+
+    def ounces_of(pounds: str | float | None, ounces: str | float | None) -> float | None:
+        try:
+            total = float(pounds or 0) * 16 + float(ounces or 0)
+        except (TypeError, ValueError):
+            return None
+        return total if math.isfinite(total) else None
+
+    general = ounces_of(listing.get("weight_lb"), listing.get("weight_oz"))
+    if general is None or general > 0:
+        return False
+    mercari = listing.get("mercari_specifics")
+    package = mercari.get("package") if isinstance(mercari, dict) else None
+    if not isinstance(package, dict):
+        return False
+    total = ounces_of(package.get("pounds"), package.get("ounces"))
+    if total is None or total <= 0:
+        return False
+    listing["weight_lb"], listing["weight_oz"] = divmod(math.ceil(total), 16)
+    return True
+
+
 def apply_send_readiness_fixes(listing: dict) -> bool:
     """Deterministic fixes so generated listings clear common Send blockers."""
     from anteroom.services.validation import normalize_listing_dropdowns
@@ -1876,6 +1906,8 @@ def persist_generated_listing(
     for key in ("weight_lb", "weight_oz"):
         if is_locked(seed, key):
             listing[key] = seed.get(key)
+    if not any(is_locked(seed, key) for key in ("weight_lb", "weight_oz")):
+        _weight_from_mercari_package(listing)
     apply_send_readiness_fixes(listing)
     if revisions:
         selected = revisions[0].listing_json

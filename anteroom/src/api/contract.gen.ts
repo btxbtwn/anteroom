@@ -524,6 +524,10 @@ export interface HomeToday {
   profit?: number | null;
   /** How many of today's sales have their cost recorded. */
   profit_known: number;
+  /** How many of today's sales with recorded cost also have fees recorded. */
+  fees_known?: number;
+  /** How many of today's sales with recorded cost also have shipping cost recorded. */
+  shipping_known?: number;
   shares_sent: number;
   offers_sent: number;
   automation_actions: number;
@@ -871,7 +875,7 @@ export interface VirtualModel {
 /** What this hosted server offers the signed-in seller. */
 export interface WorkspaceRuntime {
   mode: "hosted";
-  features: ("inventory" | "listing_fields" | "photos" | "preferences" | "generation" | "assistant" | "suggestions" | "marketplace_actions" | "marketplace_sessions" | "photo_edits" | "photo_background" | "chat_attachments" | "bulk_actions" | "bulk_edit" | "bulk_copy" | "bulk_delete" | "bulk_regenerate" | "bulk_markdowns" | "catalog_categories" | "ebay_offers" | "account_deletion" | "managed_ai" | "managed_photoroom" | "photo_studio" | "listing_videos")[];
+  features: ("inventory" | "listing_fields" | "photos" | "preferences" | "generation" | "assistant" | "marketplace_actions" | "marketplace_sessions" | "photo_edits" | "photo_background" | "chat_attachments" | "bulk_actions" | "bulk_edit" | "bulk_copy" | "bulk_delete" | "bulk_regenerate" | "bulk_markdowns" | "catalog_categories" | "ebay_offers" | "account_deletion" | "managed_ai" | "managed_photoroom" | "photo_studio" | "listing_videos")[];
   views: string[];
   /** Marketplaces whose native form the editor can show. */
   marketplace_forms: string[];

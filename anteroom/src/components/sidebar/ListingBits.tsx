@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { CheckIcon, ImageIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/** Square cover thumbnail shared by sidebar rows, suggestions and bulk dialogs. */
+/** Square cover thumbnail shared by sidebar rows and bulk dialogs. */
 export function ListingThumb({ src, dimmed = false, className }: { src?: string | null; dimmed?: boolean; className?: string }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const showImage = Boolean(src) && src !== failedSrc;

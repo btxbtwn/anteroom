@@ -50,6 +50,48 @@ class SettleTest(unittest.TestCase):
         result = settle({"tag": "found", "sizes": ["32 x 30"]}, {"tag": "found", "sizes": ["32×30"]})
         self.assertEqual((result["status"], result["size"]), ("accepted", "32 x 30"))
 
+    def test_spelled_out_letter_sizes_normalize_to_canonical_abbreviations(self):
+        cases = [
+            ("XLARGE", "XL"),
+            ("X-LARGE", "XL"),
+            ("EXTRA LARGE", "XL"),
+            ("Extra-Large", "XL"),
+            ("XXLARGE", "XXL"),
+            ("XX-LARGE", "XXL"),
+            ("EXTRA EXTRA LARGE", "XXL"),
+            ("XXXLARGE", "XXXL"),
+            ("2X-Large", "2XL"),
+            ("Small", "S"),
+            ("MEDIUM", "M"),
+            ("Large", "L"),
+            ("X-SMALL", "XS"),
+            ("EXTRA SMALL", "XS"),
+            ("XX-Small", "XXS"),
+            ("xl", "XL"),
+        ]
+        for printed, expected in cases:
+            with self.subTest(printed=printed):
+                result = settle({"tag": "found", "sizes": [printed]}, {"tag": "found", "sizes": [printed]})
+                self.assertEqual(result, {"status": "accepted", "size": expected, "sizes": [expected]})
+
+    def test_spelled_out_and_short_reads_agree(self):
+        for first, second, expected in (
+            ("XLARGE", "XL", "XL"),
+            ("X-LARGE", "EXTRA LARGE", "XL"),
+            ("XXLARGE", "XXL", "XXL"),
+            ("Large", "L", "L"),
+            ("Extra Small", "XS", "XS"),
+        ):
+            with self.subTest(first=first, second=second):
+                result = settle({"tag": "found", "sizes": [first]}, {"tag": "found", "sizes": [second]})
+                self.assertEqual(result, {"status": "accepted", "size": expected, "sizes": [expected]})
+
+    def test_non_letter_sizes_stay_intact(self):
+        for size in ("34x32", "10.5", "One Size", "32W 30L", "2T", "PS", "XL (18/20)", "00", "2X"):
+            with self.subTest(size=size):
+                result = settle({"tag": "found", "sizes": [size]}, {"tag": "found", "sizes": [size]})
+                self.assertEqual((result["status"], result["size"]), ("accepted", size))
+
     def test_a_nested_answer_is_not_a_size(self):
         for sizes in ([["S", "XL"]], [{"size": "M"}], ["M", ["S", "XL"]], ["M", {"size": "M"}]):
             with self.subTest(sizes=sizes):
@@ -102,6 +144,12 @@ class ReadSizeTagsRouteTest(unittest.TestCase):
         response = self.post(provider, [_photo()])
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {"photos_read": 1, "status": "accepted", "size": "0", "sizes": ["0"]})
+
+    def test_spelled_out_tag_returns_canonical_size(self):
+        provider = FakeProvider([{"tag": "found", "sizes": ["XLARGE"]}, {"tag": "found", "sizes": ["XL"]}])
+        response = self.post(provider, [_photo()])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"photos_read": 1, "status": "accepted", "size": "XL", "sizes": ["XL"]})
 
     def test_a_conflict_comes_back_without_a_size(self):
         provider = FakeProvider([{"tag": "found", "sizes": ["8"]}, {"tag": "found", "sizes": ["6"]}])

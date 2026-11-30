@@ -302,6 +302,31 @@ def test_sandbox_never_calls_photoroom(monkeypatch):
 # --- AI Studio on listing photos ----------------------------------------------------------
 
 
+def test_plain_background_removal_centers_the_saved_subject_despite_faint_mask_residue(env, monkeypatch):
+    from anteroom.services.keychain import write_slot
+
+    write_slot(photoroom.KEY_ACCOUNT, KEY)
+    cutout = Image.new("RGBA", (400, 300), (255, 0, 0, 1))
+    cutout.paste("blue", (10, 20, 60, 120))
+    encoded = BytesIO()
+    cutout.save(encoded, "PNG")
+    seen = _mock_photoroom(monkeypatch, lambda _: httpx.Response(200, content=encoded.getvalue()))
+
+    response = env.client.post(env.studio, json={
+        "photo_ids": [env.photos[0].id], "options": {"remove_background": True},
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.json()["errors"] == []
+    request, = seen
+    assert str(request.url) == photoroom.REMOVE_BACKGROUND_ENDPOINT
+    saved = _stored(env, env.photos[0])
+    # The blue subject should be 150 × 300 after fitting and centered horizontally.
+    subject_bounds = saved.getchannel("R").point([255] * 128 + [0] * 128).getbbox()
+    assert saved.size == (400, 300)
+    assert subject_bounds == (125, 0, 275, 300)
+
+
 def test_batch_ai_studio_keeps_each_original_and_reset_returns_to_it(env, monkeypatch):
     from anteroom.services.keychain import write_slot
 

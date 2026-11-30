@@ -199,6 +199,9 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertIn("unscheduled", statuses)
 
     def test_run_due_scheduled_publishes_named_markets_and_records_failures(self):
+        from anteroom.repositories.revision_retention import prune_listing
+        from test_revision_retention import seed_older_copies
+
         c_ok, _l1, rev_ok = self._create_draft("Scheduled Success")
         c_fail, _l2, rev_fail = self._create_draft("Scheduled Failure")
         base_now = _now()
@@ -210,6 +213,14 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         draft_scheduling.schedule_draft(
             self.db, c_fail.id, publish_at=due_time, marketplaces=["mercari"], confirm=True, now=base_now
         )
+        older = seed_older_copies(self.db, rev_ok)
+        rev_ok.parent_revision_id = older[-2].id
+        older[-2].parent_revision_id = older[-1].id
+        self.db.commit()
+        baseline = draft_scheduling._quantity_baseline(self.db, c_ok.id)
+        self.assertEqual(prune_listing(self.db, c_ok.user_id, c_ok.id), 2)
+        self.db.commit()
+        self.assertEqual(draft_scheduling._quantity_baseline(self.db, c_ok.id), baseline)
 
         # Before due time: nothing publishes.
         early = asyncio.run(draft_scheduling.run_due_scheduled_publishes(now=base_now + timedelta(minutes=5)))

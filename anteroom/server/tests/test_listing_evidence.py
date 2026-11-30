@@ -150,8 +150,14 @@ def test_evidence_survives_regeneration_and_is_deleted_with_listing(workspace):
 
 
 def test_revision_restore_supersedes_current_corrections_without_teaching_related_preferences(workspace):
+    from anteroom.repositories.revision_retention import prune_listing
+    from test_revision_retention import seed_older_copies
+
     db, conv, original, client = workspace
     changed = client.put(f"/api/conversations/{conv.id}/listing", json={"expected_revision_id": ConversationRepo(db).current_revision_id(conv.id) or "", "listing": {**original.listing_json, "size": "M"}}).json()
+    seed_older_copies(db, original)
+    assert prune_listing(db, conv.user_id, conv.id) == 3
+    db.commit()
     response = client.post(f"/api/conversations/{conv.id}/revisions/{original.id}/restore", json={"expected_revision_id": changed["revision_id"]})
     assert response.status_code == 200
     context = corrections_context(db, conv.id, original.listing_json)

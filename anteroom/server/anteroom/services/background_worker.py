@@ -88,6 +88,8 @@ async def _execute(task_id, token):
         return await handler(task_id, token, task)
     assert conversation_id is not None  # a draft task without one was refused above
     if kind == 'generate':
+        if payload.get('reads'):
+            await _read_before_generating(task_id, token, conversation_id, payload['reads'])
         response = await generate_listing(conversation_id)
     elif kind == 'chat':
         response = await run_message(conversation_id, ChatMessage(text=payload['text']),
@@ -115,6 +117,22 @@ async def _execute(task_id, token):
     if failed:
         raise RuntimeError('The draft task failed. Review the conversation before retrying.')
     return False
+
+
+async def _read_before_generating(task_id, token, conversation_id, reads):
+    """Reads an agent asked for (``generate_listings``) run first; their outcome is journaled with the task.
+
+    A failed or ambiguous read still lets the draft generate from what Item Details
+    hold; only a Stop or a lost lease ends the task here.
+    """
+    from anteroom.services import mcp_generation_tools, mcp_reading_tools
+
+    status = f'event: status\ndata: {mcp_reading_tools.READING_LABEL}\n\n'
+    await asyncio.to_thread(queue.append_events, task_id, token, [status])
+    outcome = await mcp_reading_tools.read_before_generating(
+        conversation_id, size_tag=bool(reads.get('size_tag')), measurements=bool(reads.get('measurements')),
+        garment=reads.get('garment'))
+    await asyncio.to_thread(queue.append_events, task_id, token, [mcp_generation_tools.reading_frame(outcome)])
 
 
 HEARTBEAT_INTERVAL_S = 20.0

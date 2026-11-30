@@ -98,8 +98,10 @@ describe("local sales records", () => {
     expect(rows.match(/Missing shipping the buyer paid, shipping you paid/g)).toHaveLength(2);
   });
   it("encodes filters and keeps pagination out of full-period exports", () => {
-    const filters = { start: "2026-10-01", end: "2026-10-26", marketplace: "ebay", conversation_id: "coat&hat" };
-    expect(new URLSearchParams(salesLedgerParams(filters)).get("conversation_id")).toBe("coat&hat");
+    const filters = { start: "2026-10-01", end: "2026-10-26", marketplace: "ebay", conversation_id: "coat&hat", timezone: "America/Chicago" };
+    const encoded = new URLSearchParams(salesLedgerParams(filters));
+    expect(encoded.get("conversation_id")).toBe("coat&hat");
+    expect(encoded.get("timezone")).toBe("America/Chicago");
     expect(salesLedgerParams(filters)).not.toContain("page=");
     expect(salesLedgerParams(filters, 2)).toContain("page=2");
   });

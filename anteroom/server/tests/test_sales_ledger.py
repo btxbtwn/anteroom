@@ -270,6 +270,32 @@ def test_imported_sale_can_fill_missing_amounts_and_date_without_vendoo(ledger):
     assert ledger.client.get("/api/conversations/coat").json()["missing_sale_data"] == []
 
 
+def test_amounts_only_save_keeps_the_sellers_date_override(ledger):
+    imported_sale(ledger, marketplace="poshmark")
+    row = report(ledger, marketplace="poshmark")["rows"][0]
+
+    def put(row, **changes):
+        body = {key: value for key, value in row["financials"].items() if key != "sold_on"}
+        response = ledger.client.put(f"/api/sales-ledger/{row['id']}/financials", json={
+            **body, **changes,
+            "expected_revision": row["financial_revision"], "expected_order_basis": row["order_basis"],
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    dated = put(row, sold_on="2020-03-04")
+    kept = put(dated, fees="9")
+    stored = ledger.db.get(MarketplaceSale, row["id"], populate_existing=True)
+    assert stored.financials["sold_on"] == "2020-03-04"
+    assert kept["sold_at"].startswith("2020-03-04")
+
+    cleared = put(kept, sold_on=None)
+    put(cleared, fees="7")
+    stored = ledger.db.get(MarketplaceSale, row["id"], populate_existing=True)
+    assert "sold_on" in stored.financials and stored.financials["sold_on"] is None
+    assert stored.sold_at is None
+
+
 def test_imported_sale_rejects_changes_from_an_outdated_import(ledger):
     imported_sale(ledger, marketplace="poshmark")
     row = report(ledger, marketplace="poshmark")["rows"][0]
@@ -571,3 +597,51 @@ def test_invalid_money_reports_seller_instruction_without_validator_prefix(value
     with pytest.raises(ValidationError) as failed:
         FinancialEntry(currency="USD", shipping_credit=value)
     assert failed.value.errors()[0]["msg"] == message
+
+
+def test_sales_ledger_respects_seller_timezone(ledger):
+    # A sale at 2026-10-20 04:30 UTC is Oct 19 at 11:30 PM CDT (UTC-5).
+    prior = MarketplaceSale(
+        marketplace="depop", order_id="tz-prior", line_id="tz-prior-1", listing_id="l-prior",
+        quantity=1, order_status="paid", source="marketplace", state="dismissed",
+        conversation_id="coat",
+        sold_at=datetime(2026, 10, 19, 3, 0),
+        received_at=datetime(2026, 10, 19, 3, 0),
+    )
+    evening = MarketplaceSale(
+        marketplace="etsy", order_id="tz-evening", line_id="tz-evening-1", listing_id="l-evening",
+        quantity=1, order_status="paid", source="marketplace", state="dismissed",
+        conversation_id="coat",
+        sold_at=datetime(2026, 10, 20, 4, 30),
+        received_at=datetime(2026, 10, 20, 4, 30),
+    )
+    ledger.db.add_all([prior, evening])
+    ledger.db.commit()
+
+    response = ledger.client.get(
+        "/api/sales-ledger",
+        params={"start": "2026-10-19", "end": "2026-10-19", "timezone": "America/Chicago"},
+    )
+    assert response.status_code == 200
+    order_ids = [row["order_id"] for row in response.json()["rows"]]
+    assert "tz-evening" in order_ids
+    assert "tz-prior" not in order_ids
+
+    # Saving amounts without changing sold_on keeps the marketplace timestamp intact.
+    evening_row = next(row for row in response.json()["rows"] if row["order_id"] == "tz-evening")
+    saved = ledger.client.put(
+        f"/api/sales-ledger/{evening_row['id']}/financials",
+        params={"timezone": "America/Chicago"},
+        json={
+            "currency": "USD",
+            "item_revenue": "10.50",
+            "shipping_credit": "14.44",
+            "fees": "2.10",
+            "shipping_cost": "11.00",
+            "item_cost": "1.72",
+            "expected_revision": evening_row["financial_revision"],
+            "expected_order_basis": evening_row["order_basis"],
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["sold_at"] == "2026-10-20T04:30:00+00:00"

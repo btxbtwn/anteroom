@@ -157,7 +157,7 @@ SIZE_TAG_READ_ERRORS: Responses = {
 
 
 WorkspaceFeature = Literal[
-    "inventory", "listing_fields", "photos", "preferences", "generation", "assistant", "suggestions",
+    "inventory", "listing_fields", "photos", "preferences", "generation", "assistant",
     "marketplace_actions", "marketplace_sessions", "photo_edits", "photo_background", "chat_attachments",
     "bulk_actions", "bulk_edit", "bulk_copy", "bulk_delete", "bulk_regenerate", "bulk_markdowns",
     "catalog_categories", "ebay_offers", "account_deletion", "managed_ai", "managed_photoroom", "photo_studio",
@@ -644,6 +644,10 @@ class HomeToday(ContractModel):
     """Null until a sale today has its cost recorded."""
     profit_known: int
     """How many of today's sales have their cost recorded."""
+    fees_known: int = 0
+    """How many of today's sales with recorded cost also have fees recorded."""
+    shipping_known: int = 0
+    """How many of today's sales with recorded cost also have shipping cost recorded."""
     shares_sent: int
     offers_sent: int
     automation_actions: int

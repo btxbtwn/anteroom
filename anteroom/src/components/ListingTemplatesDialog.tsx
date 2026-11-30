@@ -62,7 +62,7 @@ function ApplyTemplateDialog({conversationId,onClose}:{conversationId:string;onC
     const data=await api.templates.preview(selected!.id,body);return{id:selected!.id,body:templateApproval(body,data),data};
   },retry:false,onSuccess:setReview});
   const apply=useMutation({mutationFn:()=>api.templates.apply(review!.id,review!.body),retry:false,onSuccess:()=>{
-    for(const key of ["conversations","analytics","sales-ledger","suggestions"])void client.invalidateQueries({queryKey:[key]});
+    for(const key of ["conversations","analytics","sales-ledger"])void client.invalidateQueries({queryKey:[key]});
     for(const key of ["listing","conversation","revisions"])void client.invalidateQueries({queryKey:[key,conversationId]});onClose();
   }});
   const busy=preview.isPending||apply.isPending||query.isFetching;

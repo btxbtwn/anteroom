@@ -200,11 +200,14 @@ def selling_costs(rows: list[AnalyticsItem], market: str, *, now: datetime) -> d
             and row.sold_at is not None and now - timedelta(weeks=52) <= row.sold_at <= now
             and row.sold_price is not None and row.sold_price > 0]
     charged = [row for row in sold if row.fees is not None]
+    shipped = [row for row in sold if row.shipping_cost is not None]
     revenue = sum(value for row in charged if (value := row.sold_price) is not None)
     return {
         "fee_percent": min(50.0, round(100 * sum(fee for row in charged if (fee := row.fees) is not None) / revenue, 1)) if revenue else None,
-        "shipping_cost": round(sum(max(0.0, row.shipping_cost - row.shipping_credit) for row in sold) / len(sold), 2)
-        if sold else None,
+        "shipping_cost": round(
+            sum(max(0.0, row.shipping_cost - row.shipping_credit) for row in shipped if row.shipping_cost is not None) / len(shipped), 2
+        )
+        if shipped else None,
     }
 
 

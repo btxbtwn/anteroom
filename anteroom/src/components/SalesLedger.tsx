@@ -1,9 +1,10 @@
 import { cn } from "../lib/utils";
-import { useDeferredValue, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, ListFilterIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
-import { lastThirtyDays, salesLedgerQuery, salesOverviewQuery } from "../api/pageQueries";
+import { browserTimeZone } from "../api/home";
+import { localDay, localLastThirtyDays, salesLedgerQuery, salesOverviewQuery, shiftIsoDay } from "../api/pageQueries";
 import { downloadFile } from "./downloadFile";
 import { dayRange, formatCurrency } from "./analyticsFormat";
 import { MissingAmountsNotice } from "./MissingAmounts";
@@ -25,7 +26,13 @@ export function ledgerMoney(value: string | null | undefined, currency: string |
   return value == null || !currency ? "Not recorded" : formatCurrency(value, currency);
 }
 
-const PERIOD_LABELS: Record<string, string> = { "30": "Last 30 days", "90": "Last 90 days", "365": "Last year", all: "All time", custom: "Custom dates" };
+function formatSaleDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? iso.slice(0, 10) : localDay(parsed);
+}
+
+const PERIOD_LABELS: Record<string, string> = { "1": "Today", "30": "Last 30 days", "90": "Last 90 days", "365": "Last year", all: "All time", custom: "Custom dates" };
 
 export function SalesLedgerSummary({ summary }: { summary: SalesLedgerPage["summary"] }) {
   // Dollar totals are in the figures above; other currencies keep their own.
@@ -51,7 +58,8 @@ export function SalesLedgerSummary({ summary }: { summary: SalesLedgerPage["summ
 export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => void }) {
 
   const queryClient = useQueryClient();
-  const [initial] = useState(() => lastThirtyDays());
+  const timezone = useMemo(() => browserTimeZone(), []);
+  const [initial] = useState(() => localLastThirtyDays());
   const today = initial.end;
   const [start, setStart] = useState(initial.start);
   const [end, setEnd] = useState(today);
@@ -66,18 +74,18 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const [editor, setEditor] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [exportError, setExportError] = useState("");
-  const filters = { start, end, q, attention, sort, ...(marketplace !== "all" ? { marketplace } : {}) };
+  const filters = { start, end, q, attention, sort, timezone, ...(marketplace !== "all" ? { marketplace } : {}) };
   const valid = Boolean(start && end && start >= "1970-01-01" && start <= end && end <= today);
   const query = useQuery({ ...salesLedgerQuery(filters, page),
     enabled: valid, refetchInterval: () => pollMs(15000) });
   const data = valid ? query.data : undefined;
   const allTime = period === "all";
   const overview = useQuery({
-    ...salesOverviewQuery(allTime ? null : start, end, marketplace),
+    ...salesOverviewQuery(allTime ? null : start, end, marketplace, timezone),
     enabled: valid, placeholderData: keepPreviousData, refetchInterval: () => pollMs(15000),
   });
   const filtered = search || attention !== "all" || marketplace !== "all" || sort !== "newest" || period !== "30";
-  const clearFilters = () => { setSearch(""); setAttention("all"); setMarketplace("all"); setSort("newest"); setPeriod("30"); setEnd(today); setStart(new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10)); setPage(1); };
+  const clearFilters = () => { setSearch(""); setAttention("all"); setMarketplace("all"); setSort("newest"); setPeriod("30"); setEnd(today); setStart(shiftIsoDay(today, -29)); setPage(1); };
   const refreshing = query.isFetching || overview.isFetching;
   const filterCount = [search, attention !== "all", marketplace !== "all", sort !== "newest"].filter(Boolean).length;
   const periodLabel = `${period === "custom" && valid ? dayRange(start, end) : PERIOD_LABELS[period]} · ${marketplace === "all" ? "All marketplaces" : marketplaceName(marketplace)}`;
@@ -108,7 +116,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
         <Select value={period} onValueChange={value => {
           if (!value) return;
           setPeriod(value); setPage(1);
-          if (value !== "custom") { setEnd(today); setStart(value === "all" ? "1970-01-01" : new Date(Date.parse(today) - (Number(value) - 1) * 86400000).toISOString().slice(0, 10)); }
+          if (value !== "custom") { setEnd(today); setStart(value === "all" ? "1970-01-01" : shiftIsoDay(today, -(Number(value) - 1))); }
         }}><SelectTrigger aria-label="Sales period" className="w-36 shrink-0 sm:w-auto sm:min-w-0"><SelectValue>{PERIOD_LABELS[period]}</SelectValue></SelectTrigger><SelectPopup>
           {Object.entries(PERIOD_LABELS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
         </SelectPopup></Select>
@@ -148,13 +156,13 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
       </div>
       {exportError ? <PageError message={exportError} /> : null}
       {period === "custom" ? <div className="flex flex-wrap items-end gap-3 text-xs">
-        <label className="block space-y-1">Sales from (UTC)<Input type="date" min="1970-01-01" max={end || today} value={start} onChange={(event) => { setStart(event.target.value); setPage(1); }} /></label>
-        <label className="block space-y-1">Through (UTC)<Input type="date" min={start || "1970-01-01"} max={today} value={end} onChange={(event) => { setEnd(event.target.value); setPage(1); }} /></label>
+        <label className="block space-y-1">Sales from<Input type="date" min="1970-01-01" max={end || today} value={start} onChange={(event) => { setStart(event.target.value); setPage(1); }} /></label>
+        <label className="block space-y-1">Through<Input type="date" min={start || "1970-01-01"} max={today} value={end} onChange={(event) => { setEnd(event.target.value); setPage(1); }} /></label>
       </div> : null}
     </PageHeader>
     {valid && overview.data ? <SalesOverview data={overview.data} period={periodLabel} marketplaceChosen={marketplace !== "all"} /> : null}
     {valid && overview.error ? <PageError message={overview.error.message} /> : null}
-    {!valid ? <PageNote>Choose a valid UTC date range through today.</PageNote> : query.isPending ? <PageSkeleton label="Loading sales records…" /> : null}
+    {!valid ? <PageNote>Choose a valid date range through today.</PageNote> : query.isPending ? <PageSkeleton label="Loading sales records…" /> : null}
     {query.error ? <PageError message={query.error.message} /> : null}
     {data ? <>
       <MissingAmountsNotice records={data.summary.missing_records} counts={data.summary.missing_counts}
@@ -165,7 +173,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
       <PageSection title="Sales records" description="Record totals after discounts; leave an amount blank if unknown.">
         {data.rows.length ? <ul className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-card/40">{data.rows.map((row) => <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm">
           <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5 break-words"><p className="font-medium">{row.title || `${marketplaceName(row.marketplace)} order ${row.order_id}`}</p>
-            <p className="text-xs text-muted-foreground">{row.sold_at ? row.sold_at.slice(0, 10) : "Sale date missing"} · {marketplaceName(row.marketplace)} · {row.order_status.replace(/_/g, " ")} · quantity {row.quantity ?? "unknown"}</p>
+            <p className="text-xs text-muted-foreground">{formatSaleDay(row.sold_at) || "Sale date missing"} · {marketplaceName(row.marketplace)} · {row.order_status.replace(/_/g, " ")} · quantity {row.quantity ?? "unknown"}</p>
             {row.missing_sale_data?.length ? <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
               Missing {row.missing_sale_data.join(", ")}</p> : null}
@@ -194,13 +202,14 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
 }
 
 function FinancialEditor({ row, onClose, onSaved, onReload }: { row: SalesLedgerRow; onClose: () => void; onSaved: () => void; onReload: (row: SalesLedgerRow) => void }) {
-  const [today] = useState(() => new Date().toISOString().slice(0, 10));
-  const [soldOn, setSoldOn] = useState(row.sold_at?.slice(0, 10) || "");
+  const [today] = useState(() => localDay());
+  const initialSoldOn = formatSaleDay(row.sold_at);
+  const [soldOn, setSoldOn] = useState(initialSoldOn);
   const currency = row.financials?.currency || "USD";
   const [values, setValues] = useState<Record<SaleFormField, string>>(() => Object.fromEntries(SALE_FORM_FIELDS.map(([field]) => [field, row.financials?.[field] || ""])) as Record<SaleFormField, string>);
-  // Refunds stay as recorded by the marketplace.
+  // Refunds stay as recorded by the marketplace; sold_on is sent only when edited so marketplace timestamps stay intact.
   const save = useMutation({ mutationFn: () => api.salesLedger.save(row.id, {
-    sold_on: soldOn || null, currency,
+    ...(soldOn !== initialSoldOn ? { sold_on: soldOn || null } : {}), currency,
     ...Object.fromEntries(SALE_FORM_FIELDS.map(([field]) => [field, values[field].trim().replace(/^\$/, "") || null])),
     expected_revision: row.financial_revision, expected_order_basis: row.order_basis,
   }), retry: false, onSuccess: onSaved });

@@ -34,8 +34,10 @@ workflow.
    review, again when product `CI` finishes red on the PR, and again when a
    push to `main` leaves a ready PR with real merge conflicts. It first pauses
    auto-merge, as AGENTS.md requires before pushing to a queued PR, and never
-   turns it back on: another review can arrive on the same commit at any time,
-   so whoever has checked every finding queues the PR again. Claude verifies
+   turns it back on itself: another review can arrive on the same commit at
+   any time. The **Queue ready pull requests** workflow queues the PR again
+   once its current head has passed **Quick checks** and **Claude review** and
+   no review thread is open (see [ci.md](ci.md)). Claude verifies
    each open finding and each failed CI job, fixes
    the real ones and, when GitHub reports `mergeable_state=dirty`, merges
    `origin/main` and resolves conflict markers (never for a PR that is only

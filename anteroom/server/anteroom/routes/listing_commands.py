@@ -112,6 +112,10 @@ def _save_price(db: Session, conv_id: str, body: SetPriceBody) -> dict:
 @router.post("/api/conversations/{conv_id}/set-price")
 async def set_price(conv_id: str, body: SetPriceBody):
     """Set the item price. Unlocked marketplace prices follow it. Push writes a live listing."""
+    from anteroom import sandbox
+
+    if body.push and sandbox.enabled():
+        raise HTTPException(403, sandbox.LISTING_DETAIL)
     if body.price <= 0:
         raise HTTPException(400, "Enter a price greater than zero.")
     market = str(body.marketplace or "").strip().lower()
@@ -140,6 +144,8 @@ async def set_price(conv_id: str, body: SetPriceBody):
                     await native.update_live(conv_id, cast(native.Marketplace, market), request)
                 pushed.append(market)
             except native.NativeMarketplaceError as exc:
+                if exc.status_code == 403:
+                    raise HTTPException(403, str(exc)) from exc
                 waiting.append(f"{market}: {exc}")
     return {"ok": True, "revision_id": saved["revision_id"], "price": saved["price"], "pushed": pushed, "waiting": waiting}
 

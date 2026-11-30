@@ -29,21 +29,57 @@ def reject_corrupt_listing(listing: dict) -> None:
             raise HTTPException(422, f"{key} must be an object")
 
 
-def prepared_listing(previous: dict, listing: dict, *, notes: dict | None = None) -> dict:
+def _without_locks(listing: dict, unlock: set[str]) -> dict:
+    from anteroom.services.seller_overrides import SELLER_FIELDS, locked_paths
+
+    if not unlock or not isinstance(listing, dict) or SELLER_FIELDS not in listing:
+        return listing
+    remaining = sorted(locked_paths(listing) - unlock)
+    cleaned = dict(listing)
+    if remaining:
+        cleaned[SELLER_FIELDS] = remaining
+    else:
+        cleaned.pop(SELLER_FIELDS, None)
+    return cleaned
+
+
+def _drop_locks(listing: dict, unlock: set[str]) -> None:
+    from anteroom.services.seller_overrides import SELLER_FIELDS, locked_paths
+
+    if not unlock or not isinstance(listing, dict) or SELLER_FIELDS not in listing:
+        return
+    remaining = sorted(locked_paths(listing) - unlock)
+    if remaining:
+        listing[SELLER_FIELDS] = remaining
+    else:
+        listing.pop(SELLER_FIELDS, None)
+
+
+def prepared_listing(
+    previous: dict,
+    listing: dict,
+    *,
+    notes: dict | None = None,
+    unlock_fields: set[str] | None = None,
+) -> dict:
     from anteroom.services.chrome_catalog import keep_direct_categories
     from anteroom.services.depop_category import align_depop_category
     from anteroom.services.listing_generate import align_size_fields, sanitize_listing_sizes
     from anteroom.services.mercari_form import preserve_smart_pricing_toggle
     from anteroom.services.seller_overrides import fold_key, is_price_path, lock_native_edits, prepare_user_listing, preserving_locks
 
+    unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
+    previous_for_prepare = _without_locks(previous, unlock)
     updated = copy.deepcopy(listing)
+    _drop_locks(updated, unlock)
     reject_corrupt_listing(updated)
     keep_direct_categories(previous, updated)
     align_depop_category(updated, previous)
     preserve_smart_pricing_toggle(previous, updated)
     native_blocks = {market: copy.deepcopy(updated.get(f"{market}_specifics") or {})
                      for market in updated.get("_native_forms") or {}}
-    prepare_user_listing(previous, updated, notes=notes)
+    prepare_user_listing(previous_for_prepare, updated, notes=notes)
+    _drop_locks(updated, unlock)
     general_changes = {fold_key(key) for key, value in listing.items()
                        if not isinstance(value, (dict, list)) and value != previous.get(key)}
     for market, original in native_blocks.items():
@@ -79,11 +115,24 @@ def prepared_listing(previous: dict, listing: dict, *, notes: dict | None = None
     from anteroom.services.depop_fields import replace_depop_other_size
 
     replace_depop_other_size(updated)
-    lock_native_edits(previous, updated, native_blocks)
+    lock_native_edits(previous_for_prepare, updated, native_blocks)
+    _drop_locks(updated, unlock)
     return updated
 
 
-def save_listing_edit(conv_id: str, listing_data: dict, db: Session, *, source: str = "user_form", expected_revision_id: str | None = None, commit: bool = True, depop_notes: dict | None = None, verbatim: bool = False, seller_form: bool = False):
+def save_listing_edit(
+    conv_id: str,
+    listing_data: dict,
+    db: Session,
+    *,
+    source: str = "user_form",
+    expected_revision_id: str | None = None,
+    commit: bool = True,
+    depop_notes: dict | None = None,
+    verbatim: bool = False,
+    seller_form: bool = False,
+    unlock_fields: set[str] | None = None,
+):
     """Save the seller's edit as the listing's new current revision.
 
     ``verbatim`` stores ``listing_data`` exactly as given, for an earlier
@@ -107,7 +156,7 @@ def save_listing_edit(conv_id: str, listing_data: dict, db: Session, *, source: 
 
     photo_count = len(conv_repo.get_photos(conv_id))
     reject_corrupt_listing(listing_data)
-    from anteroom.services.listing_evidence import explicit_changes, record_correction
+    from anteroom.services.listing_evidence import clear_corrections, explicit_changes, prune_changes, record_correction
 
     previous = listing_repo.get_revision(current.current_revision_id) if current and current.current_revision_id else None
     previous_json = previous.listing_json if previous and isinstance(previous.listing_json, dict) else {}
@@ -123,7 +172,10 @@ def save_listing_edit(conv_id: str, listing_data: dict, db: Session, *, source: 
         from anteroom.services.listing_persistence import preserve_ebay_promotion
 
         listing_data = preserve_ebay_promotion(previous_json, listing_data)
+    unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
     changes = explicit_changes(previous_json, listing_data)
+    if unlock:
+        changes, _ = prune_changes(changes, unlock)
     from anteroom.services import activity
 
     if activity.edit_fields.get() is None:
@@ -142,7 +194,7 @@ def save_listing_edit(conv_id: str, listing_data: dict, db: Session, *, source: 
             copy.deepcopy(listing_data), photo_count, require_photos=True, include_formula_details=include_formula_details,
         )
     else:
-        listing_data = prepared_listing(previous_json, listing_data, notes=notes)
+        listing_data = prepared_listing(previous_json, listing_data, notes=notes, unlock_fields=unlock)
         from anteroom.services.agent_categories import map_general_category
 
         map_general_category(db, previous_json, listing_data)
@@ -188,12 +240,27 @@ def save_listing_edit(conv_id: str, listing_data: dict, db: Session, *, source: 
         note_updates["cog"] = "" if listing_data.get("cost") is None else str(listing_data["cost"])
     if listing_data.get("labels") != previous_json.get("labels"):
         note_updates["vendooLabels"] = ", ".join(str(label) for label in listing_data.get("labels") or [])
+    if unlock:
+        unlock_note_keys = {
+            "price": "askingPrice",
+            "category_path": "categoryOverride",
+            "sku": "sku",
+            "size": "size",
+            "package_dimensions_in": "packageDimensions",
+            "cost": "cog",
+            "labels": "vendooLabels",
+        }
+        existing_notes = parse_notes(conv.notes)
+        for field, note_key in unlock_note_keys.items():
+            if field in unlock and (note_key in note_updates or str(existing_notes.get(note_key) or "").strip()):
+                note_updates[note_key] = ""
     if note_updates:
         from anteroom.services.vendoo_import import merge_notes
 
         conv_repo.write_notes(conv_id, merge_notes(conv.notes, note_updates), commit=commit)
 
-
+    if unlock:
+        clear_corrections(db, conv_id, unlock)
     record_correction(db, conv_id, revision.id, listing_data, changes, source="template" if source == "template" else "user_form")
 
     if current:

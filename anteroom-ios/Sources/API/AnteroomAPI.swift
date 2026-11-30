@@ -214,13 +214,6 @@ final class AnteroomAPI: Sendable {
         }
     }
 
-    /// The inventory's ranked next steps.
-    func suggestions() async throws -> [Suggestion] {
-        struct Payload: Decodable { let suggestions: [Suggestion] }
-        let payload: Payload = try await decode(request("GET", "api/suggestions"))
-        return payload.suggestions
-    }
-
     /// What this workspace offers (`/api/runtime`): views, features, the
     /// marketplace tabs it edits natively and the marketplaces it can list on
     /// now. Screens asking at about the same time share one request, and an

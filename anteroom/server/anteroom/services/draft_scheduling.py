@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -28,6 +29,7 @@ from anteroom.models.automation import ScheduledPublishLog
 from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.listing_values import ValidationResult
 from anteroom.models.listing_video import ListingVideo
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.services import process_handoff
@@ -369,6 +371,29 @@ def verified_scheduled_media(
     return photos, videos
 
 
+def check_revision(
+    db: Session,
+    conv_id: str,
+    listing_json: dict,
+    *,
+    marketplaces: list[str] | None = None,
+    include_formula_details: bool = True,
+) -> ValidationResult:
+    """The check a saved version must pass to be scheduled or marked Ready to list.
+
+    get_listing reports this same check, saved marketplace forms included, so a
+    draft it calls valid is never refused here for the same revision.
+    """
+    photo_count = db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None)).count()
+    return validate_listing(
+        copy.deepcopy(listing_json),
+        photo_count,
+        require_photos=True,
+        selected_marketplaces=marketplaces,
+        include_formula_details=include_formula_details,
+    )
+
+
 def _validate_ready(
     db: Session,
     conv_id: str,
@@ -386,13 +411,7 @@ def _validate_ready(
     revision = db.get(ListingRevision, listing.current_revision_id)
     if revision is None or not isinstance(revision.listing_json, dict):
         raise SchedulePublishError("Save a complete draft before marking it Ready to list.")
-    photo_count = db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None)).count()
-    validation = validate_listing(
-        revision.listing_json,
-        photo_count,
-        require_photos=True,
-        selected_marketplaces=marketplaces,
-    )
+    validation = check_revision(db, conv_id, revision.listing_json, marketplaces=marketplaces)
     if not validation.valid:
         first = validation.errors[0].get("message") if validation.errors and isinstance(validation.errors[0], dict) else "Fix validation errors first."
         raise SchedulePublishError(f"Draft is not valid yet: {first}")

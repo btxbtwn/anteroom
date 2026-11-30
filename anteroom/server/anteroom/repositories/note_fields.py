@@ -15,10 +15,10 @@ from sqlalchemy.dialects.postgresql import JSON
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
-# Every key the sidebar, Suggestions, Analytics and the assistant's records read
+# Every key the sidebar, Analytics and the assistant's records read
 # from notes: item_status.statuses, imported_listing.imported_fields,
 # marketplace_delist.removed_marketplaces, inventory_analytics.rows_from_inputs,
-# suggestions.read_suggestion_inputs, queries.reconcile_item_statuses and
+# queries.reconcile_item_statuses and
 # business_assistant._records. A reader of these inputs that needs another key
 # adds it here.
 SUMMARY_NOTE_KEYS = (

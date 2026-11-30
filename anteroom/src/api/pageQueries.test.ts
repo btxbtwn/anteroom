@@ -26,7 +26,8 @@ vi.mock("./client", () => ({ api }));
 
 import {
   automationsQuery, autoRelistRulesQuery, boxesQuery, directConnectionsQuery, ebayFinancesQuery, homeQuery,
-  lastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery, scheduledDraftsQuery, settingsUiQuery,
+  lastThirtyDays, localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
+  scheduledDraftsQuery, settingsUiQuery, shiftIsoDay,
 } from "./pageQueries";
 
 const NOW = Date.parse("2026-11-08T14:24:00Z");
@@ -37,18 +38,21 @@ beforeEach(() => vi.clearAllMocks());
 describe("page prefetch", () => {
   it("opens on the same 30 days the eBay dashboard and sales records show", () => {
     expect(lastThirtyDays(NOW)).toEqual({ start: "2026-10-10", end: "2026-11-08" });
+    expect(shiftIsoDay("2026-11-29", -29)).toBe("2026-10-31");
+    expect(shiftIsoDay("2026-11-29", 0)).toBe("2026-11-29");
   });
 
   it("answers each page's first reads before the page opens", async () => {
     const client = new QueryClient();
     await prefetchPageReads(client, allViews, NOW);
     const { start, end } = lastThirtyDays(NOW);
+    const localSales = localLastThirtyDays(NOW);
     for (const key of [
       settingsUiQuery.queryKey, homeQuery().queryKey, boxesQuery.queryKey, automationsQuery.queryKey,
       scheduledDraftsQuery.queryKey, autoRelistRulesQuery.queryKey,
       directConnectionsQuery.queryKey, ebayFinancesQuery(start, end).queryKey,
-      salesLedgerQuery({ start, end, q: "", attention: "all", sort: "newest" }, 1).queryKey,
-      salesOverviewQuery(start, end, "all").queryKey,
+      salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest" }, 1).queryKey,
+      salesOverviewQuery(localSales.start, localSales.end, "all").queryKey,
       ["ebay-offers"], ["promotion-automations"], ["automation-approvals"], ["automation-gaps"],
     ]) expect(client.getQueryData(key), JSON.stringify(key)).toBeDefined();
     expect(api.ebay.read).toHaveBeenCalledWith("finances", { start, end, offset: 0 });

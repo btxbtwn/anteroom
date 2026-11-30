@@ -163,11 +163,13 @@ def _today_summary(
     today_sales = [
         row
         for row in analytics_rows
-        if row.sold_at is not None and start_utc <= (_utc(row.sold_at) or start_utc) < end_utc
+        if row.status == "sold" and row.sold_at is not None and start_utc <= (_utc(row.sold_at) or start_utc) < end_utc
     ]
     units_sold = len(today_sales)
     revenue = round(sum(float(row.sold_price or 0.0) for row in today_sales), 2)
     known_profit_rows = [row for row in today_sales if row.sold_price is not None and row.has_cost]
+    fees_known = sum(1 for row in known_profit_rows if row.fees is not None)
+    shipping_known = sum(1 for row in known_profit_rows if row.shipping_cost is not None)
     if units_sold == 0:
         profit: float | None = 0.0
     elif known_profit_rows:
@@ -218,6 +220,8 @@ def _today_summary(
         "revenue": revenue,
         "profit": profit,
         "profit_known": len(known_profit_rows),
+        "fees_known": fees_known,
+        "shipping_known": shipping_known,
         "shares_sent": shares_sent,
         "offers_sent": offers_sent,
         "automation_actions": automated_promotions + ebay_offers_sent,
@@ -252,7 +256,7 @@ def compute_goal_progress(
     period_sales = [
         row
         for row in analytics_rows
-        if row.sold_at is not None and start_utc <= (_utc(row.sold_at) or start_utc) < end_utc
+        if row.status == "sold" and row.sold_at is not None and start_utc <= (_utc(row.sold_at) or start_utc) < end_utc
     ]
     active_count = sum(1 for row in analytics_rows if row.stock and row.status == "active")
 

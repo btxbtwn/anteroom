@@ -13,7 +13,7 @@ from anteroom.config import HOST, PORT, CORS_ORIGINS, frontend_dist_dir
 from anteroom.database import init_db, SessionLocal
 from anteroom.static_files import FrontendFiles
 from anteroom.routes import health, conversations, photos, listings, jobs, settings, extension, chat, updates, desktop, listing_commands
-from anteroom.routes import ad_spend, analytics, etsy, assistant, attachments, backups, boxes, catalog, changelog, marketplace_accounts, measurements, sale_calendar, vendoo_api, suggestions
+from anteroom.routes import ad_spend, analytics, etsy, assistant, attachments, backups, boxes, catalog, changelog, marketplace_accounts, measurements, sale_calendar, vendoo_api
 from anteroom.routes import stock_locations
 from anteroom.version import app_version
 from anteroom.services.local_requests import LocalRequestMiddleware
@@ -260,7 +260,6 @@ app.include_router(settings.router)
 app.include_router(extension.router)
 app.include_router(chat.router)
 app.include_router(catalog.router)
-app.include_router(suggestions.router)
 app.include_router(analytics.router)
 app.include_router(sales_ledger.router)
 app.include_router(business_expenses.router)

@@ -276,6 +276,26 @@ final class FastLoadingTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.count, 5)
     }
 
+    @MainActor
+    func testInventoryReloadMakesNoSuggestionsRequest() async {
+        StubProtocol.answer([{ request in
+            switch request.url?.path {
+            case "/api/conversations":
+                return .init(status: 200, body: #"[{"id":"a","title":"Blue shirt","status":"active","created_at":"2026-11-01T10:00:00","updated_at":"2026-11-01T10:00:00"}]"#)
+            case "/api/settings/marketplaces":
+                return .init(status: 200, body: #"{"available":[],"selected":["ebay"]}"#)
+            case "/api/runtime":
+                return .init(status: 200, body: #"{"mode":"hosted","features":["inventory"],"views":["listings"],"marketplace_forms":["ebay"],"action_marketplaces":[]}"#)
+            default:
+                return .init(status: 404, body: #"{"detail":"unexpected"}"#)
+            }
+        }])
+        let model = InventoryModel(api: api)
+        await model.reload()
+        XCTAssertEqual(model.listings.map(\.id), ["a"])
+        XCTAssertFalse(StubProtocol.requests.contains { $0.url?.path == "/api/suggestions" })
+    }
+
     // MARK: Helpers
 
     private static func waitUntil(_ condition: () async -> Bool) async {

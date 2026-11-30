@@ -33,6 +33,7 @@ class AnalyticsSales(BaseModel):
     profit: float | None
     profit_known: int
     fees_known: int
+    shipping_known: int = 0
     revenue_known: int
     days_known: int
     average_price: float | None
@@ -173,10 +174,11 @@ def get_analytics(
     span: str = Query("12m", alias="range"),
     start: date | None = None,
     end: date | None = None,
+    timezone: str = Query("UTC", max_length=100),
     db: Session = Depends(get_db, scope="function"),
 ):
     try:
-        payload = inventory_analytics(db, range_id=span, start=start, end=end)
+        payload = inventory_analytics(db, range_id=span, start=start, end=end, tz_name=timezone)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Unknown analytics range, or a custom range without a start on or before its end.") from exc
     return AnalyticsResponse.model_validate(payload)
@@ -189,6 +191,7 @@ class OverviewFigures(BaseModel):
     profit: float | None
     profit_known: int
     fees_known: int
+    shipping_known: int = 0
     median_days: int | None
     # Removal note: replaced by median_days; kept until 2027-02-01 for iPhone builds that read it.
     average_days: float | None
@@ -232,9 +235,10 @@ def get_overview(
     response: Response,
     start: date | None = None,
     marketplace: str | None = None,
+    timezone: str = Query("UTC", max_length=100),
     db: Session = Depends(get_db, scope="function"),
 ):
-    """Sales figures for whole UTC days from ``start`` (all time when absent) through ``end``."""
+    """Sales figures for whole calendar days in ``timezone`` from ``start`` (all time when absent) through ``end``."""
     from anteroom.services.inventory_analytics import load_rows
     from anteroom.services.sales_ledger import SALE_MARKETPLACES
     from anteroom.services.sales_overview import sales_overview
@@ -244,7 +248,9 @@ def get_overview(
     if start is not None and start > end:
         raise HTTPException(status_code=400, detail="Choose a start on or before the end.")
     response.headers["Cache-Control"] = "no-store"
-    return OverviewResponse.model_validate(sales_overview(load_rows(db), start=start, end=end, marketplace=marketplace))
+    return OverviewResponse.model_validate(
+        sales_overview(load_rows(db), start=start, end=end, marketplace=marketplace, tz_name=timezone),
+    )
 
 
 @router.get("/generation-timings")

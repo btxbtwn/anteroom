@@ -1,7 +1,7 @@
 """Stock locations and the item's stock location.
 
 Revision ID: d2a6c81f3e57
-Revises: c7e4a9b2f108
+Revises: 3f2d884af901
 Create Date: 2026-11-29 20:10:00.000000
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 
 revision = "d2a6c81f3e57"
-down_revision = "c7e4a9b2f108"
+down_revision = "3f2d884af901"
 branch_labels = None
 depends_on = None
 

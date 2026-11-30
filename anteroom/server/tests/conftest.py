@@ -284,3 +284,13 @@ def _fresh_mercari_quote_cache():
     mercari_form.clear_quote_cache()
     yield
     mercari_form.clear_quote_cache()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_category_leaves():
+    """Never answer one test's category tree from leaves another test left in the process."""
+    from anteroom.services import agent_categories
+
+    agent_categories._leaves.clear()
+    yield
+    agent_categories._leaves.clear()
