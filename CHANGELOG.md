@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1351 — 2026-11-30
+
+- A new draft that comes out of generation with no weight now takes the weight its Mercari package already has, instead of stopping on "Weight is required". A weight you set yourself is never replaced, and no weight is guessed when the package has none.
+
 ## 0.1.1350 — 2026-11-30
 
 - Stop a Poshmark offer automation from re-reading a listing Poshmark reports as removed on every round: it is noted once in the automation's log as "Poshmark reports this listing was removed" and checked again a day later. Nothing is sent and the listing's status is not changed.

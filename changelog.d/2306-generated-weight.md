@@ -1,1 +1,0 @@
-- A new draft that comes out of generation with no weight now takes the weight its Mercari package already has, instead of stopping on "Weight is required". A weight you set yourself is never replaced, and no weight is guessed when the package has none.
