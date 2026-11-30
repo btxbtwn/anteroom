@@ -241,15 +241,6 @@ struct InventoryTests {
         precondition(pricedBadges.map(\.priceDiffers) == [false, true, false, false])
         precondition(MarketplaceBadge(marketplace: "etsy", record: DirectRecord(state: "published", price: 19.99), basePrice: 19.99)?.priceDiffers == false)
 
-        // Suggestions read as a state on the listing's own row.
-        let suggestions = try JSONDecoder().decode([Suggestion].self, from: Data(#"""
-        [{"conversation_id":"a","kind":"ready_to_generate","title":"Blue shirt","reason":"Photos added"},
-         {"conversation_id":"b","kind":"ready_to_review","title":"Red bag","reason":"Generated"},
-         {"conversation_id":"c","kind":"stale_active","title":"Old coat","reason":"Listed 75 days ago","age_days":75,"similar_sold":3,"season_fit":"in"}]
-        """#.utf8))
-        precondition(suggestions.map(\.hint) == ["Ready to generate", "Needs review", "Stale 75 days · 3 like it sold · In season"])
-        precondition(Suggestion.hints(suggestions)["b"] == "Needs review")
-
         // Editing General fields writes only what changed; marketplace data is untouched.
         let document = try JSONDecoder().decode([String: JSONValue].self, from: Data(#"""
         {"title":"Blue shirt","price":12.5,"quantity":2,"labels":["Ready"],"size":38,

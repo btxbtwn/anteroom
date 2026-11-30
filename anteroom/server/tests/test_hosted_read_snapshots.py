@@ -79,10 +79,10 @@ def test_change_during_build_is_not_cached_and_failed_reads_can_retry(monkeypatc
             assert not cache.completed
             assert await cache.read('inventory', lambda db: 'fresh') == 'fresh'
             with pytest.raises(HTTPException) as error:
-                await cache.read('suggestions', broken)
+                await cache.read('analytics', broken)
             assert error.value.status_code == 503
             assert 'private diagnostic' not in error.value.detail
-            assert await cache.read('suggestions', lambda db: 'retried') == 'retried'
+            assert await cache.read('analytics', lambda db: 'retried') == 'retried'
             assert not cache.pending
 
     asyncio.run(run())
@@ -468,7 +468,7 @@ def test_snapshot_step_is_inert_outside_a_snapshot_build():
         snapshots._build_phases.reset(token)
 
 
-@pytest.mark.parametrize('snapshot,step,prefix', [('inventory', 'listings', 'inv'), ('suggestions', 'listing_rows', 'sug')])
+@pytest.mark.parametrize('snapshot,step,prefix', [('inventory', 'listings', 'inv')])
 def test_step_diagnostics_follow_shared_build_and_reset_on_cache_hit(monkeypatch, snapshot, step, prefix):
     from dataclasses import replace
     from sqlalchemy import create_engine, literal, select

@@ -22,7 +22,7 @@ export function InventorySettings() {
       setError(null);
       setDraft(null);
       queryClient.setQueryData(["settings-ui"], payload);
-      for (const key of ["suggestions", "analytics"]) void queryClient.invalidateQueries({ queryKey: [key] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
     onError: (failure) => setError(failure instanceof Error ? failure.message : "Could not save."),
   });
@@ -52,7 +52,7 @@ export function InventorySettings() {
       <SettingsRow
         id="stale-listing-days"
         title="Stale after"
-        description="Days a listing can stay up unsold before Suggestions and Analytics call it stale, from 15 to 120."
+        description="Days a listing can stay up unsold before Analytics calls it stale, from 15 to 120."
         control={<Input aria-label="Days before a listing is stale" className="w-24" inputMode="numeric" value={days}
           disabled={isPending || save.isPending} onChange={(event) => setDraft(event.target.value)} onBlur={commitDays}
           onKeyDown={(event) => { if (event.key === "Enter") commitDays(); }} />}

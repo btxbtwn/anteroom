@@ -7,16 +7,22 @@ const SAMPLES = [
 ];
 
 test("the inventory shows the sample listings", async ({ page, phone }) => {
+  const suggestionsRequests: string[] = [];
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/suggestions") suggestionsRequests.push(req.url());
+  });
   await page.goto("/");
   if (phone) {
     await page.getByRole("button", { name: "Open navigation" }).click();
     await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inventory" }).click();
   }
+  await expect(page.getByRole("button", { name: /^Suggestions/ })).toHaveCount(0);
   // The samples are live, so they are under Active, where the inventory opens.
   const listings = page.getByRole("list", { name: "Listings" });
   for (const title of SAMPLES) {
     await expect(listings.getByRole("link", { name: title, exact: true })).toBeVisible();
   }
+  expect(suggestionsRequests).toEqual([]);
 });
 
 test("a saved listing opens in the editor", async ({ page, phone }) => {

@@ -8,8 +8,6 @@ struct BulkMarkdownView: View {
     let ids: [String]
     /// Listing titles to show while the review loads.
     var titles: [String: String] = [:]
-    /// The review the inventory read ahead for these listings, if any.
-    var prefetched: Task<[MarkdownReviewRow], Error>? = nil
     let onFinished: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -157,12 +155,6 @@ struct BulkMarkdownView: View {
     }
 
     private func load() async {
-        // The inventory's read-ahead, when it worked; otherwise ask now.
-        if let prefetched, let ready = try? await prefetched.value {
-            rows = ready
-            loaded = true
-            return
-        }
         do {
             rows = try await api.previewMarkdowns(ids: ids)
             loaded = true

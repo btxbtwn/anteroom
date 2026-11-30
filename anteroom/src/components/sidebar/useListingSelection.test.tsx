@@ -21,7 +21,7 @@ it.each([
 
   function Harness() {
     const selection = useListingSelection({
-      eligibleIds: ["coat", "hat"], listingsById: new Map(), suggestions: [], bulk,
+      eligibleIds: ["coat", "hat"], listingsById: new Map(), bulk,
     });
     useLayoutEffect(() => { current = selection; }, [selection]);
     return null;

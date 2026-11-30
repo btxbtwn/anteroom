@@ -282,7 +282,7 @@
     border: none;
     border-radius: 0;
     background: var(--color-ink);
-    /* One scroll for the whole list page: suggestions and filters scroll away with it. */
+    /* One scroll for the whole list page: filters scroll away with it. */
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;

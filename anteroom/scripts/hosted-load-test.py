@@ -9,7 +9,7 @@ Each seller signs in, gets drafts with photos to generate, drafts to edit and
 some extra inventory. Then two phases run for the same length of time:
 
 - idle: every seller's tabs browse and save (inventory, open a draft, save a
-  listing field and the notes, suggestions, analytics, sales, status);
+  listing field and the notes, analytics, sales, status);
 - load: the same browsing while each seller keeps several drafts generating,
   each followed by a second open stream, and restarts a generation when one
   finishes.
@@ -158,8 +158,6 @@ class Seller:
                     await timed(results, client, 'screen_generating', 'GET',
                                 f'/api/conversations/{random.choice(self.generate_ids)}/screen')
                     await pause()
-                await timed(results, client, 'suggestions', 'GET', '/api/suggestions')
-                await pause()
                 await timed(results, client, 'analytics', 'GET', '/api/analytics')
                 await pause()
                 today = datetime.date.today()

@@ -18,7 +18,7 @@ export function BulkDeleteDialog({ conversationIds, onClose }: { conversationIds
     onSuccess: (result) => { setRows(result.rows); setUnchecked(new Set()); setConfirmed(false); } });
   const remove = useMutation({ mutationFn: (approved: { conversation_id: string; review_token: string }[]) => api.bulkDelete.delete(approved), retry: false,
     onSuccess: (result) => { for (const id of result.deleted) clearComposerDraft(`listing:${id}`); },
-    onSettled: () => { for (const key of ["conversations", "suggestions", "analytics", "sales-ledger"]) void client.invalidateQueries({ queryKey: [key] }); } });
+    onSettled: () => { for (const key of ["conversations", "analytics", "sales-ledger"]) void client.invalidateQueries({ queryKey: [key] }); } });
   const approved = rows ? deletableRows(rows, unchecked) : [];
   const busy = preview.isPending || remove.isPending;
   const titleOf = (id: string) => rows?.find((row) => row.conversation_id === id)?.title || "Untitled item";

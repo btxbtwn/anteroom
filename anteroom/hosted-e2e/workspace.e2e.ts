@@ -22,6 +22,10 @@ test("a signed-in seller opens a hosted draft and other sellers cannot see its p
   expect((await request.get(`${api}/api/drafts/${draft.id}/photos/${photo.id}`, { headers: { Authorization: `Bearer ${bob.access_token}` } })).status()).toBe(404);
   expect((await request.get(`${api}/api/drafts`)).status()).toBe(401);
   expect((await request.post(`${api}/api/conversations/${draft.id}/vendoo-api/list`, { headers, data: { marketplaces: ["ebay"], confirm: true } })).status()).toBe(403);
+  const suggestionsRequests: string[] = [];
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/suggestions") suggestionsRequests.push(req.url());
+  });
   await page.goto("/?sign-in");
   await page.getByLabel("Email address").fill("alice@sandbox.test");
   await page.getByLabel("Password").fill("sandbox");
@@ -31,11 +35,13 @@ test("a signed-in seller opens a hosted draft and other sellers cannot see its p
     await page.getByRole("button", { name: "Open navigation" }).click();
     await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inventory" }).click();
   }
+  await expect(page.getByRole("button", { name: /^Suggestions/ })).toHaveCount(0);
   await showStatusTab(page, "Draft");
   await page.getByRole("list", { name: "Listings" }).getByRole("link", { name: title, exact: true }).click();
   await page.getByRole("button", { name: "Account", exact: true }).click();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "More listing actions", exact: true })).toBeVisible();
+  expect(suggestionsRequests).toEqual([]);
 });
 
 test("generation uses the hosted draft worker and the fake provider", async ({ request }, info) => {

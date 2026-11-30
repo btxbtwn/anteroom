@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.seller_change import SellerChange, TOPIC_BY_TABLE
-from anteroom.services import hosted_read_snapshots, inventory_analytics, suggestions
+from anteroom.services import hosted_read_snapshots, inventory_analytics
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
@@ -17,7 +17,7 @@ from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 def test_unrelated_feed_write_skips_whole_shop_queries(cloud, signing_keys):  # noqa: F811
     client, engine = cloud
     auth = headers(signing_keys)
-    paths = ('/api/conversations', '/api/suggestions')
+    paths = ('/api/conversations',)
     with Session(engine) as db:
         db.add_all(Conversation(user_id=USER_ID, id=f'i{i}', title='Sample', notes='x' * 1440)
                    for i in range(1400))
@@ -62,7 +62,7 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
     def listener(_conn, _cursor, statement, *_args):
         statements.append(statement)
 
-    for name, path in [('inventory', '/api/conversations'), ('suggestions', '/api/suggestions')]:
+    for name, path in [('inventory', '/api/conversations')]:
         client.get(path, headers=alice)
         client.app.state.seller_reads.completed.clear()
         inventory_analytics._inputs_cache.clear()  # Observe the full read, not the kept one.
@@ -76,40 +76,6 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
                   for table in re.findall(r'\b(?:FROM|JOIN|UPDATE|INTO)\s+"?(\w+)', statement, re.IGNORECASE)}
         read_topics = {TOPIC_BY_TABLE[table] for table in tables if table in TOPIC_BY_TABLE}
         assert read_topics - {None} == set(hosted_read_snapshots._SIDEBAR_TOPICS[name])
-
-
-def test_cached_suggestions_age_and_remain_private(cloud, signing_keys, monkeypatch):  # noqa: F811
-    client, engine = cloud
-    start = datetime(2026, 11, 26, tzinfo=UTC)
-    clock = [start]
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return clock[0]
-
-    monkeypatch.setattr(suggestions, 'datetime', Clock)
-    monkeypatch.setattr('anteroom.services.user_settings.get_stale_listing_days', lambda: 60)
-    with Session(engine) as db:
-        db.add(Conversation(user_id=USER_ID, title='Coat', status='active',
-                            notes=json.dumps({'vendooDates': {'listed': (start - timedelta(days=59)).isoformat()}})))
-        db.commit()
-
-    def cards(owner):
-        response = client.get('/api/suggestions', headers=headers(signing_keys, owner))
-        assert response.status_code == 200
-        return response.json()['suggestions']
-
-    assert cards(USER_ID) == cards(BOB) == []
-    assert client.get('/api/suggestions').status_code == 401
-
-    def unexpected_read(_db):
-        raise AssertionError('A clock change must use cached inputs')
-
-    monkeypatch.setattr(suggestions, 'read_suggestion_inputs', unexpected_read)
-    clock[0] += timedelta(days=1)
-    assert [(card['title'], card['age_days']) for card in cards(USER_ID)] == [('Coat', 60)]
-    assert cards(BOB) == []
 
 
 # A shop the size the hosting audit measured: 1,400 items whose notes carry
@@ -192,6 +158,7 @@ def _cold_build(client, auth):
     inventory_analytics._inputs_cache.clear()
     responses = [client.get(path, headers=auth) for path in ('/api/conversations', '/api/suggestions')]
     assert all(response.status_code == 200 for response in responses)
+    assert responses[1].json() == {'suggestions': []}
     return [response.json() for response in responses]
 
 
@@ -207,11 +174,9 @@ def test_a_cold_sidebar_build_sends_a_fraction_of_the_shop(cloud, signing_keys, 
 
     # The same build reading every item's whole notes answers the same.
     from anteroom.repositories import note_fields as module
-    from anteroom.services import suggestions as suggestions_module
 
     whole = lambda notes, _bind, *_keys: notes  # noqa: E731
     monkeypatch.setattr(module, 'note_fields', whole)
-    monkeypatch.setattr(suggestions_module, 'note_fields', whole)
     full, whole_notes = _bytes_sent(engine, lambda: _cold_build(client, auth))
     assert whole_notes == narrowed
     assert full['bytes'] > 2 * sent['bytes']

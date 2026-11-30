@@ -642,32 +642,6 @@ export interface SimilarMerge {
   labels: string[];
 }
 
-export interface Suggestion {
-  conversation_id: string;
-  kind: SuggestionKind;
-  title: string;
-  reason: string;
-  action: "open" | string;
-  score: number;
-  cover_photo_url?: string | null;
-  age_days?: number | null;
-  /** Stale only: items sharing this one's brand or category that sold in the last 60 days. */
-  similar_sold?: number;
-  /** Stale only: whether buyers are shopping this item's season now; null for all-year or unknown. */
-  season_fit?: "in" | "off" | null;
-}
-
-export type SuggestionKind =
-  | "failed"
-  | "ready_to_generate"
-  | "fix_validation"
-  | "stale_active"
-  | "ready_to_review";
-
-export interface SuggestionsResponse {
-  suggestions: Suggestion[];
-}
-
 /** An item live on Etsy that Etsy does not allow. Studio never delists it. */
 export interface EtsyNotAllowedItem {
   conversation_id: string;

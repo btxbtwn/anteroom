@@ -104,7 +104,7 @@ struct ListingsSettingsView: View {
         } header: {
             Text("Inventory")
         } footer: {
-            Text("Days a listing can stay up unsold before Suggestions and Analytics call it stale, from 15 to 120.")
+            Text("Days a listing can stay up unsold before Analytics calls it stale, from 15 to 120.")
         }
     }
 

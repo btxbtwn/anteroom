@@ -8,7 +8,6 @@ import {
 } from "../../bulkRegenerate";
 import { isConfirmDialogOpen } from "../../ui/confirmDialog";
 import { toastManager } from "../ui/toast";
-import type { Suggestion } from "../../api/types";
 import type { BulkRegenerate } from "../useBulkRegenerate";
 import type { Listing } from "./listingShelves";
 
@@ -21,12 +20,10 @@ export type ListingSelection = ReturnType<typeof useListingSelection>;
 export function useListingSelection({
   eligibleIds,
   listingsById,
-  suggestions,
   bulk,
 }: {
   eligibleIds: string[];
   listingsById: ReadonlyMap<string, Listing>;
-  suggestions: Suggestion[];
   bulk: BulkRegenerate;
 }) {
   const [selecting, setSelecting] = useState(false);
@@ -103,8 +100,7 @@ export function useListingSelection({
   ) => {
     const titles = new Map(ids.map((id) => {
       const listing = listingsById.get(id);
-      const suggestion = suggestions.find((item) => item.conversation_id === id);
-      return [id, listing?.title || suggestion?.title || "Untitled"];
+      return [id, listing?.title || "Untitled"];
     }));
     // The progress bar stays visible while the seller selects other work.
     exitSelecting();
@@ -116,22 +112,21 @@ export function useListingSelection({
       setSelecting(true);
     }
     toastManager.add(bulkRegenerateToast(result));
-  }, [bulk, exitSelecting, listingsById, suggestions]);
+  }, [bulk, exitSelecting, listingsById]);
 
   const regenerateIds = useMemo(() => eligibleIds.filter((id) => selectedIds.has(id) && (
-    listingsById.has(id) ? listingCanRegenerate(listingsById.get(id)!) : Boolean(suggestions.find((row) => row.conversation_id === id)?.cover_photo_url)
-  )), [eligibleIds, listingsById, selectedIds, suggestions]);
+    listingsById.has(id) && listingCanRegenerate(listingsById.get(id)!)
+  )), [eligibleIds, listingsById, selectedIds]);
 
   const regenerateSelected = useCallback(async () => {
     const ids = regenerateIds;
     if (!ids.length) return;
     const rows: BulkRegenerateListing[] = ids.map((id) => {
       const listing = listingsById.get(id);
-      const suggestion = suggestions.find((item) => item.conversation_id === id);
       const price = listing?.price;
       return {
         id,
-        title: listing?.title || suggestion?.title || "Untitled",
+        title: listing?.title || "Untitled",
         price: price != null && price > 0 ? price : null,
       };
     });
@@ -140,7 +135,7 @@ export function useListingSelection({
       return;
     }
     setPricePrompt(rows);
-  }, [regenerateIds, listingsById, suggestions]);
+  }, [regenerateIds, listingsById]);
 
   return {
     selecting,

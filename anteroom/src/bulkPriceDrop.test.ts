@@ -10,7 +10,6 @@ import {
   markdownOutcomes,
   markdownOutcomeDescription,
   markdownSummary,
-  staleSuggestionIds,
   type MarkdownDraft,
 } from "./bulkPriceDrop";
 
@@ -110,16 +109,6 @@ describe("markdownOutcomes", () => {
     ]);
     expect(markdownSummary(outcomes)).toBe("1 price dropped in Anteroom, 1 not changed");
     expect(markdownSummary([])).toBe("No prices changed");
-  });
-});
-
-describe("staleSuggestionIds", () => {
-  it("picks the stale listings from the feed", () => {
-    expect(staleSuggestionIds([
-      { conversation_id: "a", kind: "stale_active" },
-      { conversation_id: "b", kind: "failed" },
-      { conversation_id: "c", kind: "stale_active" },
-    ])).toEqual(["a", "c"]);
   });
 });
 

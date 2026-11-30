@@ -2,11 +2,17 @@
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorkspaceRuntimeProvider } from "../app/runtime";
+import { WorkspaceRuntimeProvider, desktopRuntime } from "../app/runtime";
 import { ListingSidebar } from "./ListingSidebar";
 import type { ListingFilters } from "./ListingFilters";
 import type { VirtualListingList } from "./sidebar/VirtualListingList";
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: undefined }) }));
+const queriedKeys: unknown[][] = [];
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: (options: { queryKey: unknown[] }) => {
+    queriedKeys.push(options.queryKey);
+    return { data: undefined };
+  },
+}));
 vi.mock("./sidebar/BulkSelection", () => ({ BulkActionBar: () => null, BulkSelectionDialogs: () => null }));
 vi.mock("./sidebar/VirtualListingList", () => ({ VirtualListingList: ({ rows, children }: ComponentProps<typeof VirtualListingList>) => <div>{rows.map(row => <span key={row.id}>{row.id}</span>)}{children}</div> }));
 vi.mock("./ListingFilters", () => ({ ListingFilters: (p: ComponentProps<typeof ListingFilters>) => <div>
@@ -17,11 +23,11 @@ const noop = () => {};
 const container = document.createElement("div");
 document.body.append(container);
 let root = createRoot(container);
-afterEach(async () => { await act(() => root.unmount()); root = createRoot(container); });
+afterEach(async () => { queriedKeys.length = 0; await act(() => root.unmount()); root = createRoot(container); });
 const base: ComponentProps<typeof ListingSidebar> = {
   conversations: [], selectedConvId: "one", activeView: "listings", settingsSection: "general", creating: false,
   onSelect: noop, onDelete: noop, onCreate: noop,
-  onOpenSuggestions: noop, onToggleInventoryTable: noop, onCloseSettings: noop,
+  onToggleInventoryTable: noop, onCloseSettings: noop,
   onSettingsSectionChange: noop, onSettingsSearchResult: noop,
   bulk: { running: false } as ComponentProps<typeof ListingSidebar>["bulk"],
 };
@@ -49,4 +55,13 @@ it("keeps counts, facets and nonempty state with a retained row", async () => {
   expect(container.textContent).not.toContain("No draft listings");
   await pick("active");
   expect(container.textContent).toContain("draft:0active:1sold:0");
+});
+it("never renders Suggestions or queries /api/suggestions", async () => {
+  await act(() => root.render(
+    <WorkspaceRuntimeProvider value={desktopRuntime}>
+      <ListingSidebar {...base} conversations={[draft]} />
+    </WorkspaceRuntimeProvider>,
+  ));
+  expect(container.textContent).not.toContain("Suggestions");
+  expect(queriedKeys.some((key) => key[0] === "suggestions")).toBe(false);
 });

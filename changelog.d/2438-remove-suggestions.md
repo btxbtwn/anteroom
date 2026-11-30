@@ -1,0 +1,1 @@
+- Remove Suggestions from the sidebar, inventory rows, empty state, and iPhone inventory.

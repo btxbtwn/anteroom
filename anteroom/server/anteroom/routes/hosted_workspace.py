@@ -3,7 +3,6 @@
 Every query uses the verified seller session. No desktop services are imported
 or started, and no request accepts an owner, file path or operational identity.
 """
-import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -23,7 +22,6 @@ from anteroom.repositories.queries import ConversationRepo, ListingRepo, schedul
 from anteroom.routes import api_contract as contract
 from anteroom.routes.api_contract import CONFLICT, NOT_FOUND, REFUSED
 from anteroom.routes.hosted_direct_listing import ACTION_MARKETPLACES
-from anteroom.routes.suggestions import SuggestionsResponse
 from anteroom.services import generation_feedback, listing_quality, user_settings
 from anteroom.services.hosted_database import get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import bounded_route_class
@@ -119,7 +117,7 @@ def runtime(request: Request, db=Depends(get_seller_db, scope="function")):
     from anteroom.services.photoroom import managed_photoroom_enabled
     from anteroom.routes.hosted_tasks import drafts_run, schedules_run
     generation, scheduled = drafts_run(request.app), schedules_run(request.app)
-    return {'mode': 'hosted', 'features': ['inventory', 'listing_fields', 'photos', 'preferences', 'photo_edits', 'photo_studio', 'listing_videos', 'bulk_actions', 'bulk_edit', 'bulk_copy', 'bulk_delete', 'bulk_markdowns', 'suggestions', 'assistant', 'account_deletion']
+    return {'mode': 'hosted', 'features': ['inventory', 'listing_fields', 'photos', 'preferences', 'photo_edits', 'photo_studio', 'listing_videos', 'bulk_actions', 'bulk_edit', 'bulk_copy', 'bulk_delete', 'bulk_markdowns', 'assistant', 'account_deletion']
             + (['managed_ai'] if managed_ai_enabled() else [])
             + (['managed_photoroom'] if managed_photoroom_enabled() else [])
             + (['marketplace_sessions'] if scheduled else [])
@@ -145,12 +143,13 @@ async def list_conversations(request: Request):
     return await request.app.state.seller_reads.read('inventory', inventory_response)
 
 
-@router.get('/suggestions', response_model=SuggestionsResponse)
-async def suggestions(request: Request):
-    from anteroom.services.suggestions import rank_suggestions, read_suggestion_inputs
-
-    inputs = await request.app.state.seller_reads.read('suggestions', read_suggestion_inputs)
-    return {'suggestions': await asyncio.to_thread(rank_suggestions, inputs)}
+# Compatibility shim for installed iPhone builds whose InventoryModel.reload()
+# calls GET /api/suggestions unconditionally. Replaced by: nothing (Suggestions
+# was removed in #2438). Remove after 2027-01-31 once older iPhone releases have
+# aged out. Reads no database rows.
+@router.get('/suggestions')
+def suggestions():
+    return {'suggestions': []}
 
 
 def inventory_response(db):

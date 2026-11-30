@@ -2,15 +2,12 @@ import { useWorkspaceRuntime } from "../app/runtime";
 import { useCallback, useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
-import { IDLE_POLL_MS, pollMs } from "../api/polling";
 import type { SettingsSearchItem, SettingsSectionId } from "./settingsNav";
 import { ListingFilters } from "./ListingFilters";
 import { StillListedAlert } from "./StillListedAlert";
-import { suggestionHint } from "./SuggestionsPanel";
 import type { BulkRegenerate } from "./useBulkRegenerate";
 import { MobileNavButton } from "./MobileNav";
 import type { WorkspaceView } from "./workspaceCrumbs";
-import type { Suggestion } from "../api/types";
 import {
   DEFAULT_LISTING_FILTERS,
   activeFilterCount,
@@ -35,9 +32,8 @@ import {
   type ListingFilters as Filters,
   type ListingStatusFilter,
 } from "./inventoryFilters";
-import { ArrowLeftIcon, LightbulbIcon, PlusIcon, SearchIcon, Table2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, PlusIcon, SearchIcon, Table2Icon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
-import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
 import { SIDEBAR_ICON_BUTTON, SIDEBAR_ROW } from "./sidebar/sidebarStyles";
 import { ListingRow } from "./sidebar/ListingRow";
@@ -58,8 +54,6 @@ const SEARCH_CLASS =
 const SEARCH_INPUT_CLASS =
   "min-w-0 flex-1 bg-transparent text-sm font-medium text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground max-[900px]:text-base";
 
-const NO_SUGGESTIONS: Suggestion[] = [];
-
 interface Props {
   conversations: Listing[] | undefined;
   /** The inventory could not be read; until it arrives the rows show as placeholders. */
@@ -77,7 +71,6 @@ interface Props {
   onCreate: () => void;
   creating: boolean;
   /** Opens or closes the inventory table, the full-width view of these listings. */
-  onOpenSuggestions: () => void;
   onToggleInventoryTable: () => void;
   /** Phones: opens the page drawer from the sidebar header. */
   onOpenMobileNav?: () => void;
@@ -102,7 +95,6 @@ export function ListingSidebar({
   onDelete,
   onCreate,
   creating,
-  onOpenSuggestions,
   onToggleInventoryTable,
   onOpenMobileNav,
   onCloseSettings,
@@ -156,20 +148,8 @@ export function ListingSidebar({
     () => shownListings.map((listing) => listing.id),
     [shownListings],
   );
-  const { data: suggestionData } = useQuery({
-    queryKey: ["suggestions"],
-    queryFn: api.suggestions.list,
-    enabled: runtime.features.has("suggestions"),
-    refetchInterval: () => pollMs(IDLE_POLL_MS),
-  });
-  const suggestions = suggestionData?.suggestions ?? NO_SUGGESTIONS;
-  // Each listing appears once: its suggestion is a hint on its own row.
-  const hints = useMemo(
-    () => new Map(suggestions.map((suggestion) => [suggestion.conversation_id, suggestionHint(suggestion)])),
-    [suggestions],
-  );
   const eligibleIds = listingEligibleIds;
-  const selection = useListingSelection({ eligibleIds, listingsById, suggestions, bulk });
+  const selection = useListingSelection({ eligibleIds, listingsById, bulk });
   const { selecting, setSelecting, selectedIds, exitSelecting, toggleSelect } = selection;
   const toggleListingSelect = useCallback(
     (id: string, shift: boolean) => toggleSelect(id, shift, listingEligibleIds),
@@ -391,15 +371,6 @@ export function ListingSidebar({
           </div>
 
           <StillListedAlert onOpen={onSelect} />
-          {runtime.features.has("suggestions") && (
-            <div className="shrink-0 px-(--sidebar-content-inset)">
-              <Button variant="ghost" size="sm" className="min-h-11 w-full justify-start sm:min-h-8"
-                data-pressed={activeView === "suggestions" ? "" : undefined} aria-current={activeView === "suggestions" ? "page" : undefined} onClick={onOpenSuggestions}>
-                <LightbulbIcon /> <span>Suggestions</span>
-                {suggestionData && <span className="ml-auto text-xs text-muted-foreground tabular-nums">{suggestions.length}</span>}
-              </Button>
-            </div>
-          )}
           <ListingFilters
             filters={filters}
             counts={conversations ? counts : null}
@@ -427,7 +398,6 @@ export function ListingSidebar({
                 settled={false}
                 visibleMarketplaces={visibleMarketplaces}
                 nameBySku={nameBySku}
-                hint={hints.get(listing.id)}
                 warnMissingSku={Boolean(listingWarnings?.missing_sku)}
                 selecting={selecting}
                 checked={selectedIds.has(listing.id)}

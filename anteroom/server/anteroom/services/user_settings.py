@@ -966,7 +966,7 @@ def _clean_label_colors(value: object, *, strict: bool = False) -> dict[str, str
 
 
 def get_stale_listing_days() -> int:
-    """Days a listing can stay up unsold before Suggestions and Analytics call it stale."""
+    """Days a listing can stay up unsold before Analytics calls it stale."""
     return _clean_stale_days(_ui_prefs().get(STALE_DAYS_KEY))
 
 

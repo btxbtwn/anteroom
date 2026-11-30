@@ -551,24 +551,24 @@ describe("Requests while the server restarts", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Service Unavailable</html>", {
       status: 503, headers: { "Retry-After": "5" },
     })));
-    const unavailable = await failure(() => api.suggestions.list());
+    const unavailable = await failure(() => api.conversations.list());
     expect(unavailable).toBeInstanceOf(ApiRequestError);
     expect(unavailable).toMatchObject({ status: 503, retryable: true, retryAfterMs: 5000, message: "Request failed: 503" });
 
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
-    expect(await failure(() => api.suggestions.list())).toMatchObject({
+    expect(await failure(() => api.conversations.list())).toMatchObject({
       retryable: true,
       message: "Could not reach the server. Check your connection and try again.",
     });
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Not found" }), { status: 404 })));
-    expect(await failure(() => api.suggestions.list())).toMatchObject({ status: 404, retryable: false, message: "Not found" });
+    expect(await failure(() => api.conversations.list())).toMatchObject({ status: 404, retryable: false, message: "Not found" });
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad Gateway</html>", { status: 502 })));
-    expect(await failure(() => api.suggestions.list())).toMatchObject({ status: 502, retryable: true });
+    expect(await failure(() => api.conversations.list())).toMatchObject({ status: 502, retryable: true });
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "eBay is not connected." }), { status: 502 })));
-    expect(await failure(() => api.suggestions.list())).toMatchObject({ status: 502, retryable: false, message: "eBay is not connected." });
+    expect(await failure(() => api.conversations.list())).toMatchObject({ status: 502, retryable: false, message: "eBay is not connected." });
   });
 
   it("never marks a write as safe to repeat", async () => {
