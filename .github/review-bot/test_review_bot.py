@@ -406,6 +406,39 @@ class PostReviewTests(unittest.TestCase):
             for probe in ("PROBE", "markup", "/home/runner", "second line"):
                 self.assertNotIn(probe, text)
 
+    def test_a_finding_someone_already_resolved_is_not_resolved_again_or_counted_open(self):
+        """A person resolved T11 while this review ran; the token cannot resolve threads (403)."""
+        calls_made = []
+
+        def refuse_and_record(query, **variables):
+            calls_made.append(variables.get("id"))
+            return self._refused(f"gh: {self.PROBE} (HTTP 403)")(query, **variables)
+
+        with tempfile.TemporaryDirectory() as temp:
+            calls, upsert, exit_reason, _ = self._post_review_with_addressed(
+                temp, refuse_and_record, addressed=(11,), resolved=["T11"])
+        # Still marked addressed, never resolved again, and the review passes.
+        patched = [c.args[0] for c in calls if c.args[1] == "PATCH"]
+        self.assertEqual(patched, ["repos/owner/repo/pulls/comments/11"])
+        self.assertEqual(calls_made, [])
+        self.assertIsNone(exit_reason)
+        summary = [c.args[2]["body"] for c in calls if c.args[0] == "repos/owner/repo/issues/1/comments"]
+        self.assertEqual(bot.read_marker(bot.REVIEW_STATE, summary[0]), {"reviewed_sha": "head"})
+        self.assertNotIn("Could not resolve", summary[0])
+        upsert.assert_called_once()
+
+    def test_an_open_finding_the_bot_cannot_resolve_still_fails_beside_one_already_resolved(self):
+        refuse = self._refused(f"gh: {self.PROBE} (HTTP 403)")
+        with tempfile.TemporaryDirectory() as temp:
+            calls, _, exit_reason, _ = self._post_review_with_addressed(
+                temp, refuse, addressed=(11, 22), resolved=["T11"])
+        self.assertEqual(exit_reason, "Could not resolve 1 addressed thread(s): permission denied")
+        summary = [c.args[2]["body"] for c in calls if c.args[0] == "repos/owner/repo/issues/1/comments"]
+        self.assertEqual(
+            bot.read_marker(bot.REVIEW_STATE, summary[0]),
+            {"reviewed_sha": "head", "unresolved_threads": ["T22"], "unresolved_categories": ["permission denied"]},
+        )
+
     def test_resolved_threads_pass_without_a_failure_note(self):
         with tempfile.TemporaryDirectory() as temp:
             calls, upsert, exit_reason, _ = self._post_review_with_addressed(temp, lambda query, **v: {})

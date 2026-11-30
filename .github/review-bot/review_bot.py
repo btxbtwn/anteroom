@@ -962,6 +962,10 @@ def post_review(args) -> None:
                     "PATCH",
                     {"body": addressed_body(root["body"], addressed[root["databaseId"]] or ctx["head"])},
                 )
+                if thread["isResolved"]:
+                    # Someone resolved it while this review ran: nothing left to resolve.
+                    resolved_ids.add(thread["id"])
+                    continue
                 try:
                     resolve_thread(thread["id"])
                     resolved_ids.add(thread["id"])
