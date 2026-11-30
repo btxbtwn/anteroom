@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, update
+from sqlalchemy import func, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -376,6 +376,19 @@ def save_cadence(
     return _cadence_view(db, cfg, moment=moment, reflowed_count=moved)
 
 
+def _lock_cadence_queue(db: Session) -> None:
+    """Serialize cadence reflows for this seller until the transaction ends (Postgres only;
+    SQLite already allows one writer at a time)."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    owner = getattr(db, "user_id", None) or "local"
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
+        {"identity": f"anteroom-schedule-cadence:{owner}"},
+    )
+
+
 def reflow_cadence(
     db: Session,
     *,
@@ -387,11 +400,18 @@ def reflow_cadence(
     Individually pinned drafts keep their chosen times and count toward each day's daily cap.
     Already-due drafts (``<= now``) and drafts already scheduled for today when
     ``start_next_day`` is enabled stay untouched so today's queue is never pushed backward.
+
+    Callers have usually already written their own listing row, so two reflows for one
+    seller must never wait on each other's rows (that deadlocks on Postgres). Reflows are
+    serialized per seller on a transaction lock, and the scan skips rows another
+    transaction holds: those keep their committed slot, and a transaction that changes
+    a cadence row reflows again after this one commits, seeing the result.
     """
+    _lock_cadence_queue(db)
     cadence_rows = (
         db.query(Listing)
         .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
-        .with_for_update()
+        .with_for_update(skip_locked=True)
         .all()
     )
     if not cadence_rows:
