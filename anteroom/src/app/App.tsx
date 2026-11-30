@@ -156,7 +156,9 @@ export function App() {
   const { data: status } = useQuery({
     queryKey: ["status"],
     queryFn: ({ signal }) => api.status({ signal }),
-    refetchInterval: (query) => pollMs(query.state.data?.active_job_id ? BUSY_POLL_MS : IDLE_POLL_MS, query),
+    // Not on the feed's timer rule: a deploy writes no change, and this read
+    // (a count, not the shop) is how an open tab learns of a new release.
+    refetchInterval: (query) => pollMs(query.state.data?.active_job_id ? BUSY_POLL_MS : IDLE_POLL_MS),
   });
   useReloadStaleFrontend(status?.version);
   // Re-reading the whole inventory is the heaviest request Studio makes.
