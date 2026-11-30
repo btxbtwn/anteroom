@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1365 — 2026-11-30
+
+- Added an automatic daily publishing cadence for scheduled drafts: set a daily limit, time window, and active days on Automations, then choose either Cadence or Specific time when scheduling drafts so queued drafts fill slots automatically and reflow when drafts are unscheduled, edited, sold, or deleted.
+
 ## 0.1.1364 — 2026-11-30
 
 - Updating a Depop listing that has more than 8 photos no longer ends as a failed update. Depop still gets the first 8, and the photos section still shows which ones.

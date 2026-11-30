@@ -1,1 +1,0 @@
-- Added an automatic daily publishing cadence for scheduled drafts: set a daily limit, time window, and active days on Automations, then choose either Cadence or Specific time when scheduling drafts so queued drafts fill slots automatically and reflow when drafts are unscheduled, edited, sold, or deleted.
