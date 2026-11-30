@@ -1,2 +1,0 @@
-- An AI agent's listing check now includes each marketplace's saved form, so a draft it calls ready is no longer refused when you schedule it.
-- When a marketplace form stops a draft from being scheduled, the message now names the marketplace, for example "Mercari: Shipping label…".
