@@ -1,1 +1,0 @@
-- AI assistants connected to Anteroom can ask each draft to read its size tag and measurements from its saved photos before it generates, like Bulk upload's read buttons. Only blank Item Details fields are filled, a conflicting tag saves nothing, and each draft reports how its reads went.
