@@ -148,7 +148,7 @@ def test_default_limits_off_meters_past_free_ai_and_mcp_thresholds_without_block
         )
         db.add_all([mcp_conv, mcp_photo])
         db.commit()
-        mcp_generation_tools._queue(db, mcp_conv.id)
+        mcp_generation_tools._queue(db, mcp_conv.id, None)
         assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 60
 
 
