@@ -49,6 +49,74 @@ def record_correction(db: Session, conv_id: str, revision_id: str, listing: dict
                                  brand=str(listing.get("brand") or ""), changes=changes, source=source))
 
 
+def _drop_nested_key(obj: object, parts: list[str]) -> tuple[object, bool]:
+    if not isinstance(obj, dict) or not parts:
+        return obj, False
+    head = parts[0]
+    if head not in obj:
+        return obj, False
+    updated = dict(obj)
+    if len(parts) == 1:
+        updated.pop(head, None)
+        return updated, True
+    child, changed = _drop_nested_key(updated[head], parts[1:])
+    if not changed:
+        return obj, False
+    if isinstance(child, dict) and not child:
+        updated.pop(head, None)
+    else:
+        updated[head] = child
+    return updated, True
+
+
+def prune_changes(changes: dict, fields: set[str]) -> tuple[dict, bool]:
+    """Remove unlocked fields (including descendants inside parent-object diffs) from a changes map."""
+    if not fields or not isinstance(changes, dict):
+        return changes, False
+    remaining: dict = {}
+    changed = False
+    for key, value in changes.items():
+        if key in fields or any(key.startswith(f"{field}.") for field in fields):
+            changed = True
+            continue
+        nested = [field[len(key) + 1:].split(".") for field in fields if field.startswith(f"{key}.")]
+        if not nested or not isinstance(value, dict):
+            remaining[key] = value
+            continue
+        before = copy.deepcopy(value.get("before"))
+        after = copy.deepcopy(value.get("after"))
+        entry_changed = False
+        for parts in nested:
+            before, b_changed = _drop_nested_key(before, parts)
+            after, a_changed = _drop_nested_key(after, parts)
+            entry_changed = entry_changed or b_changed or a_changed
+        if not entry_changed:
+            remaining[key] = value
+            continue
+        changed = True
+        if before == after or (isinstance(after, dict) and not after and before in (None, {})):
+            continue
+        remaining[key] = {"before": before, "after": after}
+    return remaining, changed
+
+
+def clear_corrections(db: Session, conv_id: str, fields: set[str]) -> None:
+    """Drop recorded seller corrections for explicitly unlocked fields on this listing."""
+    if not fields:
+        return
+    rows = db.query(ListingCorrection).filter_by(conversation_id=conv_id).all()
+    for row in rows:
+        if not isinstance(row.changes, dict):
+            continue
+        remaining, changed = prune_changes(row.changes, fields)
+        if not changed:
+            continue
+        if remaining:
+            row.changes = remaining
+        else:
+            db.delete(row)
+
+
 def corrections_context(db: Session, conv_id: str, listing: dict) -> dict:
     own = db.query(ListingCorrection).filter_by(conversation_id=conv_id).order_by(ListingCorrection.created_at.desc()).limit(30).all()
     corrections = {}
