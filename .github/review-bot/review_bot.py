@@ -658,6 +658,130 @@ def truncate_log(text: str, limit: int = CI_LOG_CHARS) -> str:
     return f"...(truncated to last {limit} characters)...\n" + cleaned[-limit:]
 
 
+def _strip_job_teardown(lines: list[str]) -> list[str]:
+    """Drop post-failure cleanup and service-container dumps from a job log.
+
+    For matrix jobs whose names contain `/` (such as `Studio backend Postgres
+    (1/2)`), `gh run view --log-failed` falls back to `UNKNOWN STEP` and dumps
+    the full job log, including `Post job cleanup.` and 200+ KB of `Print
+    service container logs:` after the failing step. Keeping that tail crowds
+    out the actual test failure when truncating to CI_LOG_CHARS.
+    """
+    kept: list[str] = []
+    saw_error = False
+    for line in lines:
+        parts = line.split("\t", 2)
+        step = parts[1] if len(parts) == 3 else ""
+        timed = (parts[2] if len(parts) == 3 else line).removeprefix("\ufeff")
+        message = timed.partition(" ")[2] if " " in timed else timed
+        in_teardown_scope = step in ("UNKNOWN STEP", "Complete job") or step.startswith("Post ")
+        if in_teardown_scope and message.startswith("Print service container logs:") and kept:
+            break
+        if in_teardown_scope and message == "Post job cleanup." and saw_error:
+            break
+        kept.append(line)
+        if "##[error]" in message:
+            saw_error = True
+    return kept
+
+
+def extract_failed_ci_log(log: str, failures: list[dict], limit: int = CI_LOG_CHARS) -> str:
+    """Keep only failed leaf jobs, strip teardown noise, and share budget fairly."""
+    cleaned = (log or "").replace("\x00", "")
+    wanted = list(dict.fromkeys(f["name"] for f in failures if f.get("name")))
+    wanted_set = set(wanted)
+    by_job: dict[str, list[str]] = {}
+    has_tabs = False
+    for line in cleaned.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3:
+            has_tabs = True
+            if parts[0] in wanted_set:
+                by_job.setdefault(parts[0], []).append(line)
+    if not has_tabs or not by_job:
+        return truncate_log(cleaned, limit)
+    job_texts = [(name, "\n".join(_strip_job_teardown(by_job[name]))) for name in wanted if name in by_job]
+    combined = "\n".join(text for _, text in job_texts)
+    if len(combined) <= limit:
+        return combined
+    sep_chars = max(0, len(job_texts) - 1)
+    remaining = max(len(job_texts), limit - sep_chars)
+    budgets: dict[str, int] = {}
+    for idx, (name, text) in enumerate(sorted(job_texts, key=lambda item: len(item[1]))):
+        share = max(1, remaining // (len(job_texts) - idx))
+        used = min(len(text), share)
+        budgets[name] = max(1, used)
+        remaining = max(0, remaining - used)
+    return "\n".join(truncate_log(text, budgets[name]) for name, text in job_texts)
+
+
+def parse_run_pytest_args(raw_args: list[str]) -> tuple[bool, bool, list[str]]:
+    """Split leading `--postgres`/`--ci-checkout` flags from pytest arguments."""
+    postgres = False
+    ci_checkout = False
+    idx = 0
+    while idx < len(raw_args):
+        arg = raw_args[idx]
+        if arg == "--":
+            idx += 1
+            break
+        if arg == "--postgres":
+            postgres = True
+        elif arg == "--ci-checkout":
+            ci_checkout = True
+        else:
+            break
+        idx += 1
+    return postgres, ci_checkout, raw_args[idx:]
+
+
+def resolve_pytest_invocation(
+    *,
+    workspace: Path,
+    ci_checkout: bool,
+    postgres: bool,
+    env: dict[str, str],
+    pytest_args: list[str],
+) -> tuple[list[str], Path, dict[str, str]]:
+    """Build (argv, cwd, env) for running pytest in the PR checkout or ci_checkout."""
+    if ci_checkout:
+        runner_temp = env.get("RUNNER_TEMP", "").strip()
+        if not runner_temp:
+            raise SystemExit("RUNNER_TEMP is not set; ci-checkout is unavailable.")
+        cwd = (Path(runner_temp) / "claude-autofix" / "ci-checkout" / "anteroom").resolve()
+    else:
+        root = workspace.resolve()
+        cwd = root if (root / ".venv" / "bin" / "python").exists() else root / "anteroom"
+    python = cwd / ".venv" / "bin" / "python"
+    if not python.exists():
+        raise SystemExit(f"Test environment not found at {python}")
+    run_env = dict(env)
+    if postgres:
+        url = run_env.get("AUTOFIX_POSTGRES_URL", "").strip()
+        if not url:
+            raise SystemExit("AUTOFIX_POSTGRES_URL is not set; Postgres service is unavailable.")
+        run_env["ANTEROOM_TEST_DATABASE_URL"] = url
+    else:
+        run_env.pop("ANTEROOM_TEST_DATABASE_URL", None)
+    args = list(pytest_args)
+    if args and args[0] == "--":
+        args = args[1:]
+    return [str(python), "-m", "pytest", *args], cwd, run_env
+
+
+def run_pytest(raw_args: list[str]) -> None:
+    postgres, ci_checkout, pytest_args = parse_run_pytest_args(raw_args)
+    argv, cwd, run_env = resolve_pytest_invocation(
+        workspace=Path.cwd(),
+        ci_checkout=ci_checkout,
+        postgres=postgres,
+        env=dict(os.environ),
+        pytest_args=pytest_args,
+    )
+    result = subprocess.run(argv, cwd=cwd, env=run_env, check=False)
+    sys.exit(result.returncode)
+
+
 def latest_ci_run_id(head: str) -> int | None:
     """Most recent CI workflow run for this head on a pull_request event."""
     path = f"repos/{repo()}/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=5"
@@ -722,7 +846,7 @@ def collect_ci_failures(
         tested_sha = ci_checkout_sha(checkout_log)
         if tested_sha:
             break
-    return failures, truncate_log(log), tested_sha
+    return failures, extract_failed_ci_log(log, failures), tested_sha
 
 
 def checkout_ci_merge(tested_sha: str, head: str, path: Path) -> bool:
@@ -1253,6 +1377,9 @@ def list_conflict_prs(_args) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "run-pytest":
+        run_pytest(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("prepare-review")
@@ -1273,6 +1400,7 @@ def main() -> None:
     p.set_defaults(func=post_autofix)
     p = sub.add_parser("list-conflict-prs")
     p.set_defaults(func=list_conflict_prs)
+    sub.add_parser("run-pytest")
     args = parser.parse_args()
     args.func(args)
 

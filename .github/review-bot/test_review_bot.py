@@ -647,6 +647,141 @@ class AutofixTests(unittest.TestCase):
         self.assertTrue(bot.truncate_log("x" * 10, limit=4).startswith("...(truncated"))
         self.assertEqual(bot.truncate_log("short", limit=100), "short")
 
+    def test_extract_failed_ci_log_strips_container_teardown_and_aggregate_gate(self):
+        failures = [{"name": "Studio backend Postgres (1/2)", "id": 1, "html_url": ""}]
+        container_noise = "\n".join(
+            f"Studio backend Postgres (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z  WARNING: wal_level line {i} " + ("x" * 80)
+            for i in range(40)
+        )
+        raw = "\n".join([
+            "Studio backend Postgres (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z FAILED server/tests/test_hosted.py::test_lock",
+            "Studio backend Postgres (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z ##[error]Process completed with exit code 1.",
+            "Studio backend Postgres (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z Post job cleanup.",
+            "Studio backend Postgres (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z Print service container logs: pg16",
+            container_noise,
+            "CI\tRequire every selected job to succeed\t2026-11-30T03:55:08Z studio-backend-postgres did not succeed.",
+        ])
+        extracted = bot.extract_failed_ci_log(raw, failures, limit=1000)
+        self.assertIn("FAILED server/tests/test_hosted.py::test_lock", extracted)
+        self.assertIn("##[error]Process completed with exit code 1.", extracted)
+        self.assertNotIn("Print service container logs", extracted)
+        self.assertNotIn("WARNING: wal_level", extracted)
+        self.assertNotIn("Require every selected job to succeed", extracted)
+
+    def test_extract_failed_ci_log_keeps_post_job_failure_without_prior_error(self):
+        failures = [{"name": "Studio backend (1/2)", "id": 1, "html_url": ""}]
+        raw = "\n".join([
+            "Studio backend (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:13Z 100 passed",
+            "Studio backend (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:14Z Post job cleanup.",
+            "Studio backend (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:15Z ##[error]Post cache save failed.",
+            "Studio backend (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:16Z Print service container logs: pg16",
+            "Studio backend (1/2)\tUNKNOWN STEP\t2026-11-30T03:51:17Z  container noise",
+        ])
+        extracted = bot.extract_failed_ci_log(raw, failures, limit=2000)
+        self.assertIn("##[error]Post cache save failed.", extracted)
+        self.assertNotIn("container noise", extracted)
+        # Named test steps that happen to print teardown phrases are not truncated.
+        named_raw = "\n".join([
+            "Studio backend (1/2)\tRun tests\t2026-11-30T03:51:13Z ##[error]first assertion",
+            "Studio backend (1/2)\tRun tests\t2026-11-30T03:51:14Z Post job cleanup.",
+            "Studio backend (1/2)\tRun tests\t2026-11-30T03:51:15Z FAILED test_after_literal_line",
+        ])
+        self.assertIn("FAILED test_after_literal_line", bot.extract_failed_ci_log(named_raw, failures, limit=2000))
+
+    def test_extract_failed_ci_log_shares_budget_across_failed_jobs(self):
+        failures = [
+            {"name": "Studio backend (2/2)", "id": 1, "html_url": ""},
+            {"name": "Studio backend Postgres (2/2)", "id": 2, "html_url": ""},
+        ]
+        job1_lines = [
+            f"Studio backend (2/2)\tUNKNOWN STEP\t2026-11-30T03:50:00Z setup {i}" for i in range(20)
+        ] + [
+            "Studio backend (2/2)\tUNKNOWN STEP\t2026-11-30T03:51:00Z FAILED sqlite_test_only",
+            "Studio backend (2/2)\tUNKNOWN STEP\t2026-11-30T03:51:01Z ##[error]Process completed with exit code 1.",
+        ]
+        job2_lines = [
+            f"Studio backend Postgres (2/2)\tUNKNOWN STEP\t2026-11-30T03:52:00Z pg setup {i} " + ("y" * 50)
+            for i in range(40)
+        ] + [
+            "Studio backend Postgres (2/2)\tUNKNOWN STEP\t2026-11-30T03:53:00Z FAILED postgres_test_only",
+            "Studio backend Postgres (2/2)\tUNKNOWN STEP\t2026-11-30T03:53:01Z ##[error]Process completed with exit code 1.",
+        ]
+        extracted = bot.extract_failed_ci_log("\n".join(job1_lines + job2_lines), failures, limit=800)
+        self.assertIn("FAILED sqlite_test_only", extracted)
+        self.assertIn("FAILED postgres_test_only", extracted)
+        # Non-tabbed fallback text still passes through safely.
+        self.assertEqual(bot.extract_failed_ci_log("(failed job log unavailable)", failures, limit=100),
+                         "(failed job log unavailable)")
+
+    def test_resolve_pytest_invocation_supports_sqlite_postgres_and_ci_checkout(self):
+        with tempfile.TemporaryDirectory() as root:
+            ws = Path(root) / "ws"
+            pr_py = ws / "anteroom" / ".venv" / "bin" / "python"
+            pr_py.parent.mkdir(parents=True)
+            pr_py.write_text("")
+            runner_temp = Path(root) / "temp"
+            ci_py = runner_temp / "claude-autofix" / "ci-checkout" / "anteroom" / ".venv" / "bin" / "python"
+            ci_py.parent.mkdir(parents=True)
+            ci_py.write_text("")
+            pg_url = "postgresql://postgres:postgres@localhost:5432/postgres"
+
+            # Default SQLite clears any inherited ANTEROOM_TEST_DATABASE_URL.
+            argv, cwd, env = bot.resolve_pytest_invocation(
+                workspace=ws,
+                ci_checkout=False,
+                postgres=False,
+                env={"ANTEROOM_TEST_DATABASE_URL": pg_url, "AUTOFIX_POSTGRES_URL": pg_url},
+                pytest_args=["-q", "server/tests/test_a.py"],
+            )
+            self.assertEqual(argv, [str(pr_py.resolve()), "-m", "pytest", "-q", "server/tests/test_a.py"])
+            self.assertEqual(cwd, (ws / "anteroom").resolve())
+            self.assertNotIn("ANTEROOM_TEST_DATABASE_URL", env)
+
+            # Postgres + ci-checkout targets the detached merge checkout and sets ANTEROOM_TEST_DATABASE_URL.
+            argv, cwd, env = bot.resolve_pytest_invocation(
+                workspace=ws,
+                ci_checkout=True,
+                postgres=True,
+                env={"RUNNER_TEMP": str(runner_temp), "AUTOFIX_POSTGRES_URL": pg_url},
+                pytest_args=["--", "-q", "-k", "lock", "server/tests/test_hosted.py"],
+            )
+            self.assertEqual(argv, [str(ci_py.resolve()), "-m", "pytest", "-q", "-k", "lock", "server/tests/test_hosted.py"])
+            self.assertEqual(cwd, (runner_temp / "claude-autofix" / "ci-checkout" / "anteroom").resolve())
+            self.assertEqual(env["ANTEROOM_TEST_DATABASE_URL"], pg_url)
+
+            # Missing AUTOFIX_POSTGRES_URL fails loudly when --postgres is requested.
+            with self.assertRaisesRegex(SystemExit, "AUTOFIX_POSTGRES_URL"):
+                bot.resolve_pytest_invocation(
+                    workspace=ws, ci_checkout=False, postgres=True, env={}, pytest_args=["-q"],
+                )
+
+    def test_parse_run_pytest_flags_accepts_pytest_options_without_double_dash(self):
+        self.assertEqual(
+            bot.parse_run_pytest_args(["--postgres", "--ci-checkout", "-q", "-k", "foo", "server/tests/test_a.py"]),
+            (True, True, ["-q", "-k", "foo", "server/tests/test_a.py"]),
+        )
+        self.assertEqual(
+            bot.parse_run_pytest_args(["--ci-checkout", "--", "--postgres", "-q"]),
+            (False, True, ["--postgres", "-q"]),
+        )
+
+    def test_autofix_workflow_provides_postgres_service_and_verification_tools(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        autofix_text = (repo_root / ".github" / "workflows" / "claude-autofix.yml").read_text(encoding="utf-8")
+        # Pinned Postgres image matches ci.yml so Dependabot/digests stay aligned.
+        pg_line = next(line.strip() for line in ci_text.splitlines() if "image: postgres:16@sha256:" in line)
+        self.assertIn(pg_line, autofix_text)
+        self.assertIn("AUTOFIX_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres", autofix_text)
+        self.assertIn("actions: read", autofix_text.split("additional_permissions:")[1])
+        for tool in (
+            "Bash(python3 ${{ steps.bot.outputs.dir }}/review_bot.py run-pytest:*)",
+            "Bash(.venv/bin/basedpyright:*)",
+            "Bash(.venv/bin/lint-imports:*)",
+            "Bash(gh run view:*)",
+        ):
+            self.assertIn(tool, autofix_text)
+
     def test_lockfile_conflicts_skip_the_dependency_install(self):
         self.assertTrue(bot.lockfile_conflict(["app.py", "anteroom/package-lock.json"]))
         self.assertTrue(bot.lockfile_conflict(["anteroom/uv.lock"]))

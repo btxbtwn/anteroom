@@ -121,6 +121,19 @@ jobs:
     concurrency:
       group: claude-autofix-${{ needs.resolve.outputs.pr }}
       cancel-in-progress: false
+    services:
+      postgres:
+        # Pinned by digest (same postgres:16 digest as ci.yml).
+        image: postgres:16@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     permissions:
       contents: write
       pull-requests: write
@@ -212,21 +225,25 @@ jobs:
         uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
         env:
           CLAUDE_BRANCH: ${{ needs.resolve.outputs.branch }}
+          AUTOFIX_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: "github-actions[bot],chatgpt-codex-connector[bot],claude[bot],dependabot[bot]"
           allow_fork_prs: "false"
+          additional_permissions: |
+            actions: read
           prompt: |
             Follow ${{ steps.bot.outputs.dir }}/autofix-prompt.md.
             Repository: ${{ github.repository }}
             Pull request: #${{ env.PR }}
             Context directory: ${{ runner.temp }}/claude-autofix
+            Bot scripts directory: ${{ steps.bot.outputs.dir }}
           claude_args: >-
             --model opus
             --permission-mode acceptEdits
             --add-dir ${{ runner.temp }}/claude-autofix
             --add-dir ${{ steps.bot.outputs.dir }}
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(cd:*),Bash(ls:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git fetch:*),Bash(git merge:*),Bash(./check.sh --fast:*),Bash(.venv/bin/python -m pytest:*),Bash(anteroom/.venv/bin/python -m pytest:*),Bash(.venv/bin/alembic heads:*),Bash(.venv/bin/ruff:*),Bash(anteroom/.venv/bin/ruff:*),Bash(npx vitest:*),Bash(npm test:*),Bash(npm run lint:*),Bash(node --test:*),Bash(gh pr view:*)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(cd:*),Bash(ls:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git fetch:*),Bash(git merge:*),Bash(./check.sh --fast:*),Bash(python3 ${{ steps.bot.outputs.dir }}/review_bot.py run-pytest:*),Bash(.venv/bin/python -m pytest:*),Bash(anteroom/.venv/bin/python -m pytest:*),Bash(.venv/bin/python -m unittest:*),Bash(python3 -m unittest:*),Bash(.venv/bin/alembic heads:*),Bash(.venv/bin/ruff:*),Bash(anteroom/.venv/bin/ruff:*),Bash(.venv/bin/basedpyright:*),Bash(anteroom/.venv/bin/basedpyright:*),Bash(.venv/bin/lint-imports:*),Bash(anteroom/.venv/bin/lint-imports:*),Bash(.venv/bin/python scripts/check-dead-code.py:*),Bash(anteroom/.venv/bin/python anteroom/scripts/check-dead-code.py:*),Bash(npx vitest:*),Bash(npm test:*),Bash(npm run lint:*),Bash(npm run build:*),Bash(npm run knip:*),Bash(node --test:*),Bash(gh pr view:*),Bash(gh run view:*)"
             --disallowedTools "Edit(.github/**),Write(.github/**),Edit(${{ steps.bot.outputs.dir }}/**),Write(${{ steps.bot.outputs.dir }}/**),Edit(anteroom/VERSION),Write(anteroom/VERSION),Edit(CHANGELOG.md),Write(CHANGELOG.md)"
             --json-schema '${{ steps.schema.outputs.json }}'
       - name: Reply to findings
