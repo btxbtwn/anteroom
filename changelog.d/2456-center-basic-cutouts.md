@@ -1,0 +1,1 @@
+- Center the item and trim excess padding when you use Remove background on its own in AI Studio.
