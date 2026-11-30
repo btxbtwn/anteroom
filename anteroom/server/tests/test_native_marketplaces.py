@@ -1275,7 +1275,7 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
 
     def test_a_depop_update_over_its_photo_limit_completes(self):
         # Depop keeps 8 photos. That note belongs in the editor, not on a finished update.
-        for index in range(1, 9):
+        for _ in range(8):
             listing_persistence.add_photo(self.db, self.conv.id, "back.jpg", "back.jpg", "image/jpeg", 1)
         self.live_on("depop", "fixture-shirt-durable-123", LIVE["depop"])
         self.bridge.side_effect = lambda *args, **_kw: {
