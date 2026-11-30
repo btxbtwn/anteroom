@@ -23,6 +23,9 @@ _generation_tasks: set[asyncio.Task] = set()
 _generations: dict[str, GenerationRun] = {}
 # How each listing's last run ended, for an agent following it once it is gone.
 _outcomes: dict[str, dict[str, str]] = {}
+# How many runs each listing has started here, so a record about one run can tell
+# when a newer run has replaced it.
+_runs_started: dict[str, int] = {}
 
 
 class GenerationRun:
@@ -85,6 +88,10 @@ def active_generation(conv_id: str) -> GenerationRun | None:
     if run and not run.done and not run.cancelling:
         return run
     return None
+
+
+def runs_started(conv_id: str) -> int:
+    return _runs_started.get(conv_id, 0)
 
 
 def generation_outcome(conv_id: str) -> dict[str, str] | None:
@@ -187,6 +194,7 @@ async def reset_generations() -> None:
             run.task.cancel()
     _generations.clear()
     _outcomes.clear()
+    _runs_started.clear()
     _generation_tasks.clear()
 
 
@@ -269,5 +277,6 @@ def start_generation(conv_id: str, work: Callable[[GenerationRun], Awaitable[Non
     run = GenerationRun()
     _generations[conv_id] = run
     _outcomes.pop(conv_id, None)
+    _runs_started[conv_id] = _runs_started.get(conv_id, 0) + 1
     run.task = spawn(_pump_generation(run, work))
     return run

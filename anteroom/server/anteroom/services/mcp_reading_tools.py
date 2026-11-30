@@ -340,7 +340,7 @@ SAVE_ATTEMPTS = 5
 
 def _settle(
     db: Session, conv_id: str, fold: Callable[[Session, Conversation], tuple[dict[str, Any], str | None]],
-    deadline: float,
+    deadline: float, stopped: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Fold a reading into Item Details as they are now, and save it only if they have not changed since.
 
@@ -361,6 +361,14 @@ def _settle(
             db.rollback()
             return data
         same = Conversation.notes.is_(None) if before is None else Conversation.notes == before
+        lease = db.info.get("background_lease")
+        if lease is not None:
+            # A hosted draft task's read: the bulk update below skips the session's flush
+            # check, so check (and lock) the task's lease in this transaction first. A
+            # Stop or a replaced worker then saves nothing.
+            from anteroom.services.background_tasks import check_write_lease
+
+            check_write_lease(db, *lease)
         try:
             written = db.query(Conversation).filter(Conversation.id == conv_id, same).update(
                 {"notes": notes}, synchronize_session=False)
@@ -368,7 +376,7 @@ def _settle(
             # SQLite refuses a write from a read that another save has since overtaken: read again.
             db.rollback()
             continue
-        if monotonic() >= deadline:
+        if monotonic() >= deadline or stopped():
             db.rollback()
             raise TimeoutError
         if written == 1:
@@ -503,3 +511,126 @@ def _fold_measurements(
         "note": note,
         "pushed_to_marketplaces": False,
     }, notes
+
+
+# --- before generating (generate_listings with read_size_tag / read_measurements) ---
+
+# Shown while a draft's photos are read before it generates (activity, the Mac).
+READING_LABEL = "Reading the size tag and measurements…"
+# Each read keeps its provider's own deadlines; this bounds the whole step, saves included.
+READ_BEFORE_GENERATING_SECONDS = 600.0
+
+
+def _reading_inputs(
+    db: Session, conv_id: str, size_tag: bool, measurements: bool, garment: str | None,
+) -> dict[str, Any]:
+    """The listing's photo keys and, per requested read, its provider (or why it cannot run)."""
+    from anteroom.services.listing_provider import managed_task_provider
+
+    keys = _photo_keys(db, conv_id)
+    out: dict[str, Any] = {"keys": keys, "providers": {}, "refused": {}}
+    if size_tag:
+        try:
+            out["providers"]["size_tag"] = _photo_provider("size tags")
+        except ReadingToolError as exc:
+            out["refused"]["size_tag"] = str(exc)
+    if measurements:
+        if garment is None:
+            conv = ConversationRepo(db).get(conv_id)
+            garment = active_garment(_current_listing(db, conv_id), parse_notes(conv.notes if conv else None))
+        out["garment"] = garment
+        try:
+            out["providers"]["measurements"] = managed_task_provider("measurement") or _photo_provider("measurements")
+        except ReadingToolError as exc:
+            out["refused"]["measurements"] = str(exc)
+    db.rollback()
+    return out
+
+
+def _outcome(kind: str, data: dict[str, Any]) -> str:
+    """read, not_found or ambiguous, from what a reading saved or reported."""
+    if kind == "size_tag":
+        if data.get("status") == "accepted":
+            return "read"
+        return "not_found" if data.get("status") == "not_found" else "ambiguous"
+    if not data.get("photos_read"):
+        return "not_found"
+    if any(read.get("status") == "accepted" for read in (data.get("readings") or {}).values()):
+        return "read"
+    return "ambiguous"
+
+
+async def read_before_generating(
+    conv_id: str, *, size_tag: bool, measurements: bool, garment: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Read the requested size tag and measurements off the listing's saved photos, then save them.
+
+    The same readers and the same saves as ``read_size_tag`` and ``read_measurements``
+    with save on: only blank Item Details fields are filled, and a conflicting or
+    unreadable tag writes nothing. Each requested read ends in an outcome (read,
+    not_found, ambiguous or failed) and never stops the others or the generation
+    after it, except a Stop or a lost hosted task lease, which end the draft's work.
+    """
+    from anteroom.database import in_worker_session
+    from anteroom.services import measure_read, size_tag_read
+    from anteroom.services.background_tasks import TaskLeaseExpired
+
+    import threading
+
+    requested = [kind for kind, wanted in (("size_tag", size_tag), ("measurements", measurements)) if wanted]
+    if not requested:
+        return {}
+    deadline = monotonic() + READ_BEFORE_GENERATING_SECONDS
+    # Set once this work is cancelled (Stop on the Mac): a save already handed to a
+    # worker thread then commits nothing, since cancelling does not stop the thread.
+    stop = threading.Event()
+    outcomes: dict[str, dict[str, Any]] = {}
+    try:
+        inputs = await in_worker_session(_reading_inputs, conv_id, size_tag, measurements, garment)
+    except ReadingToolError as exc:
+        return {kind: {"outcome": "failed", "note": str(exc)} for kind in requested}
+    for kind, why in inputs["refused"].items():
+        outcomes[kind] = {"outcome": "failed", "note": why}
+    to_read = [kind for kind in requested if kind in inputs["providers"]]
+    if not to_read:
+        return outcomes
+
+    async def one(kind: str, paths: list[Path]) -> None:
+        spec = {"kind": kind, "conversation_id": conv_id, "save": True, "provider": inputs["providers"][kind],
+                "garment": inputs.get("garment")}
+        try:
+            async with asyncio.timeout(max(1.0, deadline - monotonic())):
+                if kind == "size_tag":
+                    reading = await size_tag_read.read_size_tag(spec["provider"], paths)
+
+                    def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
+                        return _fold_size(db, conv, reading, True)
+                else:
+                    reading = await measure_read.read_measurements(spec["provider"], paths, spec["garment"])
+
+                    def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
+                        return _fold_measurements(db, conv, spec["garment"], reading, True)
+                data = await in_worker_session(_settle, conv_id, fold, deadline, stop.is_set)
+        except (TaskLeaseExpired, asyncio.CancelledError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - one read that fails must not stop the other or generation
+            outcomes[kind] = {"outcome": "failed", "note": _failure(spec, exc)}
+            return
+        data.pop("conversation_id", None)
+        data.pop("pushed_to_marketplaces", None)
+        outcomes[kind] = {"outcome": _outcome(kind, data), **data}
+
+    with tempfile.TemporaryDirectory(prefix="mcp-read-before-generating-") as workdir:
+        try:
+            paths = await asyncio.to_thread(_download, inputs["keys"], Path(workdir), deadline - monotonic())
+        except Exception as exc:  # noqa: BLE001 - the photos could not be fetched: every read failed
+            log.warning("photos for reading %s could not be fetched (%s)", conv_id, type(exc).__name__)
+            for kind in to_read:
+                outcomes[kind] = {"outcome": "failed", "note": "The listing's photos could not be fetched. Nothing was saved."}
+            return outcomes
+        try:
+            await asyncio.gather(*(one(kind, paths) for kind in to_read))
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+    return {kind: outcomes[kind] for kind in requested if kind in outcomes}
