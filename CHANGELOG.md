@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1343 — 2026-11-30
+
+- Finished changes reach the app sooner: a change that has passed its checks and review now starts its final tests on its own.
+
 ## 0.1.1342 — 2026-11-29
 
 - Mercari Auto-Relist checks that each replacement draft is ready before taking down the original. If Mercari refuses a draft, the original stays up and other eligible listings can still relist.

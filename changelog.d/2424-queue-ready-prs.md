@@ -1,1 +1,0 @@
-- Finished changes reach the app sooner: a change that has passed its checks and review now starts its final tests on its own.
