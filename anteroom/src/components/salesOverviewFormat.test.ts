@@ -53,6 +53,12 @@ describe("overviewFigures", () => {
     expect(cards.Profit.change).toBe("No comparison: cost missing on 1 sale in the earlier period");
     expect(cards.Profit.hint).toBe("After fees, shipping and cost");
   });
+
+  it("reports missing shipping cost alongside fees and skips period comparisons", () => {
+    const cards = byLabel(overviewFigures(figures({ fees_known: 3, shipping_known: 3 }), figures(), false));
+    expect(cards.Profit.change).toBe("No comparison");
+    expect(cards.Profit.hint).toBe("Partial: fees missing on 1 sale, shipping missing on 1 sale");
+  });
 });
 
 describe("axisTicks", () => {

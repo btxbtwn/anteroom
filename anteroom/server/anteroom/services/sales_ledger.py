@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import cast as type_cast
 from sqlalchemy.engine import CursorResult
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 import hashlib
 import json
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_core import PydanticCustomError
@@ -125,8 +126,9 @@ def get_sale(db: Session, sale_id: str) -> dict:
     return found
 
 
-def save_financials(db: Session, sale_id: str, body: FinancialSave) -> dict:
-    if body.sold_on is not None and not date(1970, 1, 1) <= body.sold_on <= datetime.now(UTC).date():
+def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: str = "UTC") -> dict:
+    tz = _zone(tz_name)
+    if body.sold_on is not None and not date(1970, 1, 1) <= body.sold_on <= datetime.now(tz).date():
         raise LedgerError("Choose a sale date from 1970 through today.")
     with start_gate():
         from anteroom.services.vendoo_sales_archive import ensure_archived
@@ -150,8 +152,20 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave) -> dict:
             data["sold_on"] = body.sold_on.isoformat() if body.sold_on else None
             if body.sold_on is None:
                 values["sold_at"] = None
-            elif sale.sold_at is None or sale.sold_at.date() != body.sold_on:
-                values["sold_at"] = datetime.combine(body.sold_on, time(12))
+            else:
+                existing_day = (
+                    (sale.sold_at if sale.sold_at.tzinfo is not None else sale.sold_at.replace(tzinfo=UTC))
+                    .astimezone(tz)
+                    .date()
+                    if sale.sold_at is not None
+                    else None
+                )
+                if existing_day != body.sold_on:
+                    values["sold_at"] = datetime.combine(body.sold_on, time(12), tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+        elif "sold_on" in kept:
+            # A date the seller set or cleared earlier marks the sale's date as
+            # theirs; an amounts-only save keeps it so order syncs leave it alone.
+            data["sold_on"] = kept["sold_on"]
         conditions = [MarketplaceSale.id == sale_id, MarketplaceSale.financial_revision == body.expected_revision]
         conditions.extend(getattr(MarketplaceSale, key) == getattr(sale, key) for key in BASIS_FIELDS)
         try:
@@ -167,19 +181,41 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave) -> dict:
     return get_sale(db, sale_id)
 
 
+def _zone(tz_name: str | None) -> ZoneInfo:
+    raw = (tz_name or "").strip() or "UTC"
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def _record_moment(row: dict) -> datetime | None:
+    raw = row["sold_at"] or row["received_at"]
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def sale_records(db: Session, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None,
-                 q: str = "", attention: str = "all", sort: str = "newest"):
+                 q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC"):
     from anteroom.services.sales_records import records
 
-    if start > end or start < date(1970, 1, 1) or end > datetime.now(UTC).date():
-        raise LedgerError("Choose a valid UTC date range from 1970 through today.")
+    tz = _zone(tz_name)
+    if start > end or start < date(1970, 1, 1) or end > datetime.now(tz).date():
+        raise LedgerError("Choose a valid date range from 1970 through today.")
     if marketplace is not None and marketplace not in SALE_MARKETPLACES:
         raise LedgerError("Choose a supported marketplace.")
     if attention not in {"all", "missing", "review", "loss"} or sort not in {"newest", "oldest", "title"}:
         raise LedgerError("Choose a supported sales filter and sort order.")
+    start_utc = datetime(start.year, start.month, start.day, tzinfo=tz).astimezone(UTC)
+    end_utc = (datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=1)).astimezone(UTC)
     search = q.strip().casefold()
     rows = [row for row in records(db, conversation_id)
-            if start.isoformat() <= str(row["sold_at"] or row["received_at"])[:10] <= end.isoformat()
+            if (moment := _record_moment(row)) is not None and start_utc <= moment < end_utc
             and (marketplace is None or row["marketplace"] == marketplace)
             and (not search or search in " ".join(str(row.get(key) or "") for key in ("title", "order_id", "line_id", "marketplace")).casefold())
             and (attention == "all" or attention == "missing" and bool(row["missing_sale_data"])
@@ -227,8 +263,8 @@ def summary(rows) -> dict:
 
 
 def list_sales(db: Session, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None, page: int = 1,
-               q: str = "", attention: str = "all", sort: str = "newest") -> dict:
-    records = sale_records(db, start, end, marketplace, conversation_id, q, attention, sort)
+               q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC") -> dict:
+    records = sale_records(db, start, end, marketplace, conversation_id, q, attention, sort, tz_name=tz_name)
     totals = summary(records)
     rows = records[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
     return {"rows": rows, "summary": totals, "page": page, "has_more": page * PAGE_SIZE < totals["lines"]}

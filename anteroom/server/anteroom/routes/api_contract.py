@@ -640,6 +640,10 @@ class HomeToday(ContractModel):
     """Null until a sale today has its cost recorded."""
     profit_known: int
     """How many of today's sales have their cost recorded."""
+    fees_known: int = 0
+    """How many of today's sales with recorded cost also have fees recorded."""
+    shipping_known: int = 0
+    """How many of today's sales with recorded cost also have shipping cost recorded."""
     shares_sent: int
     offers_sent: int
     automation_actions: int

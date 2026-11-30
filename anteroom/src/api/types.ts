@@ -706,6 +706,7 @@ export interface AnalyticsSales {
   profit: number | null;
   profit_known: number;
   fees_known: number;
+  shipping_known?: number;
   revenue_known: number;
   days_known: number;
   average_price: number | null;

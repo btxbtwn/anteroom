@@ -541,4 +541,24 @@ describe("HomePage", () => {
     expect(container.textContent).toContain("99");
   });
 
+  it("shows missing fees and shipping on Today's profit card instead of claiming profit is complete", async () => {
+    api.home.summary.mockResolvedValueOnce({
+      ...sampleHome,
+      today: {
+        ...sampleHome.today,
+        units_sold: 3,
+        revenue: 31.5,
+        profit: 16.27,
+        profit_known: 3,
+        fees_known: 2,
+        shipping_known: 2,
+      },
+    });
+    await renderHome();
+    const text = container.textContent ?? "";
+    expect(text).toContain("$16.27");
+    expect(text).toContain("Partial: fees missing on 1 sale, shipping missing on 1 sale");
+    expect(text).not.toContain("All today's sales have cost recorded");
+  });
+
 });

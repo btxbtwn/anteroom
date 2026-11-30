@@ -83,6 +83,7 @@ interface Coverage {
   revenue_known: number;
   profit_known: number;
   fees_known: number;
+  shipping_known?: number;
 }
 
 export function saleCount(count: number): string {
@@ -93,8 +94,12 @@ export function saleCount(count: number): string {
 export function profitGaps(figures: Coverage): string {
   const cost = figures.count - figures.profit_known;
   const fees = figures.profit_known - figures.fees_known;
-  return [cost > 0 ? `cost missing on ${saleCount(cost)}` : "", fees > 0 ? `fees missing on ${saleCount(fees)}` : ""]
-    .filter(Boolean).join(", ");
+  const shipping = figures.shipping_known != null ? figures.profit_known - figures.shipping_known : 0;
+  return [
+    cost > 0 ? `cost missing on ${saleCount(cost)}` : "",
+    fees > 0 ? `fees missing on ${saleCount(fees)}` : "",
+    shipping > 0 ? `shipping missing on ${saleCount(shipping)}` : "",
+  ].filter(Boolean).join(", ");
 }
 
 function priceGaps(figures: Coverage): string {

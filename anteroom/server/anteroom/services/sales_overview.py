@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anteroom.services.inventory_analytics import (
     AnalyticsItem,
@@ -22,19 +23,36 @@ from anteroom.services.inventory_analytics import (
 MAX_WEEKS = 52
 
 
+def _zone(tz_name: str | None) -> ZoneInfo:
+    raw = (tz_name or "").strip() or "UTC"
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def _day_bounds_utc(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    start_local = datetime(day.year, day.month, day.day, tzinfo=tz)
+    end_local = start_local + timedelta(days=1)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC)
+
+
 def sales_overview(
     rows: list[AnalyticsItem],
     *,
     start: date | None,
     end: date,
     marketplace: str | None = None,
+    tz_name: str | None = None,
 ) -> dict[str, Any]:
-    """Totals from ``start`` through ``end`` (whole UTC days), the same number of days
-    before it, sales per week, and sales by marketplace. No ``start`` means all time."""
+    """Totals from ``start`` through ``end`` (whole days in ``tz_name``, UTC by default),
+    the same number of days before it, sales per week, and sales by marketplace.
+    No ``start`` means all time."""
     if start is not None and start > end:
         raise ValueError("start must be on or before end")
-    last = _midnight(end) + timedelta(days=1)
-    first = _midnight(start) if start is not None else None
+    tz = _zone(tz_name)
+    _, last = _day_bounds_utc(end, tz)
+    first = _day_bounds_utc(start, tz)[0] if start is not None else None
     sold = [row for row in rows if row.status == "sold" and (marketplace is None or row.marketplace == marketplace)]
     current = [row for row in sold if _within(row, first, last, undated=first is None)]
     # The rate needs active listings, which are kept per item, not per marketplace.
@@ -44,7 +62,9 @@ def sales_overview(
     if start is not None:
         days = (end - start).days + 1
         before_start = start - timedelta(days=days)
-        before = [row for row in sold if _within(row, _midnight(before_start), _midnight(start), undated=False)]
+        before_first, _ = _day_bounds_utc(before_start, tz)
+        before_last, _ = _day_bounds_utc(start, tz)
+        before = [row for row in sold if _within(row, before_first, before_last, undated=False)]
         previous = {
             "start": before_start.isoformat(),
             "end": (start - timedelta(days=1)).isoformat(),
@@ -52,7 +72,7 @@ def sales_overview(
             **_figures(before, None),
         }
 
-    weeks, truncated = _weeks(current, first, last)
+    weeks, truncated = _weeks(current, start, end, tz)
     return {
         "start": start.isoformat() if start else None,
         "end": end.isoformat(),
@@ -79,6 +99,7 @@ def _figures(sales: list[AnalyticsItem], active: int | None) -> dict[str, Any]:
         "profit": stats["profit"],
         "profit_known": stats["profit_known"],
         "fees_known": stats["fees_known"],
+        "shipping_known": stats["shipping_known"],
         "median_days": stats["median_days"],
         # Removal note: replaced by median_days, which Inventory analytics also shows.
         # Kept until 2027-02-01 for iPhone builds that still read it.
@@ -89,14 +110,15 @@ def _figures(sales: list[AnalyticsItem], active: int | None) -> dict[str, Any]:
     }
 
 
-def _weeks(sales: list[AnalyticsItem], first: datetime | None, last: datetime) -> tuple[list[dict[str, Any]], bool]:
-    dated = [row.sold_at for row in sales if row.sold_at is not None]
-    begin = first or (min(_utc(moment) for moment in dated) if dated else None)
+def _weeks(
+    sales: list[AnalyticsItem], start: date | None, end: date, tz: ZoneInfo,
+) -> tuple[list[dict[str, Any]], bool]:
+    dated = [_utc(row.sold_at).astimezone(tz).date() for row in sales if row.sold_at is not None]
+    begin = start or (min(dated) if dated else None)
     if begin is None:
         return [], False
-    monday = _midnight(begin.date()) - timedelta(days=begin.weekday())
-    final = _midnight((last - timedelta(microseconds=1)).date())
-    final -= timedelta(days=final.weekday())
+    monday = begin - timedelta(days=begin.weekday())
+    final = end - timedelta(days=end.weekday())
     count = (final - monday).days // 7 + 1
     truncated = count > MAX_WEEKS
     if truncated:
@@ -106,12 +128,13 @@ def _weeks(sales: list[AnalyticsItem], first: datetime | None, last: datetime) -
     for row in sales:
         if row.sold_at is None:
             continue
-        index = (_utc(row.sold_at) - monday).days // 7
+        sale_day = _utc(row.sold_at).astimezone(tz).date()
+        index = (sale_day - monday).days // 7
         if 0 <= index < count:
             buckets[index].append(row)
     return [
         {
-            "start": (monday + timedelta(weeks=index)).date().isoformat(),
+            "start": (monday + timedelta(weeks=index)).isoformat(),
             "count": len(rows),
             "revenue": _money(sum(row.sold_price or 0.0 for row in rows)),
             "revenue_known": sum(1 for row in rows if row.sold_price is not None),
@@ -132,9 +155,5 @@ def _within(row: AnalyticsItem, first: datetime | None, last: datetime, *, undat
     return moment < last and (first is None or moment >= first)
 
 
-def _midnight(day: date) -> datetime:
-    return datetime(day.year, day.month, day.day, tzinfo=UTC)
-
-
 def _utc(moment: datetime) -> datetime:
-    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
