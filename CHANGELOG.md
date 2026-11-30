@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1348 — 2026-11-30
+
+- Show eBay listing errors once instead of repeating the same message with raw parameter indices.
+
 ## 0.1.1347 — 2026-11-30
 
 - Stop showing a false Chrome sign-in warning before Chrome connects, and close active marketplace sign-in toasts as soon as sign-in recovers.
