@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1366 — 2026-11-30
+
+- An open Anteroom tab no longer re-reads your whole shop on a timer while live updates are connected; changes still show right away, and the timer comes back if live updates drop.
+- Home, Analytics, the sales overview and the sales ledger answer a repeat visit with nothing changed without re-reading every item and sale.
+- While you make many changes in a row, such as a bulk photo upload, the sidebar refreshes at most every 5 seconds and Home, Analytics and the sales ledger at most every 15 seconds, and always once more after your last change.
+- A sale you edit or remove in the sales ledger updates in the list at once.
+
 ## 0.1.1365 — 2026-11-30
 
 - Added an automatic daily publishing cadence for scheduled drafts: set a daily limit, time window, and active days on Automations, then choose either Cadence or Specific time when scheduling drafts so queued drafts fill slots automatically and reflow when drafts are unscheduled, edited, sold, or deleted.
