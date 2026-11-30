@@ -270,6 +270,32 @@ def test_imported_sale_can_fill_missing_amounts_and_date_without_vendoo(ledger):
     assert ledger.client.get("/api/conversations/coat").json()["missing_sale_data"] == []
 
 
+def test_amounts_only_save_keeps_the_sellers_date_override(ledger):
+    imported_sale(ledger, marketplace="poshmark")
+    row = report(ledger, marketplace="poshmark")["rows"][0]
+
+    def put(row, **changes):
+        body = {key: value for key, value in row["financials"].items() if key != "sold_on"}
+        response = ledger.client.put(f"/api/sales-ledger/{row['id']}/financials", json={
+            **body, **changes,
+            "expected_revision": row["financial_revision"], "expected_order_basis": row["order_basis"],
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    dated = put(row, sold_on="2020-03-04")
+    kept = put(dated, fees="9")
+    stored = ledger.db.get(MarketplaceSale, row["id"], populate_existing=True)
+    assert stored.financials["sold_on"] == "2020-03-04"
+    assert kept["sold_at"].startswith("2020-03-04")
+
+    cleared = put(kept, sold_on=None)
+    put(cleared, fees="7")
+    stored = ledger.db.get(MarketplaceSale, row["id"], populate_existing=True)
+    assert "sold_on" in stored.financials and stored.financials["sold_on"] is None
+    assert stored.sold_at is None
+
+
 def test_imported_sale_rejects_changes_from_an_outdated_import(ledger):
     imported_sale(ledger, marketplace="poshmark")
     row = report(ledger, marketplace="poshmark")["rows"][0]

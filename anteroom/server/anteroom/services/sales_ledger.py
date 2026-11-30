@@ -162,6 +162,10 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: 
                 )
                 if existing_day != body.sold_on:
                     values["sold_at"] = datetime.combine(body.sold_on, time(12), tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+        elif "sold_on" in kept:
+            # A date the seller set or cleared earlier marks the sale's date as
+            # theirs; an amounts-only save keeps it so order syncs leave it alone.
+            data["sold_on"] = kept["sold_on"]
         conditions = [MarketplaceSale.id == sale_id, MarketplaceSale.financial_revision == body.expected_revision]
         conditions.extend(getattr(MarketplaceSale, key) == getattr(sale, key) for key in BASIS_FIELDS)
         try:
