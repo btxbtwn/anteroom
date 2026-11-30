@@ -1,1 +1,0 @@
-- Generating drafts and changing a category no longer re-reads the whole eBay category list each time, so drafts tie up the database less while many are generating.

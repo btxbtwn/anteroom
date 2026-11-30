@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1354 — 2026-11-30
+
+- Generating drafts and changing a category no longer re-reads the whole eBay category list each time, so drafts tie up the database less while many are generating.
+
 ## 0.1.1353 — 2026-11-30
 
 - Anteroom clears eligible older copies of hosted listings after keeping the 20 most recent unreferenced versions. Versions needed for publishing, sale handling, and price history stay available.
