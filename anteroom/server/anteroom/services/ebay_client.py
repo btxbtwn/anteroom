@@ -49,25 +49,110 @@ class EbayFailure(RuntimeError):
         self.fields = fields
 
 
+_EBAY_BOILERPLATE_NORM = "a user error has occurred"
+
+
+def _normalize_error_text(text: str) -> str:
+    return re.sub(r"(?:[^a-z0-9.]|(?<!\d)\.|\.(?!\d))+", " ", text.lower()).strip()
+
+
+def _contains_normalized(haystack_norm: str, needle_norm: str) -> bool:
+    return bool(haystack_norm and needle_norm and f" {needle_norm} " in f" {haystack_norm} ")
+
+
+def _is_bare_echo(value: str, value_norm: str) -> bool:
+    return bool(value_norm) and len(value_norm.split()) <= 3 and not re.search(r"[.!?]$", value)
+
+
+def _dedupe_trading_xml_errors(root: ET.Element) -> str:
+    seen: set[tuple[str, str]] = set()
+    parts: list[str] = []
+    for err in root.findall("e:Errors", NS)[:5]:
+        code = (err.findtext("e:ErrorCode", namespaces=NS) or "").strip()
+        msg = (err.findtext("e:LongMessage", namespaces=NS)
+               or err.findtext("e:ShortMessage", namespaces=NS) or "").strip()
+        norm = _normalize_error_text(msg)
+        key = (code, norm)
+        if norm and key in seen:
+            continue
+        if norm:
+            seen.add(key)
+        parts.append(f"{code}: {msg}")
+    return " | ".join(parts)
+
+
 def ebay_message(response) -> str | None:
-    """eBay's own error text: each error's message, long message and parameters."""
+    """eBay's own error text: each distinct error message and non-redundant parameters."""
     from anteroom.services.listing_result import scrub
 
     try:
         errors = response.json().get("errors") or []
     except (ValueError, AttributeError):
         errors = []
-    parts = []
+    parts: list[str] = []
+    seen_parts: set[str] = set()
     for error in errors[:5] if isinstance(errors, list) else []:
         if not isinstance(error, dict):
             continue
-        text = error.get("longMessage") or error.get("message") or ""
-        if error.get("message") and error.get("longMessage") and error["message"] not in error["longMessage"]:
-            text = f"{error['message']} {error['longMessage']}"
-        params = [f"{p.get('name')}={p.get('value')}" for p in error.get("parameters") or []
-                  if isinstance(p, dict) and str(p.get("value") or "").strip()]
+        raw_msg = str(error.get("message") or "").strip()
+        raw_long = str(error.get("longMessage") or "").strip()
+        if raw_msg and raw_long:
+            msg_norm = _normalize_error_text(raw_msg)
+            long_norm = _normalize_error_text(raw_long)
+            if msg_norm == _EBAY_BOILERPLATE_NORM:
+                text = raw_long
+            elif _contains_normalized(long_norm, msg_norm):
+                text = raw_msg if msg_norm == long_norm and len(raw_msg) > len(raw_long) else raw_long
+            elif _contains_normalized(msg_norm, long_norm):
+                text = raw_msg
+            else:
+                text = f"{raw_msg} {raw_long}"
+        else:
+            text = raw_long or raw_msg
+
+        text_norm = _normalize_error_text(text)
+        meaningful_text_norm = "" if text_norm == _EBAY_BOILERPLATE_NORM else text_norm
+        kept_param_norms: list[str] = []
+        kept_named_keys: set[tuple[str, str]] = set()
+        params: list[str] = []
+        for p in error.get("parameters") or []:
+            if not isinstance(p, dict):
+                continue
+            val = str(p.get("value") or "").strip()
+            if not val:
+                continue
+            val_norm = _normalize_error_text(val)
+            raw_name = p.get("name")
+            name_str = "" if raw_name is None else str(raw_name).strip()
+            positional = not name_str or name_str.isdigit()
+            if positional:
+                if val_norm:
+                    if meaningful_text_norm and _contains_normalized(meaningful_text_norm, val_norm):
+                        continue
+                    if any(prev == val_norm for prev in kept_param_norms):
+                        continue
+                    if _is_bare_echo(val, val_norm) and any(_contains_normalized(prev, val_norm) for prev in kept_param_norms):
+                        continue
+            else:
+                name_norm = _normalize_error_text(name_str)
+                named_key = (name_norm, val_norm)
+                if named_key in kept_named_keys:
+                    continue
+                if meaningful_text_norm and val_norm and _contains_normalized(meaningful_text_norm, val_norm):
+                    if _contains_normalized(meaningful_text_norm, name_norm) or val_norm == meaningful_text_norm:
+                        continue
+                kept_named_keys.add(named_key)
+            params.append(f"{name_str}={val}" if name_str else val)
+            if val_norm:
+                kept_param_norms.append(val_norm)
+
+        body = text + (f" ({'; '.join(params)})" if params else "")
+        body_norm = _normalize_error_text(body)
+        if not body_norm or body_norm in seen_parts:
+            continue
+        seen_parts.add(body_norm)
         prefix = f"{error['errorId']}: " if error.get("errorId") else ""
-        parts.append(prefix + text + (f" ({'; '.join(params)})" if params else ""))
+        parts.append(prefix + body)
     if not parts:
         reason = getattr(response, "reason_phrase", "") or ""
         return scrub(f"HTTP {response.status_code} {reason}".strip())
@@ -336,9 +421,7 @@ class EbayClient:
                         short = text
                         break
                 detail = f" {short}" if short else ""
-                said = " | ".join(f"{e.findtext('e:ErrorCode', namespaces=NS) or ''}: "
-                                  f"{e.findtext('e:LongMessage', namespaces=NS) or e.findtext('e:ShortMessage', namespaces=NS) or ''}"
-                                  for e in root.findall("e:Errors", NS)[:5])
+                said = _dedupe_trading_xml_errors(root)
                 raise EbayFailure(f"eBay rejected the listing request.{detail}",
                                   code="rejected", marketplace_message=scrub(said))
             return {"xml": root}

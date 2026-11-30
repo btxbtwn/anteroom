@@ -153,3 +153,32 @@ test("raw Depop JSON errors show plain English with Edit Price and retry actions
     await request.delete(`/api/conversations/${id}`);
   }
 });
+
+test("repeated eBay UPC error parameters appear once in the eBay panel", async ({ page, phone, request }, info) => {
+  const title = `eBay UPC single error ${info.project.name} ${Date.now()}`;
+  const id = await createListing(request, title);
+  const rawEbayError = '25002: A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank. (0=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 1=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 2=UPC)';
+  const expectedSaid = 'eBay said: UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.';
+  try {
+    const saved = await request.put(`/api/conversations/${id}/listing`, { data: { expected_revision_id: "", listing: {
+      title, description: "Holiday pajama top", price: 7.2, quantity: 1,
+    } } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    await page.route(`**/api/conversations/${id}/native-marketplaces`, route => route.fulfill({ json: {
+      ebay: {
+        state: "not_saved", running: false, error_code: "rejected",
+        error: "eBay did not accept some of this listing's details.",
+        marketplace_message: rawEbayError,
+      },
+    } }));
+    await openListing(page, phone, title);
+    if (phone) await page.getByRole("tab", { name: "Listing", exact: true }).click();
+    await openForm(page, phone, "eBay");
+    await expect(page.getByText("eBay did not accept some of this listing's details.", { exact: true })).toBeVisible();
+    await expect(page.getByText(expectedSaid, { exact: true })).toBeVisible();
+    await expect(page.getByText(/1=UPC|2=UPC/)).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("ebay-single-error.png") });
+  } finally {
+    await request.delete(`/api/conversations/${id}`);
+  }
+});

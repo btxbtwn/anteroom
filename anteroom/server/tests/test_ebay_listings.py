@@ -1434,3 +1434,116 @@ class EbayErrorClassificationTest(unittest.TestCase):
         result = ebay_listings._failure(aspect, None)
         self.assertEqual(result["error"], "eBay needs Color.")
         self.assertEqual(result["fields"], aspect.fields)
+
+    def test_ebay_message_omits_repeated_messages_and_redundant_parameters(self):
+        from anteroom.services.ebay_client import ebay_message
+
+        class FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self.reason_phrase = "Bad Request"
+                self.headers = {}
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        upc = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25002,
+            "message": 'A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.',
+            "longMessage": 'A user error has occurred. UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.',
+            "parameters": [
+                {"name": "0", "value": "UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank."},
+                {"name": "1", "value": "UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank."},
+                {"name": "2", "value": "UPC"},
+            ],
+        }]}))
+        self.assertEqual(
+            upc,
+            '25002: A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.',
+        )
+
+        # Duplicate parameter values collapse to one, while distinct parameters stay.
+        dup_params = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25002,
+            "message": "A user error has occurred.",
+            "parameters": [
+                {"name": "0", "value": "Item specific Color is missing."},
+                {"name": "1", "value": "Item specific Color is missing."},
+                {"name": "2", "value": "Color"},
+                {"name": "3", "value": "Item specific Size is missing."},
+            ],
+        }]}))
+        self.assertEqual(
+            dup_params,
+            "25002: A user error has occurred. (0=Item specific Color is missing.; 3=Item specific Size is missing.)",
+        )
+
+        # Duplicate error entries in the same response appear only once.
+        dup_errors = ebay_message(FakeResp(400, {"errors": [
+            {"errorId": 25002, "message": "Color is missing."},
+            {"errorId": 25002, "message": "Color is missing."},
+        ]}))
+        self.assertEqual(dup_errors, "25002: Color is missing.")
+
+        # A named parameter whose name isn't already in text is kept even if its value appears in text.
+        named_param = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25004,
+            "message": "Invalid price: 1.",
+            "parameters": [{"name": "minPrice", "value": "1"}],
+        }]}))
+        self.assertEqual(named_param, "25004: Invalid price: 1. (minPrice=1)")
+
+        # Long named parameters stay intact so _failure_for classifies them into field targets.
+        from anteroom.services.ebay_client import _failure_for
+        category_failure = _failure_for(FakeResp(400, {"errors": [{
+            "errorId": 25007,
+            "message": "The value 123456789012 is not valid.",
+            "parameters": [{"name": "categoryId", "value": "123456789012"}],
+        }]}))
+        self.assertIn("categoryId=123456789012", category_failure.marketplace_message or "")
+        self.assertEqual(category_failure.fields, [{
+            "field": "direct_category_ids.ebay",
+            "message": "eBay needs a specific leaf category for this item.",
+        }])
+
+        # Generic boilerplate message yields to longMessage, and distinct suffix-overlapping parameters stay.
+        long_msg = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25002,
+            "message": "A user error has occurred.",
+            "longMessage": "UPC has an invalid value.",
+        }]}))
+        self.assertEqual(long_msg, "25002: UPC has an invalid value.")
+
+        overlap = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25002,
+            "message": "A user error has occurred.",
+            "parameters": [
+                {"name": "0", "value": "Item specific Exterior Color is missing."},
+                {"name": "1", "value": "Item specific Color is missing."},
+            ],
+        }]}))
+        self.assertEqual(
+            overlap,
+            "25002: A user error has occurred. (0=Item specific Exterior Color is missing.; 1=Item specific Color is missing.)",
+        )
+
+        # Decimals stay atomic ($15.50 does not swallow 50), and blank parameter names omit "=".
+        decimal_and_blank = ebay_message(FakeResp(400, {"errors": [{
+            "errorId": 25004,
+            "message": "The price $15.50 is invalid.",
+            "parameters": [{"name": "0", "value": "50"}, {"name": "", "value": "minimum"}],
+        }]}))
+        self.assertEqual(decimal_and_blank, "25004: The price $15.50 is invalid. (0=50; minimum)")
+
+        # Trading XML deduplication drops identical (code, message) pairs while keeping distinct codes.
+        import xml.etree.ElementTree as ET
+        from anteroom.services.ebay_client import _dedupe_trading_xml_errors
+        xml_root = ET.fromstring(
+            '<EndFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+            "<Errors><ErrorCode>1047</ErrorCode><LongMessage>Listing has ended.</LongMessage></Errors>"
+            "<Errors><ErrorCode>1047</ErrorCode><LongMessage>Listing has ended.</LongMessage></Errors>"
+            "<Errors><ErrorCode>17</ErrorCode><LongMessage>Listing has ended.</LongMessage></Errors>"
+            "</EndFixedPriceItemResponse>"
+        )
+        self.assertEqual(_dedupe_trading_xml_errors(xml_root), "1047: Listing has ended. | 17: Listing has ended.")

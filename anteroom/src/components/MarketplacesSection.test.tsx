@@ -716,6 +716,14 @@ describe("marketplaces section", () => {
     const gone = rowStatus("mercari", { ...live, state: "deleted", already_gone: true, marketplace_message: "Item is no longer available" }, undefined, "current", true);
     expect(gone).toMatchObject({ tone: "neutral", label: "Already gone", detail: "Mercari no longer had this listing when Anteroom went to delist it." });
     expect(gone.said).toBe("Mercari said: Item is no longer available.");
+
+    const upcMessage = '25002: A user error has occurred. UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank. (0=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 1=UPC has an invalid value of 76705295115. Enter a valid value and try again, or you can leave the UPC field blank.; 2=UPC)';
+    const ebayUpc = rowStatus("ebay", undefined,
+      { state: "not_saved", error: "eBay did not accept some of this listing's details.", marketplace_message: upcMessage } as NativeDraft,
+      "current", true);
+    expect(ebayUpc.said).toBe('eBay said: UPC has an invalid value of "76705295115". Enter a valid value and try again, or you can leave the UPC field blank.');
+    expect(ebayUpc.said).not.toContain("1=");
+    expect(ebayUpc.said).not.toContain("2=UPC");
     expect(withMenus(() => render({}, { depop: { ...live, url: "https://www.depop.com/products/x/", listing_id: "x" } }))).not.toContain("Delist everywhere…");
     expect(withMenus(() => render({}, { mercari: live, depop: { ...live, url: "https://www.depop.com/products/y/", listing_id: "y" } }))).toContain("Delist everywhere…");
     expect(deletable({ ...live, state: "failed" })).toBe(true);
