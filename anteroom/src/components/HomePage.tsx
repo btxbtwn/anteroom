@@ -31,6 +31,7 @@ import {
 } from "../api/home";
 import { homeQuery } from "../api/pageQueries";
 import { confirmDialog } from "../ui/confirmDialog";
+import { profitGaps } from "./analyticsFormat";
 import { Stat, StatGrid } from "./AnalyticsStat";
 import { GoalPaceBadge, GoalPaceBar, hasPaceLine, paceSummary } from "./GoalPace";
 import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
@@ -355,12 +356,18 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
   const dismissedAttention = data?.dismissed ?? [];
   const resolvedAttention = data?.resolved ?? [];
 
-  const profitHint =
-    today && today.units_sold > 0
-      ? today.profit_known === today.units_sold
-        ? "All today's sales have cost recorded"
-        : `${today.profit_known} of ${today.units_sold} sales with cost recorded`
-      : "Recorded profit today";
+  const profitHint = (() => {
+    if (!today || today.units_sold === 0) return "Recorded profit today";
+    if (today.profit == null) return "Record sale prices and costs to see profit";
+    const gaps = profitGaps({
+      count: today.units_sold,
+      revenue_known: today.units_sold,
+      profit_known: today.profit_known,
+      fees_known: today.fees_known ?? today.profit_known,
+      shipping_known: today.shipping_known ?? today.profit_known,
+    });
+    return gaps ? `Partial: ${gaps}` : "After fees, shipping and cost";
+  })();
 
   const automationHint = today
     ? `${today.shares_sent.toLocaleString()} ${today.shares_sent === 1 ? "share" : "shares"} · ${today.offers_sent.toLocaleString()} ${today.offers_sent === 1 ? "offer" : "offers"}`

@@ -3,10 +3,12 @@ import { AccountingChoice, BusinessExpenses, expenseMoney, type AccountingMode }
 import { BoughtBoxes } from "./BoughtBoxes";
 import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
 import "./ebay/ebay.css";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
+import { browserTimeZone } from "../api/home";
+import { shiftIsoDay } from "../api/pageQueries";
 import type { AnalyticsGroup, AnalyticsRange, InventoryAnalytics } from "../api/types";
 import { labelDotClass, type LabelColor } from "../labelColors";
 import { cn } from "../lib/utils";
@@ -68,12 +70,13 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   const [rankMetric, setRankMetric] = useState<RankMetric>("revenue");
   const [customStart, setCustomStart] = useState(() => isoDay(addDays(new Date(), -29)));
   const [customEnd, setCustomEnd] = useState(() => isoDay(new Date()));
+  const timezone = useMemo(() => browserTimeZone(), []);
   const queryClient = useQueryClient();
   const custom = range === "custom";
   const customValid = customStart !== "" && customEnd !== "" && customStart <= customEnd;
   const query = useQuery({
-    queryKey: ["analytics", range, custom ? customStart : null, custom ? customEnd : null],
-    queryFn: () => api.analytics.get(range, custom ? { start: customStart, end: customEnd } : undefined),
+    queryKey: ["analytics", range, custom ? customStart : null, custom ? customEnd : null, timezone],
+    queryFn: () => api.analytics.get(range, custom ? { start: customStart, end: customEnd } : undefined, timezone),
     placeholderData: keepPreviousData,
     enabled: !custom || customValid,
   });
@@ -290,16 +293,16 @@ function SalesStats({ data, accountingMode }: { data: InventoryAnalytics; accoun
   const sales = data.sales;
   const previous = data.previous?.sales ?? null;
   const unitsSold = data.units_sold ?? sales.count;
-  const reportStart = data.window_start?.slice(0, 10) ?? "1970-01-01";
-  const reportEnd = data.window_end?.slice(0, 10) ?? "";
+  const reportStart = data.window_start ? utcIsoDay(data.window_start) : "1970-01-01";
+  const reportEnd = data.window_end ? utcIsoDay(data.window_end) : "";
   const mode = accountingMode ?? "accrual";
   const current = new URLSearchParams({ start: reportStart, end: reportEnd, mode });
   if (data.window_start) current.set("after", data.window_start);
   if (data.window_end_exclusive) current.set("before", data.window_end_exclusive);
   const reportParams = current.toString();
   const previousParams = data.previous ? new URLSearchParams({
-    start: data.previous.start.slice(0, 10),
-    end: previousEnd(data.previous.end).slice(0, 10),
+    start: utcIsoDay(data.previous.start),
+    end: utcExclusiveEndDay(data.previous.end),
     after: data.previous.start,
     before: data.previous.end,
     mode,
@@ -367,13 +370,23 @@ function SalesStats({ data, accountingMode }: { data: InventoryAnalytics; accoun
   );
 }
 
-/** The API's previous period ends where this one starts; name its last whole day. */
+/** The API's previous period ends where this one starts; name its last whole calendar day in the timestamp's offset. */
 function previousEnd(iso: string): string {
-  // The server sends UTC microseconds. Only exact midnight excludes this date.
-  if (!/T00:00:00(?:\.0+)?(?:Z|\+00:00)$/.test(iso)) return iso;
-  const end = new Date(iso);
-  end.setUTCMilliseconds(end.getUTCMilliseconds() - 1);
-  return end.toISOString();
+  // Exact midnight in any ISO offset excludes that calendar date.
+  if (!/T00:00:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(iso)) return iso;
+  return shiftIsoDay(iso.slice(0, 10), -1);
+}
+
+/** UTC YYYY-MM-DD matching ``after.astimezone(UTC).date()`` on the P&L route. */
+function utcIsoDay(iso: string): string {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? iso.slice(0, 10) : new Date(parsed).toISOString().slice(0, 10);
+}
+
+/** UTC YYYY-MM-DD matching ``(before - 1us).astimezone(UTC).date()`` on the P&L route. */
+function utcExclusiveEndDay(iso: string): string {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? previousEnd(iso).slice(0, 10) : new Date(parsed - 1).toISOString().slice(0, 10);
 }
 
 type ChartMetric = "revenue" | "count" | "profit";

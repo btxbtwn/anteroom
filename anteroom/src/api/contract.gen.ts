@@ -518,6 +518,10 @@ export interface HomeToday {
   profit?: number | null;
   /** How many of today's sales have their cost recorded. */
   profit_known: number;
+  /** How many of today's sales with recorded cost also have fees recorded. */
+  fees_known?: number;
+  /** How many of today's sales with recorded cost also have shipping cost recorded. */
+  shipping_known?: number;
   shares_sent: number;
   offers_sent: number;
   automation_actions: number;

@@ -174,6 +174,76 @@ class SummarizeAnalyticsTest(unittest.TestCase):
         )
         self.assertEqual(payload["sales"]["profit"], 34.5)
         self.assertEqual(payload["sales"]["fees_known"], 1)
+        self.assertEqual(payload["sales"]["shipping_known"], 2)
+
+    def test_unrecorded_shipping_cost_does_not_count_buyer_shipping_as_profit(self):
+        # An unshipped Etsy/eBay order with buyer-paid shipping ($14.44) and no label cost yet
+        # must not add the buyer's shipping payment as pure profit ($10.50 + $14.44 - $1.72 = $23.22).
+        payload = summarize(
+            [
+                _item(
+                    conversation_id="etsy-1",
+                    marketplace="etsy",
+                    sold_price=10.5,
+                    cost=1.72,
+                    fees=None,
+                    shipping_credit=14.44,
+                    shipping_cost=None,
+                ),
+            ],
+            range_id="all",
+            now=NOW,
+        )
+        self.assertEqual(payload["sales"]["revenue"], 10.5)
+        self.assertEqual(payload["sales"]["profit"], 8.78)
+        self.assertEqual(payload["sales"]["profit_known"], 1)
+        self.assertEqual(payload["sales"]["fees_known"], 0)
+        self.assertEqual(payload["sales"]["shipping_known"], 0)
+
+    def test_buckets_and_custom_previous_window_follow_local_timezone(self):
+        # Dec 31 evening CST = Jan 1 02:00 UTC: YTD must still span 12 months of 2026.
+        dec_evening = _item(
+            conversation_id="dec-31",
+            sold_at=datetime(2027, 1, 1, 1, 30, tzinfo=UTC),
+            sold_price=40,
+            cost=10,
+            fees=5,
+        )
+        ytd = summarize([dec_evening], range_id="ytd", now=datetime(2027, 1, 1, 2, 0, tzinfo=UTC), tz_name="America/Chicago")
+        self.assertEqual(len(ytd["periods"]), 12)
+        self.assertEqual(ytd["periods"][-1]["label"], "Dec")
+        self.assertEqual(ytd["periods"][-1]["count"], 1)
+
+        # UTC+9 custom day labels its bar with the local calendar day (11/29, not 11/28).
+        tokyo_sale = _item(
+            conversation_id="tokyo-1",
+            sold_at=datetime(2026, 11, 28, 16, 0, tzinfo=UTC),  # Nov 29 01:00 JST
+            sold_price=30,
+            cost=10,
+            fees=3,
+        )
+        tokyo = summarize(
+            [tokyo_sale],
+            range_id="custom",
+            now=datetime(2026, 11, 30, 0, 0, tzinfo=UTC),
+            start=date(2026, 11, 29),
+            end=date(2026, 11, 29),
+            tz_name="Asia/Tokyo",
+        )
+        self.assertEqual([p["label"] for p in tokyo["periods"]], ["11/29"])
+        self.assertEqual(tokyo["periods"][0]["count"], 1)
+
+        # DST fall-back day (25 hours in America/Chicago): previous day still starts at Oct 31 local midnight (CDT -05:00).
+        dst = summarize(
+            [],
+            range_id="custom",
+            now=datetime(2026, 11, 5, 12, 0, tzinfo=UTC),
+            start=date(2026, 11, 1),
+            end=date(2026, 11, 1),
+            tz_name="America/Chicago",
+        )
+        self.assertEqual(dst["previous"]["start"], "2026-10-31T00:00:00-05:00")
+        self.assertEqual(dst["previous"]["end"], "2026-11-01T00:00:00-05:00")
 
     def test_a_sale_outside_the_window_drops_out(self):
         old = _item(sold_at=NOW - timedelta(days=40), days_listed=10)

@@ -2611,6 +2611,12 @@
             "title": "Drafts Created",
             "type": "integer"
           },
+          "fees_known": {
+            "default": 0,
+            "description": "How many of today's sales with recorded cost also have fees recorded.",
+            "title": "Fees Known",
+            "type": "integer"
+          },
           "offers_sent": {
             "title": "Offers Sent",
             "type": "integer"
@@ -2638,6 +2644,12 @@
           },
           "shares_sent": {
             "title": "Shares Sent",
+            "type": "integer"
+          },
+          "shipping_known": {
+            "default": 0,
+            "description": "How many of today's sales with recorded cost also have shipping cost recorded.",
+            "title": "Shipping Known",
             "type": "integer"
           },
           "timezone": {

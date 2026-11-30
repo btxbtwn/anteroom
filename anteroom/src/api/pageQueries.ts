@@ -20,12 +20,33 @@ const FRESH_PREFETCH_MS = 30_000;
 
 const DAY_MS = 86_400_000;
 
-/** The last 30 days, as the eBay dashboard and the sales records open on. */
+/** The last 30 UTC days, as the eBay Finances dashboard opens on. */
 export function lastThirtyDays(now = Date.now()) {
   return {
     start: new Date(now - 29 * DAY_MS).toISOString().slice(0, 10),
     end: new Date(now).toISOString().slice(0, 10),
   };
+}
+
+/** Local calendar date YYYY-MM-DD for ``now``. */
+export function localDay(now: number | Date = Date.now()): string {
+  const date = now instanceof Date ? now : new Date(now);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** Shift a YYYY-MM-DD calendar date by ``deltaDays`` without DST drift. */
+export function shiftIsoDay(isoDay: string, deltaDays: number): string {
+  const [year, month, day] = isoDay.split("-").map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day! + deltaDays)).toISOString().slice(0, 10);
+}
+
+/** The last 30 local calendar days, as Sales records and Analytics open on. */
+export function localLastThirtyDays(now = Date.now()) {
+  const end = localDay(now);
+  return { start: shiftIsoDay(end, -29), end };
 }
 
 export function homeQuery(timezone = browserTimeZone()) {
@@ -56,20 +77,21 @@ export function ebayFinancesQuery(start: string, end: string) {
   };
 }
 
-export type SalesLedgerFilters = { start: string; end: string; q: string; attention: string; sort: string; marketplace?: string };
+export type SalesLedgerFilters = { start: string; end: string; q: string; attention: string; sort: string; marketplace?: string; timezone?: string };
 
 export function salesLedgerQuery(filters: SalesLedgerFilters, page: number) {
+  const scoped = { ...filters, timezone: filters.timezone ?? browserTimeZone() };
   return {
-    queryKey: ["sales-ledger", filters, page] as const,
-    queryFn: () => api.salesLedger.list(filters, page),
+    queryKey: ["sales-ledger", scoped, page] as const,
+    queryFn: () => api.salesLedger.list(scoped, page),
     retry: false, gcTime: KEEP_MS,
   };
 }
 
-export function salesOverviewQuery(start: string | null, end: string, marketplace: string) {
+export function salesOverviewQuery(start: string | null, end: string, marketplace: string, timezone = browserTimeZone()) {
   return {
-    queryKey: ["analytics", "overview", start, end, marketplace] as const,
-    queryFn: () => api.analytics.overview({ start, end, ...(marketplace !== "all" ? { marketplace } : {}) }),
+    queryKey: ["analytics", "overview", start, end, marketplace, timezone] as const,
+    queryFn: () => api.analytics.overview({ start, end, ...(marketplace !== "all" ? { marketplace } : {}), timezone }),
     gcTime: KEEP_MS,
   };
 }
@@ -90,17 +112,19 @@ function isRecentlyWarm(client: QueryClient, queryKey: QueryKey, now: number): b
  */
 export async function prefetchPageReads(client: QueryClient, runtime: Runtime, now = Date.now()) {
   const { start, end } = lastThirtyDays(now);
+  const localSales = localLastThirtyDays(now);
+  const timezone = browserTimeZone();
   const prefetch = <T,>(query: { queryKey: QueryKey; queryFn: () => Promise<T>; gcTime?: number; retry?: boolean; staleTime?: number }) => {
     if (isRecentlyWarm(client, query.queryKey, now)) return Promise.resolve();
     return runInBackgroundContext(() => client.prefetchQuery(query));
   };
   const tasks: (() => Promise<unknown>)[] = [() => prefetch(settingsUiQuery)];
   if (runtime.views.has("home")) {
-    tasks.push(() => prefetch(homeQuery()));
+    tasks.push(() => prefetch(homeQuery(timezone)));
   }
   if (runtime.views.has("analytics")) {
-    tasks.push(() => prefetch(salesLedgerQuery({ start, end, q: "", attention: "all", sort: "newest" }, 1)));
-    tasks.push(() => prefetch(salesOverviewQuery(start, end, "all")));
+    tasks.push(() => prefetch(salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest", timezone }, 1)));
+    tasks.push(() => prefetch(salesOverviewQuery(localSales.start, localSales.end, "all", timezone)));
     tasks.push(() => prefetch(boxesQuery));
   }
   if (runtime.views.has("automations")) {

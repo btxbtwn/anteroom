@@ -1072,3 +1072,67 @@ def test_failed_marketplace_publishes_all_surface_in_needs_attention_without_job
     assert f"publish-error:{conv.id}:depop" in keys
     assert f"failed-job:{conv.id}:job-mercari-fail" not in keys
     assert f"publish-error:{warn_conv.id}:ebay" not in keys
+
+
+def test_today_summary_matches_analytics_and_does_not_inflate_profit_with_unoffset_shipping():
+    # Exact Nov 29 CST scenario: two daytime sales with fees & shipping recorded plus one
+    # evening Etsy sale (10:31 PM CST = Nov 30 04:31Z) with buyer shipping ($14.44) and no label/fees yet.
+    now_utc = datetime(2026, 11, 30, 5, 46, tzinfo=UTC)
+    with SessionLocal() as db:
+        entries = [
+            ("depop", "ord-depop", "line-depop", datetime(2026, 11, 29, 21, 25, 50),
+             {"item_revenue": "11.00", "shipping_credit": "0.00", "refunds": "0.00", "fees": "2.24", "shipping_cost": "0.00", "item_cost": "1.72"}),
+            ("poshmark", "ord-posh", "line-posh", datetime(2026, 11, 29, 23, 46, 11),
+             {"item_revenue": "10.00", "shipping_credit": "0.00", "refunds": "0.00", "fees": "5.90", "shipping_cost": "0.00", "item_cost": "3.65"}),
+            ("etsy", "ord-etsy", "line-etsy", datetime(2026, 11, 30, 4, 31, 55),
+             {"item_revenue": "10.50", "shipping_credit": "14.44", "refunds": "0.00", "fees": None, "shipping_cost": None, "item_cost": "1.72"}),
+        ]
+        for market, order_id, line_id, sold_at, money in entries:
+            conv = Conversation(id=f"c-{order_id}", title=f"Item {order_id}", status="sold")
+            db.add(conv)
+            db.flush()
+            _add_listing(db, conv, {"title": conv.title, "price": float(money["item_revenue"]), "cost": float(money["item_cost"])})
+            sale = MarketplaceSale(
+                conversation_id=conv.id,
+                marketplace=market,
+                order_id=order_id,
+                line_id=line_id,
+                listing_id=f"lst-{order_id}",
+                quantity=1,
+                sold_at=sold_at,
+            )
+            db.add(sale)
+            db.flush()
+            sale.financials = {
+                "currency": "USD",
+                **money,
+                "order_basis": sales_ledger.order_basis(sale),
+                "source": "marketplace",
+            }
+        db.commit()
+
+        summary = home_dashboard.home_summary(db, tz_name="America/Chicago", now=now_utc)
+        today = summary["today"]
+        assert today["date"] == "2026-11-29"
+        assert today["units_sold"] == 3
+        assert today["revenue"] == pytest.approx(31.50)
+        # 7.04 + 0.45 + (10.50 - 1.72) = 16.27 — never 30.71 (+14.44 phantom shipping).
+        assert today["profit"] == pytest.approx(16.27)
+        assert today["profit_known"] == 3
+        assert today["fees_known"] == 2
+        assert today["shipping_known"] == 2
+
+        from anteroom.services.inventory_analytics import load_rows
+        from anteroom.services.sales_overview import sales_overview
+
+        overview = sales_overview(
+            load_rows(db),
+            start=date(2026, 11, 29),
+            end=date(2026, 11, 29),
+            tz_name="America/Chicago",
+        )["current"]
+        assert overview["count"] == today["units_sold"]
+        assert overview["revenue"] == pytest.approx(today["revenue"])
+        assert overview["profit"] == pytest.approx(today["profit"])
+        assert overview["fees_known"] == today["fees_known"]
+        assert overview["shipping_known"] == today["shipping_known"]

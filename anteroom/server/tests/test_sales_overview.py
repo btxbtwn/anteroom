@@ -110,3 +110,33 @@ def test_days_to_sell_is_the_median_both_tabs_show():
     assert current["median_days"] == 4
     # Kept for iPhone builds that still read it; see OverviewFigures.
     assert current["average_days"] == 32
+
+
+def test_local_timezone_includes_evening_sales_after_utc_midnight():
+    # Nov 29 CST = 2026-11-29 06:00Z .. 2026-11-30 06:00Z.
+    prior_evening = _sale(0, sold_at=datetime(2026, 11, 29, 4, 30, tzinfo=UTC), sold_price=50.0, cost=10.0, fees=5.0)
+    afternoon = _sale(0, sold_at=datetime(2026, 11, 29, 21, 25, tzinfo=UTC), sold_price=11.0, cost=1.72, fees=2.24)
+    evening = _sale(
+        0,
+        marketplace="etsy",
+        sold_at=datetime(2026, 11, 30, 4, 31, tzinfo=UTC),
+        sold_price=10.5,
+        cost=1.72,
+        fees=None,
+        shipping_credit=14.44,
+        shipping_cost=None,
+    )
+    data = sales_overview(
+        [prior_evening, afternoon, evening],
+        start=date(2026, 11, 29),
+        end=date(2026, 11, 29),
+        tz_name="America/Chicago",
+    )
+    assert data["current"]["count"] == 2
+    assert data["current"]["revenue"] == 21.5
+    # 7.04 (afternoon) + 8.78 (evening without unoffset buyer shipping) = 15.82
+    assert data["current"]["profit"] == 15.82
+    assert data["current"]["fees_known"] == 1
+    assert data["current"]["shipping_known"] == 1
+    assert data["previous"]["count"] == 1
+    assert data["previous"]["revenue"] == 50.0
