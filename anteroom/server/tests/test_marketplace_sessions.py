@@ -47,6 +47,47 @@ def test_status_preserves_chrome_sign_in_when_cloud_is_active():
     assert "secret-token" not in response.text
 
 
+def test_disconnected_chrome_keeps_unconnected_cloud_marketplaces_unknown_but_reports_expired_cloud():
+    from fastapi import HTTPException
+
+    from anteroom.services import cloud_sessions
+    from anteroom.services.hosted_browser_relay import CHROME_DISCONNECTED
+
+    never_connected = cloud_sessions.serialize_session_row("depop", None)
+    expired_cloud = {
+        "marketplace": "poshmark",
+        "state": "expired",
+        "mode": "cloud",
+        "cloud_connected": False,
+        "label": "ada_closet",
+        "expires_at": 100,
+        "expiring": False,
+        "last_error": "Poshmark asked to sign in again.",
+    }
+    with (
+        patch("anteroom.services.cloud_sessions.enabled_marketplaces", return_value=frozenset({"depop", "poshmark"})),
+        patch("anteroom.services.cloud_sessions.public_sessions", return_value={
+            "depop": never_connected,
+            "poshmark": expired_cloud,
+        }),
+        patch("anteroom.services.extension_connection._web_chrome", new=AsyncMock(
+            side_effect=HTTPException(409, CHROME_DISCONNECTED),
+        )),
+    ):
+        response = TestClient(app).get("/api/marketplaces/sessions")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["chrome_connected"] is False
+    assert body["chrome_sessions"]["depop"]["state"] == "unknown"
+    assert body["sessions"]["depop"]["state"] == "unknown"
+    assert body["sessions"]["depop"]["mode"] == "chrome"
+    assert body["sessions"]["depop"]["cloud_available"] is True
+    assert body["sessions"]["depop"]["cloud_connected"] is False
+    assert body["sessions"]["poshmark"]["state"] == "expired"
+    assert body["sessions"]["poshmark"]["mode"] == "cloud"
+    assert body["sessions"]["mercari"]["state"] == "unknown"
+
+
 def test_connect_response_cannot_carry_a_token():
     def request(job, message_type, payload=None, timeout=40):
         assert message_type == "marketplace.connect"

@@ -6,7 +6,6 @@ import { useWorkspaceRuntime } from "../../app/runtime";
 import {
   EXTENSION_SESSION_MARKETS,
   EXTENSION_SESSION_NAMES,
-  sessionIsExpiring,
   sessionNotification,
   type ExtensionSessionMarket,
   type ExtensionSessionState,
@@ -39,6 +38,25 @@ export function MarketplaceSessionNotice() {
   const queryClient = useQueryClient();
   const seen = useRef(new Set<string>());
   const previous = useRef<Partial<Record<string, ExtensionSessionState>>>({});
+  const activeToasts = useRef<Partial<Record<ExtensionSessionMarket, ReturnType<typeof toastManager.add>>>>({});
+  const closeToast = (id: ExtensionSessionMarket) => {
+    const toastId = activeToasts.current[id];
+    if (toastId === undefined) return;
+    delete activeToasts.current[id];
+    toastManager.close(toastId);
+  };
+  useEffect(() => {
+    const toasts = activeToasts.current;
+    return () => {
+      for (const id of EXTENSION_SESSION_MARKETS) {
+        const toastId = toasts[id];
+        if (toastId !== undefined) {
+          delete toasts[id];
+          toastManager.close(toastId);
+        }
+      }
+    };
+  }, []);
   const connect = useMutation({
     mutationFn: async ({ marketplace, cloud }: { marketplace: ExtensionSessionMarket; cloud: boolean }) => {
       if (cloud && hosted && account) {
@@ -83,11 +101,17 @@ export function MarketplaceSessionNotice() {
   useEffect(() => {
     const data = sessions.data?.sessions;
     if (!data) return;
+    const chromeConnected = sessions.data?.chrome_connected !== false;
     for (const id of EXTENSION_SESSION_MARKETS) {
       const session = data[id];
       if (!session) continue;
-      if (session.state === "signed_in") rememberSignIn(id);
-      if (session.state === "signed_in" && !sessionIsExpiring(session)) {
+      const chromeSession = sessions.data?.chrome_sessions?.[id];
+      const chromeSignedIn = chromeSession
+        ? chromeSession.state === "signed_in"
+        : session.state === "signed_in" && session.mode !== "cloud";
+      if (chromeSignedIn) rememberSignIn(id);
+      if (session.state === "signed_in") {
+        closeToast(id);
         for (const key of seen.current) {
           if (key.startsWith(`${id}:`)) seen.current.delete(key);
         }
@@ -98,19 +122,31 @@ export function MarketplaceSessionNotice() {
         session,
         previous.current[id],
         rememberedSignIns().has(id),
+        chromeConnected,
       );
-      previous.current[id] = session.state;
-      if (!alert || seen.current.has(alert.key)) continue;
+      if (session.state !== "unknown") previous.current[id] = session.state;
+      if (!alert) {
+        if (session.state !== "unknown") closeToast(id);
+        continue;
+      }
+      if (seen.current.has(alert.key)) continue;
       seen.current.add(alert.key);
+      closeToast(id);
       const isCloud = session.mode === "cloud";
-      toastManager.add(stackedThreadToast({
+      const toastId = toastManager.add(stackedThreadToast({
         type: "warning",
         title: alert.title,
         description: alert.description,
         timeout: 0,
         actionVariant: "outline",
         actionProps: { children: isCloud ? "Reconnect" : "Sign in", onClick: () => signIn.current({ marketplace: id, cloud: isCloud }) },
+        data: {
+          onClose: () => {
+            if (activeToasts.current[id] === toastId) delete activeToasts.current[id];
+          },
+        },
       }));
+      activeToasts.current[id] = toastId;
     }
   }, [sessions.data]);
 
