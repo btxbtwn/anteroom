@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1350 — 2026-11-30
+
+- Stop a Poshmark offer automation from re-reading a listing Poshmark reports as removed on every round: it is noted once in the automation's log as "Poshmark reports this listing was removed" and checked again a day later. Nothing is sent and the listing's status is not changed.
+
 ## 0.1.1349 — 2026-11-30
 
 - Filter the Listings sidebar, Inventory table, and iPhone inventory by multiple marketplaces an item is not listed on at the same time (for example, not listed on Mercari and Depop together), alongside Listed on and Not listed anywhere.

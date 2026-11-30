@@ -1,1 +1,0 @@
-- Stop a Poshmark offer automation from re-reading a listing Poshmark reports as removed on every round: it is noted once in the automation's log as "Poshmark reports this listing was removed" and checked again a day later. Nothing is sent and the listing's status is not changed.
