@@ -1109,7 +1109,7 @@ export function StructuredEditor({
       // The draft stores the id. The control's text is that id's label until it is chosen again.
       const stored = f.optionValues?.[text] ?? text;
       return <DependentSelectPair id={id} value={stored} departments={f.cascade || []} disabled={locked}
-        onChange={next => commitField(f.key, next)} />;
+        tools={tools} onChange={next => commitField(f.key, next)} />;
     }
     if (f.type === "segmented") return <SegmentedTabs label={f.label} value={text}
       disabled={locked} tabs={(f.options || []).map(label => ({ id: label, label }))} onChange={next => commitField(f.key, next)} />;
@@ -1373,7 +1373,7 @@ export function StructuredEditor({
                       emitChange(updated);
                     }}>Looks right</InlineButton>}
                   </p>}
-                  {!labelRow && !(f.type === "boolean" && f.presentation === "checkbox") && tools && <div className="mt-1 flex">{tools}</div>}
+                  {!labelRow && f.type !== "cascade" && !(f.type === "boolean" && f.presentation === "checkbox") && tools && <div className="mt-1 flex">{tools}</div>}
                   {f.help && f.type !== "photos" && !multiSelectControl(f) && <p className="mt-1 text-xs text-muted-foreground">{f.help}</p>}
                   {f.warning && <p role="status" className="mt-1 text-xs text-warning-foreground">{f.warning}</p>}
                   {uniqueMarketplaceMessages(f.type === "photos" ? [] : fieldWarnings.get(f.key) ?? [], shownMessages).map((message) =>

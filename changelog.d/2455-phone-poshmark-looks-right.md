@@ -1,0 +1,1 @@
+- Fixed tapping **Looks right** on Poshmark's closest-match category hint on a phone so it clears the hint and keeps the category instead of being intercepted by the **Fill Category with Ant** button's touch target.

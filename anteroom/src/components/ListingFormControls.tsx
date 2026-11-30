@@ -734,12 +734,13 @@ function cascadeChoices(departments: readonly CascadeDepartment[]): CategoryChoi
  * beside it when the category has narrower choices.
  */
 export function DependentSelectPair({
-  id, value, departments, disabled, onChange,
+  id, value, departments, disabled, tools, onChange,
 }: {
   id: string;
   value: string;
   departments: readonly CascadeDepartment[];
   disabled?: boolean;
+  tools?: React.ReactNode;
   onChange: (value: string) => void;
 }) {
   const match = cascadeMatch(departments, value);
@@ -749,7 +750,10 @@ export function DependentSelectPair({
   return (
     <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end">
       <div className="min-w-0 sm:flex-1">
-        <FieldLabel htmlFor={id}>Category</FieldLabel>
+        <div className="mb-1.5 flex items-center gap-2">
+          <FieldLabel htmlFor={id} className="mb-0">Category</FieldLabel>
+          {tools}
+        </div>
         <CategoryDrilldown id={id} value={path} choices={choices} disabled={disabled} placeholder="Select Category"
           onChange={(choice) => onChange(choice.id)} />
       </div>
