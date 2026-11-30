@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
 
-from sqlalchemy import CursorResult, func, or_, update
+from sqlalchemy import CursorResult, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from anteroom.database import SessionLocal, claim_in_worker_session, in_worker_session, run_worker_db_step
@@ -36,6 +36,8 @@ from anteroom.models.listing_promotion import (
 )
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
+from anteroom.repositories.item_summaries import ItemSummary, item_summaries, listing_dates
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import JobRepo
 from anteroom.services import listing_promotions as promotions
 from anteroom.services import offer_preview_refusals
@@ -457,17 +459,17 @@ def listing(db: Session) -> dict:
     }
 
 
-def _live_targets(db: Session, row: PromotionAutomation, everything: bool) -> list[tuple[Conversation, str]]:
+def _live_targets(db: Session, row: PromotionAutomation, everything: bool) -> list[tuple[ItemSummary, str]]:
     """Live listings this automation covers (or every live one)."""
     excluded = set() if everything else set(row.excluded_ids or [])
     if row.scope == "items" and not everything:
         # Query rather than db.get: a draft deleted while the like feed was read may still be cached here.
-        found = {conv.id: conv for conv in db.query(Conversation).filter(Conversation.id.in_(row.conversation_ids or []))}
+        found = {conv.id: conv for conv in item_summaries(db, Conversation.id.in_(row.conversation_ids or []))}
         convs = [found[conv_id] for conv_id in row.conversation_ids or [] if conv_id in found]
     else:
-        convs = db.query(Conversation).filter(Conversation.status != "sold").all()
+        convs = item_summaries(db, Conversation.status != "sold")
     convs = [conv for conv in convs if conv.id not in excluded and conv.status != "sold"]
-    known = listings_for(db, convs)
+    known = listings_for(db, convs, native=MarketplaceListingRepo(db).listing_urls_for(conv.id for conv in convs))
     result = []
     for conv in convs:
         listing_id, _ = promotions.live_entry(known[conv.id].get(row.marketplace) or {}, row.marketplace)
@@ -479,20 +481,15 @@ def _live_targets(db: Session, row: PromotionAutomation, everything: bool) -> li
 def _with_listing_age(
     db: Session,
     marketplace: str,
-    targets: list[tuple[Conversation, str]],
+    targets: list[tuple[ItemSummary, str]],
     index: ListedIndex,
-) -> list[tuple[Conversation, str, datetime | None]]:
+) -> list[tuple[ItemSummary, str, datetime | None]]:
     if not targets:
         return []
 
     conv_ids = {conv.id for conv, _ in targets}
     index.load(db, conv_ids)
-    rows_by_item: dict[str, list[MarketplaceListing]] = {}
-    for listing_row in db.query(MarketplaceListing).filter(
-        MarketplaceListing.marketplace == marketplace,
-        MarketplaceListing.conversation_id.in_(conv_ids),
-    ):
-        rows_by_item.setdefault(listing_row.conversation_id, []).append(listing_row)
+    rows_by_item = listing_dates(db, marketplace, conv_ids)
     result = []
     for conv, listing_id in targets:
         listed_at, _ = resolve_listed_at(index, conv, rows_by_item.get(conv.id, []), {marketplace})
@@ -732,8 +729,7 @@ def _prepare_round(
 
 
 def _check_enabled(db: Session, automation_id: str) -> bool:
-    row = db.get(PromotionAutomation, automation_id)
-    return bool(row and row.enabled)
+    return bool(db.scalar(select(PromotionAutomation.enabled).where(PromotionAutomation.id == automation_id)))
 
 
 def _check_offer_target(
@@ -744,7 +740,8 @@ def _check_offer_target(
     new_like_at: datetime | None,
     action: str = "offer",
 ) -> tuple[bool, str | None, dict | None, datetime | None]:
-    row = db.get(PromotionAutomation, automation_id)
+    row = db.execute(select(PromotionAutomation.enabled, PromotionAutomation.waterfall_steps)
+                     .where(PromotionAutomation.id == automation_id)).first()
     if not row or not row.enabled:
         return False, None, None, None
     blocked = promotions.blocking(db, marketplace, listing_id, action, new_like_at=new_like_at)
@@ -775,7 +772,7 @@ def _record_review_failure(
 ) -> str | None:
     # The draft may have been deleted while Chrome was reading.
     # Keep the listing identity, without a dangling draft reference.
-    if send.conversation_id and db.get(Conversation, send.conversation_id) is None:
+    if send.conversation_id and db.scalar(select(Conversation.id).where(Conversation.id == send.conversation_id)) is None:
         send.conversation_id = None
     db.add(send)
     db.commit()
@@ -898,6 +895,10 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
             _prepare_round, automation_id, now, like_events, listed_index or ListedIndex(),
         )
         reads = 0
+        # Listings skipped without a marketplace read are passed over with no
+        # wait between them, so one check that the rule is still on covers a
+        # run of them; any other step checks again.
+        checked_on = False
         for conv_id, conv_title, listing_id in targets:
             new_like_at = like_events.get(listing_id) if like_events is not None else None
             chosen_discount = rule["discount_percent"]
@@ -905,22 +906,19 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
             chosen_step: dict | None = None
             first_seen_like_at: datetime | None = None
             if action in ("offer", "bundle_offer"):
-                if listing_id in waiting:
-                    if not await in_worker_session(_check_enabled, automation_id):
-                        stop_note = "Turned off during the round."
-                        break
-                    counts["skipped"] += 1
-                    reasons[WAITING_FOR_LIKES] += 1
-                    continue
                 # As in the feed filter, keep millisecond ties eligible until a later check.
-                if listing_id in held and (new_like_at is None or new_like_at < held[listing_id].replace(
-                        microsecond=held[listing_id].microsecond // 1000 * 1000)):
-                    if not await in_worker_session(_check_enabled, automation_id):
+                skip = WAITING_FOR_LIKES if listing_id in waiting else HELD_AFTER_REFUSAL if (
+                    listing_id in held and (new_like_at is None or new_like_at < held[listing_id].replace(
+                        microsecond=held[listing_id].microsecond // 1000 * 1000))) else None
+                if skip is not None:
+                    if not checked_on and not await in_worker_session(_check_enabled, automation_id):
                         stop_note = "Turned off during the round."
                         break
+                    checked_on = True
                     counts["skipped"] += 1
-                    reasons[HELD_AFTER_REFUSAL] += 1
+                    reasons[skip] += 1
                     continue
+                checked_on = False
                 enabled, blocked, step, first_seen_like_at = await in_worker_session(
                     _check_offer_target, automation_id, marketplace, listing_id, new_like_at, action,
                 )
@@ -928,6 +926,8 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                     stop_note = "Turned off during the round."
                     break
                 if blocked:
+                    # That read found the rule on, and nothing waits before the next listing.
+                    checked_on = True
                     counts["skipped"] += 1
                     reason = (
                         blocked

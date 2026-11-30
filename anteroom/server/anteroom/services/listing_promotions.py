@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from anteroom.database import claim_in_worker_session, in_worker_session, run_worker_db_step
@@ -354,7 +354,9 @@ def offer_floor(db: Session, row: ListingPromotion) -> int:
     """Automation minimums are optional; a saved individual minimum can only raise them."""
     saved = db.query(MarketplaceOfferFloor).filter_by(marketplace=row.marketplace, listing_id=row.listing_id).first()
     if row.automation_id:
-        automation = db.query(PromotionAutomation).filter_by(id=row.automation_id).populate_existing().first()
+        automation = db.execute(select(PromotionAutomation.action, PromotionAutomation.marketplace,
+                                       PromotionAutomation.minimum_price_cents)
+                                .where(PromotionAutomation.id == row.automation_id)).first()
         if not automation or automation.action not in ("offer", "bundle_offer") or automation.action != row.action or automation.marketplace != row.marketplace:
             raise PromotionError(409, "This offer rule changed. Review it again.")
         return max(automation.minimum_price_cents or 1, saved.floor_cents if saved else 1)

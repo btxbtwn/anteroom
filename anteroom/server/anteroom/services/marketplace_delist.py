@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Sequence
 from uuid import uuid4
 from urllib.parse import urlsplit
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,7 @@ from anteroom.models.automation import MarketplaceRelistRule
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_listing import MarketplaceListing, UNSETTLED_STATES
 from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
+from anteroom.repositories.item_summaries import ItemSummary
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo, as_dict
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services import browser_bridge, marketplace_accounts
@@ -195,7 +197,7 @@ def native_for(db: Session, conv_ids) -> dict[str, dict[str, dict]]:
     return MarketplaceListingRepo(db).for_conversations(conv_ids)
 
 
-def listings_for(db: Session, convs: list[Conversation], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:
+def listings_for(db: Session, convs: Sequence[Conversation | ItemSummary], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:
     """``listings`` for many loaded items, in a fixed number of queries however many items or sales there are."""
     from anteroom.services.sale_inventory import stocks_after_sales
 

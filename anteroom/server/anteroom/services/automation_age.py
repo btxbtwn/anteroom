@@ -10,16 +10,18 @@ Vendoo job carried, then the item's own listed timestamp.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from itertools import batched
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, load_only
 
+from anteroom.database import json_value
 from anteroom.models.conversation import Conversation
 from anteroom.models.job import Job, JobEvent
 from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.repositories.item_summaries import ItemSummary, ListingDates
 from anteroom.services.automation_prompt import MARKETPLACES
 from anteroom.services.automation_schedule import as_utc
 from anteroom.services.vendoo_import import VENDOO_MARKETPLACE_ALIASES, parse_notes
@@ -28,6 +30,12 @@ PUBLISH_ACTIONS = frozenset({"publish", "list"})
 LIVE_STATES = frozenset({"published", "pending_review"})
 _NOT_A_LISTING = frozenset({"fields_applied", "filling_fields", "queued", "automation", "imported"})
 _NATIVE_PUBLISH_STEPS = {f"native_{market}_{action}": market for market in MARKETPLACES for action in PUBLISH_ACTIONS}
+# The only parts of a native result event a publish date needs. Its payload
+# also carries the marketplace's whole answer, kilobytes per event.
+_PUBLISH_EVENT_KEYS = ("ok", "action", "state", "marketplace")
+
+
+ListedRow = MarketplaceListing | ListingDates
 
 
 class ListedIndex:
@@ -47,11 +55,15 @@ class ListedIndex:
     def _load_batch(self, db: Session, ids: tuple[str, ...]) -> None:
         completed = Job.status == "completed"
         selected = Job.conversation_id.in_(ids)
-        events = db.query(Job.conversation_id, JobEvent.payload, JobEvent.created_at).select_from(JobEvent).join(
+        # On Postgres only the keys a publish date reads leave the database. The
+        # Mac's SQLite file is read in-process, and it reads JSON true back as 1.
+        narrow = db.get_bind().dialect.name == "postgresql"
+        payload = [json_value(JobEvent.payload, key) for key in _PUBLISH_EVENT_KEYS] if narrow else [JobEvent.payload]
+        events = db.query(Job.conversation_id, JobEvent.created_at, *payload).select_from(JobEvent).join(
             Job, (Job.id == JobEvent.job_id) & (Job.user_id == JobEvent.user_id),
         ).filter(selected, completed, JobEvent.event_type == "native_result")
-        for conv_id, payload, created_at in events:
-            found = _publish_event(payload, created_at)
+        for conv_id, created_at, *values in events:
+            found = _publish_event(dict(zip(_PUBLISH_EVENT_KEYS, values, strict=True)) if narrow else values[0], created_at)
             if found is not None:
                 self._record_publish(conv_id, *found)
 
@@ -77,7 +89,7 @@ class ListedIndex:
         dates[market] = min(dates.get(market, when), when)
 
 
-def listed_markets(notes: dict, rows: list[MarketplaceListing]) -> set[str]:
+def listed_markets(notes: dict, rows: Sequence[ListedRow]) -> set[str]:
     """Marketplaces with a live direct row or a Vendoo listing that is not sold."""
     direct = {row.marketplace for row in rows if row.state in LIVE_STATES}
     return direct | set(_vendoo_live(notes))
@@ -85,8 +97,8 @@ def listed_markets(notes: dict, rows: list[MarketplaceListing]) -> set[str]:
 
 def resolve_listed_at(
     index: ListedIndex,
-    conv: Conversation,
-    rows: list[MarketplaceListing],
+    conv: Conversation | ItemSummary,
+    rows: Sequence[ListedRow],
     wanted: set[str],
 ) -> tuple[datetime | None, str | None]:
     """``(when, source)`` for this item. ``source`` is what the preview shows."""
@@ -200,7 +212,7 @@ def _note_times(notes: dict, wanted: set[str]) -> list[datetime]:
     return [parsed] if parsed is not None else []
 
 
-def _row_created(rows: list[MarketplaceListing], wanted: set[str]) -> datetime | None:
+def _row_created(rows: Sequence[ListedRow], wanted: set[str]) -> datetime | None:
     stamps = [
         as_utc(row.created_at)
         for row in rows
