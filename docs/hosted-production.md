@@ -154,6 +154,54 @@ These lines hold only fixed names and numbers: no seller, listing, cookie,
 photo or error text. Reading them costs one `/proc` scan a minute and no
 database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
 
+### Health signal from Fly data and these lines
+
+`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) reads saved
+files and prints one JSON report. It is detection only: it calls nothing, sends
+nothing and writes nothing, and **nothing runs it on a schedule yet**, so today
+still nobody is told. An operator can run it by hand on files they saved:
+
+```bash
+python3 .github/scripts/hosted-health-signal.py \
+  --machines earlier.json --machines latest.json --logs logs.txt --known state.json
+```
+
+`--machines` takes `flyctl machines list --json` output, or
+`{"captured_at": "<ISO time>", "machines": [...]}`; `--logs` takes `fly logs`
+text or JSON lines; `--known` takes the `state` of an earlier report.
+
+| Signal | Read from | Reported when | Urgency |
+|---|---|---|---|
+| `oom_kill` | Machine `exit` event | `oom_killed` and not a requested stop, in the last 24 h | act now |
+| `unexpected_exit` | Machine `exit` event | not a requested stop (a deploy or operator stop is requested), in the last 24 h | act now |
+| `restart_without_stop` | `hosted process started` lines | the same Machine starts twice with no `stopped` line between | act now |
+| `worker_failed` | `hosted process stopped … reason=worker_failed` | each time | act now |
+| `health_check_failing` | Machine `checks` | a check is `critical`; act now once it is critical in every snapshot across 2 minutes | watch, then act now |
+| `not_running` | Machine `state` | not `started`; same 2-minute rule | watch, then act now |
+| `work_stalled` | `worker pressure` and `cloud runner done` lines | the newest reading (under 10 minutes old) has `oldest_wait_s` of 300 or more and that Machine finished no runner operation in the 5 minutes before it | watch |
+
+One signal is one kind for one process role (`oom_kill:worker`), with a count.
+Given `--known`, something already reported gives no new signal, a new
+occurrence updates the same one, and a signal marked closed reopens only on a
+different image tag. At most 3 new watch signals open per run (`--max-new`);
+the rest wait for the next run, and act-now signals are never held back. The
+report holds kinds, roles, counts, times and the image tag only. Exit 1 means
+something new needs acting on now.
+
+Not checked, and not watched:
+
+- The shape of Fly's exit event (`request.exit_event` with `oom_killed` and
+  `requested_stop`) and of `fly logs --json` lines was taken from Fly's
+  published API description and flyctl, and tested on made-up data only. Check
+  both against a real capture before a watch relies on them.
+- The 2-minute, 5-minute and 10-minute values are #2373's starting points, not
+  measured ones.
+- A stall covers cloud runner operations only. Queued drafts and other
+  background tasks have no age in the logs, and a process that stops logging
+  altogether is not detected from logs (its health check is).
+- Memory pressure before a kill, Supabase limits, and whether alert mail
+  arrives (#2373).
+
 ## 2. Use database connections deliberately
 
 [Supabase's connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres)
