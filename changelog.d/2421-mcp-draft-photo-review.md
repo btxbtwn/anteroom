@@ -1,0 +1,1 @@
+- Ask your connected agent to review a saved draft against its item photos and show the evidence for each field.

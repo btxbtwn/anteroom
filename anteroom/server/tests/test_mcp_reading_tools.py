@@ -1,6 +1,7 @@
 """``read_size_tag`` and ``read_measurements`` over MCP: Item Details' read buttons for AI assistants."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -491,3 +492,90 @@ def test_nothing_is_saved_once_the_call_has_given_up():
     with pytest.raises(TimeoutError):
         _settle_size_now(conv_id, reading, deadline=monotonic() - 1)
     assert not _notes(conv_id).get("size")
+
+
+def test_review_saved_draft_photos_is_read_only_and_cites_authorized_photos(model):
+    client = TestClient(app)
+    conv_id = _draft(client)
+    saved, _ = _call(client, "edit_listing", {"conversation_id": conv_id, "fields": {"size": "M"}})
+    assert "error" not in saved
+    token = client.post("/api/settings/mcp-tokens", json={"name": "QA", "permissions": {"listings": "read"}})
+    reader = {"Authorization": f"Bearer {token.json()['token']}"}
+    provider = model(FakeProvider([{"fields": {
+        "size": {"status": "mismatch", "evidence": [{"photo": 2, "kind": "tag", "observation": "Label reads L"}]},
+        "title": {"status": "supported", "evidence": [{"photo": 987, "kind": "garment", "observation": "Shirt"}]},
+    }}]))
+    before, _ = _call(client, "get_listing", {"conversation_id": conv_id}, reader)
+    assert provider.calls == 0
+    result, error = _call(client, "review_draft_photos", {"conversation_id": conv_id}, reader)
+    assert not error, result
+    assert result["revision_id"] == before["current_revision_id"]
+    assert result["draft_changed"] is False
+    assert result["fields"]["size"]["status"] == "mismatch"
+    assert result["fields"]["size"]["evidence"][0]["photo_id"] == before["photos"][1]["id"]
+    assert result["fields"]["title"]["status"] == "uncertain"
+    assert provider.calls == 1
+    after, _ = _call(client, "get_listing", {"conversation_id": conv_id}, reader)
+    assert after["current_revision_id"] == before["current_revision_id"]
+
+
+def test_review_requires_visible_units_and_flags_conflicting_fields(model):
+    client = TestClient(app)
+    conv_id = _draft(client)
+    _set_notes(conv_id, {"measurements": {"top": {"length": "20", "sleeve": "24"}}})
+    _call(client, "edit_listing", {"conversation_id": conv_id, "fields": {"size": "L", "title": "Shirt size M"}})
+    length, sleeve = "item_details.measurements.top.length", "item_details.measurements.top.sleeve"
+    tape = {"photo": 1, "kind": "tape", "observation": "Collar to hem", "start": 0, "end": 50.8}
+    tag = {"photo": 2, "kind": "tag", "observation": "Size tag is unreadable"}
+    model(FakeProvider([{"fields": {
+        length: {"status": "supported", "evidence": [{**tape, "unit": "cm"}]},
+        sleeve: {"status": "mismatch", "evidence": [tape]},
+        "title": {"status": "uncertain", "evidence": [tag]},
+        "size": {"status": "no_evidence", "evidence": []},
+    }, "conflicts": [["title", "size"], ["unknown", "size"], ["size", "size"]]}]))
+    result, error = _call(client, "review_draft_photos", {"conversation_id": conv_id})
+    assert not error, result
+    assert result["fields"][length]["status"] == "supported"
+    assert result["fields"][sleeve] == {"status": "uncertain", "evidence": []}
+    assert result["fields"]["title"]["status"] == "uncertain"
+    assert result["fields"]["size"] == {"status": "no_evidence", "evidence": []}
+    assert result["consistency_issues"] == [["title", "size"]]
+
+
+def test_review_reports_absent_photos_and_changed_revision(model):
+    client = TestClient(app)
+    empty = _draft(client, photos=0)
+    provider = model(FakeProvider([]))
+    result, error = _call(client, "review_draft_photos", {"conversation_id": empty})
+    assert not error and result["evidence_unavailable"]
+    assert result["fields"]["title"]["status"] == "no_evidence" and provider.calls == 0
+    conv_id = _draft(client)
+    original, _ = _call(client, "get_listing", {"conversation_id": conv_id})
+
+    class ChangedDraft(FakeProvider):
+        async def vision_chat(self, messages):
+            edited, err = await asyncio.to_thread(_call, client, "edit_listing", {
+                "conversation_id": conv_id, "fields": {"title": "Seller edit"},
+            })
+            assert not err, edited
+            yield '{"fields": {"title": {"status": "supported", "evidence": [{"photo": 1, "kind": "garment", "observation": "https://private.example/photo"}]}}}'
+
+    model(ChangedDraft([]))
+    result, error = _call(client, "review_draft_photos", {"conversation_id": conv_id})
+    assert not error and result["draft_changed"]
+    assert result["revision_id"] == original["current_revision_id"] != result["current_revision_id"]
+    assert result["fields"]["title"] == {"status": "uncertain", "evidence": []}
+    assert "private.example" not in str(result)
+
+
+def test_hosted_photo_review_cannot_read_another_sellers_draft(cloud, signing_keys, storage, model):  # noqa: F811
+    client, _ = cloud
+    alice = _hosted_token(client, signing_keys, USER_ID)
+    bob = _hosted_token(client, signing_keys, BOB)
+    conv_id = _draft(client, extra_headers=alice)
+    provider = model(FakeProvider([{"fields": {"title": {"status": "no_evidence"}}}]))
+    refused, error = _call(client, "review_draft_photos", {"conversation_id": conv_id}, bob)
+    assert error and "not found" in refused["error"].lower()
+    assert provider.calls == 0
+    result, error = _call(client, "review_draft_photos", {"conversation_id": conv_id}, alice)
+    assert not error and not result["draft_changed"] and provider.calls == 1

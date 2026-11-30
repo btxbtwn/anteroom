@@ -686,6 +686,7 @@ def test_hosted_today_concurrent_mutations_stay_seller_scoped(cloud, signing_key
 
 
 READ_TOOLS = {
+    "review_draft_photos",
     "search_inventory", "get_listing", "get_listing_photos", "get_sales_analytics", "get_offer_activity",
     "get_sourcing_roi", "run_etsy_audit", "get_needs_attention", "get_import_matches", "get_action_status",
     "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary",
