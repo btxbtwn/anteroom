@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1360 — 2026-11-30
+
+- Remove Suggestions from the sidebar, inventory rows, empty state, and iPhone inventory.
+
 ## 0.1.1359 — 2026-11-30
 
 - Fix profit calculations so orders without a recorded shipping label cost never count buyer-paid shipping as profit, and show when fees or shipping costs are missing on Today and Analytics.
