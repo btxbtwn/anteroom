@@ -8,7 +8,7 @@ test("a tagged women's jeans size survives saving and reloading General", async 
       title, description: "Women's jeans with a size 12 tag", price: 25,
       category_path: "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
       direct_category_ids: { ebay: "11554" },
-      size: "L", sizeType: "Regular",
+      size: "10", sizeType: "Regular",
       ebay_specifics: { size: "12", sizeType: "Regular", waistSize: "30", inseam: "28" },
       depop_specifics: { size: "12" },
     } } });
@@ -18,7 +18,10 @@ test("a tagged women's jeans size survives saving and reloading General", async 
       expect(response.ok()).toBe(true);
       return (await response.json()).errors;
     };
-    const mismatch = { field: "ebay_specifics.size", message: "eBay size must match the general size" };
+    const mismatch = expect.objectContaining({
+      field: "size",
+      message: expect.stringContaining("Sizes do not match across marketplaces: General is 10"),
+    });
     expect(await validate()).toContainEqual(mismatch);
 
     await openListing(page, phone, title);
@@ -32,7 +35,7 @@ test("a tagged women's jeans size survives saving and reloading General", async 
     await page.reload();
     await openListing(page, phone, title);
     await expect(size).toHaveValue("12");
-    expect(await validate()).not.toContainEqual(mismatch);
+    expect((await validate()).filter((error: { field: string }) => error.field === "size")).toEqual([]);
     await page.screenshot({ path: info.outputPath("tagged-size-12.png") });
   } finally {
     await request.delete(`/api/conversations/${id}`);
