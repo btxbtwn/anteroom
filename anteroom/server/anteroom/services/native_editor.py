@@ -566,9 +566,9 @@ async def _ebay_promotion_fields(snapshot: dict, *, fresh: bool = False) -> list
     elif campaigns is None:
         note = "eBay campaign choices are loading. Reload choices if they have not appeared."
     elif isinstance(campaigns, dict):
-        note = "eBay campaigns are unavailable. Check access in Marketplaces → eBay → Marketing."
+        note = "eBay campaigns are unavailable. Check access in eBay Seller Hub → Marketing."
     elif not campaigns:
-        note = "You have no running General campaigns. Create one in Marketplaces → eBay → Marketing."
+        note = "You have no running General campaigns. Create one in eBay Seller Hub → Marketing."
     else:
         note = ""
     rows = campaigns if isinstance(campaigns, list) else []

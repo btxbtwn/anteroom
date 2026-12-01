@@ -1,60 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { cloudExtension, type BrowserAccount, type CloudConnection } from "../api/cloudExtension";
+import { useEffect, useRef, useState } from "react";
+import type { ChromeBridge } from "../app/chromeBridge";
 import { Popover, PopoverPopup } from "../components/ui/popover";
-import { chromeNotice } from "./chromeNotice";
-import { relayAfterCheck, startChromeRelay } from "./chromeRelay";
 
-// A status check that fails counts as Chrome not answering, like one that times out.
-const UNAVAILABLE: CloudConnection = { ok: false, state: "unavailable", extensionVersion: "" };
-
-export function ChromeConnection({ account }: { account: BrowserAccount }) {
-  const [bridge] = useState(() => cloudExtension(account));
-  const [connection, setConnection] = useState<CloudConnection | null>(null);
-  const [busy, setBusy] = useState(false);
+/** The account menu's Connect Anteroom Extension button and its panel, on the workspace's one Bridge connection. */
+export function ChromeConnection({ bridge }: { bridge: ChromeBridge }) {
   const [expanded, setExpanded] = useState(false);
-  const [attempted, setAttempted] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
-  // The capabilities the relay carries; empty while it is stopped.
-  const [relayed, setRelayed] = useState("");
-  const relay = useRef({ relayed: "", missed: 0 });
-  const apply = useCallback((status: CloudConnection) => {
-    setConnection(status);
-    relay.current = relayAfterCheck(status, relay.current.relayed, relay.current.missed);
-    setRelayed(relay.current.relayed);
-  }, []);
-  useEffect(() => {
-    let active = true;
-    const check = () => { void bridge.status().catch(() => UNAVAILABLE).then(status => { if (active) apply(status); }); };
-    check();
-    window.addEventListener("focus", check);
-    return () => { active = false; window.removeEventListener("focus", check); };
-  }, [bridge, apply]);
-  useEffect(() => {
-    let active = true;
-    const interval = window.setInterval(() => { void bridge.status().catch(() => UNAVAILABLE).then(status => { if (active) apply(status); }); }, connection?.state === "pending" ? 1500 : 15000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [bridge, apply, connection?.state]);
-  const connectedNow = connection?.ok === true && connection.state === "connected";
-  // While this tab is connected, it carries the seller's approved marketplace commands and reads to Chrome.
-  useEffect(() => relayed ? startChromeRelay(bridge, relayed.split(",")) : undefined, [bridge, relayed]);
+  const { notice, connected, pending, busy, outdated } = bridge;
   async function connect() {
-    setBusy(true); setAttempted(true); setExpanded(true);
-    try { apply(await bridge.connect()); } finally { setBusy(false); }
+    setExpanded(true);
+    await bridge.connect();
   }
-  async function disconnect() {
-    setBusy(true);
-    try { apply(await bridge.disconnect()); } finally { setBusy(false); }
-  }
-  const pending = connection?.ok && connection.state === "pending";
-  const notice = chromeNotice(connection, attempted);
   // An outdated Bridge keeps bugs the site already fixed; say so once without waiting for a click.
-  const outdated = connectedNow && notice.button === "Update Bridge";
   useEffect(() => { if (outdated) setExpanded(true); }, [outdated]);
   return <div className="chrome-connection"><div ref={anchor} className="connection-controls">
-    <button type="button" disabled={busy || pending} onClick={() => connectedNow ? setExpanded(value => !value) : void connect()}>
+    <button type="button" disabled={busy || pending} onClick={() => connected ? setExpanded(value => !value) : void connect()}>
       {busy && !pending ? "Connecting…" : notice.button}
     </button>
-    {connectedNow && <button type="button" className="subtle" disabled={busy} onClick={() => void disconnect()}>Disconnect</button>}
+    {connected && <button type="button" className="subtle" disabled={busy} onClick={() => void bridge.disconnect()}>Disconnect</button>}
   </div>
   <Popover open={expanded} onOpenChange={(open, details) => {
     // The buttons beside the panel open and close it themselves.

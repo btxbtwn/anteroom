@@ -8,7 +8,6 @@ import {
   MessageCircleIcon,
   Rows3Icon,
   SettingsIcon,
-  StoreIcon,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { Badge } from "./ui/badge";
@@ -16,7 +15,7 @@ import { Sheet, SheetPopup, SheetTitle } from "./ui/sheet";
 import type { WorkspaceView } from "./workspaceCrumbs";
 import { pageLoaders } from "../app/pageLoaders";
 
-export type MobileNavTarget = "home" | "assistant" | "listings" | "analytics" | "settings" | "marketplaces" | "automations";
+export type MobileNavTarget = "home" | "assistant" | "listings" | "analytics" | "settings" | "automations";
 
 /** Same order as the desktop navigation rail: today, assistant and inventory, insight, settings. */
 const ITEMS: { id: MobileNavTarget; label: string; icon: ComponentType<{ className?: string }> }[] = [
@@ -24,7 +23,6 @@ const ITEMS: { id: MobileNavTarget; label: string; icon: ComponentType<{ classNa
   { id: "assistant", label: "Assistant", icon: MessageCircleIcon },
   { id: "listings", label: "Inventory", icon: Rows3Icon },
   { id: "analytics", label: "Analytics", icon: ChartColumnIcon },
-  { id: "marketplaces", label: "Marketplaces", icon: StoreIcon },
   { id: "automations", label: "Automations", icon: CalendarClockIcon },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];

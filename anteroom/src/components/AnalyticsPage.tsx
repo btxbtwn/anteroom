@@ -1,8 +1,7 @@
 import { SalesLedger } from "./SalesLedger";
 import { AccountingChoice, BusinessExpenses, expenseMoney, type AccountingMode } from "./BusinessExpenses";
 import { BoughtBoxes } from "./BoughtBoxes";
-import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
-import "./ebay/ebay.css";
+import { WorkspaceTabs } from "./WorkspaceTabs";
 import { useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";

@@ -120,20 +120,17 @@ test("xs, icon-xs, and aligned buttons have centered 44 point hit areas on a pho
   expect(xsMeasure.hitsBelow).toBe(true);
   expect(xsMeasure.hitsAbove).toBe(true);
 
-  // 2. Marketplaces -> eBay -> Sale calendar: size="icon-xs" stays <=28x28px visually with >=44x44px hit area.
+  // 2. Settings -> Listings -> description formula: an "Add" size="icon-xs" button stays <=28x28px visually with >=44x44px hit area.
   await page.goto("/");
   await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Marketplaces", exact: true }).click();
-  // The calendar is visible through the closing navigation sheet before it can receive taps.
-  await expect(page.locator('[data-slot="sheet-backdrop"]:visible')).toHaveCount(0);
-  // The sandbox has no eBay account, so the calendar sits collapsed under its summary.
-  const calendarSummary = page.locator("summary", { hasText: "Sale calendar" });
-  await expect(calendarSummary).toBeVisible({ timeout: 45_000 });
-  await calendarSummary.click();
-  const prevMonth = page.getByRole("button", { name: "Previous month", exact: true });
-  await expect(prevMonth).toBeVisible();
-  await prevMonth.scrollIntoViewIfNeeded();
-  const iconXsMeasure = await prevMonth.evaluate((element) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Listings", exact: true }).click();
+  const closeSettingsNav = page.getByRole("button", { name: "Close navigation" });
+  if (await closeSettingsNav.isVisible()) await closeSettingsNav.click();
+  const addBlock = page.locator("#listing-formulas [data-focus-control=\"add\"]").first();
+  await expect(addBlock).toBeVisible({ timeout: 45_000 });
+  await addBlock.scrollIntoViewIfNeeded();
+  const iconXsMeasure = await addBlock.evaluate((element) => {
     const rect = element.getBoundingClientRect();
     const after = getComputedStyle(element, "::after");
     const cx = rect.left + rect.width / 2;

@@ -4,11 +4,14 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { api } from "../api/client";
 import { confirmDialog } from "../ui/confirmDialog";
 import { ChromeConnection } from "./ChromeConnection";
+import { useChromeBridge } from "../app/chromeBridge";
 import { ACCOUNT_DELETION_MESSAGE } from "./accountDeletion";
 import type { BrowserAccount } from "../api/cloudExtension";
 
 /** The profile button in the top bar, with the extension connection, Sign out and Delete account. */
-export function AccountMenu({ account, chrome, canDelete, onSignOut }: { account: BrowserAccount; chrome: boolean; canDelete: boolean; onSignOut: () => void }) {
+export function AccountMenu({ account, canDelete, onSignOut }: { account: BrowserAccount; canDelete: boolean; onSignOut: () => void }) {
+  // The workspace owns the Bridge connection and its relay; the menu only shows it.
+  const bridge = useChromeBridge();
   const initial = account.email.trim().charAt(0).toUpperCase();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
@@ -29,10 +32,10 @@ export function AccountMenu({ account, chrome, canDelete, onSignOut }: { account
     <PopoverTrigger className="cloud-profile" aria-label="Account" title={account.email || "Account"}>
       {initial || <UserRound size={16} aria-hidden/>}
     </PopoverTrigger>
-    {/* Kept mounted while closed: the connection keeps its status and relays marketplace commands. */}
+    {/* Kept mounted while closed, so an outdated Bridge can say so without a click. */}
     <PopoverPopup keepMounted align="end" width="md" padding="compact" className="cloud-profile-menu">
       {account.email && <p className="cloud-profile-email">{account.email}</p>}
-      {chrome && <ChromeConnection account={account}/>}
+      {bridge && <ChromeConnection bridge={bridge}/>}
       <button type="button" className="cloud-profile-signout" onClick={onSignOut} disabled={deleting}>Sign out</button>
       {canDelete && <button type="button" className="cloud-profile-delete" onClick={() => void deleteAccount()} disabled={deleting}>
         {deleting ? "Deleting account…" : "Delete account…"}

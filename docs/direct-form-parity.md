@@ -34,7 +34,7 @@ as such; it must not silently override an explicit marketplace selection.
 The fixed-price eBay form starts with Promoted Listings off. The seller chooses
 a running General campaign with manually selected listings and a fixed ad rate,
 then enters a rate from 2% to 100% (one decimal place). Anteroom saves the
-choice with the listing. Create campaigns in Marketplaces → eBay → Marketing.
+choice with the listing. Create campaigns in eBay Seller Hub → Marketing.
 
 List and Update apply the saved choice after eBay confirms the listing is live.
 Confirmation names eBay and the rate. Turning the switch off removes the ad

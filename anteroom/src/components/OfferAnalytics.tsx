@@ -4,7 +4,7 @@ import { ListIcon } from "lucide-react";
 import { api } from "../api/client";
 import type { OfferAnalyticsResponse } from "../api/contract.gen";
 import { marketplaceName } from "./marketplaceNames";
-import { dateOnly } from "./saleCalendarDates";
+import { dateOnly } from "../lib/dateOnly";
 import { OfferLog } from "./OfferLog";
 import { offerProblems, offerReach, offersSent } from "./offerActivityFormat";
 import { FormField, PageError, PageNote, PageSection, Panel } from "./WorkspacePage";

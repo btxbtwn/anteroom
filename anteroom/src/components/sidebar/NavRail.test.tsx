@@ -48,9 +48,9 @@ function render(
   act(() => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <WorkspaceRuntimeProvider value={{ hosted, features: new Set(), views: new Set(["home", "assistant", "listings", "analytics", "marketplaces", "automations", "settings"]), marketplaceForms: new Set(), actionMarketplaces: new Set() }}>
+        <WorkspaceRuntimeProvider value={{ hosted, features: new Set(), views: new Set(["home", "assistant", "listings", "analytics", "automations", "settings"]), marketplaceForms: new Set(), actionMarketplaces: new Set() }}>
           <NavRail activeView={activeView} onOpenHome={onOpenHome} onOpenInventory={onOpenInventory} onOpenAnalytics={noop}
-            onOpenMarketplaces={noop} onOpenAutomations={noop} onOpenAssistant={noop} onOpenSettings={noop} />
+            onOpenAutomations={noop} onOpenAssistant={noop} onOpenSettings={noop} />
         </WorkspaceRuntimeProvider>
       </QueryClientProvider>,
     );
@@ -66,14 +66,14 @@ const press = (key: string, target: EventTarget = document.body) =>
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
 
 it("names every page in the same order as phones and marks the open one", () => {
-  render("marketplaces");
+  render("automations");
   const nav = container.querySelector('nav[aria-label="Pages"]')!;
   const labels = Array.from(nav.querySelectorAll("button")).map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["Today", "Assistant", "Inventory", "Analytics", "Marketplaces", "Automations", "Settings"]);
+  expect(labels).toEqual(["Today", "Assistant", "Inventory", "Analytics", "Automations", "Settings"]);
   for (const label of labels) {
     expect(nav.querySelector(`button[aria-label="${label}"]`)?.textContent).toContain(label);
   }
-  expect(nav.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Marketplaces");
+  expect(nav.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Automations");
   render("inventory");
   expect(nav.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Inventory");
   render("listings");

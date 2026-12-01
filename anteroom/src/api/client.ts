@@ -95,7 +95,6 @@ import type {
   DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleState,
   RelistGap, ScheduledPublishLog,
 } from "./automations";
-import type { SaleCalendarData, SaleEventStatus, SalePlan, SaleRecord } from "./saleCalendar";
 import type {
   AgentConnectionStatus,
   AgentConnectionTest,
@@ -912,15 +911,6 @@ export const api = {
   },
   errors: {
     list: () => request<RelistGap[]>("/errors"),
-  },
-  saleCalendar: {
-    record: (record: SaleRecord) => request<{ id: string }>("/analytics/calendar/records", { method: "POST", body: JSON.stringify(record) }),
-    editRecord: (id: string, record: SaleRecord) => request<{ id: string }>(`/analytics/calendar/records/${seg(id)}`, { method: "PUT", body: JSON.stringify(record) }),
-    get: (timezone: string) => request<SaleCalendarData>(`/analytics/calendar?timezone=${encodeURIComponent(timezone)}`),
-    create: (plan: SalePlan) => request<{ id: string }>("/analytics/calendar", { method: "POST", body: JSON.stringify(plan) }),
-    update: (id: string, plan: SalePlan) => request<{ id: string }>(`/analytics/calendar/${seg(id)}`, { method: "PUT", body: JSON.stringify(plan) }),
-    status: (id: string, status: SaleEventStatus) => request<{ ok: boolean }>(`/analytics/calendar/${seg(id)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
-    remove: (id: string) => request<{ ok: boolean }>(`/analytics/calendar/${seg(id)}`, { method: "DELETE" }),
   },
 
   stockLocations: {

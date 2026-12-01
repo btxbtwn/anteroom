@@ -50,7 +50,7 @@ test.describe("navigation rail", () => {
     const names = await pages.getByRole("button").evaluateAll((buttons) =>
       buttons.map((button) => button.getAttribute("aria-label")),
     );
-    expect(names).toEqual(["Today", "Assistant", "Inventory", "Analytics", "Marketplaces", "Automations", "Settings"]);
+    expect(names).toEqual(["Today", "Assistant", "Inventory", "Analytics", "Automations", "Settings"]);
 
     await page.getByRole("button", { name: "Keep navigation open" }).click();
     const updateButton = page.locator(".nav-rail-panel").getByRole("button", { name: /check for updates|download update|restart to update|checking/i });
