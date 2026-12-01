@@ -331,7 +331,7 @@ async def _ebay_choices(snapshot: dict, *, fresh: bool = False) -> list[dict]:
 
 async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_promotion: bool = False) -> dict:
     from anteroom.services import marketplace_schemas
-    from anteroom.services.ebay_fields import ebay_optional_raw
+    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type, is_tagged_jeans_size
     from anteroom.services.ebay_listings import (CHARITY_PERCENTS, CONDITION_IDS, best_offer_terms, card_condition,
                                                       coin_condition, collectible_condition_options, condition_description,
                                                       ebay_aspects, ebay_category_id, ebay_condition, seller_sku,
@@ -403,10 +403,13 @@ async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_prom
         # eBay's page offers only its listed sizes, though its API takes others.
         selection = row["mode"] == "selection" or (name == "Size" and bool(values))
         extra = {}
-        if name == "Size" and isinstance(value, str) and value:
+        if name == "Size" and isinstance(value, str) and is_tagged_jeans_size(category, value):
             allowed = [choice["label"] for choice in marketplace_schemas.aspect_options(row, aspects)]
-            if issue := tagged_jeans_size_issue(category, value, allowed):
-                extra = {"help": issue}
+            spelled = ebay_size_for_type(value, (aspects.get("Size Type") or [""])[0])
+            if spelled in allowed:
+                value = spelled
+            else:
+                extra = {"help": tagged_jeans_size_issue(value)}
         elif name == "Personalization Instructions":
             extra = {"help": "Personalize is required before providing Personalization Instructions"}
         elif name == "Country of Origin":

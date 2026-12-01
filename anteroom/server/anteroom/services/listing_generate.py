@@ -1063,9 +1063,9 @@ def ebay_size(listing: dict, block: dict, size: str) -> str:
     from anteroom.services.direct_categories import direct_category_id
     from anteroom.models.sizes import size_choice
 
-    if is_tagged_jeans_size(direct_category_id(listing, "ebay") or ebay_category_id(listing, block), size):
-        return size
     spelled = ebay_size_for_type(size, ebay_optional_raw(block, "sizeType") or listing.get("sizeType"))
+    if is_tagged_jeans_size(direct_category_id(listing, "ebay") or ebay_category_id(listing, block), size):
+        return spelled
     choices = ebay_size_choices(listing, block)
     return size_choice(spelled, choices) or size_choice(size, choices) or spelled
 

@@ -24,7 +24,7 @@ import time
 from typing import Any
 
 from anteroom.services.photo_store import photo_store
-from anteroom.services.ebay_fields import EBAY_CONDITION_DESCRIPTION, is_tagged_jeans_size
+from anteroom.services.ebay_fields import EBAY_CONDITION_DESCRIPTION, ebay_size_for_type, is_tagged_jeans_size
 from anteroom.services.seller_region import seller_region
 from anteroom.services.ebay_api import dollars, money_cents
 import httpx
@@ -860,11 +860,9 @@ def apply_custom_aspect(aspects: dict, fields: dict) -> dict:
     return aspects
 
 
-def tagged_jeans_size_issue(category_id: str, size: str, allowed: list[str]) -> str | None:
-    if is_tagged_jeans_size(category_id, size) and size not in allowed:
-        return (f"eBay doesn’t offer tagged size {size} for these category choices. "
-                "Keep the tag size in General and check the eBay category and Size Type.")
-    return None
+def tagged_jeans_size_issue(size: str) -> str:
+    return (f"eBay doesn’t offer tagged size {size} for these category choices. "
+            "Keep the tag size in General and check the eBay category and Size Type.")
 
 
 def _match_aspects(
@@ -881,11 +879,12 @@ def _match_aspects(
         values = list(given.get(_aspect_key(name)) or [])
         values = _split_values(values, allowed)[:MAX_ASPECT_VALUES] if field["multi"] else values[:1]
         if name == "Size" and values and is_tagged_jeans_size(category_id, values[0]):
-            issue = tagged_jeans_size_issue(category_id, values[0], allowed)
-            if issue:
-                problems.append((name, issue))
-                continue
-            completed[name] = values
+            size_type = (given.get("sizetype") or [""])[0]
+            spelled = ebay_size_for_type(values[0], size_type)
+            if spelled in allowed:
+                completed[name] = [spelled]
+            else:
+                problems.append((name, tagged_jeans_size_issue(values[0])))
             continue
         constrained = {value["label"] for value in field["values"] if value.get("constraints")}
         if any(value in constrained and value not in allowed for value in values):

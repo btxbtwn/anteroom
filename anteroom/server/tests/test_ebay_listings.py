@@ -926,6 +926,10 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(issues[0]["field"], "ebay_specifics.Size")
         self.assertIn("tagged size 12", issues[0]["message"])
         self.assertEqual(listing["size"], "12")
+        self.assertEqual(
+            ebay_listings._match_aspects([size], {**aspects, "Size Type": ["Petites"]}, category_id=category),
+            ({"Size": ["12P"]}, []),
+        )
 
     def test_tagged_womens_jeans_size_validation_keeps_real_conflicts(self):
         from anteroom.services.validation import validate_listing
@@ -942,6 +946,8 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(size_errors("12"), [])
         self.assertIn("eBay size must match the general size", size_errors("L"))
+        listing["ebay_specifics"] = {"size": "12P", "sizeType": "Petites"}
+        self.assertEqual(size_errors("12"), [])
 
     def test_store_categories_are_sent_only_when_the_seller_chose_one(self):
         fields = ebay_listings._listing_fields(LISTING, {})
