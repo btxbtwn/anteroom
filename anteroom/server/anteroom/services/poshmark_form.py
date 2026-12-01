@@ -153,6 +153,59 @@ def _initial_inventory(listing: dict, groups: list) -> list:
     return [{"sizeSetId": selected[0], "sizeId": selected[1], "quantity": listing.get("quantity", 1), "sku": ""}]
 
 
+@lru_cache(maxsize=1)
+def _size_label_tables() -> tuple[dict[tuple[str, str], str], dict[str, tuple[str, ...]]]:
+    """Index Poshmark's catalog size ids by ``(sizeSetId, sizeId)`` and by ``sizeId``."""
+    by_group_id: dict[tuple[str, str], str] = {}
+    by_id_sets: dict[str, set[str]] = {}
+    for groups in catalog().get("inventory_groups", {}).values():
+        for group in groups:
+            group_id = str(group.get("id") or "")
+            lists = [group.get("sizes") or [], *(group.get("systems") or {}).values()]
+            for entries in lists:
+                for entry in entries:
+                    sid = str(entry.get("id") or "").strip()
+                    label = str(entry.get("label") or "").strip()
+                    if not sid or not label:
+                        continue
+                    if group_id:
+                        by_group_id.setdefault((group_id, sid), label)
+                    by_id_sets.setdefault(sid, set()).add(label)
+    by_id = {sid: tuple(sorted(labels, key=lambda item: (len(item), item))) for sid, labels in by_id_sets.items()}
+    return by_group_id, by_id
+
+
+def size_label(
+    size_id: object,
+    *,
+    size_set_id: object = "",
+    category_id: object = "",
+    size_system: object = "us",
+) -> str:
+    """Resolve a Poshmark ``sizeId`` to its catalog label, falling back to the raw id."""
+    sid = str(size_id or "").strip()
+    if not sid:
+        return ""
+    group_id = str(size_set_id or "").strip()
+    if group_id.casefold() == "custom":
+        return sid
+    by_group_id, by_id = _size_label_tables()
+    if group_id and (group_id, sid) in by_group_id:
+        return by_group_id[(group_id, sid)]
+    cat = str(category_id or "").strip()
+    if cat:
+        system = str(size_system or "us").strip().lower()
+        for group in catalog().get("inventory_groups", {}).get("/".join(cat.split("/")[:2]), []):
+            entries = (group.get("systems") or {}).get(system, group.get("sizes") or [])
+            for entry in entries:
+                if str(entry.get("id") or "").strip() == sid:
+                    return str(entry.get("label") or sid).strip()
+    labels = by_id.get(sid)
+    if labels:
+        return labels[0]
+    return sid
+
+
 def _key(value) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 

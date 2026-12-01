@@ -1,0 +1,1 @@
+- Catch conflicting sizes across General, eBay, Poshmark, Mercari, and Depop during draft validation before scheduling or listing.
