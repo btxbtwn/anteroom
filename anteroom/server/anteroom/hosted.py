@@ -385,6 +385,8 @@ class AccountResponse(BaseModel):
 def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, session_verifier: SessionVerifier | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from anteroom.services.hosted_logging import install as install_hosted_logging
+        install_hosted_logging()
         give_threads(asyncio.get_running_loop())
         from anteroom.services import shared_http
         from anteroom.services.error_alerts import install_alerts, uninstall_alerts

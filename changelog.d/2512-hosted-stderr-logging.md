@@ -1,0 +1,1 @@
+- Hosted warnings and errors now reach server logs with credentials and private diagnostic values removed, making problems easier to investigate.
