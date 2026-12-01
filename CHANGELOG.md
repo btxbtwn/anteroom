@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1385 — 2026-12-01
+
+- Speed up loading wholesale boxes by reading only items assigned to a box instead of every item in the shop.
+
 ## 0.1.1384 — 2026-12-01
 
 - General now offers numeric apparel sizes such as 12. When eBay cannot represent a women's jeans tag size, the Size field explains what to check.
