@@ -471,6 +471,24 @@ def test_production_commit_is_the_last_recorded_deploy(monkeypatch: pytest.Monke
     assert gate.production_commit("o/r") is None
 
 
+def test_runs_that_deferred_or_skipped_do_not_hide_the_last_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fifty successful runs that shipped nothing must not make production's commit unknown."""
+    gate = _load_gate()
+    deployed = "d" * 40
+    runs = "repos/o/r/actions/workflows/deploy-hosted.yml/runs?status=success&per_page=50"
+    responses: dict[str, object] = {
+        runs: {"workflow_runs": [{"id": number} for number in range(100, 150)]},
+        runs + "&page=2": {"workflow_runs": [{"id": 2}]},
+        "repos/o/r/actions/runs/2/jobs": {"jobs": [{"id": 20}]},
+        "repos/o/r/check-runs/20/annotations": [{"title": "Deployed commit", "message": deployed}],
+    }
+    for number in range(100, 150):
+        responses[f"repos/o/r/actions/runs/{number}/jobs"] = {"jobs": [{"id": number * 10}]}
+        responses[f"repos/o/r/check-runs/{number * 10}/annotations"] = [{"title": "Deploy deferred", "message": "x"}]
+    monkeypatch.setattr(gate, "gh_api", responses.__getitem__)
+    assert gate.production_commit("o/r") == deployed
+
+
 def test_deploy_records_the_commit_it_shipped() -> None:
     steps = workflow("deploy-hosted.yml")["jobs"]["deploy"]["steps"]
     assert steps[-1]["name"] == "Record the deployed commit"

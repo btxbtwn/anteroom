@@ -164,18 +164,26 @@ def code_commit(head: str) -> str:
     return sha
 
 
-def production_commit(repo: str, limit: int = 50) -> str | None:
+def production_commit(repo: str, limit: int = 50, pages: int = 6) -> str | None:
     """The commit the newest successful deploy recorded, or None.
 
     A run's head_sha is main's tip when it was queued, not what it shipped, and
-    runs that skip at the gate succeed too, so the deploy records its commit.
+    runs that skip at the gate or defer on pending CI succeed too, so the
+    deploy records its commit. Those runs can outnumber deploys while a slow
+    merge holds the span open, so this reads back several pages of them.
     """
-    runs = gh_api(f"repos/{repo}/actions/workflows/deploy-hosted.yml/runs?status=success&per_page={limit}")
-    for run in runs["workflow_runs"]:
-        for job in gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]:
-            for note in gh_api(f"repos/{repo}/check-runs/{job['id']}/annotations"):
-                if note.get("title") == DEPLOYED_TITLE:
-                    return note["message"].strip()
+    for page in range(1, pages + 1):
+        suffix = f"&page={page}" if page > 1 else ""
+        runs = gh_api(
+            f"repos/{repo}/actions/workflows/deploy-hosted.yml/runs?status=success&per_page={limit}{suffix}"
+        )["workflow_runs"]
+        for run in runs:
+            for job in gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]:
+                for note in gh_api(f"repos/{repo}/check-runs/{job['id']}/annotations"):
+                    if note.get("title") == DEPLOYED_TITLE:
+                        return note["message"].strip()
+        if len(runs) < limit:
+            break
     return None
 
 
