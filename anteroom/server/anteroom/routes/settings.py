@@ -1120,6 +1120,8 @@ class ListingFormulasConfig(BaseModel):
     title: str | None = None
     description: str | None = None
     blocks: list[str] | None = None
+    title_enabled: bool | None = None
+    description_enabled: bool | None = None
 
 
 def _listing_formulas_payload() -> dict:
@@ -1131,10 +1133,12 @@ def _listing_formulas_payload() -> dict:
         default_description_block_ids,
         description_block_selection,
     )
-    from anteroom.services.user_settings import get_listing_formulas
+    from anteroom.services.user_settings import get_listing_formulas_state
 
-    custom = get_listing_formulas()
-    enabled, custom_description = description_block_selection(custom.get("description", ""))
+    state = get_listing_formulas_state()
+    stored_title = str(state["title"])
+    stored_description = str(state["description"])
+    enabled, custom_description = description_block_selection(stored_description)
     chosen = set(enabled)
     by_id = {block.id: block for block in DESCRIPTION_BLOCKS}
     ordered_blocks = [
@@ -1142,8 +1146,10 @@ def _listing_formulas_payload() -> dict:
         *(block for block in DESCRIPTION_BLOCKS if block.id not in chosen),
     ]
     return {
-        "title": custom.get("title", ""),
-        "description": custom.get("description", ""),
+        "title": stored_title,
+        "description": stored_description,
+        "title_enabled": bool(state["title_enabled"]),
+        "description_enabled": bool(state["description_enabled"]),
         "default_title": DEFAULT_TITLE_FORMULA,
         "default_description": DEFAULT_DESCRIPTION_FORMULA,
         "default_blocks": list(default_description_block_ids()),
@@ -1174,11 +1180,19 @@ def put_listing_formulas(config: ListingFormulasConfig):
     from anteroom.services.user_settings import set_listing_formulas
 
     description = config.description
+    description_enabled = config.description_enabled
     try:
         if config.blocks is not None:
             compiled = compile_description_blocks(config.blocks)
             description = "" if compiled == DEFAULT_DESCRIPTION_FORMULA else compiled
-        set_listing_formulas(title=config.title, description=description)
+            if description_enabled is None:
+                description_enabled = True
+        set_listing_formulas(
+            title=config.title,
+            description=description,
+            title_enabled=config.title_enabled,
+            description_enabled=description_enabled,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, **_listing_formulas_payload()}

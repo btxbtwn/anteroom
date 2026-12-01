@@ -1,0 +1,1 @@
+- Make custom title and description formulas opt-in in Settings, using the general formulas automatically when off and never blocking listing edits on formula validation.

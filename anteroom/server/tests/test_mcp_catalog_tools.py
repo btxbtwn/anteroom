@@ -380,7 +380,8 @@ def test_mcp_validation_keeps_formula_details_private(monkeypatch):
     monkeypatch.setattr(skill_formulas, "get_listing_formulas", lambda: {"description": "Private Header: {DETAILS}"})
     fields = {"title": "Cotton jacket", "brand": "Example Brand", "size": "M", "description": "Woven cotton."}
     editor_validation = validation.validate_listing(fields.copy())
-    assert any("Private Header" in item["message"] for item in editor_validation.errors)
+    assert not any(item["field"] in {"title", "description"} for item in editor_validation.errors)
+    assert "Private Header" not in json.dumps(editor_validation.errors)
     client = TestClient(app)
     token = client.post(
         "/api/settings/mcp-tokens", json={"name": "Writer", "permissions": {"listings": "write"}},
@@ -396,7 +397,7 @@ def test_mcp_validation_keeps_formula_details_private(monkeypatch):
     assert not is_error, read
     for result in (draft, edited, read):
         errors = result["validation"]["errors"]
-        assert any(item["field"] == "description" for item in errors)
+        assert not any(item["field"] in {"title", "description"} for item in errors)
         assert "Private Header" not in json.dumps(errors)
         assert "Brand Size Vibe Item Color Fit" not in json.dumps(errors)
 

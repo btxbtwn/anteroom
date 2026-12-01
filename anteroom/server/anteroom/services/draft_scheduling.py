@@ -802,7 +802,6 @@ def check_revision(
     listing_json: dict,
     *,
     marketplaces: list[str] | None = None,
-    include_formula_details: bool = True,
 ) -> ValidationResult:
     """The check a saved version must pass to be scheduled or marked Ready to list.
 
@@ -815,7 +814,6 @@ def check_revision(
         photo_count,
         require_photos=True,
         selected_marketplaces=marketplaces,
-        include_formula_details=include_formula_details,
     )
 
 

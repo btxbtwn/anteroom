@@ -135,3 +135,7 @@ xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift So
 echo "Test the multi-shot camera tray"
 xcrun swiftc Sources/Photos/CameraShots.swift Tests/CameraShotsTests.swift -o "$RUNNER_TEMP/camera-shots-tests"
 "$RUNNER_TEMP/camera-shots-tests"
+
+echo "Test opt-in listing formulas decoding"
+xcrun swiftc Sources/Settings/ListingsSettingsModels.swift Tests/ListingFormulasTests.swift -o "$RUNNER_TEMP/listing-formulas-tests"
+"$RUNNER_TEMP/listing-formulas-tests"

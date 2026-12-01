@@ -1774,6 +1774,8 @@ export const api = {
         ok: boolean;
         title: string;
         description: string;
+        title_enabled?: boolean;
+        description_enabled?: boolean;
         default_title: string;
         default_description: string;
         default_blocks?: string[];
@@ -1781,11 +1783,19 @@ export const api = {
         custom_description?: boolean;
         blocks?: DescriptionFormulaBlock[];
       }>("/settings/formulas"),
-    setFormulas: (body: { title?: string | null; description?: string | null; blocks?: string[] | null }) =>
+    setFormulas: (body: {
+      title?: string | null;
+      description?: string | null;
+      blocks?: string[] | null;
+      title_enabled?: boolean | null;
+      description_enabled?: boolean | null;
+    }) =>
       request<{
         ok: boolean;
         title: string;
         description: string;
+        title_enabled?: boolean;
+        description_enabled?: boolean;
         default_title: string;
         default_description: string;
         default_blocks?: string[];
