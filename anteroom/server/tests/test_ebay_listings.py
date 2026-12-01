@@ -942,10 +942,10 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
         def size_errors(general_size):
             candidate = {**listing, "size": general_size}
             result = validate_listing(candidate, require_photos=False, selected_marketplaces=["ebay"])
-            return [error["message"] for error in result.errors if error["field"] == "ebay_specifics.size"]
+            return [error["message"] for error in result.errors if error["field"] in {"size", "ebay_specifics.size"}]
 
         self.assertEqual(size_errors("12"), [])
-        self.assertIn("eBay size must match the general size", size_errors("L"))
+        self.assertEqual(size_errors("10"), ["Sizes do not match across marketplaces: General is 10, eBay is 12."])
         listing["ebay_specifics"] = {"size": "12P", "sizeType": "Petites"}
         self.assertEqual(size_errors("12"), [])
 
