@@ -39,7 +39,7 @@ export interface AttentionInbox {
 /** One Needs Attention alert. Snoozing or resolving it only hides it in Anteroom. */
 export interface AttentionItem {
   key: string;
-  kind: "still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing";
+  kind: "still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "stock_sync_failed";
   priority: "high" | "medium" | "low";
   title: string;
   detail: string;

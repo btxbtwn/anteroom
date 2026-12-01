@@ -65,7 +65,7 @@ struct AttentionInbox: Codable, Hashable, Sendable {
 /// One Needs Attention alert. Snoozing or resolving it only hides it in Anteroom.
 struct AttentionItem: Codable, Hashable, Sendable {
     var key: String
-    /// One of: still_listed, expired_session, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing.
+    /// One of: still_listed, expired_session, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing, stock_sync_failed.
     var kind: String
     /// One of: high, medium, low.
     var priority: String

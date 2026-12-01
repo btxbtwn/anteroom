@@ -25,6 +25,7 @@ from anteroom.models.job import Job
 from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
@@ -379,6 +380,64 @@ def _duplicate_pair(item_key: str) -> tuple[str, str] | None:
     return first, second
 
 
+def _collect_stock_sync_alerts(
+    db: Session, conv_by_id: dict[str, Any], *, now_utc: datetime,
+) -> list[dict[str, Any]]:
+    from anteroom.services.sale_inventory import stocks_after_sales
+    from anteroom.services.sale_quantity_sync import TRACKER_WINDOW
+
+    cutoff = _naive_utc(now_utc) - TRACKER_WINDOW
+    # The tracker updates the unique (seller, sale, target, action) row in place.
+    # A later success removes the row from this query without scanning history.
+    failures = db.execute(
+        select(
+            SaleSyncEvent.id, Conversation.id.label("conversation_id"), SaleSyncEvent.target_marketplace,
+            SaleSyncEvent.target_listing_id, SaleSyncEvent.action, SaleSyncEvent.error,
+            SaleSyncEvent.attempts, SaleSyncEvent.updated_at,
+            MarketplaceSale.marketplace, MarketplaceSale.listing_id,
+        )
+        .select_from(SaleSyncEvent)
+        .join(MarketplaceSale, (MarketplaceSale.id == SaleSyncEvent.sale_id)
+              & (MarketplaceSale.user_id == SaleSyncEvent.user_id)
+              & (MarketplaceSale.conversation_id == SaleSyncEvent.conversation_id))
+        .join(Conversation, Conversation.id == SaleSyncEvent.conversation_id)
+        .where(
+            SaleSyncEvent.user_id == getattr(db, "user_id", LOCAL_USER_ID),
+            SaleSyncEvent.created_at >= cutoff,
+            SaleSyncEvent.status == "failed",
+            SaleSyncEvent.action.in_(("adjust_quantity", "mercari_relist")),
+            MarketplaceSale.order_status.in_(PAID_STATUSES),
+            func.coalesce(MarketplaceSale.sold_at, MarketplaceSale.received_at) >= cutoff,
+        )
+    ).all()
+    stock = stocks_after_sales(db, ((row.conversation_id, row.marketplace, row.listing_id) for row in failures))
+    items: list[dict[str, Any]] = []
+    for row in failures:
+        conv = conv_by_id.get(row.conversation_id)
+        if conv is None or stock[(row.conversation_id, row.marketplace, row.listing_id)]["status"] == "sold_out":
+            continue
+        market = _market_name(row.target_marketplace)
+        sold_on = _market_name(row.marketplace)
+        summary = (
+            f"Could not relist on {market} after a sale on {sold_on}."
+            if row.action == "mercari_relist"
+            else f"Could not update stock on {market} after a sale on {sold_on}."
+        )
+        detail = f"{summary} {' '.join(row.error.split())}" if row.error else summary
+        items.append({
+            "key": f"stock-sync:{row.id}",
+            "kind": "stock_sync_failed",
+            "priority": "high",
+            "title": conv.title or "Untitled listing",
+            "detail": detail[:200],
+            "action_label": "Open listing",
+            "target": {"view": "listings", "conversation_id": row.conversation_id},
+            "occurred_at": _iso(row.updated_at),
+            "fingerprint": _fingerprint(row.attempts, row.error, row.target_listing_id),
+        })
+    return items
+
+
 def _fingerprint(*parts: object) -> str:
     """A short hash of what makes an alert this alert. Resolve hides an item
     only while it stays equal, so a new sale, failure or expiry shows again."""
@@ -481,6 +540,12 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
 
     conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at).all()
     conv_by_id = {conv.id: conv for conv in conversations}
+
+    try:
+        with db.begin_nested():
+            items.extend(_collect_stock_sync_alerts(db, conv_by_id, now_utc=now_utc))
+    except Exception:
+        pass
 
     # 3. Failed marketplace publishes and failed jobs. Surface every failed or
     # unconfirmed marketplace listing first so one failure never hides another

@@ -1,0 +1,1 @@
+- Needs Attention now shows failed stock updates and Mercari relists after a sale when stock remains. Open the affected listing to review the issue.

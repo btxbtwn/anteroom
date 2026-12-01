@@ -22,7 +22,7 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_sale import MarketplaceSale, SaleSyncEvent
 from anteroom.models.promotion_automation import PromotionAutomation
 from anteroom.routes.api_contract import GoalChangeResult, HomeSummary
 from anteroom.services import home_dashboard, marketplace_accounts, sales_ledger
@@ -52,6 +52,7 @@ def _clean_home_tables():
             ListingPromotion,
             PromotionAutomation,
             Job,
+            SaleSyncEvent,
             MarketplaceSale,
             MarketplaceListing,
             ListingCorrection,
@@ -694,6 +695,73 @@ def _attention(client: TestClient) -> dict:
     response = client.get("/api/home/attention")
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_stock_sync_alerts_clear_after_success_or_stock_sells_out():
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    conv_id = "multi-quantity-item"
+    sale_id = "stock-sync-sale"
+    selling_id = "377507697747"
+    with SessionLocal() as db:
+        db.add(Conversation(id=conv_id, title="Vintage tee", status="active"))
+        db.flush()
+        db.add_all([
+            MarketplaceSale(
+                id=sale_id, conversation_id=conv_id, marketplace="ebay", listing_id=selling_id,
+                order_id="order-stock-sync", line_id="line-stock-sync", quantity=1,
+                sold_at=now - timedelta(hours=1), received_at=now - timedelta(hours=1),
+            ),
+            MarketplaceListing(
+                id="stock-sync-selling-listing", conversation_id=conv_id, marketplace="ebay", state="published",
+                listing_id=selling_id, listing_url=f"https://www.ebay.com/itm/{selling_id}",
+                inventory_observation={"listing_id": selling_id, "checked_at": now.isoformat(), "state": "active", "quantity": 3},
+            ),
+        ])
+        for market, action, status in (
+            ("poshmark", "adjust_quantity", "failed"),
+            ("mercari", "mercari_relist", "failed"),
+            ("depop", "adjust_quantity", "retrying"),
+            ("etsy", "delist", "failed"),
+        ):
+            db.add(SaleSyncEvent(
+                id=f"stock-sync-{market}", sale_id=sale_id, conversation_id=conv_id, sold_marketplace="ebay",
+                target_marketplace=market, action=action, status=status, new_quantity=3,
+                error="The marketplace could not confirm the change.",
+            ))
+        db.commit()
+
+    # Home starts by reading inventory, which can mark a conversation sold
+    # while the most recent marketplace stock read still shows units available.
+    response = client.get("/api/conversations")
+    assert response.status_code == 200, response.text
+
+    def alerts():
+        return {
+            row["key"]: row for row in _attention(client)["needs_attention"] if row["kind"] == "stock_sync_failed"
+        }
+
+    by_key = alerts()
+    assert by_key.keys() == {"stock-sync:stock-sync-poshmark", "stock-sync:stock-sync-mercari"}
+    assert all(row["priority"] == "high" and row["target"]["conversation_id"] == conv_id for row in by_key.values())
+    assert "Poshmark" in by_key["stock-sync:stock-sync-poshmark"]["detail"]
+    assert "Mercari" in by_key["stock-sync:stock-sync-mercari"]["detail"]
+
+    with SessionLocal() as db:
+        event_row = db.get(SaleSyncEvent, "stock-sync-poshmark")
+        assert event_row is not None
+        event_row.status = "succeeded"
+        db.commit()
+    assert alerts().keys() == {"stock-sync:stock-sync-mercari"}
+
+    with SessionLocal() as db:
+        selling_listing = db.get(MarketplaceListing, "stock-sync-selling-listing")
+        assert selling_listing is not None
+        selling_listing.inventory_observation = {
+            "listing_id": selling_id, "checked_at": now.isoformat(), "state": "sold_out",
+        }
+        db.commit()
+    assert not alerts()
 
 
 def test_resolved_sold_elsewhere_alert_returns_with_a_new_sale():

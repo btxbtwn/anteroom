@@ -73,6 +73,7 @@ type AttentionTab = (typeof ATTENTION_TABS)[number];
 
 const KIND_LABELS: Record<AttentionKind, string> = {
   still_listed: "Still listed",
+  stock_sync_failed: "Stock sync failed",
   expired_session: "Session",
   failed_job: "Publish error",
   unsent_edits: "Unsent edits",

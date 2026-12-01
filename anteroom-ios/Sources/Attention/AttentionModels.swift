@@ -13,6 +13,7 @@ enum AttentionText {
     static func kind(_ kind: String) -> String {
         switch kind {
         case "still_listed": "Still listed"
+        case "stock_sync_failed": "Stock sync failed"
         case "expired_session": "Session"
         case "failed_job": "Publish error"
         case "unsent_edits": "Unsent edits"
