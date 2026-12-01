@@ -30,7 +30,7 @@ from anteroom.services.etsy_fields import (
 from anteroom.services import marketplace_accounts, marketplace_schemas, service_context
 from anteroom.services.keychain import get_marketplace_accounts
 from anteroom.services.listing_result import ListingProblem, failure, missing, retry_after_seconds, scrub
-from anteroom.services.direct_preflight import Context, gap, requirement, seeded_leaf
+from anteroom.services.direct_preflight import Context, gap, requirement
 from anteroom.services.native_form import vendoo_form
 from anteroom.services.relay_client import RelayError
 from anteroom.services.vendoo_marketplace_fields import ETSY_WHAT_CODES, ETSY_WHO_CODES
@@ -376,15 +376,14 @@ def requirements(snapshot: dict, context: Context) -> list[dict]:
         found.append(gap("etsy_specifics.when_made", _PLAIN["when_made"]))
     if not fields["taxonomy_id"]:
         found.append(gap("direct_category_ids.etsy", "Choose an Etsy category."))
-    if seeded_leaf(context.db, "etsy", fields["taxonomy_id"]) is False:
+    if context.is_leaf("etsy", fields["taxonomy_id"]) is False:
         found.append(gap("direct_category_ids.etsy", "That Etsy category has subcategories. Choose the most specific one."))
-    found.extend(_cached_property_gaps(snapshot))
+    found.extend(_cached_property_gaps(snapshot, context))
     return found
 
 
-def _cached_property_gaps(snapshot: dict) -> list[dict]:
+def _cached_property_gaps(snapshot: dict, context: Context) -> list[dict]:
     """Advisory Etsy category property issues from the cached schema."""
-    from anteroom.services.category_fields import load_rows
     from anteroom.services.direct_categories import direct_category_id
     from anteroom.services.marketplace_schemas import ETSY_PROPERTIES
 
@@ -392,7 +391,7 @@ def _cached_property_gaps(snapshot: dict) -> list[dict]:
     if not re.fullmatch(r"[1-9]\d*", category):
         return []
     try:
-        rows = load_rows(ETSY_PROPERTIES, category)
+        rows = context.schema_rows(ETSY_PROPERTIES, category)
     except Exception:  # noqa: BLE001 - a closed database only means the live check at List remains
         return []
     if not rows:

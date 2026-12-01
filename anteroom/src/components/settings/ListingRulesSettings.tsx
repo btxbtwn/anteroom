@@ -37,12 +37,45 @@ function errorText(failure: unknown): string {
   return failure instanceof Error ? failure.message : "Could not save.";
 }
 
+function linearPrice(anchor: number, percent: number, fixed: number): number {
+  return Math.round((anchor * (1 + percent / 100) + fixed) * 100) / 100;
+}
+
+function applyEnding(raw: number, rounding: PriceRounding, market: RuleMarketplace): number {
+  const whole = market === "poshmark" || rounding === "whole";
+  return whole ? Math.ceil(raw) : rounding === "99" ? Math.ceil(raw + 0.01) - 0.01 : raw;
+}
+
 /** The marketplace price from an example item price, as the rule computes it (rounding up). */
 export function examplePrice(anchor: number, rule: PricingRule, market: RuleMarketplace): string {
-  const raw = Math.round((anchor * (1 + rule.percent / 100) + rule.fixed) * 100) / 100;
-  if (raw <= 0) return "—";
   const whole = market === "poshmark" || rule.rounding === "whole";
-  const priced = whole ? Math.ceil(raw) : rule.rounding === "99" ? Math.ceil(raw + 0.01) - 0.01 : raw;
+  let priced: number | null = null;
+  if (rule.under) {
+    const { below, on, percent, fixed } = rule.under;
+    if (on === "anchor") {
+      const active = anchor < below ? rule.under : rule;
+      const raw = linearPrice(anchor, active.percent, active.fixed);
+      priced = raw > 0 ? applyEnding(raw, rule.rounding, market) : null;
+    } else {
+      const lowRaw = linearPrice(anchor, percent, fixed);
+      if (lowRaw > 0) {
+        const lowPriced = applyEnding(lowRaw, rule.rounding, market);
+        if (lowPriced < below) {
+          priced = lowPriced;
+        } else {
+          const highRaw = linearPrice(anchor, rule.percent, rule.fixed);
+          if (highRaw > 0) {
+            const highPriced = applyEnding(highRaw, rule.rounding, market);
+            priced = highPriced < below ? applyEnding(below, rule.rounding, market) : highPriced;
+          }
+        }
+      }
+    }
+  } else {
+    const raw = linearPrice(anchor, rule.percent, rule.fixed);
+    priced = raw > 0 ? applyEnding(raw, rule.rounding, market) : null;
+  }
+  if (priced === null || priced <= 0) return "—";
   return `$${priced.toFixed(whole ? 0 : 2)}`;
 }
 
@@ -69,7 +102,17 @@ export function PricingRulesSection() {
     const percent = Number(change.percent ?? draft?.percent ?? rule.percent);
     const fixed = Number(change.fixed ?? draft?.fixed ?? rule.fixed);
     if (!Number.isFinite(percent) || !Number.isFinite(fixed)) return;
-    save.mutate({ rules: { [market]: { percent, fixed, rounding: change.rounding ?? rule.rounding } } });
+    const keepUnder = percent === rule.percent && fixed === rule.fixed ? rule.under : undefined;
+    save.mutate({
+      rules: {
+        [market]: {
+          percent,
+          fixed,
+          rounding: change.rounding ?? rule.rounding,
+          ...(keepUnder ? { under: keepUnder } : {}),
+        },
+      },
+    });
   };
   return (
     <SettingsSection id="pricing-rules" title="Pricing rules">

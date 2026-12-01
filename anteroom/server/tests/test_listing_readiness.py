@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -21,12 +21,18 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.database import Base, get_db
 from anteroom.main import app
+from anteroom.models.catalog import CategoryFieldSchema, CategoryTreeNode
+from anteroom.models.conversation import Conversation
+from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.stock_location import StockLocation
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo
-from anteroom.services import listing_persistence
+from anteroom.services import category_fields, listing_persistence
 from anteroom.services import native_marketplaces as native
 from anteroom.services.listing_readiness import label, missing
+from anteroom.services.marketplace_schemas import EBAY_ASPECTS, ETSY_PROPERTIES
 from anteroom.services.photo_store import LocalPhotoStore
+from anteroom.services.seller_overrides import SELLER_FIELDS
 
 # Generated copy with a category everywhere, but no price yet and no Depop package size.
 LISTING = {"title": "Wool cardigan", "description": "Warm wool cardigan.", "brand": "Pendleton",
@@ -90,7 +96,7 @@ class PreflightReadinessTest(unittest.TestCase):
         Base.metadata.create_all(engine)
         self.db = sessionmaker(bind=engine)()
         app.dependency_overrides[get_db] = lambda: self.db
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1:4318")
         self.conv = ConversationRepo(self.db).create(title=LISTING["title"])
         listing_persistence.save_revision(self.db, self.conv.id, copy.deepcopy(LISTING), "model")
         listing_persistence.add_photo(self.db, self.conv.id, "front.jpg", "front.jpg", "image/jpeg", 1)
@@ -134,7 +140,8 @@ class PreflightReadinessTest(unittest.TestCase):
 
     def test_the_inventory_reads_the_same_count_for_several_listings(self):
         other = ConversationRepo(self.db).create(title="Empty")
-        response = self.client.get("/api/listing-readiness", params={"ids": [self.conv.id, other.id, "missing"]})
+        response = self.client.get("/api/listing-readiness",
+                                   params={"ids": [self.conv.id, other.id, "missing", self.conv.id]})
         self.assertEqual(response.status_code, 200, response.text)
         listings = response.json()["listings"]
         self.assertEqual(set(listings), {self.conv.id, other.id})
@@ -142,6 +149,93 @@ class PreflightReadinessTest(unittest.TestCase):
         for marketplace, check in editor["marketplaces"].items():
             self.assertEqual(listings[self.conv.id]["marketplaces"][marketplace]["missing"], check["missing"])
         self.assertEqual(listings[other.id], {"revision_id": None, "marketplaces": {}})
+
+    def test_inventory_readiness_query_count_is_constant_for_distinct_categories(self):
+        engine = self.db.get_bind()
+        self.enterContext(patch("anteroom.database._local_sessions", sessionmaker(bind=engine)))
+        self.db.add_all([
+            StockLocation(id="room", name="Stock room", postal_code="70125"),
+            StockLocation(id="shed", name="Shed", postal_code="70126"),
+        ])
+        for marketplace in ("ebay", "depop"):
+            self.db.add(CategoryTreeNode(
+                marketplace=marketplace, category_id="parent", parent_id="__root",
+                path="Clothing", label="Clothing", is_leaf=False, has_children=True,
+            ))
+        ids = []
+        for i in range(50):
+            conv_id, revision_id = f"batch-{i}", f"revision-{i}"
+            category, depop_id = str(1000 + i), f"menswear_batch{i}"
+            ebay_path = f"Clothing > Coat {i}"
+            depop_path = f"Clothing > Top {i}"
+            body = {
+                **copy.deepcopy(LISTING),
+                "title": f"Coat {i}",
+                "price": 20 + i % 2 / 2,
+                "category_path": ebay_path,
+                "marketplace_categories": {"ebay": ebay_path, "depop": depop_path},
+                "direct_category_ids": {**LISTING["direct_category_ids"], "ebay": category, "etsy": category},
+                "etsy_specifics": {"when_made": "1990s", "who_made": "Another company or person"},
+                SELLER_FIELDS: ["marketplace_categories.depop" if i % 2 else "direct_category_ids.depop"],
+            }
+            if i % 2 == 0:
+                body["direct_category_ids"]["depop"] = depop_id
+            self.db.add_all([
+                Conversation(id=conv_id, stock_location_id="room" if i % 2 else None),
+                Listing(conversation_id=conv_id, current_revision_id=revision_id),
+                ListingRevision(id=revision_id, conversation_id=conv_id, listing_json=body, source="model"),
+                CategoryTreeNode(marketplace="ebay", category_id=category, parent_id="parent",
+                                 path=ebay_path, label=f"Coat {i}", is_leaf=i != 1, has_children=i == 1),
+                CategoryTreeNode(marketplace="depop", category_id=depop_id, parent_id="parent",
+                                 path=depop_path, label=f"Top {i}", is_leaf=True, has_children=False),
+                CategoryFieldSchema(marketplace=EBAY_ASPECTS, category_id=category, fields=1 if i == 3 else [
+                    {"name": "Fabric Type", "required": True, "values": [], "multi": False, "mode": "free_text"},
+                ]),
+                CategoryFieldSchema(marketplace=ETSY_PROPERTIES, category_id=category, fields=[
+                    {"id": 1, "name": "Material", "required": True, "values": []},
+                ]),
+            ])
+            ids.append(conv_id)
+        self.db.commit()
+        MarketplaceListingRepo(self.db).save(ids[1], "poshmark", {
+            "state": "not_saved", "error": "Poshmark rejected the listing.",
+            "error_fields": [{"field": "poshmark_specifics.originalPrice", "message": "Enter an original price."}],
+        })
+
+        expected = {}
+        for conv_id in ids:
+            check = native.preflight(conv_id, self.db)
+            expected[conv_id] = {
+                "revision_id": check["revision_id"],
+                "marketplaces": {market: {"missing": result["missing"]} for market, result in check["marketplaces"].items()},
+            }
+        self.db.rollback()
+        self.assertIn("Fabric Type", labels(expected[ids[0]], "ebay"))
+        self.assertIn("Material", labels(expected[ids[0]], "etsy"))
+        self.assertIn("Stock location", labels(expected[ids[0]], "mercari"))
+        self.assertIn("Original price", labels(expected[ids[1]], "poshmark"))
+        self.assertIn("Category", labels(expected[ids[1]], "ebay"))
+
+        counts = []
+        statements = []
+
+        def count_statement(*args):
+            statements.append(args[2])
+
+        for size in (1, 25, 50):
+            category_fields.clear_memory_cache()  # Count cold reads, even when a previous request warmed the cache.
+            with self.subTest(size=size):
+                statements.clear()
+                event.listen(engine, "before_cursor_execute", count_statement)
+                try:
+                    response = self.client.get("/api/listing-readiness", params={"ids": ids[:size]})
+                finally:
+                    event.remove(engine, "before_cursor_execute", count_statement)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["listings"], {key: expected[key] for key in ids[:size]})
+                counts.append(len(statements))
+        self.assertEqual(counts, counts[:1] * 3)
+        self.assertTrue(counts and max(counts) <= 16, counts)
 
 
 def test_hosted_readiness_reads_only_the_sellers_own_listings(cloud, signing_keys):  # noqa: F811
