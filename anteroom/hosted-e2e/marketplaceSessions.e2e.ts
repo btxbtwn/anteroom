@@ -128,6 +128,10 @@ test("hosted Chrome imports, saved-off rules and sale switches are available", a
     }
     await page.getByRole("main").getByRole("button", { name: "Back to Connections", exact: true }).click();
   }
+  if (phone) {
+    await page.getByRole("banner").getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+  }
   await navigate(page, "Automations", phone);
   await expect(page.getByRole("heading", { name: "Your automations", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New automation", exact: true }).click();
