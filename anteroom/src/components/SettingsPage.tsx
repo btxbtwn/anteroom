@@ -1,5 +1,6 @@
 import { useWorkspaceRuntime } from "../app/runtime";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import type { ImportMarketplace } from "../api/inventoryImport";
 import {
   DEFAULT_SETTINGS_SECTION,
   settingsSectionFor,
@@ -8,6 +9,7 @@ import {
 import { AgentSettings } from "./settings/AgentSettings";
 import { AssistantSettings } from "./settings/AssistantSettings";
 import { ConnectionsSettings } from "./settings/ConnectionsSettings";
+import { MarketplaceImportScreen, importButtonId } from "./settings/MarketplaceImport";
 import { DataSettings } from "./settings/DataSettings";
 import { ExperimentalSettings } from "./settings/ExperimentalSettings";
 import { GeneralSettings } from "./settings/GeneralSettings";
@@ -47,15 +49,23 @@ export function SettingsPage({
   onTargetHandled,
   onOpenSetupGuide,
   onOpenListing,
+  importMarketplace = null,
+  onOpenImport,
+  onCloseImport,
 }: {
   onOpenListing: (id: string) => void;
   section?: SettingsSectionId;
   targetId?: string | null;
   onTargetHandled?: () => void;
   onOpenSetupGuide?: () => void;
+  /** Connections → Import from this marketplace, shown full width in place of Connections. */
+  importMarketplace?: ImportMarketplace | null;
+  onOpenImport?: (marketplace: ImportMarketplace) => void;
+  onCloseImport?: () => void;
 }) {
   const { hosted, features } = useWorkspaceRuntime();
   section = settingsSectionFor(section, hosted, features.has("managed_ai"));
+  const importing = section === "connections" && importMarketplace ? importMarketplace : null;
   useEffect(() => {
     if (!targetId) return;
     const frame = window.requestAnimationFrame(() => {
@@ -63,6 +73,24 @@ export function SettingsPage({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [section, targetId, onTargetHandled]);
+  // An Import screen opens at its top; leaving it puts focus back on the Import button that opened it.
+  const lastImport = useRef<ImportMarketplace | null>(importing);
+  useEffect(() => {
+    const previous = lastImport.current;
+    lastImport.current = importing;
+    if (importing) {
+      document.querySelector("[data-settings-page-scroll]")?.scrollTo({ top: 0 });
+      return;
+    }
+    if (!previous || section !== "connections" || targetId) return;
+    const frame = window.requestAnimationFrame(() => {
+      const button = document.getElementById(importButtonId(previous));
+      if (!button) return;
+      button.scrollIntoView({ block: "center" });
+      button.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [importing, section, targetId]);
 
   return (
     <SettingsPageContainer className={section === "providers" ? "@container/providers" : undefined}>
@@ -76,7 +104,9 @@ export function SettingsPage({
       {section === "listings" ? <ListingsSettings onOpenListing={onOpenListing} /> : null}
       {section === "assistant" ? <AssistantSettings /> : null}
       {section === "providers" ? <ProvidersSettings /> : null}
-      {section === "connections" ? <ConnectionsSettings /> : null}
+      {importing ? (
+        <MarketplaceImportScreen marketplace={importing} onBack={() => onCloseImport?.()} onOpenListing={onOpenListing} />
+      ) : section === "connections" ? <ConnectionsSettings onOpenImport={onOpenImport} /> : null}
       {section === "agents" ? <AgentSettings /> : null}
       {section === "data" ? <DataSettings /> : null}
       {section === "logs" ? <LogsSettings /> : null}

@@ -109,7 +109,7 @@ title, keep an `sr-only` `<h1>`.
 `WorkspacePage.tsx`. `readable` (896px, the default) is for forms, settings
 and lists read top to bottom: Sourcing, Settings, Automations. `expanded`
 (1280px) is only for pages built around a table, calendar or chart:
-Marketplaces, Analytics. Do not add a third width or a page-local `max-w-*`.
+Analytics. Do not add a third width or a page-local `max-w-*`.
 
 **Navigation.** Every page link has a visible name or, where space forces an
 icon, a tooltip with its name. On desktop the pages sit in the navigation rail
@@ -118,7 +118,7 @@ or the keyboard reaches it, and always while it is pinned (`[`), when the page
 moves over to make room. Phones use the navigation drawer.
 
 **Tabs.** Page tabs are muted labels with a 2px foreground underline on the
-active one (`.ebay-navigation`). No brand-colored or tinted tabs, no bordered
+active one (`.page-tabs`). No brand-colored or tinted tabs, no bordered
 buttons pretending to be tabs. One tab style per level of navigation across
 the whole app.
 

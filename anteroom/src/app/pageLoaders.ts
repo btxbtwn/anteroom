@@ -30,7 +30,6 @@ const home = preloadablePage(() => import("../components/HomePage").then(m => ({
 const settings = preloadablePage(() => import("../components/SettingsPage").then(m => ({ default: m.SettingsPage })));
 const analytics = preloadablePage(() => import("../components/AnalyticsPage").then(m => ({ default: m.AnalyticsPage })));
 const assistant = preloadablePage(() => import("../components/AssistantPage").then(m => ({ default: m.AssistantPage })));
-const marketplaces = preloadablePage(() => import("../components/MarketplacesPage").then(m => ({ default: m.MarketplacesPage })));
 const automations = preloadablePage(() => import("../components/AutomationsPage").then(m => ({ default: m.AutomationsPage })));
 const inventory = preloadablePage(() => import("../components/InventoryTablePage").then(m => ({ default: m.InventoryTablePage })));
 
@@ -39,7 +38,6 @@ export const pageLoaders = {
   settings: settings.preload,
   analytics: analytics.preload,
   assistant: assistant.preload,
-  marketplaces: marketplaces.preload,
   automations: automations.preload,
   inventory: inventory.preload,
 };
@@ -48,7 +46,6 @@ export const HomePage = home.Page;
 export const SettingsPage = settings.Page;
 export const AnalyticsPage = analytics.Page;
 export const AssistantPage = assistant.Page;
-export const MarketplacesPage = marketplaces.Page;
 export const AutomationsPage = automations.Page;
 export const InventoryTablePage = inventory.Page;
 

@@ -78,6 +78,16 @@ export function useImportAll(key: string) {
   return useSyncExternalStore(subscribe, () => runs.get(key), () => runs.get(key));
 }
 
+function runningFor(marketplace: ImportMarketplace): ImportAllRun | undefined {
+  for (const run of runs.values()) if (run.marketplace === marketplace && busy(run)) return run;
+  return undefined;
+}
+
+/** The Import all run still going on this marketplace, for whichever account it was started. */
+export function useRunningImportAll(marketplace: ImportMarketplace) {
+  return useSyncExternalStore(subscribe, () => runningFor(marketplace), () => runningFor(marketplace));
+}
+
 // This many listings failing in a row means the connection is gone (Chrome closed, signed out), not the listings.
 const FAILURE_STREAK = 5;
 const ACCOUNT_CHANGED: Partial<Record<ImportMarketplace, string>> = {

@@ -1,4 +1,5 @@
 /** T3 Code-style settings categories for Anteroom. */
+import type { ImportMarketplace } from "../api/inventoryImport";
 
 export type SettingsSectionId = "general" | "usage" | "listings" | "assistant" | "providers" | "connections" | "agents" | "data" | "logs" | "experimental" | "help";
 
@@ -13,6 +14,8 @@ export type SettingsSearchItem = {
   section: SettingsSectionId;
   /** Optional row/section id to scroll to after navigation. */
   targetId?: string;
+  /** Opens this marketplace's Import screen in Connections instead of scrolling to a row. */
+  importMarketplace?: ImportMarketplace;
   searchTerms?: string[];
 };
 
@@ -65,10 +68,18 @@ export function settingsSectionFor(section: SettingsSectionId, hosted: boolean, 
 /** Search entries for settings only the web app has. */
 const HOSTED_ONLY_SEARCH_IDS = new Set(["agent-mcp-connections", "listing-quality"]);
 
-/** Settings search entries available in the current runtime. */
-export function settingsSearchItemsFor(hosted: boolean, managedAI = false): readonly SettingsSearchItem[] {
-  if (!hosted) return SETTINGS_SEARCH_ITEMS.filter((item) => !HOSTED_ONLY_SEARCH_IDS.has(item.id) && item.section !== "usage");
-  return SETTINGS_SEARCH_ITEMS.filter(
+/** Poshmark, Mercari and Depop import through the seller's signed-in Chrome. */
+const CHROME_IMPORT_MARKETPLACES: ReadonlySet<ImportMarketplace> = new Set(["poshmark", "mercari", "depop"]);
+
+/**
+ * Settings search entries available in the current runtime. ``chromeImport``: whether
+ * Poshmark, Mercari and Depop can import here (the web needs marketplace sessions for that).
+ */
+export function settingsSearchItemsFor(hosted: boolean, managedAI = false, chromeImport = true): readonly SettingsSearchItem[] {
+  const items = chromeImport ? SETTINGS_SEARCH_ITEMS
+    : SETTINGS_SEARCH_ITEMS.filter((item) => !item.importMarketplace || !CHROME_IMPORT_MARKETPLACES.has(item.importMarketplace));
+  if (!hosted) return items.filter((item) => !HOSTED_ONLY_SEARCH_IDS.has(item.id) && item.section !== "usage");
+  return items.filter(
     (item) =>
       (item.section === "general" && item.id !== "setup-guide") ||
       item.section === "usage" ||
@@ -77,7 +88,8 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false): read
       item.section === "experimental" ||
       item.section === "help" ||
       (!managedAI && item.section === "providers" && !["chatgpt", "claude", "cursor", "brave"].includes(item.id)) ||
-      (item.section === "connections" && ["accounts", "direct-ebay", "ebay-inventory-location", "direct-etsy"].includes(item.id)),
+      (item.section === "connections" && (Boolean(item.importMarketplace)
+        || ["accounts", "direct-ebay", "ebay-inventory-location", "direct-etsy", "chrome", "after-sale", "recover-orders"].includes(item.id))),
   );
 }
 
@@ -283,7 +295,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Chrome",
     section: "connections",
     targetId: "connections",
-    searchTerms: ["extension", "connect chrome", "browser"],
+    searchTerms: ["extension", "connect chrome", "browser", "anteroom bridge", "bridge"],
   },
   {
     id: "after-sale",
@@ -319,6 +331,23 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     section: "connections",
     targetId: "direct-etsy",
     searchTerms: ["etsy", "sold", "sale", "detect sales", "delist", "connect", "sign in", "notification"],
+  },
+  ...(["ebay", "etsy", "poshmark", "mercari", "depop"] as const).map((marketplace): SettingsSearchItem => {
+    const name = { ebay: "eBay", etsy: "Etsy", poshmark: "Poshmark", mercari: "Mercari", depop: "Depop" }[marketplace];
+    return {
+      id: `import-${marketplace}`,
+      title: `Import from ${name}`,
+      section: "connections",
+      importMarketplace: marketplace,
+      searchTerms: ["import", "bring in", "existing listings", "active listings", "import all", "duplicates", "link listings", marketplace],
+    };
+  }),
+  {
+    id: "recover-orders",
+    title: "Recover older orders",
+    section: "connections",
+    targetId: "recover-orders",
+    searchTerms: ["order recovery", "missing sales", "missed sale", "older orders", "ebay", "etsy", "refund", "cancellation"],
   },
   {
     id: "agent-cli",

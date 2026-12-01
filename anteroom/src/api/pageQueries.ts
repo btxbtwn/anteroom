@@ -1,6 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { api } from "./client";
-import type { DirectConnectionsStatus } from "./directConnections";
 import { browserTimeZone } from "./home";
 import { MAX_BACKGROUND_CONCURRENT, runInBackgroundContext } from "./requestScheduler";
 
@@ -17,16 +16,6 @@ import { MAX_BACKGROUND_CONCURRENT, runInBackgroundContext } from "./requestSche
  */
 const KEEP_MS = 30 * 60_000;
 const FRESH_PREFETCH_MS = 30_000;
-
-const DAY_MS = 86_400_000;
-
-/** The last 30 UTC days, as the eBay Finances dashboard opens on. */
-export function lastThirtyDays(now = Date.now()) {
-  return {
-    start: new Date(now - 29 * DAY_MS).toISOString().slice(0, 10),
-    end: new Date(now).toISOString().slice(0, 10),
-  };
-}
 
 /** Local calendar date YYYY-MM-DD for ``now``. */
 export function localDay(now: number | Date = Date.now()): string {
@@ -76,13 +65,6 @@ export const promotionAutomationsQuery = { queryKey: ["promotion-automations"] a
 
 export const directConnectionsQuery = { queryKey: ["direct-connections"] as const, queryFn: api.directConnections.status, gcTime: KEEP_MS };
 
-export function ebayFinancesQuery(start: string, end: string) {
-  return {
-    queryKey: ["ebay", "finances", { start, end }, 0] as const,
-    queryFn: () => api.ebay.read("finances", { start, end, offset: 0 }),
-    retry: false, staleTime: 30_000, gcTime: KEEP_MS,
-  };
-}
 
 export type SalesLedgerFilters = { start: string; end: string; q: string; attention: string; sort: string; marketplace?: string; timezone?: string };
 
@@ -118,7 +100,6 @@ function isRecentlyWarm(client: QueryClient, queryKey: QueryKey, now: number): b
  * exhaust the hosted DB pool.
  */
 export async function prefetchPageReads(client: QueryClient, runtime: Runtime, now = Date.now()) {
-  const { start, end } = lastThirtyDays(now);
   const localSales = localLastThirtyDays(now);
   const timezone = browserTimeZone();
   const prefetch = <T,>(query: { queryKey: QueryKey; queryFn: () => Promise<T>; gcTime?: number; retry?: boolean; staleTime?: number }) => {
@@ -146,13 +127,8 @@ export async function prefetchPageReads(client: QueryClient, runtime: Runtime, n
     if (runtime.features.has("ebay_offers")) tasks.push(() => prefetch(ebayOffersQuery));
     if (runtime.features.has("marketplace_sessions")) tasks.push(() => prefetch(promotionAutomationsQuery));
   }
-  if (runtime.views.has("marketplaces")) {
-    tasks.push(async () => {
-      await prefetch(directConnectionsQuery);
-      const connections = client.getQueryData<DirectConnectionsStatus>(directConnectionsQuery.queryKey);
-      if (connections?.accounts.ebay?.connected) await prefetch(ebayFinancesQuery(start, end));
-    });
-  }
+  // Settings → Connections opens on the marketplace accounts and their Import buttons.
+  if (runtime.views.has("settings")) tasks.push(() => prefetch(directConnectionsQuery));
   let cursor = 0;
   const worker = async () => {
     while (cursor < tasks.length) {

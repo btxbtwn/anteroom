@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectionsSettings } from "./ConnectionsSettings";
 import { desktopRuntime, WorkspaceRuntimeProvider } from "../../app/runtime";
+import { ChromeBridgeContextProvider, type ChromeBridge } from "../../app/chromeBridge";
 
 const { useQuery, useMutation } = vi.hoisted(() => ({ useQuery: vi.fn(), useMutation: vi.fn() }));
 vi.mock("@tanstack/react-query", () => ({
@@ -76,7 +77,8 @@ describe("Connections settings", () => {
     expect(section.indexOf('id="sale-detection"')).toBeGreaterThan(section.indexOf('id="after-sale"'));
     expect(section).toContain("Detect sales");
     expect(section).toContain("Where the sign-in lives");
-    expect(html).toContain("Marketplaces → eBay → Offers");
+    expect(html).toContain("Automations → eBay offers");
+    expect(html).not.toContain("Marketplaces →");
     // The ships-from ZIP lives once, under Settings → Listings.
     expect(html).not.toContain('id="ebay-inventory-location"');
     expect(html).not.toContain("ZIP");
@@ -266,5 +268,80 @@ describe("Connections settings", () => {
     expect(findSwitch(saving)).toContain('aria-checked="true"');
     expect(findSwitch(saving)).toMatch(/\sdata-disabled(?:=|\s|>)/);
     expect(saving.slice(saving.indexOf('id="sale-autodelist"'))).toMatch(/role="status"[^>]*>.*?Saving…/);
+  });
+
+  it("offers Import on every marketplace row, connected or not", () => {
+    const onOpenImport = vi.fn();
+    for (const hosted of [false, true]) {
+      const html = renderToStaticMarkup(
+        <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted }}><ConnectionsSettings onOpenImport={onOpenImport} /></WorkspaceRuntimeProvider>,
+      );
+      for (const [id, name, row] of [["ebay", "eBay", "direct-ebay"], ["etsy", "Etsy", "direct-etsy"], ["poshmark", "Poshmark", "chrome-poshmark"],
+        ["mercari", "Mercari", "chrome-mercari"], ["depop", "Depop", "chrome-depop"]]) {
+        const at = html.indexOf(`id="${row}"`);
+        expect(html.indexOf(`id="import-${id}"`), `${row} ${hosted}`).toBeGreaterThan(at);
+        expect(html).toContain(`aria-label="Import from ${name}"`);
+      }
+    }
+    expect(renderToStaticMarkup(<ConnectionsSettings />)).not.toContain('id="import-ebay"');
+  });
+
+  it("says on the row when imported listings wait for review", () => {
+    const base = useQuery.getMockImplementation()!;
+    useQuery.mockImplementation((options: { queryKey: string[] }) => options.queryKey[0] === "import-reviews"
+      ? { data: { reviews: options.queryKey[1] === "etsy" ? [{ id: "1" }, { id: "2" }] : [] } }
+      : base(options));
+    const html = renderToStaticMarkup(<ConnectionsSettings onOpenImport={vi.fn()} />);
+    const etsy = html.slice(html.indexOf('id="direct-etsy"'), html.indexOf('id="chrome-poshmark"'));
+    expect(etsy).toContain("2 imported listings look like items already here. Open Import to review.");
+    expect(html.match(/look like items already here/g)).toHaveLength(1);
+  });
+
+  it("keeps order recovery closed under After a sale, only for connected eBay or Etsy", () => {
+    expect(renderToStaticMarkup(<ConnectionsSettings />)).not.toContain('id="recover-orders"');
+    const base = useQuery.getMockImplementation()!;
+    useQuery.mockImplementation((options: { queryKey: string[] }) => options.queryKey[0] === "direct-connections"
+      ? { data: { accounts: { ebay: { connected: true, label: "seller", connectedAt: 5 }, etsy: { connected: false } } } }
+      : base(options));
+    for (const hosted of [false, true]) {
+      const html = renderToStaticMarkup(
+        <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted }}><ConnectionsSettings /></WorkspaceRuntimeProvider>,
+      );
+      const recover = html.slice(html.indexOf('<details id="recover-orders"'));
+      expect(html.indexOf('id="recover-orders"')).toBeGreaterThan(html.indexOf('id="after-sale"'));
+      expect(recover).toMatch(/^<details id="recover-orders"[^>]*>/);
+      expect(recover.match(/^<details[^>]*>/)![0]).not.toContain(" open");
+      expect(recover).toContain("Recover older orders");
+      expect(recover).toContain("Recover eBay orders");
+      expect(recover).not.toContain("Recover Etsy orders");
+    }
+  });
+
+  it("on the web, shows the workspace's Anteroom Bridge connection with its own controls", () => {
+    const bridge = (change: Partial<ChromeBridge>): ChromeBridge => ({
+      connection: { ok: true, state: "disconnected", extensionVersion: "" },
+      notice: { button: "Connect Anteroom Extension", message: ["Anteroom Bridge isn’t answering in this Chrome."] },
+      connected: false, pending: false, outdated: false, busy: false, connect: vi.fn(), disconnect: vi.fn(), ...change,
+    });
+    const render = (value: ChromeBridge | null) => renderToStaticMarkup(
+      <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted: true }}>
+        <ChromeBridgeContextProvider value={value}><ConnectionsSettings /></ChromeBridgeContextProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+    expect(render(null)).not.toContain('id="chrome-bridge"');
+    const disconnected = render(bridge({}));
+    const row = disconnected.slice(disconnected.indexOf('id="chrome-bridge"'));
+    expect(row).toContain("Not connected");
+    expect(row).toContain("Connect</button>");
+    expect(row).toContain("Chrome Web Store");
+    // The Bridge row has the Web Store link, so the setup row is left out.
+    expect(disconnected).not.toContain("Sign-in setup");
+    const connected = render(bridge({ connected: true, connection: { ok: true, state: "connected", extensionVersion: "0.3.1" } }));
+    expect(connected).toContain("Connected · 0.3.1");
+    expect(connected).toContain("Disconnect</button>");
+    const outdated = render(bridge({ connected: true, outdated: true, connection: { ok: true, state: "connected", extensionVersion: "0.1.0" },
+      notice: { button: "Update Bridge", message: ["Old."], action: { label: "Open Chrome Web Store", href: "https://chromewebstore.google.com/x" } } }));
+    expect(outdated).toContain("Update needed");
+    expect(outdated).toContain("Update Bridge");
   });
 });

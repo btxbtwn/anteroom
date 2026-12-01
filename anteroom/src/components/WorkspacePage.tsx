@@ -1,5 +1,5 @@
 /*
- * Page layout for Studio's workspace pages (Marketplaces, Analytics,
+ * Page layout for Studio's workspace pages (Analytics,
  * Sourcing, Automations). The container, section header and grouped panel follow T3 Code's
  * WorkspacePageContainer, SettingsSection and SettingsGroup
  * (https://github.com/pingdotgg/t3code, MIT License, (c) 2026 T3 Tools Inc.).
@@ -14,7 +14,7 @@ import { Skeleton } from "./ui/skeleton";
 /**
  * The two page widths. `readable` is for forms, settings and lists you read
  * top to bottom (Sourcing, Settings, Automations); `expanded` is for pages
- * built around tables, calendars or charts (Marketplaces, Analytics).
+ * built around tables, calendars or charts (Analytics).
  */
 export const PAGE_WIDTH = {
   readable: "max-w-4xl",

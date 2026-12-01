@@ -17,7 +17,7 @@ PREFIX = "ebay_specifics.promotion"
 PromotionMode = Literal["confirm", "leave", "recreate"]
 WARNING_CODE = "ebay_promotion_unconfirmed"
 UNCONFIRMED = ("The listing is live. eBay did not confirm the promotion change. "
-               "Check the campaign in Marketplaces → eBay → Marketing, then use Update on eBay to retry.")
+               "Check the campaign in eBay Seller Hub → Marketing, then use Update on eBay to retry.")
 NO_APPLIED_PROMOTION = ("The listing is live. Promotion was not applied. "
                         "Review the eBay form and confirm Update on eBay to apply it.")
 

@@ -1,4 +1,4 @@
-"""The Marketplaces page on the web: eBay and Etsy workspaces, offers, imports and sale alerts.
+"""Hosted eBay and Etsy routes: workspace reads, offers, imports and sale alerts for the web and iPhone apps.
 
 Every handler is the desktop one, running in the signed-in seller's context with
 their own eBay and Etsy tokens. eBay account changes keep the desktop's review

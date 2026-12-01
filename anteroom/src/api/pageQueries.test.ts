@@ -20,25 +20,23 @@ const { api } = vi.hoisted(() => {
     ebayOffers: { status: read("ebay-offers") },
     promotionAutomations: { list: read("promotions") },
     directConnections: { status: vi.fn(async () => ({ accounts: { ebay: { connected: true } } })) },
-    ebay: { read: read("ebay") },
   } };
 });
 vi.mock("./client", () => ({ api }));
 
 import {
-  automationsQuery, autoRelistRulesQuery, boxesQuery, directConnectionsQuery, ebayFinancesQuery, homeQuery,
-  lastThirtyDays, localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
+  automationsQuery, autoRelistRulesQuery, boxesQuery, directConnectionsQuery, homeQuery,
+  localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
   scheduledDraftCadenceQuery, scheduledDraftsQuery, settingsUiQuery, shiftIsoDay,
 } from "./pageQueries";
 
 const NOW = Date.parse("2026-11-08T14:24:00Z");
-const allViews = { views: new Set(["home", "analytics", "automations", "marketplaces"]), features: new Set(["ebay_offers", "marketplace_sessions"]) };
+const allViews = { views: new Set(["home", "analytics", "automations", "settings"]), features: new Set(["ebay_offers", "marketplace_sessions"]) };
 
 beforeEach(() => vi.clearAllMocks());
 
 describe("page prefetch", () => {
-  it("opens on the same 30 days the eBay dashboard and sales records show", () => {
-    expect(lastThirtyDays(NOW)).toEqual({ start: "2026-10-10", end: "2026-11-08" });
+  it("shifts calendar days", () => {
     expect(shiftIsoDay("2026-11-29", -29)).toBe("2026-10-31");
     expect(shiftIsoDay("2026-11-29", 0)).toBe("2026-11-29");
   });
@@ -46,17 +44,15 @@ describe("page prefetch", () => {
   it("answers each page's first reads before the page opens", async () => {
     const client = new QueryClient();
     await prefetchPageReads(client, allViews, NOW);
-    const { start, end } = lastThirtyDays(NOW);
     const localSales = localLastThirtyDays(NOW);
     for (const key of [
       settingsUiQuery.queryKey, homeQuery().queryKey, boxesQuery.queryKey, automationsQuery.queryKey,
       scheduledDraftsQuery.queryKey, scheduledDraftCadenceQuery().queryKey, autoRelistRulesQuery.queryKey,
-      directConnectionsQuery.queryKey, ebayFinancesQuery(start, end).queryKey,
+      directConnectionsQuery.queryKey,
       salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest" }, 1).queryKey,
       salesOverviewQuery(localSales.start, localSales.end, "all").queryKey,
       ["ebay-offers"], ["promotion-automations"], ["automation-approvals"], ["automation-gaps"],
     ]) expect(client.getQueryData(key), JSON.stringify(key)).toBeDefined();
-    expect(api.ebay.read).toHaveBeenCalledWith("finances", { start, end, offset: 0 });
   });
 
   it("skips pages and features this app does not show", async () => {
@@ -67,16 +63,10 @@ describe("page prefetch", () => {
     expect(api.settings.ui).toHaveBeenCalledTimes(1);
     for (const read of [
       api.home.summary, api.automations.list, api.automations.scheduledDrafts, api.automations.scheduledDraftCadence, api.automations.autoRelistRules,
-      api.ebayOffers.status, api.promotionAutomations.list, api.directConnections.status, api.ebay.read,
+      api.ebayOffers.status, api.promotionAutomations.list, api.directConnections.status,
     ]) {
       expect(read).not.toHaveBeenCalled();
     }
-  });
-
-  it("reads eBay earnings only for a connected eBay account", async () => {
-    api.directConnections.status.mockResolvedValueOnce({ accounts: { ebay: { connected: false } } });
-    await prefetchPageReads(new QueryClient(), allViews, NOW);
-    expect(api.ebay.read).not.toHaveBeenCalled();
   });
 
   it("keeps warmed reads after the default five minutes", async () => {
@@ -114,7 +104,6 @@ describe("page prefetch", () => {
     track(api.ebayOffers.status, { read: "ebay-offers" });
     track(api.promotionAutomations.list, { read: "promotions" });
     track(api.directConnections.status, { accounts: { ebay: { connected: true } } });
-    track(api.ebay.read, { read: "ebay" });
 
     const client = new QueryClient();
     const now = Date.now();

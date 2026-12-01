@@ -9,7 +9,6 @@ import {
   PinOffIcon,
   Rows3Icon,
   SettingsIcon,
-  StoreIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { UpdateButton } from "../UpdateButton";
@@ -116,7 +115,6 @@ export function NavRail({
   onOpenHome,
   onOpenInventory,
   onOpenAnalytics,
-  onOpenMarketplaces,
   onOpenAutomations,
   onOpenAssistant,
   onOpenSettings,
@@ -125,7 +123,6 @@ export function NavRail({
   onOpenHome: () => void;
   onOpenInventory: () => void;
   onOpenAnalytics: () => void;
-  onOpenMarketplaces: () => void;
   onOpenAutomations: () => void;
   onOpenAssistant: () => void;
   onOpenSettings: () => void;
@@ -207,7 +204,6 @@ export function NavRail({
             onClick={onOpenInventory}
           />
           <RailButton page="analytics" label="Analytics" icon={ChartColumnIcon} active={activeView === "analytics"} expanded={expanded} onClick={onOpenAnalytics} />
-          <RailButton page="marketplaces" label="Marketplaces" icon={StoreIcon} active={activeView === "marketplaces"} expanded={expanded} onClick={onOpenMarketplaces} />
           <RailButton page="automations" label="Automations" icon={CalendarClockIcon} active={activeView === "automations"} expanded={expanded} onClick={onOpenAutomations} />
           <div className="flex-1" />
           <RailButton page="settings" label="Settings" icon={SettingsIcon} active={activeView === "settings"} expanded={expanded} onClick={onOpenSettings} />

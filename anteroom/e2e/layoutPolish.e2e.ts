@@ -73,16 +73,6 @@ test.describe("layout", () => {
     await page.screenshot({ path: info.outputPath("assistant-desktop.png") });
   });
 
-  test("the eBay tab names eBay once and offers one Connect eBay", async ({ page }, info) => {
-    await openPage(page, "Marketplaces");
-    const panel = page.getByRole("tabpanel");
-    await expect(panel.getByRole("button", { name: "Connect eBay", exact: true })).toHaveCount(1);
-    // The tab names the marketplace; the panel's own heading is for screen readers only.
-    await expect(panel.getByRole("heading", { name: "eBay", exact: true, level: 2 })).toBeAttached();
-    await expect(panel.getByRole("heading", { name: "eBay", exact: true, level: 2 })).toHaveClass(/sr-only/);
-    await page.screenshot({ path: info.outputPath("marketplaces-desktop.png") });
-  });
-
   test("every automation row has its switch in the On column", async ({ page }, info) => {
     await openPage(page, "Automations");
     const rows = page.getByRole("region", { name: "Your automations" }).getByRole("listitem");
@@ -96,7 +86,7 @@ test.describe("layout", () => {
 test("phone screens after the layout fixes", async ({ page, phone }, info) => {
   test.skip(!phone, "Phone screenshots");
   await page.goto("/");
-  for (const name of ["Assistant", "Marketplaces", "Automations"]) {
+  for (const name of ["Assistant", "Automations"]) {
     await page.getByRole("button", { name: "Open navigation" }).first().click();
     await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name, exact: true }).click();
     await expect(page.getByRole("main")).toBeVisible();

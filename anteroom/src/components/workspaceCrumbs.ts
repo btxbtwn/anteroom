@@ -12,7 +12,7 @@ export const ANALYTICS_CRUMB = "Analytics";
 export const ASSISTANT_CRUMB = "Assistant";
 export const UNTITLED_LISTING = "Untitled listing";
 
-export type WorkspaceView = "home" | "listings" | "inventory" | "settings" | "analytics" | "assistant" | "marketplaces" | "automations";
+export type WorkspaceView = "home" | "listings" | "inventory" | "settings" | "analytics" | "assistant" | "automations";
 
 export function workspaceCrumbs(
   view: WorkspaceView,
@@ -21,7 +21,6 @@ export function workspaceCrumbs(
   detail?: string | null,
 ): WorkspaceCrumbs {
   if (view === "home") return { context: HOME_CRUMB, title: null };
-  if (view === "marketplaces") return { context: "Marketplaces", title: detail?.trim() || null };
   if (view === "automations") return { context: "Automations", title: null };
   if (view === "inventory") return { context: LISTINGS_CRUMB, title: null };
   if (view === "settings") {

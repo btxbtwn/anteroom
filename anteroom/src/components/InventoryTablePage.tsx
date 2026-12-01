@@ -54,7 +54,7 @@ import { FavoriteToggle } from "./favorites";
 import { InventoryTableFilters, NO_TABLE_FILTERS, type TableFilters } from "./InventoryTableFilters";
 import { EmptyRow, Panel, WorkspacePage } from "./WorkspacePage";
 import { setListingSearch, useListingSearch } from "./sidebar/listingSearch";
-import "./ebay/ebay.css";
+import "./workspaceControls.css";
 
 const NATIVE_MARKETPLACES: ReadonlySet<string> = new Set<NativeMarketplace>(["ebay", "poshmark", "mercari", "depop", "etsy"]);
 type InventoryTab = "overview" | NativeMarketplace;
@@ -193,13 +193,13 @@ export function InventoryTablePage({
     <WorkspacePage width="expanded" className="h-full min-h-0 gap-4 pb-6">
       {/* The breadcrumb and the phone title bar already name the page. */}
       <h1 className="sr-only">Inventory</h1>
-      {/* Mirrors MarketplacesPage's icon tab bar; WorkspaceTabs accepts string-only labels and lacks flex-1 min-h-0 scroll containment. */}
+      {/* Uses the page-tab style; WorkspaceTabs accepts string-only labels and lacks flex-1 min-h-0 scroll containment. */}
       <Tabs.Root
         value={currentTab}
         onValueChange={(value) => setActiveTab(value as InventoryTab)}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
-        <Tabs.List aria-label="Inventory views" className="ebay-navigation shrink-0" style={{ marginBottom: 0 }}>
+        <Tabs.List aria-label="Inventory views" className="page-tabs shrink-0" style={{ marginBottom: 0 }}>
           <Tabs.Tab value="overview">Overview</Tabs.Tab>
           {sheetMarketplaces.map((id) => (
             <Tabs.Tab key={id} value={id}>
