@@ -423,12 +423,22 @@ final class AnteroomAPI: Sendable {
         titleEnabled: Bool? = nil,
         descriptionEnabled: Bool? = nil
     ) async throws -> ListingFormulas {
-        var body: [String: Any] = [:]
-        if let title { body["title"] = title }
-        if let description { body["description"] = description }
-        if let titleEnabled { body["title_enabled"] = titleEnabled }
-        if let descriptionEnabled { body["description_enabled"] = descriptionEnabled }
-        return try await decode(request("PUT", "api/settings/formulas", json: body))
+        struct Body: Encodable {
+            let title: String?
+            let description: String?
+            let title_enabled: Bool?
+            let description_enabled: Bool?
+        }
+        return try await decode(request(
+            "PUT",
+            "api/settings/formulas",
+            json: Body(
+                title: title,
+                description: description,
+                title_enabled: titleEnabled,
+                description_enabled: descriptionEnabled
+            )
+        ))
     }
 
     func staleListingDays() async throws -> Int {
