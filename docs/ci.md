@@ -55,8 +55,9 @@ rollout: `test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu` checks
 
 The **Queue ready pull requests** workflow (`.github/workflows/queue-ready-prs.yml`,
 `.github/scripts/queue-ready-prs.py`) queues open PRs so that nobody has to
-remember to. It runs when CI or the Claude review finishes and every 15
-minutes, always from `main`. It queues a PR (`gh pr merge <n> --auto --merge`,
+remember to. It runs when a pull request's CI or Claude review passes and
+every 15 minutes, always from `main`. A run on `main`, a failed run and a
+cancelled run cannot make a PR ready, so they start no pass. It queues a PR (`gh pr merge <n> --auto --merge`,
 pinned to the head it read) when all of these hold:
 
 - it is open, not a draft, from this repository, based on `main`, with no

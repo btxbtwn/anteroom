@@ -7,7 +7,8 @@ name: Queue ready pull requests
 # merges, pushes or edits a pull request. See .github/scripts/queue-ready-prs.py
 # and docs/ci.md.
 on:
-  # A pull request becomes ready when its quick checks or its review finish.
+  # A pull request becomes ready when its quick checks or its review pass
+  # (see the job's condition).
   workflow_run:
     workflows: [CI, Claude review]
     types: [completed]
@@ -22,6 +23,13 @@ permissions:
 jobs:
   queue:
     name: Queue ready pull requests
+    # Only a pull request run that passed can make a pull request ready. A run
+    # on main, a failed one or a cancelled one changes nothing a pass reads, so
+    # it takes no runner; the schedule covers anything else within 15 minutes.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One pass at a time: two passes must not each queue a migration.
