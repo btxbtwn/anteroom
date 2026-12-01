@@ -16,12 +16,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from anteroom.models.automation import AutomationApproval, AutomationRelistGap
+from anteroom.models.automation import (
+    Automation,
+    AutomationApproval,
+    AutomationRelistGap,
+    AutomationRun,
+    MarketplaceRelistLog,
+)
 from anteroom.models.cloud_session import CloudMarketplaceSession
 from anteroom.models.conversation import Conversation
 from anteroom.models.ebay_offer import EbayOfferAttempt
 from anteroom.models.home import GOAL_METRICS, GOAL_PERIODS, AttentionDismissal, SellerGoal
-from anteroom.models.job import Job
+from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
@@ -29,6 +35,7 @@ from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
 DISMISS_TTL_DAYS = 7
+_RELIST_ALERT_LOOKBACK_DAYS = 30
 # A resolved duplicate pair is recorded as a "not the same" review, the same
 # record Settings → Similar items keeps, so both places agree.
 _DUPLICATE_KIND = "duplicate_listing"
@@ -386,6 +393,231 @@ def _fingerprint(*parts: object) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:32]
 
 
+def _strip_relist_stage(reason: str | None) -> str:
+    from anteroom.services.auto_relist import PENDING_STAGE_DELETING, PENDING_STAGE_PUBLISHING
+
+    text = " ".join(str(reason or "").split())
+    for prefix in (f"{PENDING_STAGE_DELETING} | ", f"{PENDING_STAGE_PUBLISHING} | "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+    return text
+
+
+def _is_uncertain_relist_pending(
+    raw_reason: str | None,
+    created_at: datetime | None,
+    now_naive: datetime,
+) -> bool:
+    from anteroom.services.auto_relist import PENDING_NO_JOB_GRACE, UNCONFIRMED_DELETE
+
+    raw = str(raw_reason or "")
+    lowered = raw.lower()
+    if UNCONFIRMED_DELETE in raw or "did not confirm" in lowered or "not confirmed" in lowered or "timed out" in lowered:
+        return True
+    if created_at is not None and _naive_utc(created_at) <= now_naive - PENDING_NO_JOB_GRACE:
+        return True
+    return False
+
+
+def _collect_auto_relist_attention(
+    db: Session,
+    conv_by_id: dict[str, Any],
+    *,
+    now_utc: datetime,
+    covered_relist_pairs: set[tuple[str, str]],
+    covered_failed_job_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Surface unresolved Auto-Relist failures and unconfirmed runs without duplicates or routine skips."""
+    now_naive = _naive_utc(now_utc)
+    cutoff = now_naive - timedelta(days=_RELIST_ALERT_LOOKBACK_DAYS)
+    ranked = (
+        select(
+            MarketplaceRelistLog.id,
+            MarketplaceRelistLog.conversation_id,
+            MarketplaceRelistLog.marketplace,
+            MarketplaceRelistLog.native_job_id,
+            MarketplaceRelistLog.old_listing_id,
+            MarketplaceRelistLog.status,
+            MarketplaceRelistLog.reason,
+            MarketplaceRelistLog.created_at,
+            func.row_number()
+            .over(
+                partition_by=(MarketplaceRelistLog.conversation_id, MarketplaceRelistLog.marketplace),
+                order_by=(MarketplaceRelistLog.created_at.desc().nulls_last(), MarketplaceRelistLog.id.desc()),
+            )
+            .label("position"),
+        )
+        .where(
+            MarketplaceRelistLog.created_at >= cutoff,
+            MarketplaceRelistLog.status.in_(("completed", "down_needs_relist", "failed", "relist_pending")),
+        )
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            ranked.c.id,
+            ranked.c.conversation_id,
+            ranked.c.marketplace,
+            ranked.c.native_job_id,
+            ranked.c.old_listing_id,
+            ranked.c.status,
+            ranked.c.reason,
+            ranked.c.created_at,
+        )
+        .where(
+            ranked.c.position == 1,
+            ranked.c.status.in_(("down_needs_relist", "failed", "relist_pending")),
+        )
+    ).all()
+    if not rows:
+        return []
+
+    candidate_conv_ids = {str(row.conversation_id) for row in rows if row.conversation_id}
+    listings = db.execute(
+        select(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+            MarketplaceListing.listing_id,
+            MarketplaceListing.listed_at,
+        )
+        .where(MarketplaceListing.conversation_id.in_(candidate_conv_ids))
+        .order_by(MarketplaceListing.state.in_(LIVE_STATES), MarketplaceListing.updated_at)
+    ).all()
+    ml_by_pair = {(ml.conversation_id, ml.marketplace): ml for ml in listings}
+    active_job_conv_ids = {
+        str(conv_id)
+        for (conv_id,) in db.query(Job.conversation_id)
+        .filter(Job.conversation_id.in_(candidate_conv_ids), Job.status.in_(ACTIVE_JOB_STATUSES))
+        .distinct()
+        .all()
+        if conv_id
+    }
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        conv_id = str(row.conversation_id)
+        market = str(row.marketplace or "").strip().lower()
+        conv = conv_by_id.get(conv_id)
+        if conv is None or conv.status == "sold":
+            continue
+        if (conv_id, market) in covered_relist_pairs:
+            continue
+        if row.native_job_id and str(row.native_job_id) in covered_failed_job_ids:
+            continue
+
+        ml = ml_by_pair.get((conv_id, market))
+        if ml is not None and ml.state in LIVE_STATES:
+            if ml.listing_id and row.old_listing_id and str(ml.listing_id) != str(row.old_listing_id):
+                continue
+            if ml.listed_at is not None and row.created_at is not None and _naive_utc(ml.listed_at) > _naive_utc(row.created_at):
+                continue
+
+        market_label = _market_name(market)
+        clean_reason = _strip_relist_stage(row.reason)
+        target = {"view": "listings", "conversation_id": conv_id}
+        if row.status == "relist_pending":
+            if conv_id in active_job_conv_ids:
+                continue
+            if not _is_uncertain_relist_pending(row.reason, row.created_at, now_naive):
+                continue
+            if "confirm" in clean_reason.lower():
+                detail = f"{market_label} Auto-Relist: {clean_reason}"
+            else:
+                detail = (
+                    f"{market_label} Auto-Relist: marketplace result not confirmed — "
+                    f"{clean_reason or f'verify on {market_label} before relisting.'}"
+                )
+            priority = "high"
+            action_label = "Review listing"
+        elif row.status == "down_needs_relist":
+            detail = f"{market_label} Auto-Relist: listing is down — {clean_reason or 'needs relist.'}"
+            priority = "high"
+            action_label = "Review listing"
+        else:
+            if ml is not None and ml.state not in LIVE_STATES and ml.state not in _FAILED_LISTING_STATES:
+                continue
+            detail = f"{market_label} Auto-Relist: {clean_reason or 'relist attempt failed.'}"
+            priority = "medium"
+            action_label = "Open listing"
+
+        items.append({
+            "key": f"auto-relist:{conv_id}:{market}",
+            "kind": "relist_gap",
+            "priority": priority,
+            "title": conv.title or "Untitled listing",
+            "detail": detail[:200],
+            "action_label": action_label,
+            "target": target,
+            "occurred_at": _iso(row.created_at),
+            "fingerprint": _fingerprint(row.status, clean_reason, row.old_listing_id),
+        })
+    return items
+
+
+def _collect_failed_automation_runs(db: Session, *, now_utc: datetime) -> list[dict[str, Any]]:
+    """Surface terminal scheduled automation run failures whose latest run has not recovered."""
+    cutoff = _naive_utc(now_utc) - timedelta(days=_RELIST_ALERT_LOOKBACK_DAYS)
+    occurred = func.coalesce(AutomationRun.finished_at, AutomationRun.scheduled_for)
+    ranked = (
+        select(
+            AutomationRun.id,
+            AutomationRun.automation_id,
+            AutomationRun.status,
+            AutomationRun.error,
+            AutomationRun.finished_at,
+            AutomationRun.scheduled_for,
+            Automation.name.label("automation_name"),
+            Automation.marketplaces.label("marketplaces"),
+            func.row_number()
+            .over(
+                partition_by=AutomationRun.automation_id,
+                order_by=(occurred.desc().nulls_last(), AutomationRun.id.desc()),
+            )
+            .label("position"),
+        )
+        .join(Automation, Automation.id == AutomationRun.automation_id)
+        .where(
+            Automation.status != "draft",
+            AutomationRun.dry_run.is_(False),
+            occurred >= cutoff,
+        )
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            ranked.c.id,
+            ranked.c.automation_id,
+            ranked.c.error,
+            ranked.c.finished_at,
+            ranked.c.scheduled_for,
+            ranked.c.automation_name,
+            ranked.c.marketplaces,
+        )
+        .where(
+            ranked.c.position == 1,
+            ranked.c.status == "failed",
+        )
+    ).all()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        markets = ", ".join(_market_name(m) for m in (row.marketplaces or []))
+        prefix = f"{markets} automation failed" if markets else "Automation failed"
+        reason = " ".join(str(row.error or "").split())
+        detail = f"{prefix}: {reason}" if reason else f"{prefix}. Check Automations for details."
+        items.append({
+            "key": f"automation-run:{row.automation_id}",
+            "kind": "failed_job",
+            "priority": "medium",
+            "title": row.automation_name or "Scheduled automation",
+            "detail": detail[:200],
+            "action_label": "Open Automations",
+            "target": {"view": "automations"},
+            "occurred_at": _iso(row.finished_at or row.scheduled_for),
+            "fingerprint": _fingerprint(row.id, reason),
+        })
+    return items
+
+
 def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: set[str]) -> list[dict[str, Any]]:
     from anteroom.services import marketplace_accounts, sale_delist_followup, similar_items
     from anteroom.services.unsent_edits import unsent_edits
@@ -479,7 +711,7 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
     except Exception:
         pass
 
-    conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at).all()
+    conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at, Conversation.status).all()
     conv_by_id = {conv.id: conv for conv in conversations}
 
     # 3. Failed marketplace publishes and failed jobs. Surface every failed or
@@ -566,6 +798,7 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             continue
         if _delist_resolved(job.current_step, job.last_error, job.notes):
             continue
+        covered_failed_job_ids.add(job.id)
         detail = (job.last_error or "A recent listing job failed.").strip()
         items.append({
             "key": f"failed-job:{conv_id}:{job.id}",
@@ -635,7 +868,10 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
         .order_by(AutomationRelistGap.created_at.desc())
         .all()
     )
+    covered_relist_pairs: set[tuple[str, str]] = set()
     for gap in relist_gaps:
+        if gap.conversation_id and gap.marketplace:
+            covered_relist_pairs.add((str(gap.conversation_id), str(gap.marketplace).strip().lower()))
         items.append({
             "key": f"relist-gap:{gap.id}",
             "kind": "relist_gap",
@@ -647,6 +883,28 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             "occurred_at": _iso(gap.created_at),
             "fingerprint": _fingerprint(gap.state, gap.error),
         })
+
+    # 5c. Unresolved Auto-Relist failures and unconfirmed outcomes (#2356)
+    try:
+        with db.begin_nested():
+            items.extend(
+                _collect_auto_relist_attention(
+                    db,
+                    conv_by_id,
+                    now_utc=now_utc,
+                    covered_relist_pairs=covered_relist_pairs,
+                    covered_failed_job_ids=covered_failed_job_ids,
+                )
+            )
+    except Exception:
+        pass
+
+    # 5d. Terminal custom scheduled automation run failures (#2356)
+    try:
+        with db.begin_nested():
+            items.extend(_collect_failed_automation_runs(db, now_utc=now_utc))
+    except Exception:
+        pass
 
     # 6. Potential duplicate / similar listings (read-only, no Storage fetches)
     try:
