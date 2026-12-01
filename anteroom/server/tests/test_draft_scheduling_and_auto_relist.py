@@ -2520,6 +2520,60 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertIsNone(body["scheduled_publish_at"])
         self.assertEqual(self.client.get("/api/automations/scheduled-drafts").json()["drafts"], [])
 
+    def test_reconciliation_fence_preserves_concurrent_reschedule(self):
+        conv, listing, rev = self._create_draft("Concurrent Reschedule")
+        past = _now() - timedelta(hours=2)
+        listing.ready_to_list = True
+        listing.scheduled_publish_at = past
+        listing.scheduled_marketplaces = ["mercari"]
+        listing.scheduled_revision_id = rev.id
+        listing.scheduled_confirmed_at = past - timedelta(hours=1)
+        listing.scheduled_status = "failed"
+        listing.scheduled_error = "Mercari didn't list: Session expired."
+        self.db.add(MarketplaceListing(
+            id=new_id(),
+            conversation_id=conv.id,
+            marketplace="mercari",
+            state="published",
+            listing_id="m77665544",
+            listing_url="https://www.mercari.com/us/item/m77665544/",
+        ))
+        self.db.commit()
+
+        # Simulate a stale reader loading the failed schedule while another session
+        # reschedules the same draft for Poshmark before reconciliation commits.
+        stale_session = self.Session()
+        self.addCleanup(stale_session.close)
+        stale_listing = stale_session.query(Listing).filter_by(conversation_id=conv.id).one()
+        future = _now() + timedelta(days=2)
+        with self.Session() as other:
+            draft_scheduling.schedule_draft(
+                other,
+                conv.id,
+                publish_at=future,
+                marketplaces=["poshmark"],
+                confirm=True,
+                now=_now(),
+            )
+
+        changed = draft_scheduling._reconcile_failed_listing(
+            stale_session,
+            stale_listing,
+            {"mercari": {"state": "published", "listing_url": "https://www.mercari.com/us/item/m77665544/"}},
+            _now(),
+        )
+        stale_session.commit()
+        self.assertFalse(changed)
+        self.assertEqual(stale_listing.scheduled_status, "scheduled")
+        self.assertEqual(stale_listing.scheduled_marketplaces, ["poshmark"])
+
+        with self.Session() as verify:
+            fresh = verify.query(Listing).filter_by(conversation_id=conv.id).one()
+            self.assertEqual(fresh.scheduled_status, "scheduled")
+            self.assertEqual(fresh.scheduled_marketplaces, ["poshmark"])
+            self.assertIsNotNone(fresh.scheduled_publish_at)
+            self.assertTrue(fresh.ready_to_list)
+
 
 if __name__ == "__main__":
     unittest.main()
