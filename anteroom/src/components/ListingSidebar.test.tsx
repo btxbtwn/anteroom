@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceRuntimeProvider, desktopRuntime } from "../app/runtime";
 import { ListingSidebar } from "./ListingSidebar";
+import { DEFAULT_LISTING_FILTERS } from "./inventoryFilters";
+import { setSidebarFilters, syncFollowedListing } from "./sidebar/sidebarFilters";
 import type { ListingFilters } from "./ListingFilters";
 import type { VirtualListingList } from "./sidebar/VirtualListingList";
 import { getListingSearch, setListingSearch } from "./sidebar/listingSearch";
@@ -26,7 +28,14 @@ const noop = () => {};
 const container = document.createElement("div");
 document.body.append(container);
 let root = createRoot(container);
-afterEach(async () => { queriedKeys.length = 0; setListingSearch(""); await act(() => root.unmount()); root = createRoot(container); });
+afterEach(async () => {
+  queriedKeys.length = 0;
+  setListingSearch("");
+  setSidebarFilters(DEFAULT_LISTING_FILTERS);
+  syncFollowedListing(null, undefined);
+  await act(() => root.unmount());
+  root = createRoot(container);
+});
 const base: ComponentProps<typeof ListingSidebar> = {
   conversations: [], selectedConvId: "one", activeView: "listings", settingsSection: "general", creating: false,
   onSelect: noop, onDelete: noop, onCreate: noop,
