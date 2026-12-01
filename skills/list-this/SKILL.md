@@ -26,7 +26,7 @@ Extract brand, size, color, material, style, fit, closures, pockets, visible mea
 - **Evidence before copy:** Confidence is not verification. Support every claim with visible photo evidence, verbatim label text, seller notes, or verified exact-model research. Keep inference distinct from observation. Never add an era (e.g. Y2K), fiber composition, tactile claim (e.g. soft), fit, or overall condition just to fill a formula. Label/detail shots alone cannot establish overall condition, and clean appearance does not establish new condition. Preserve printed label errors verbatim. A brand tab or product code is not a size tag. Keep seller-provided measurements and tag sizes distinct.
 
 ### 2. Brand & Size Verification
-Confirm **brand + size** from the clearest tag/label photo using visible text only. If photos conflict, prefer the clearer tag/logo evidence; if still unresolved, use measurement fallback for size and leave unsupported brand empty. Never ask the seller clarifying questions.
+Confirm **brand + size** from the clearest tag/label photo using visible text only. If photos conflict, prefer the clearer tag/logo evidence; if still unresolved, use measurement fallback for size and leave unsupported brand empty. When no neck brand label is visible and a care tag shows an FTC RN#, use the brand Anteroom's photo analysis gives with `source: RN lookup` (only when the RN# names one brand); never guess a brand from an RN# yourself. Never ask the seller clarifying questions.
 
 ### 3. Comp Research
 In Anteroom, comps during generation are opt-in (Settings → Listings → Comps, off by default). When Anteroom supplies no sold comps, do not search: price from seller sales history or the conservative estimated baseline. When comps are requested (or Regenerate → **Search sold comps**), follow `references/comp-research.md`, search `"{brand} {item type} sold comps"` and active listings separately via `web_search` (falling back to Brave Search if configured), and apply the PRICING Formula.
@@ -144,7 +144,7 @@ Anteroom sets Auto-accept/Minimum on eBay Best Offer and Minimum on Poshmark Sma
 
 ## Rules
 
-1. **Never invent brand names** — use brand only when readable from tags/logos or stated in seller notes; otherwise leave brand empty.
+1. **Never invent brand names** — use brand only when readable from tags/logos, stated in seller notes, or given by photo analysis with `source: RN lookup` (a care-tag FTC RN# that names one brand); otherwise leave brand empty.
 2. **Confirm brand + size from tags** using visible label text; if no readable size tag exists, apply Measurement-Derived Size Fallback.
 3. **Never ask clarifying questions** — infer supportable facts from photos and initial notes, leave unsupported facts empty, and note open questions only in your reply to the seller (never in buyer-facing copy).
 4. **Enforce formulas verbatim** — Title (`{BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}`), Description (physical template or Etsy digital override), and Pricing (`comp × 1.35`, whole dollars).
