@@ -307,6 +307,10 @@ def _contract(result: dict) -> dict:
 
 def _draft_gone(result: dict) -> bool:
     """Depop saying the saved draft was deleted."""
+    if result.get("draft_gone") is True:
+        return True
+    if result.get("draft_gone") is False:
+        return False
     text = f"{result.get('error') or ''} {result.get('marketplace_message') or ''}"
     return "could not find draft" in text.lower()
 
@@ -1360,7 +1364,8 @@ async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str],
                     )
             # A confirmed failure with a missing draft can create a replacement in this List.
             if (marketplace == "depop" and step == "publish" and "save_draft" not in steps
-                    and record.get("state") == "not_saved" and _draft_gone(record)):
+                    and record.get("state") == "not_saved" and not record.get("draft_url")
+                    and binding.get("draft_url")):
                 steps.extend(["save_draft", "publish"])
     except NativeMarketplaceError:
         # A newer action owns the record; leave it as that action wrote it.
