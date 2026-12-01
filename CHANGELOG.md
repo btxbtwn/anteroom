@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1370 — 2026-12-01
+
+- Hiding the listings sidebar keeps your selected listings intact and keeps any running bulk regenerate or price-drop batch visible with its **Stop batch** button at the top of the workspace.
+
 ## 0.1.1369 — 2026-11-30
 
 - An open Anteroom tab no longer reloads your whole shop every minute while background sale and promotion checks find nothing new.

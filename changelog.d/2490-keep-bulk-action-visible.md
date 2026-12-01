@@ -1,1 +1,0 @@
-- Hiding the listings sidebar keeps your selected listings intact and keeps any running bulk regenerate or price-drop batch visible with its **Stop batch** button at the top of the workspace.
