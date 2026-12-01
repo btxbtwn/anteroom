@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1376 — 2026-12-01
+
+- Anteroom agents now show Depop publishing through Chrome and report the separate Cloud sign-in for sales checks, imports, and delists.
+
 ## 0.1.1375 — 2026-12-01
 
 - Depop now uses your connected Chrome for sales checks, imports, and delisting. Saved Depop Cloud sign-ins are removed, and Settings shows one Chrome sign-in row each for Depop and Mercari. Poshmark can still connect in Cloud.

@@ -1,1 +1,0 @@
-- Anteroom agents now show Depop publishing through Chrome and report the separate Cloud sign-in for sales checks, imports, and delists.
