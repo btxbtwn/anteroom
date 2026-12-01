@@ -387,6 +387,10 @@ failing tests are in each commit's own tree.
 - the corrected tests that must pass at the verified target: four backend
   tests on Postgres and one on SQLite, and five browser cases across Chromium
   (`desktop`, `phone`) and WebKit (`phone-webkit`), each on its first attempt;
+- `supplemental_browser`: one case that was not a failed job of its own. On
+  `ed0eba34` the `phone-webkit` project retried `reloadMarketplaceFields.e2e.ts`
+  ("…by returning to the tab") and it passed on the retry. The spec is
+  unchanged, and the target must pass it on the first attempt too;
 - `not_evidenced`: what this evidence does not show. In particular, the earlier
   assertion that General size L against eBay size 12 is refused **has not
   passed on any commit**; the corrected test asserts 10 against 12
