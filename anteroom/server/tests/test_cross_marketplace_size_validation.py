@@ -454,6 +454,31 @@ def test_multisize_ebay_variations_and_poshmark_inventory_rows_do_not_false_posi
     )
 
 
+_POSH_WOMENS_TOPS = "000e8975d97b4e80ef00a955/00108975d97b4e80ef00a955"
+_POSH_WOMENS_TOPS_STANDARD = "0100579fd97b4e26a60056e3"
+
+
+@pytest.mark.parametrize("size_set_id", [_POSH_WOMENS_TOPS_STANDARD, ""])
+def test_poshmark_uk_size_compares_through_its_us_equivalent(size_set_id):
+    """Poshmark UK 8 is US 2 in the catalog: it matches General 2 and conflicts with General 8."""
+    def listing(general: str) -> dict:
+        return _make_listing(
+            size=general,
+            direct_category_ids={"poshmark": _POSH_WOMENS_TOPS},
+            poshmark_specifics={
+                "sizeSystem": "uk",
+                "inventoryRows": [{"sizeSetId": size_set_id, "sizeId": "8UK", "quantity": 1}],
+            },
+            **{native_contract.KEY: {"poshmark": {"fields": []}}},
+        )
+
+    assert not _size_mismatch_errors(validate_listing(listing("2"), 1, selected_marketplaces=["poshmark"]))
+
+    errs = _size_mismatch_errors(validate_listing(listing("8"), 1, selected_marketplaces=["poshmark"]))
+    assert len(errs) == 1
+    assert "Poshmark is 8 UK" in errs[0]["message"]
+
+
 def test_listing_with_no_size_anywhere_does_not_produce_mismatch_error():
     listing = _make_listing(
         size="",

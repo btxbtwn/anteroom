@@ -206,6 +206,61 @@ def size_label(
     return sid
 
 
+@lru_cache(maxsize=1)
+def _us_equivalent_tables() -> tuple[dict[tuple[str, str], tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Index UK, EU and AU size ids to ``(US size id, system)`` by ``(sizeSetId, sizeId)`` and by ``sizeId``."""
+    by_group_id: dict[tuple[str, str], tuple[str, str]] = {}
+    by_id: dict[str, tuple[str, str]] = {}
+    for groups in catalog().get("inventory_groups", {}).values():
+        for group in groups:
+            group_id = str(group.get("id") or "")
+            systems = group.get("systems") or {}
+            us_ids = {str(entry.get("id") or "").strip()
+                      for entry in [*(group.get("sizes") or []), *(systems.get("us") or [])]}
+            for system, entries in systems.items():
+                if str(system).lower() == "us":
+                    continue
+                for entry in entries:
+                    sid = str(entry.get("id") or "").strip()
+                    us_id = str((entry.get("equivalents") or {}).get("us") or "").strip()
+                    if not sid or not us_id or sid in us_ids:
+                        continue
+                    if group_id:
+                        by_group_id.setdefault((group_id, sid), (us_id, str(system).lower()))
+                    by_id.setdefault(sid, (us_id, str(system).lower()))
+    return by_group_id, by_id
+
+
+def size_us_label(
+    size_id: object,
+    *,
+    size_set_id: object = "",
+    category_id: object = "",
+    size_system: object = "us",
+) -> tuple[str, str]:
+    """Return ``(display, us_label)`` for a Poshmark size.
+
+    A UK, EU or AU size keeps its own label with the system named for display
+    (``8 UK``) and resolves to the catalog's US equivalent (``2``) for
+    comparison with General's US size.
+    """
+    label = size_label(size_id, size_set_id=size_set_id, category_id=category_id, size_system=size_system)
+    sid = str(size_id or "").strip()
+    group_id = str(size_set_id or "").strip()
+    if not sid or group_id.casefold() == "custom":
+        return label, label
+    by_group_id, by_id = _us_equivalent_tables()
+    if group_id and (group_id, sid) in _size_label_tables()[0]:
+        found = by_group_id.get((group_id, sid))
+    else:
+        found = by_id.get(sid)
+    if not found:
+        return label, label
+    us_id, system = found
+    us_label = size_label(us_id, size_set_id=group_id, category_id=category_id, size_system="us")
+    return f"{label} {system.upper()}", us_label
+
+
 def _key(value) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 

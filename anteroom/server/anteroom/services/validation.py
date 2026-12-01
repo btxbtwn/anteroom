@@ -622,8 +622,11 @@ def _ebay_is_multisize(ebay: dict) -> bool:
     return False
 
 
-def _poshmark_size_info(payload: dict, poshmark: dict) -> tuple[str, bool]:
-    """Return ``(display_size, is_multisize)`` from Poshmark specifics."""
+def _poshmark_size_info(payload: dict, poshmark: dict) -> tuple[str, str, bool]:
+    """Return ``(display_size, us_size, is_multisize)`` from Poshmark specifics.
+
+    UK, EU and AU sizes compare through the catalog's US equivalent.
+    """
     from anteroom.services import poshmark_form
 
     direct_cats = as_mapping(payload.get("direct_category_ids")) or {}
@@ -631,39 +634,38 @@ def _poshmark_size_info(payload: dict, poshmark: dict) -> tuple[str, bool]:
     size_system = str(poshmark.get("sizeSystem") or "us")
     rows = poshmark.get("inventoryRows")
     if isinstance(rows, list):
-        resolved: list[str] = []
+        resolved: list[tuple[str, str]] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             sid = text_value(row.get("sizeId"))
             if not sid:
                 continue
-            label = poshmark_form.size_label(
+            display, us_label = poshmark_form.size_us_label(
                 sid,
                 size_set_id=row.get("sizeSetId"),
                 category_id=category_id,
                 size_system=size_system,
             )
-            if label:
-                resolved.append(label)
+            if us_label:
+                resolved.append((display, us_label))
         if resolved:
-            distinct_labels = {label.casefold() for label in resolved}
+            distinct_labels = {us_label.casefold() for _display, us_label in resolved}
             if len(distinct_labels) > 1:
                 # Multiple inventory rows with distinct sizes represent a multi-size listing.
-                return "", True
-            return resolved[0], False
+                return "", "", True
+            return resolved[0][0], resolved[0][1], False
     native_id = text_value(poshmark.get("nativeSizeId"))
     if native_id:
-        return (
-            poshmark_form.size_label(
-                native_id,
-                size_set_id=poshmark.get("sizeSetId"),
-                category_id=category_id,
-                size_system=size_system,
-            ),
-            False,
+        display, us_label = poshmark_form.size_us_label(
+            native_id,
+            size_set_id=poshmark.get("sizeSetId"),
+            category_id=category_id,
+            size_system=size_system,
         )
-    return text_value(poshmark.get("size")), False
+        return display, us_label, False
+    size = text_value(poshmark.get("size"))
+    return size, size, False
 
 
 def _check_cross_marketplace_sizes(
@@ -680,9 +682,9 @@ def _check_cross_marketplace_sizes(
     if raw_ebay and _ebay_is_multisize(raw_ebay):
         return
     raw_poshmark = raw_specifics.get("poshmark")
-    poshmark_display = ""
+    poshmark_display = poshmark_us = ""
     if raw_poshmark:
-        poshmark_display, posh_multisize = _poshmark_size_info(payload, raw_poshmark)
+        poshmark_display, poshmark_us, posh_multisize = _poshmark_size_info(payload, raw_poshmark)
         if posh_multisize:
             return
 
@@ -712,7 +714,7 @@ def _check_cross_marketplace_sizes(
             display = mercari_form.size_label(native_id) if native_id else text_value(block.get("size"))
         else:
             display = text_value(block.get("size"))
-        spec = parse_size(display)
+        spec = parse_size(poshmark_us if market == "poshmark" else display)
         if spec is None:
             continue
         entries.append((label, display, spec))
