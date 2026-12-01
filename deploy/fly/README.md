@@ -101,6 +101,18 @@ the same internal draft and reopens it. Leave this one draft in place between re
 A failed readback after the traffic switch means the candidate may already be serving.
 Check live version, Machine images and schema before deciding how to recover.
 
+Create or replace that seller with Supabase's supported tools only: **Authentication → Users →
+Add user** in the dashboard, or the Auth admin API, with the email marked confirmed. Do not
+insert rows into `auth.users` or `auth.identities` by SQL: those tables are Supabase's own and
+their shape changes between Auth versions. (The replacement made on 1 December 2026 was
+inserted that way because sign-up is disabled and no admin key was at hand; treat that as a
+one-off, and recreate the account through the dashboard if it ever misbehaves.) Generate the
+password where it is stored, set the secret from standard input (`gh secret set
+HOSTED_SMOKE_ACCOUNT --env production`), and keep the password, its hash and any session
+token out of issues, pull requests, logs and chat. Use an address under `example.invalid` so
+no mail can ever be sent to it. Before deleting test accounts in bulk, check this one is not
+in the selection: without it every deploy fails at its last step, after the rollout.
+
 **After rollout.** In Fly metrics and application logs, compare the first 15 minutes with
 the preceding 15 minutes for HTTP 5xx, inventory and draft-save p95, database checkout
 timeouts, and age of the oldest waiting draft job in the worker. Record the request counts
