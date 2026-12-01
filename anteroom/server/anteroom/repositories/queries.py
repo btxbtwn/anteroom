@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from anteroom.database import json_value
 from anteroom.models.conversation import (
@@ -381,6 +381,17 @@ class ConversationRepo:
         return (self.db.query(Photo).filter(Photo.conversation_id == conv_id)
                 .order_by(Photo.marketplace.is_not(None), Photo.display_order).all())
 
+    def all_photos_for(self, conv_ids: list[str]) -> dict[str, list[Photo]]:
+        """Item and marketplace photos in the same order as ``get_all_photos``."""
+        rows = self.db.scalars(
+            select(Photo).where(Photo.conversation_id.in_(conv_ids))
+            .order_by(Photo.marketplace.is_not(None), Photo.display_order)
+        )
+        photos: dict[str, list[Photo]] = {}
+        for row in rows:
+            photos.setdefault(row.conversation_id, []).append(row)
+        return photos
+
     def remove_photo(self, conv_id: str, photo_id: str) -> bool:
         photo = self.db.query(Photo).filter(Photo.id == photo_id, Photo.conversation_id == conv_id).first()
         if not photo:
@@ -420,6 +431,16 @@ class ListingRepo:
 
     def get_current(self, conv_id: str) -> Listing | None:
         return self.db.query(Listing).filter(Listing.conversation_id == conv_id).first()
+
+    def current_revisions_for(self, conv_ids: list[str]) -> dict[str, tuple[Conversation, ListingRevision | None]]:
+        """Seller-visible conversations with their current revision, if any."""
+        rows = self.db.execute(
+            select(Conversation, ListingRevision)
+            .outerjoin(Listing, Listing.conversation_id == Conversation.id)
+            .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .where(Conversation.id.in_(conv_ids))
+        )
+        return {conv.id: (conv, revision) for conv, revision in rows}
 
     def insert_revision(
         self,
@@ -1189,6 +1210,16 @@ class RegistryRepo:
             FieldRegistry.category_path,
             FieldRegistry.normalized_label,
         ).all()
+
+    def fields_for_categories(self, paths: set[str]) -> list[FieldRegistry]:
+        """General fields and the requested categories' own fields."""
+        return list(self.db.scalars(
+            select(FieldRegistry).options(load_only(
+                FieldRegistry.marketplace, FieldRegistry.category_path,
+                FieldRegistry.normalized_label, FieldRegistry.known_options,
+            )).where(or_(FieldRegistry.category_path.is_(None), FieldRegistry.category_path.in_(paths)))
+            .order_by(FieldRegistry.marketplace, FieldRegistry.category_path, FieldRegistry.normalized_label)
+        ))
 
 
 class FillLogRepo:

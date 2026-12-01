@@ -36,7 +36,7 @@ from anteroom.services.marketplace_accounts import SignInRequired
 from anteroom.services.relay_client import RelayError
 from anteroom.services.native_form import vendoo_form
 from anteroom.services import marketplace_schemas
-from anteroom.services.direct_preflight import Context, gap, requirement, seeded_leaf
+from anteroom.services.direct_preflight import Context, gap, requirement
 from anteroom.services.stock_locations import stock_location
 from anteroom.services.user_settings import get_ebay_listing_defaults, get_package_dimensions
 from anteroom.services.vendoo_specifics import is_not_applicable
@@ -1227,15 +1227,14 @@ def requirements(snapshot: dict, context: Context) -> list[dict]:
 
     if not direct_category_id(snapshot, "ebay"):
         found.append(gap("direct_category_ids.ebay", "Choose an eBay category."))
-    if seeded_leaf(context.db, "ebay", direct_category_id(snapshot, "ebay")) is False:
+    if context.is_leaf("ebay", direct_category_id(snapshot, "ebay")) is False:
         found.append(gap("direct_category_ids.ebay", "That eBay category has subcategories. Choose the most specific one."))
-    found.extend(_cached_aspect_gaps(snapshot, form))
+    found.extend(_cached_aspect_gaps(snapshot, form, context))
     return found
 
 
-def _cached_aspect_gaps(snapshot: dict, form: dict) -> list[dict]:
+def _cached_aspect_gaps(snapshot: dict, form: dict, context: Context | None = None) -> list[dict]:
     """Advisory eBay aspect issues from the cached schema."""
-    from anteroom.services.category_fields import load_rows
     from anteroom.services.direct_categories import direct_category_id
     from anteroom.services.marketplace_schemas import EBAY_ASPECTS, ebay_schema_cache_key
 
@@ -1243,7 +1242,7 @@ def _cached_aspect_gaps(snapshot: dict, form: dict) -> list[dict]:
     if not re.fullmatch(r"[1-9]\d{0,14}", category):
         return []
     try:
-        rows = load_rows(ebay_schema_cache_key(EBAY_ASPECTS), category)
+        rows = (context or Context()).schema_rows(ebay_schema_cache_key(EBAY_ASPECTS), category)
     except Exception:  # noqa: BLE001 - a closed database only means the live check at List remains
         return []
     if not rows:

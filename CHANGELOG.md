@@ -6,6 +6,26 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1380 — 2026-12-01
+
+- Replace deleted or already-published Depop drafts automatically when Depop answers HTTP 404 instead of failing on every retry.
+
+## 0.1.1379 — 2026-12-01
+
+- Hosted warnings and errors now reach server logs with credentials and private diagnostic values removed, making problems easier to investigate.
+
+## 0.1.1378 — 2026-12-01
+
+- Show which listings need marketplace fields faster when you browse inventory.
+
+## 0.1.1377 — 2026-12-01
+
+- Default Poshmark pricing rules now use the $2.95 flat fee on sales under $15 and 20% from $15 up, with the fee note updated to match.
+
+## 0.1.1376 — 2026-12-01
+
+- Anteroom agents now show Depop publishing through Chrome and report the separate Cloud sign-in for sales checks, imports, and delists.
+
 ## 0.1.1375 — 2026-12-01
 
 - Depop now uses your connected Chrome for sales checks, imports, and delisting. Saved Depop Cloud sign-ins are removed, and Settings shows one Chrome sign-in row each for Depop and Mercari. Poshmark can still connect in Cloud.
