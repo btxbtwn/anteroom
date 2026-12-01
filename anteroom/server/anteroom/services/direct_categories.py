@@ -12,11 +12,13 @@ log = logging.getLogger("anteroom.direct_categories")
 _ID = re.compile(r"[1-9]\d{0,14}")
 
 
+def _category_title(listing: dict) -> str:
+    title = " ".join(str(listing.get("title") or "").split())
+    return "" if title.casefold() in {"draft listing", "new listing"} else title
+
+
 def search_text(listing: dict, evidence: str = "") -> str:
     """The few words eBay and Etsy can match a category from."""
-    title = " ".join(str(listing.get("title") or "").split())
-    if title.casefold() in {"draft listing", "new listing"}:
-        title = ""
     paths = listing.get("marketplace_categories")
     if not isinstance(paths, dict):
         paths = {}
@@ -29,7 +31,7 @@ def search_text(listing: dict, evidence: str = "") -> str:
         path = str(listing.get("category_path") or "")
     parts = [part.strip() for part in path.split(">") if part.strip()]
     context = " ".join(parts[1:] if len(parts) > 1 else parts)
-    text = " ".join(part for part in (context, title) if part)
+    text = " ".join(part for part in (context, _category_title(listing)) if part)
     if not text:
         text = " ".join(str(evidence or "").split())
     return text[:80]
@@ -105,8 +107,8 @@ def _etsy_department(path: str) -> str:
     return ""
 
 
-def pick_etsy_leaf(leaves: list[dict], query: str) -> dict[str, str] | None:
-    """Match the product type at the leaf first, then its department and ancestors."""
+def pick_etsy_leaf(leaves: list[dict], query: str, *, hint: str = "") -> dict[str, str] | None:
+    """Use the category path to constrain matches and the item type to refine broad apparel categories."""
     # General's apparel root names every kind of item, so its words choose nothing.
     parts = [part.strip() for part in query.split(">")]
     outside_apparel = len(parts) > 1 and parts[0].casefold() not in _APPAREL_ROOTS
@@ -118,7 +120,13 @@ def pick_etsy_leaf(leaves: list[dict], query: str) -> dict[str, str] | None:
     product_tokens = {word.rstrip("s") for word in _tokens(query.split(">")[-1])}
     # An adult Men's or Women's item stays in that department on Etsy, never Kids' or Baby.
     department = _department(query)
-    ranked: list[tuple[int, int, int, int, int, dict]] = []
+    hint_words = {word.rstrip("s") for word in _tokens(hint)}
+    if "tee" in hint_words:
+        hint_words.add("tshirt")
+    # Etsy groups women's button-down shirts with Blouses.
+    if department == "women" and "shirt" in hint_words:
+        hint_words.add("blouse")
+    ranked: list[tuple[tuple[int, ...], int, dict]] = []
     for leaf in leaves:
         path = str(leaf.get("path") or "")
         words = {word.rstrip("s") for word in _tokens(path)}
@@ -129,18 +137,37 @@ def pick_etsy_leaf(leaves: list[dict], query: str) -> dict[str, str] | None:
             continue
         if any(word in words and not tokens & asks for word, asks in _NARROW.items()):
             continue
-        if department and _etsy_department(path) not in ("", department):
+        target_department = _etsy_department(path) if department else ""
+        if department and target_department not in ("", department):
+            continue
+        product_score = len(product_tokens & words)
+        if not product_score:
             continue
         leaf_words = {word.rstrip("s") for word in _tokens(path.split(">")[-1])}
-        score = len(tokens & words)
-        product_score = len(product_tokens & words)
-        if product_score:
-            # Then the leaf that adds the fewest words of its own: "Hats & Caps" over "Hat Pins & Stick Pins".
-            ranked.append((len(product_tokens & leaf_words), product_score, score, -len(leaf_words - tokens), len(path), leaf))
+        # The hint distinguishes leaves inside the chosen apparel department.
+        # The category path still decides which garment family and niche are eligible.
+        in_clothing_department = bool(target_department and path.startswith("Clothing >"))
+        item_words = hint_words if in_clothing_department else set()
+        score = (
+            int(in_clothing_department and leaf_words == product_tokens),
+            len((leaf_words - product_tokens) & item_words),
+            len(product_tokens & leaf_words),
+            product_score,
+            len(tokens & words),
+            -len(leaf_words - tokens - item_words),
+        )
+        ranked.append((score, len(path), leaf))
     if not ranked:
         return None
-    ranked.sort(key=lambda item: item[:5], reverse=True)
-    leaf = ranked[0][5]
+    ranked.sort(key=lambda item: item[:2], reverse=True)
+    score, _, leaf = ranked[0]
+    _, _, leaf_overlap, _, _, extra_words_score = score
+    # A word shared by several equally plausible adult subtypes ("Tops") cannot distinguish them.
+    if (
+        department and str(leaf.get("path") or "").startswith("Clothing >")
+        and leaf_overlap and extra_words_score < 0 and len(ranked) > 1 and score == ranked[1][0]
+    ):
+        return None
     return {"id": str(leaf["id"]), "path": str(leaf.get("path") or leaf["id"])}
 
 
@@ -269,10 +296,10 @@ async def _ebay_leaf(query: str) -> dict[str, str] | None:
     return hit
 
 
-async def _etsy_leaf(query: str) -> dict[str, str] | None:
+async def _etsy_leaf(query: str, *, hint: str = "") -> dict[str, str] | None:
     from anteroom.services import marketplace_schemas
 
-    hit = pick_etsy_leaf(list(await marketplace_schemas.etsy_taxonomy()), query)
+    hit = pick_etsy_leaf(list(await marketplace_schemas.etsy_taxonomy()), query, hint=hint)
     if not hit:
         return None
     try:
@@ -284,6 +311,9 @@ async def _etsy_leaf(query: str) -> dict[str, str] | None:
 
 async def attach_direct_categories(listing: dict, evidence: str = "") -> dict[str, Any]:
     """Choose the live leaves and remember them on the listing. Vendoo's category ids stay as they are."""
+    from anteroom.services.category_lookup import analysis_category
+    from anteroom.services.seller_overrides import locked_paths
+
     current = listing.get("direct_category_ids")
     current = dict(current) if isinstance(current, dict) else {}
     query = search_text(listing, evidence)
@@ -292,17 +322,20 @@ async def attach_direct_categories(listing: dict, evidence: str = "") -> dict[st
     paths = listing.get("marketplace_categories")
     if not isinstance(paths, dict):
         paths = {}
-    etsy_query = str(paths.get("etsy") or listing.get("category_path") or query)
+    etsy_query = str(listing.get("category_path") or paths.get("ebay") or paths.get("etsy") or query)
+    etsy_hint = _category_title(listing) or analysis_category(evidence)
+    locks = locked_paths(listing)
     from anteroom.services.seller_region import seller_region
 
     site = (await asyncio.to_thread(seller_region)).ebay_marketplace
-    cache_query = "\n".join((query, etsy_query))
+    cache_query = "\n".join((query, etsy_query, etsy_hint))
     if site != "EBAY_US":
         cache_query += "\n" + site
     chosen = dict(current)
     if chosen.get("query") != cache_query:
         for key in ("ebay", "ebay_path", "etsy", "etsy_path", "poshmark", "depop", "mercari"):
-            chosen.pop(key, None)
+            if f"direct_category_ids.{key.removesuffix('_path')}" not in locks:
+                chosen.pop(key, None)
     markets = {market for market in ("ebay", "poshmark", "depop", "mercari")
                if not direct_category_id({"direct_category_ids": chosen}, market)}
     if site != "EBAY_US":
@@ -319,7 +352,7 @@ async def attach_direct_categories(listing: dict, evidence: str = "") -> dict[st
         ebay = await in_worker_session(tree_leaves, "ebay") if "ebay" in markets else []
         apply_agent_categories({**copy.deepcopy(listing), "direct_category_ids": chosen},
                                {**native_rows(), "ebay": ebay}, markets=markets)
-    if not direct_category_id({"direct_category_ids": chosen}, "ebay"):
+    if "direct_category_ids.ebay" not in locks and not direct_category_id({"direct_category_ids": chosen}, "ebay"):
         try:
             hit = await _ebay_leaf(query)
         except Exception as exc:  # noqa: BLE001 - generation continues on Vendoo's category
@@ -328,9 +361,9 @@ async def attach_direct_categories(listing: dict, evidence: str = "") -> dict[st
         if hit:
             chosen["ebay"] = hit["id"]
             chosen["ebay_path"] = hit["path"]
-    if not direct_category_id({"direct_category_ids": chosen}, "etsy"):
+    if "direct_category_ids.etsy" not in locks and not direct_category_id({"direct_category_ids": chosen}, "etsy"):
         try:
-            hit = await _etsy_leaf(etsy_query)
+            hit = await _etsy_leaf(etsy_query, hint=etsy_hint)
         except Exception as exc:  # noqa: BLE001 - generation continues on Vendoo's category
             log.info("No live Etsy category: %s", exc)
             hit = None
@@ -339,5 +372,10 @@ async def attach_direct_categories(listing: dict, evidence: str = "") -> dict[st
             chosen["etsy_path"] = hit["path"]
     if any(chosen.get(market) for market in ("ebay", "etsy", "poshmark", "depop", "mercari")):
         chosen["query"] = cache_query
+    else:
+        chosen.pop("query", None)
+    if chosen:
         listing["direct_category_ids"] = chosen
+    else:
+        listing.pop("direct_category_ids", None)
     return chosen
