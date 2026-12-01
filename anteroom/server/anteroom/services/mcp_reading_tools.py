@@ -324,7 +324,9 @@ async def _read_and_save(spec: dict[str, Any], remaining: float, deadline: float
         if spec["kind"] == "size_tag":
             reading = await size_tag_read.read_size_tag(spec["provider"], paths)
         else:
-            reading = await measure_read.read_measurements(spec["provider"], paths, spec["garment"])
+            reading = await measure_read.read_measurements(
+                spec["provider"], paths, spec["garment"], conversation_id=spec["conversation_id"],
+            )
     conv_id, save = spec["conversation_id"], spec["save"]
     if spec["kind"] == "size_tag":
         def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
@@ -606,7 +608,9 @@ async def read_before_generating(
                     def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
                         return _fold_size(db, conv, reading, True)
                 else:
-                    reading = await measure_read.read_measurements(spec["provider"], paths, spec["garment"])
+                    reading = await measure_read.read_measurements(
+                        spec["provider"], paths, spec["garment"], conversation_id=conv_id,
+                    )
 
                     def fold(db: Session, conv: Conversation) -> tuple[dict[str, Any], str | None]:
                         return _fold_measurements(db, conv, spec["garment"], reading, True)

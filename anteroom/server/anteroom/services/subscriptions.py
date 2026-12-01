@@ -1,15 +1,15 @@
-"""Hosted subscription tiers, Smart Credit weights, and per-seller usage metering.
+"""Hosted subscription tiers, Smart Credit weights, feature entitlements, and per-seller usage metering.
 
 Desktop execution (where ``service_context.current()`` is ``None``) uses the
 seller's own provider keys and is never metered or limited by subscription
 tiers. Hosted accounts default to the Free tier unless assigned another plan
 in ``seller_plans`` or matched by ``ANTEROOM_UNLIMITED_EMAILS``.
 
-Monthly cap enforcement stays OFF by default (``PLAN_LIMITS_ENFORCED = False``)
-across hosted web, iPhone/API, MCP, and background processing until an
-explicitly approved future release ships with a working upgrade path. Tiers,
-assignments, usage metering, and photo-credit refunds remain active while
-enforcement is off.
+Monthly cap and feature enforcement stays OFF by default
+(``PLAN_LIMITS_ENFORCED = False``) across hosted web, iPhone/API, MCP, and
+background processing until an explicitly approved future release ships with a
+working upgrade path. Tiers, assignments, usage metering, and refunds remain
+active while enforcement is off.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -33,19 +33,19 @@ from anteroom.services.service_context import current
 
 _EXEMPT_LISTED_ITEM: ContextVar[bool] = ContextVar("anteroom_exempt_listed_item", default=False)
 
-# Cap enforcement stays off until an explicitly approved release adds a working
-# self-serve upgrade path (see deploy/fly/README.md for activation prerequisites).
+# Cap and feature enforcement stays off until an explicitly approved release adds
+# a working self-serve upgrade path (see deploy/fly/README.md for prerequisites).
 PLAN_LIMITS_ENFORCED: bool = False
 
 
 def limits_enforced() -> bool:
-    """Return whether hosted Smart Credit and Free listed-item caps block requests."""
+    """Return whether hosted Smart Credit, listed-item, and feature gates block requests."""
     return PLAN_LIMITS_ENFORCED
 
 
 @contextmanager
 def exempt_listed_item_count():
-    """Exempt relists (take down + re-list of existing live items) from Free monthly item counting."""
+    """Exempt relists (take down + re-list of existing live items) from monthly item counting."""
     token = _EXEMPT_LISTED_ITEM.set(True)
     try:
         yield
@@ -56,19 +56,35 @@ def exempt_listed_item_count():
 def is_listed_item_exempt() -> bool:
     return _EXEMPT_LISTED_ITEM.get()
 
+
 REASON_CREDIT_LIMIT = "plan_credit_limit"
 REASON_LISTING_LIMIT = "plan_listing_limit"
+REASON_FEATURE_LOCKED = "plan_feature_locked"
 
 # Smart Credit weights (1 credit ≈ $0.02 COGS).
 AI_LISTING_CREDITS = 5
 PHOTO_CUTOUT_CREDITS = 1
 PHOTO_STUDIO_CREDITS = 5
+MEASUREMENT_READ_CREDITS = 4
+COMPS_REFRESH_CREDITS = 2
 
 KIND_AI_LISTING = "ai_listing"
 KIND_PHOTO_CUTOUT = "photo_cutout"
 KIND_PHOTO_STUDIO = "photo_studio"
 KIND_PHOTO_REFUND = "photo_refund"
+KIND_MEASUREMENT_READ = "measurement_read"
+KIND_MEASUREMENT_REFUND = "measurement_refund"
+KIND_COMPS_REFRESH = "comps_refresh"
+KIND_COMPS_REFUND = "comps_refund"
 KIND_LISTED_ITEM = "listed_item"
+
+FeatureName = Literal["core_sync", "growth_automations", "plaid_expenses", "mcp_access"]
+_FEATURE_LABELS: dict[FeatureName, tuple[str, str]] = {
+    "core_sync": ("Auto-delist and quantity sync", "Lister ($14.99/mo)"),
+    "growth_automations": ("Marketplace sharing, auto-offers, auto-relist, and scheduled automations", "Pro ($59.99/mo)"),
+    "plaid_expenses": ("Bank and card expense sync (Plaid)", "Pro ($59.99/mo)"),
+    "mcp_access": ("MCP agent access", "Pro ($59.99/mo)"),
+}
 
 BILLING_INTERVALS = frozenset({"monthly", "annual"})
 UNLIMITED_EMAILS_ENV = "ANTEROOM_UNLIMITED_EMAILS"
@@ -76,6 +92,22 @@ DEFAULT_UNLIMITED_EMAILS = frozenset({
     "cristianarielcanizares@gmail.com",
     "xyzcanizarez@gmail.com",
 })
+
+
+@dataclass(frozen=True)
+class PlanFeatures:
+    core_sync: bool = False
+    growth_automations: bool = False
+    plaid_expenses: bool = False
+    mcp_access: bool = False
+
+    def to_dict(self) -> dict[str, bool]:
+        return {
+            "core_sync": self.core_sync,
+            "growth_automations": self.growth_automations,
+            "plaid_expenses": self.plaid_expenses,
+            "mcp_access": self.mcp_access,
+        }
 
 
 @dataclass(frozen=True)
@@ -87,8 +119,13 @@ class PlanDefinition:
     annual_price_cents: int
     monthly_credits: int | None
     monthly_listed_items: int | None
+    credits_one_time: bool = False
+    features: PlanFeatures = PlanFeatures()
     public: bool = True
     recommended: bool = False
+
+    def has_feature(self, feature: FeatureName) -> bool:
+        return bool(getattr(self.features, feature))
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -98,7 +135,9 @@ class PlanDefinition:
             "monthly_price_cents": self.monthly_price_cents,
             "annual_price_cents": self.annual_price_cents,
             "monthly_credits": self.monthly_credits,
+            "credits_one_time": self.credits_one_time,
             "monthly_listed_items": self.monthly_listed_items,
+            "features": self.features.to_dict(),
             "recommended": self.recommended,
         }
 
@@ -107,52 +146,83 @@ PLANS: tuple[PlanDefinition, ...] = (
     PlanDefinition(
         id="free",
         name="Free",
-        tagline="Try Anteroom with real listings",
+        tagline="Try Anteroom with real listings and 25 starter credits",
         monthly_price_cents=0,
         annual_price_cents=0,
-        monthly_credits=50,
+        monthly_credits=25,
         monthly_listed_items=10,
+        credits_one_time=True,
+        features=PlanFeatures(
+            core_sync=False,
+            growth_automations=False,
+            plaid_expenses=False,
+            mcp_access=False,
+        ),
         public=True,
     ),
     PlanDefinition(
         id="lister",
         name="Lister",
-        tagline="Unlimited manual & bulk cross-listing",
+        tagline="Casual resellers with auto-delist and full native forms",
         monthly_price_cents=1499,
         annual_price_cents=14990,
-        monthly_credits=100,
+        monthly_credits=50,
         monthly_listed_items=None,
+        features=PlanFeatures(
+            core_sync=True,
+            growth_automations=False,
+            plaid_expenses=False,
+            mcp_access=False,
+        ),
         public=True,
     ),
     PlanDefinition(
-        id="starter",
-        name="Starter",
-        tagline="For part-time resellers using AI every week",
-        monthly_price_cents=2999,
-        annual_price_cents=29990,
-        monthly_credits=500,
+        id="growth",
+        name="Growth",
+        tagline="Part-time resellers using AI drafting every week",
+        monthly_price_cents=3499,
+        annual_price_cents=34990,
+        monthly_credits=400,
         monthly_listed_items=None,
+        features=PlanFeatures(
+            core_sync=True,
+            growth_automations=False,
+            plaid_expenses=False,
+            mcp_access=False,
+        ),
         public=True,
     ),
     PlanDefinition(
         id="pro",
         name="Pro",
-        tagline="Full-time resellers with AI drafting & AI Studio",
-        monthly_price_cents=4999,
-        annual_price_cents=49990,
-        monthly_credits=1200,
+        tagline="Full-time resellers with marketplace automations and P&L",
+        monthly_price_cents=5999,
+        annual_price_cents=59990,
+        monthly_credits=900,
         monthly_listed_items=None,
+        features=PlanFeatures(
+            core_sync=True,
+            growth_automations=True,
+            plaid_expenses=True,
+            mcp_access=True,
+        ),
         public=True,
         recommended=True,
     ),
     PlanDefinition(
         id="business",
         name="Business",
-        tagline="High-volume shops and teams",
-        monthly_price_cents=8999,
-        annual_price_cents=89990,
-        monthly_credits=2500,
+        tagline="High-volume shops with heavy AI drafting & AI Studio",
+        monthly_price_cents=9999,
+        annual_price_cents=99990,
+        monthly_credits=1400,
         monthly_listed_items=None,
+        features=PlanFeatures(
+            core_sync=True,
+            growth_automations=True,
+            plaid_expenses=True,
+            mcp_access=True,
+        ),
         public=True,
     ),
     PlanDefinition(
@@ -163,6 +233,12 @@ PLANS: tuple[PlanDefinition, ...] = (
         annual_price_cents=0,
         monthly_credits=None,
         monthly_listed_items=None,
+        features=PlanFeatures(
+            core_sync=True,
+            growth_automations=True,
+            plaid_expenses=True,
+            mcp_access=True,
+        ),
         public=False,
     ),
 )
@@ -172,7 +248,7 @@ PUBLIC_PLANS: tuple[PlanDefinition, ...] = tuple(plan for plan in PLANS if plan.
 
 
 class PlanLimitError(HTTPException):
-    """Raised when a hosted seller exhausts a monthly Smart Credit or Free listed-item limit."""
+    """Raised when a hosted seller exhausts a Smart Credit, listed-item, or feature limit."""
 
     def __init__(self, detail: str, *, reason: str):
         super().__init__(status_code=402, detail=detail, headers={"X-Anteroom-Reason": reason})
@@ -262,6 +338,32 @@ def credits_used(db: Session, user_id: str, period: str) -> int:
     return max(0, int(total or 0))
 
 
+def _free_plan_since(db: Session, user_id: str) -> datetime | None:
+    """Start timestamp of an explicit Free plan row (e.g., after a downgrade), else None."""
+    row = db.scalar(select(SellerPlan).where(SellerPlan.user_id == user_id))
+    if row is not None and row.plan_id == "free":
+        return row.updated_at
+    return None
+
+
+def lifetime_credits_used(db: Session, user_id: str, *, since: datetime | None = None) -> int:
+    """Cumulative Smart Credits spent across periods (used for Free's one-time allowance)."""
+    filters = [
+        PlanUsageEvent.user_id == user_id,
+        PlanUsageEvent.kind != KIND_LISTED_ITEM,
+    ]
+    if since is not None:
+        filters.append(PlanUsageEvent.created_at >= since)
+    total = db.scalar(select(func.coalesce(func.sum(PlanUsageEvent.credits), 0)).where(*filters))
+    return max(0, int(total or 0))
+
+
+def credits_used_for_plan(db: Session, user_id: str, plan: PlanDefinition, period: str) -> int:
+    if plan.credits_one_time:
+        return lifetime_credits_used(db, user_id, since=_free_plan_since(db, user_id))
+    return credits_used(db, user_id, period)
+
+
 def listed_items_used(db: Session, user_id: str, period: str) -> int:
     total = db.scalar(
         select(func.count(func.distinct(PlanUsageEvent.conversation_id))).where(
@@ -275,13 +377,15 @@ def listed_items_used(db: Session, user_id: str, period: str) -> int:
 
 
 def _credit_limit_message(plan: PlanDefinition, *, needed: int, remaining: int, action: str) -> str:
+    allowance = "one-time starter" if plan.credits_one_time else "monthly"
+    window = "" if plan.credits_one_time else " this month"
     if remaining <= 0:
         return (
-            f"You've used all {plan.monthly_credits:,} Smart Credits on your {plan.name} plan this month. "
+            f"You've used all {plan.monthly_credits:,} {allowance} Smart Credits on your {plan.name} plan{window}. "
             f"Manual listing and editing still work; upgrade in Settings → Usage for more AI {action}."
         )
     return (
-        f"This {action} needs {needed} Smart Credits, and you have {remaining} left on your {plan.name} plan this month. "
+        f"This {action} needs {needed} Smart Credits, and you have {remaining} left on your {plan.name} plan{window}. "
         f"Upgrade in Settings → Usage or choose fewer items."
     )
 
@@ -289,9 +393,68 @@ def _credit_limit_message(plan: PlanDefinition, *, needed: int, remaining: int, 
 def _listing_limit_message(plan: PlanDefinition) -> str:
     return (
         f"You've reached the {plan.monthly_listed_items}-item monthly listing limit on the {plan.name} plan. "
-        f"You can still cross-list those {plan.monthly_listed_items} items to more marketplaces, update, or delist; "
-        f"upgrade to Lister ($14.99/mo) in Settings → Usage for unlimited manual & bulk listing."
+        "You can still cross-list items you've already listed this month, update, relist, or delist. "
+        "Paid plans include unlimited listings. Upgrade in Settings → Usage."
     )
+
+
+def _feature_locked_message(plan: PlanDefinition, feature: FeatureName) -> str:
+    label, target = _FEATURE_LABELS[feature]
+    return f"{label} require the {target} plan (current plan: {plan.name}). Upgrade in Settings → Usage."
+
+
+def require_feature(db: Session, feature: FeatureName) -> None:
+    """Enforce a plan-level feature entitlement when hosted enforcement is active.
+
+    Desktop execution (no active service context) is never restricted. Hosted
+    execution fails closed if called outside a verified seller context.
+    """
+    active = _active_seller()
+    if active is None or not limits_enforced():
+        return
+    user_id, email = active
+    plan, _ = resolve_plan(db, user_id, email)
+    if not plan.has_feature(feature):
+        raise PlanLimitError(_feature_locked_message(plan, feature), reason=REASON_FEATURE_LOCKED)
+
+
+def _charge_credits_in_tx(
+    db: Session,
+    *,
+    kind: str,
+    cost: int,
+    action: str,
+    conversation_id: str | None = None,
+    reference_id: str | None = None,
+    now: datetime | None = None,
+) -> tuple[int, str]:
+    active = _active_seller()
+    if active is None:
+        return 0, ""
+    user_id, email = active
+    _lock_seller_usage(db, user_id)
+    plan, _ = resolve_plan(db, user_id, email)
+    period = current_period(now)
+    if limits_enforced() and plan.monthly_credits is not None:
+        used = credits_used_for_plan(db, user_id, plan, period)
+        remaining = max(0, plan.monthly_credits - used)
+        if used + cost > plan.monthly_credits:
+            raise PlanLimitError(
+                _credit_limit_message(plan, needed=cost, remaining=remaining, action=action),
+                reason=REASON_CREDIT_LIMIT,
+            )
+    db.add(
+        PlanUsageEvent(
+            user_id=user_id,
+            period=period,
+            kind=kind,
+            credits=cost,
+            conversation_id=conversation_id,
+            reference_id=reference_id,
+            created_at=now or datetime.now(UTC),
+        )
+    )
+    return cost, period
 
 
 def charge_ai_listing(
@@ -306,33 +469,118 @@ def charge_ai_listing(
     Returns the credits charged (``0`` on desktop). Does not commit; the caller
     commits atomically alongside enqueuing the draft task.
     """
+    cost, _period = _charge_credits_in_tx(
+        db,
+        kind=KIND_AI_LISTING,
+        cost=AI_LISTING_CREDITS,
+        action="listing generation",
+        conversation_id=conversation_id,
+        reference_id=reference_id,
+        now=now,
+    )
+    return cost
+
+
+def charge_comps_refresh(
+    db: Session,
+    conversation_id: str,
+    *,
+    reference_id: str | None = None,
+    now: datetime | None = None,
+) -> tuple[int, str]:
+    """Record (and enforce when active) Smart Credits for a standalone sold-comps search and commit."""
+    cost, period = _charge_credits_in_tx(
+        db,
+        kind=KIND_COMPS_REFRESH,
+        cost=COMPS_REFRESH_CREDITS,
+        action="sold comps lookup",
+        conversation_id=conversation_id,
+        reference_id=reference_id,
+        now=now,
+    )
+    if cost > 0:
+        db.commit()
+    return cost, period
+
+
+def refund_comps_refresh(
+    db: Session,
+    conversation_id: str,
+    credits: int,
+    *,
+    period: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Refund reserved sold-comps credits when a standalone lookup fails, aborts, or returns no results."""
+    if credits <= 0:
+        return
     active = _active_seller()
     if active is None:
-        return 0
-    user_id, email = active
-    _lock_seller_usage(db, user_id)
-    plan, _ = resolve_plan(db, user_id, email)
-    period = current_period(now)
-    if limits_enforced() and plan.monthly_credits is not None:
-        used = credits_used(db, user_id, period)
-        remaining = max(0, plan.monthly_credits - used)
-        if used + AI_LISTING_CREDITS > plan.monthly_credits:
-            raise PlanLimitError(
-                _credit_limit_message(plan, needed=AI_LISTING_CREDITS, remaining=remaining, action="listing generation"),
-                reason=REASON_CREDIT_LIMIT,
-            )
+        return
+    user_id, _ = active
     db.add(
         PlanUsageEvent(
             user_id=user_id,
-            period=period,
-            kind=KIND_AI_LISTING,
-            credits=AI_LISTING_CREDITS,
+            period=period or current_period(now),
+            kind=KIND_COMPS_REFUND,
+            credits=-credits,
+            conversation_id=conversation_id,
+            created_at=now or datetime.now(UTC),
+        )
+    )
+    db.commit()
+
+
+def reserve_measurement_credit(
+    db: Session,
+    conversation_id: str | None = None,
+    *,
+    reference_id: str | None = None,
+    now: datetime | None = None,
+) -> tuple[int, str]:
+    """Atomically meter (and enforce when active) credits for a yardstick measurement read before calling the model."""
+    cost, period = _charge_credits_in_tx(
+        db,
+        kind=KIND_MEASUREMENT_READ,
+        cost=MEASUREMENT_READ_CREDITS,
+        action="measurement read",
+        conversation_id=conversation_id,
+        reference_id=reference_id,
+        now=now,
+    )
+    if cost > 0:
+        db.commit()
+    return cost, period
+
+
+def refund_measurement_credit(
+    db: Session,
+    credits: int,
+    *,
+    conversation_id: str | None = None,
+    reference_id: str | None = None,
+    period: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Refund reserved measurement credits into the period originally charged when the vision call fails."""
+    if credits <= 0:
+        return
+    active = _active_seller()
+    if active is None:
+        return
+    user_id, _ = active
+    db.add(
+        PlanUsageEvent(
+            user_id=user_id,
+            period=period or current_period(now),
+            kind=KIND_MEASUREMENT_REFUND,
+            credits=-credits,
             conversation_id=conversation_id,
             reference_id=reference_id,
             created_at=now or datetime.now(UTC),
         )
     )
-    return AI_LISTING_CREDITS
+    db.commit()
 
 
 def check_photo_batch(
@@ -352,7 +600,7 @@ def check_photo_batch(
         return
     _kind, per_photo = photo_credit_cost(options)
     needed = count * per_photo
-    used = credits_used(db, user_id, current_period(now))
+    used = credits_used_for_plan(db, user_id, plan, current_period(now))
     remaining = max(0, plan.monthly_credits - used)
     if used + needed > plan.monthly_credits:
         raise PlanLimitError(
@@ -370,35 +618,19 @@ def reserve_photo_credit(
     now: datetime | None = None,
 ) -> tuple[int, str]:
     """Atomically meter (and enforce when active) credits for one AI Studio photo call before hitting Photoroom."""
-    active = _active_seller()
-    if active is None:
-        return 0, ""
-    user_id, email = active
-    _lock_seller_usage(db, user_id)
-    plan, _ = resolve_plan(db, user_id, email)
     kind, cost = photo_credit_cost(options)
-    period = current_period(now)
-    if limits_enforced() and plan.monthly_credits is not None:
-        used = credits_used(db, user_id, period)
-        remaining = max(0, plan.monthly_credits - used)
-        if used + cost > plan.monthly_credits:
-            raise PlanLimitError(
-                _credit_limit_message(plan, needed=cost, remaining=remaining, action="AI Studio edit"),
-                reason=REASON_CREDIT_LIMIT,
-            )
-    db.add(
-        PlanUsageEvent(
-            user_id=user_id,
-            period=period,
-            kind=kind,
-            credits=cost,
-            conversation_id=conversation_id,
-            reference_id=photo_id,
-            created_at=now or datetime.now(UTC),
-        )
+    charged, period = _charge_credits_in_tx(
+        db,
+        kind=kind,
+        cost=cost,
+        action="AI Studio edit",
+        conversation_id=conversation_id,
+        reference_id=photo_id,
+        now=now,
     )
-    db.commit()
-    return cost, period
+    if charged > 0:
+        db.commit()
+    return charged, period
 
 
 def refund_photo_credit(
@@ -451,7 +683,7 @@ def check_listed_item_allowance(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Unlocked pre-check before Chrome preview / photo capture for Free-tier item cap when active."""
+    """Unlocked pre-check before Chrome preview / photo capture for monthly listed-item caps when active."""
     active = _active_seller()
     if active is None or not limits_enforced():
         return
@@ -473,7 +705,7 @@ def require_and_record_listed_item(
     marketplace: str,
     now: datetime | None = None,
 ) -> None:
-    """Atomically meter (and enforce when active) the Free-tier monthly distinct-item cap in the caller's tx."""
+    """Atomically meter (and enforce when active) the monthly distinct-item cap in the caller's tx."""
     active = _active_seller()
     if active is None:
         return
@@ -506,21 +738,27 @@ def seller_subscription_summary(
     email: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Current plan, monthly Smart Credit balance, listed items, and public catalog for Settings → Usage."""
+    """Current plan, Smart Credit balance, listed items, feature flags, and public catalog for Settings → Usage."""
     instant = (now or datetime.now(UTC)).astimezone(UTC)
     period = current_period(instant)
     plan, billing_interval = resolve_plan(db, user_id, email)
+    credit_filters = [
+        PlanUsageEvent.user_id == user_id,
+        PlanUsageEvent.kind != KIND_LISTED_ITEM,
+    ]
+    if plan.credits_one_time:
+        free_since = _free_plan_since(db, user_id)
+        if free_since is not None:
+            credit_filters.append(PlanUsageEvent.created_at >= free_since)
+    else:
+        credit_filters.append(PlanUsageEvent.period == period)
     rows = db.execute(
         select(
             PlanUsageEvent.kind,
             func.count(PlanUsageEvent.id),
             func.coalesce(func.sum(PlanUsageEvent.credits), 0),
         )
-        .where(
-            PlanUsageEvent.user_id == user_id,
-            PlanUsageEvent.period == period,
-            PlanUsageEvent.kind != KIND_LISTED_ITEM,
-        )
+        .where(*credit_filters)
         .group_by(PlanUsageEvent.kind)
     ).all()
 
@@ -539,7 +777,9 @@ def seller_subscription_summary(
             "monthly_price_cents": plan.monthly_price_cents,
             "annual_price_cents": plan.annual_price_cents,
             "monthly_credits": plan.monthly_credits,
+            "credits_one_time": plan.credits_one_time,
             "monthly_listed_items": plan.monthly_listed_items,
+            "features": plan.features.to_dict(),
             "billing_interval": billing_interval,
             "unlimited": plan.monthly_credits is None and plan.monthly_listed_items is None,
         },
@@ -550,6 +790,7 @@ def seller_subscription_summary(
             "used": used_credits,
             "limit": plan.monthly_credits,
             "remaining": None if plan.monthly_credits is None else max(0, plan.monthly_credits - used_credits),
+            "one_time": plan.credits_one_time,
             "breakdown": {
                 KIND_AI_LISTING: {
                     "count": by_kind.get(KIND_AI_LISTING, (0, 0))[0],
@@ -567,6 +808,22 @@ def seller_subscription_summary(
                     "count": by_kind.get(KIND_PHOTO_REFUND, (0, 0))[0],
                     "credits": by_kind.get(KIND_PHOTO_REFUND, (0, 0))[1],
                 },
+                KIND_MEASUREMENT_READ: {
+                    "count": by_kind.get(KIND_MEASUREMENT_READ, (0, 0))[0],
+                    "credits": by_kind.get(KIND_MEASUREMENT_READ, (0, 0))[1],
+                },
+                KIND_MEASUREMENT_REFUND: {
+                    "count": by_kind.get(KIND_MEASUREMENT_REFUND, (0, 0))[0],
+                    "credits": by_kind.get(KIND_MEASUREMENT_REFUND, (0, 0))[1],
+                },
+                KIND_COMPS_REFRESH: {
+                    "count": by_kind.get(KIND_COMPS_REFRESH, (0, 0))[0],
+                    "credits": by_kind.get(KIND_COMPS_REFRESH, (0, 0))[1],
+                },
+                KIND_COMPS_REFUND: {
+                    "count": by_kind.get(KIND_COMPS_REFUND, (0, 0))[0],
+                    "credits": by_kind.get(KIND_COMPS_REFUND, (0, 0))[1],
+                },
             },
         },
         "listed_items": {
@@ -578,6 +835,8 @@ def seller_subscription_summary(
             KIND_AI_LISTING: AI_LISTING_CREDITS,
             KIND_PHOTO_CUTOUT: PHOTO_CUTOUT_CREDITS,
             KIND_PHOTO_STUDIO: PHOTO_STUDIO_CREDITS,
+            KIND_MEASUREMENT_READ: MEASUREMENT_READ_CREDITS,
+            KIND_COMPS_REFRESH: COMPS_REFRESH_CREDITS,
             "manual_listing": 0,
         },
         "plans": [item.to_public_dict() for item in PUBLIC_PLANS],
@@ -739,6 +998,7 @@ def list_seller_plans(
                 "updated_at": _iso_or_none(row.updated_at) if row is not None else None,
                 "credits_used": credits_by_user.get(uid, 0),
                 "monthly_credits": plan_def.monthly_credits,
+                "credits_one_time": plan_def.credits_one_time,
                 "listed_items_used": items_by_user.get(uid, 0),
                 "monthly_listed_items": plan_def.monthly_listed_items,
             })
@@ -777,6 +1037,7 @@ def list_seller_plans(
                 "updated_at": _iso_or_none(row["updated_at"]),
                 "credits_used": max(0, int(row["credits_used"] or 0)),
                 "monthly_credits": plan_def.monthly_credits,
+                "credits_one_time": plan_def.credits_one_time,
                 "listed_items_used": int(row["listed_items_used"] or 0),
                 "monthly_listed_items": plan_def.monthly_listed_items,
             })

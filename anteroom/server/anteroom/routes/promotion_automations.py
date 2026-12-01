@@ -91,6 +91,9 @@ def delete(automation_id: str, db: Session = Depends(get_db, scope="function")):
 
 @router.post("/{automation_id}/enable")
 def enable(automation_id: str, body: Confirm, db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import subscriptions
+
+    subscriptions.require_feature(db, "growth_automations")
     try:
         return promotion_automations.enable(db, automation_id)
     except PromotionError as exc:

@@ -84,12 +84,29 @@ function formatPlanSummary(plan: SubscriptionPlanOption): string {
   const credits =
     plan.monthly_credits === null
       ? "Unlimited Smart Credits"
-      : `${plan.monthly_credits.toLocaleString()} Smart Credits/mo`;
-  return `${items} · ${credits}`;
+      : plan.credits_one_time
+        ? `${plan.monthly_credits.toLocaleString()} starter Smart Credits (one-time)`
+        : `${plan.monthly_credits.toLocaleString()} Smart Credits/mo`;
+  const extras: string[] = [];
+  if (plan.features.growth_automations) {
+    extras.push("Automations, Plaid & MCP");
+  } else if (plan.features.core_sync) {
+    extras.push("Auto-delist & Qty sync");
+  }
+  return [items, credits, ...extras].join(" · ");
 }
 
 function PlanBreakdown({ data }: { data: SubscriptionSummary }) {
-  const { ai_listing, photo_cutout, photo_studio, photo_refund } = data.credits.breakdown;
+  const {
+    ai_listing,
+    photo_cutout,
+    photo_studio,
+    photo_refund,
+    measurement_read,
+    measurement_refund,
+    comps_refresh,
+    comps_refund,
+  } = data.credits.breakdown;
   const parts: string[] = [];
   if (ai_listing.count > 0) {
     parts.push(`${ai_listing.count.toLocaleString()} AI listing${ai_listing.count === 1 ? "" : "s"} (${ai_listing.credits.toLocaleString()} cr)`);
@@ -100,11 +117,27 @@ function PlanBreakdown({ data }: { data: SubscriptionSummary }) {
   if (photo_studio.count > 0) {
     parts.push(`${photo_studio.count.toLocaleString()} AI Studio edit${photo_studio.count === 1 ? "" : "s"} (${photo_studio.credits.toLocaleString()} cr)`);
   }
-  if (photo_refund.count > 0) {
-    parts.push(`${photo_refund.count.toLocaleString()} refunded (${photo_refund.credits.toLocaleString()} cr)`);
+  if (measurement_read.count > 0) {
+    parts.push(
+      `${measurement_read.count.toLocaleString()} measurement read${measurement_read.count === 1 ? "" : "s"} (${measurement_read.credits.toLocaleString()} cr)`,
+    );
+  }
+  if (comps_refresh.count > 0) {
+    parts.push(
+      `${comps_refresh.count.toLocaleString()} comps refresh${comps_refresh.count === 1 ? "" : "es"} (${comps_refresh.credits.toLocaleString()} cr)`,
+    );
+  }
+  const refundCount = photo_refund.count + measurement_refund.count + comps_refund.count;
+  const refundCredits = photo_refund.credits + measurement_refund.credits + comps_refund.credits;
+  if (refundCount > 0) {
+    parts.push(`${refundCount.toLocaleString()} refunded (${refundCredits.toLocaleString()} cr)`);
   }
   if (parts.length === 0) {
-    return <SettingsNote>No Smart Credits spent yet this month.</SettingsNote>;
+    return (
+      <SettingsNote>
+        {data.credits.one_time ? "No starter Smart Credits spent yet." : "No Smart Credits spent yet this month."}
+      </SettingsNote>
+    );
   }
   return <SettingsNote>{parts.join(" · ")}</SettingsNote>;
 }
@@ -188,7 +221,11 @@ export function PlanSettings() {
 
             <SettingsRow
               title="Smart Credits"
-              description={`Resets ${formatResetDate(data.resets_at)} (UTC)`}
+              description={
+                data.credits.one_time
+                  ? "One-time starter allowance"
+                  : `Resets ${formatResetDate(data.resets_at)} (UTC)`
+              }
               inlineControl
               control={
                 <span
@@ -213,12 +250,15 @@ export function PlanSettings() {
               <PlanBreakdown data={data} />
               {creditExhausted && limitsEnforced && (
                 <SettingsNote tone="error">
-                  Monthly Smart Credits are used up. Manual listing, editing, updates, and delisting still work.
+                  {data.credits.one_time
+                    ? "Starter Smart Credits are used up. Manual listing, editing, updates, and delisting still work."
+                    : "Monthly Smart Credits are used up. Manual listing, editing, updates, and delisting still work."}
                 </SettingsNote>
               )}
               {creditExhausted && !limitsEnforced && (
                 <SettingsNote>
-                  You’ve passed this plan’s {creditLimit.toLocaleString()}-credit monthly allowance (
+                  You’ve passed this plan’s {creditLimit.toLocaleString()}-credit{" "}
+                  {data.credits.one_time ? "one-time starter" : "monthly"} allowance (
                   {data.credits.used.toLocaleString()} used). Caps aren’t enforced yet, so AI drafting and AI Studio
                   continue working.
                 </SettingsNote>
@@ -230,7 +270,7 @@ export function PlanSettings() {
               description={
                 itemLimit === null
                   ? "Manual listing, imports, and bulk cross-listing never use Smart Credits."
-                  : "Cross-listing the same item to additional marketplaces counts once."
+                  : "Cross-listing the same item to additional marketplaces counts once. Relists don’t count."
               }
               inlineControl
               control={
@@ -251,14 +291,15 @@ export function PlanSettings() {
               )}
               {itemExhausted && limitsEnforced && (
                 <SettingsNote tone="error">
-                  You’ve reached this month’s {itemLimit}-item Free limit. Upgrade to Lister ($14.99/mo) for unlimited
-                  manual and bulk cross-listing.
+                  You’ve reached this month’s {itemLimit}-item {data.plan.name} limit. Paid plans include unlimited listings.
+                  Upgrade in Settings → Usage.
                 </SettingsNote>
               )}
               {itemExhausted && !limitsEnforced && (
                 <SettingsNote>
-                  You’ve passed the {itemLimit}-item Free monthly threshold ({data.listed_items.used.toLocaleString()}{" "}
-                  listed). Listing caps aren’t enforced yet, so manual, bulk, and cross-listing continue working.
+                  You’ve passed the {itemLimit}-item {data.plan.name} monthly threshold (
+                  {data.listed_items.used.toLocaleString()} listed). Listing caps aren’t enforced yet, so manual, bulk,
+                  and cross-listing continue working.
                 </SettingsNote>
               )}
             </SettingsRow>
@@ -266,7 +307,8 @@ export function PlanSettings() {
             <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
               Smart Credit rates: AI listing {data.credit_weights.ai_listing} credits · Background removal{" "}
               {data.credit_weights.photo_cutout} credit · AI Studio edit {data.credit_weights.photo_studio} credits ·
-              Manual &amp; bulk cross-listing 0 credits.
+              Measurement read {data.credit_weights.measurement_read} credits · Comps refresh{" "}
+              {data.credit_weights.comps_refresh} credits · Manual &amp; bulk cross-listing 0 credits.
             </p>
           </>
         )}
@@ -317,8 +359,9 @@ export function PlanSettings() {
             );
           })}
           <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
-            Every paid plan includes all 5 marketplaces, bulk cross-listing, auto-delist, auto-relist, MCP, and
-            analytics. Unused Smart Credits reset on the 1st of each UTC month.
+            Every paid plan includes unlimited manual and bulk cross-listing across all 5 marketplaces, native listing
+            forms, auto-delist, and quantity sync. Pro and Business unlock sharing, auto-offers, auto-relist, Plaid
+            P&amp;L, and MCP. Paid Smart Credits reset on the 1st of each UTC month.
             {!limitsEnforced
               ? " Self-serve plan upgrades aren’t open yet; plan limits stay off until upgrades are available."
               : ""}

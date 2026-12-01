@@ -103,12 +103,14 @@ for (const scheme of ["light", "dark"] as const) {
       const plan = page.locator("#subscription-plan");
       await expect(plan.getByText("Free", { exact: true }).first()).toBeVisible();
       await expect(plan.getByText(/Usage is tracked for preview\./)).toBeVisible();
-      await expect(plan.getByText(/\/ 50/)).toBeVisible();
-      await expect(plan.getByText(/\/ 10/)).toBeVisible();
+      await expect(plan.getByText("0 / 25", { exact: true })).toBeVisible();
+      await expect(plan.getByText("0 / 10", { exact: true })).toBeVisible();
       const tiers = page.locator("#subscription-tiers");
-      await expect(tiers.getByText("$49.99/mo")).toBeVisible();
+      await expect(tiers.getByText(/^Unlimited items listed/)).toHaveCount(4);
+      await expect(tiers.getByText(/^10 items listed\/mo/)).toBeVisible();
+      await expect(tiers.getByText("$59.99/mo")).toBeVisible();
       await tiers.getByRole("button", { name: "Annual (2 mo free)", exact: true }).click();
-      await expect(tiers.getByText("$499.90/yr")).toBeVisible();
+      await expect(tiers.getByText("$599.90/yr")).toBeVisible();
       await tiers.getByRole("button", { name: "Monthly", exact: true }).click();
       const usage = page.locator("#managed-usage");
       const downloadCsv = page.getByRole("button", { name: "Download CSV" });
