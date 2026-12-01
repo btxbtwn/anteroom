@@ -276,6 +276,36 @@ class SaleDelistFollowupTest(unittest.TestCase):
         self.ebay.assert_not_awaited()
         self.assertEqual(self.bridge.await_count, 0)
 
+    def test_sweep_only_queries_marketplace_detected_sales(self):
+        from sqlalchemy import event
+
+        self._sold(marketplace="depop", source="vendoo")
+        self.db.add(MarketplaceSale(
+            marketplace="poshmark", order_id="o2", line_id="o2-line", listing_id="p-seller", quantity=1,
+            conversation_id=self.conv.id, order_status="paid", source="seller",
+            sold_at=datetime.now(UTC).replace(tzinfo=None), received_at=datetime.now(UTC).replace(tzinfo=None),
+        ))
+        self.db.commit()
+        # Full still_listed still surfaces seller/vendoo sales for UI alerts.
+        self.assertEqual(len(self._still()), 1)
+
+        statements = []
+
+        def record(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        engine = self.db.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            self.assertEqual(followup.still_listed(self.db, detected_only=True), [])
+            self.assertEqual(followup._sweep(self.db, act=True), [])
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        # Neither call loaded conversations or marketplace_listings because SQL filtered out vendoo/seller sales.
+        self.assertTrue(any("FROM marketplace_sales" in sql for sql in statements), statements)
+        self.assertFalse(any("FROM conversations" in sql for sql in statements), statements)
+        self.assertFalse(any("FROM marketplace_listings" in sql for sql in statements), statements)
+
     def test_chrome_away_never_holds_up_the_ebay_and_etsy_delists(self):
         from types import SimpleNamespace
 

@@ -30,14 +30,14 @@ class ItemSummary:
     notes: str | None
 
 
-def summary_columns(db: Session) -> tuple:
+def summary_columns(db: Session, keys: tuple[str, ...] = SUMMARY_NOTE_KEYS) -> tuple:
     """The columns of an ``ItemSummary``, in order."""
     return (Conversation.id, Conversation.title, Conversation.status,
-            note_fields(Conversation.notes, db.get_bind(), SUMMARY_NOTE_KEYS))
+            note_fields(Conversation.notes, db.get_bind(), keys))
 
 
-def item_summaries(db: Session, *criteria) -> list[ItemSummary]:
-    return [ItemSummary(*row) for row in db.execute(select(*summary_columns(db)).where(*criteria))]
+def item_summaries(db: Session, *criteria, keys: tuple[str, ...] = SUMMARY_NOTE_KEYS) -> list[ItemSummary]:
+    return [ItemSummary(*row) for row in db.execute(select(*summary_columns(db, keys)).where(*criteria))]
 
 
 class ListingDates(NamedTuple):

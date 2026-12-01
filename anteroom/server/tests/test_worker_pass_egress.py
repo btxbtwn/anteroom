@@ -333,3 +333,224 @@ def test_a_rule_turned_off_before_its_skipped_listings_stops_the_round(cloud, mo
     with Session(engine) as db:
         [run] = db.query(PromotionRun).all()
         assert (run.sent, run.skipped, run.failed, run.note) == (0, 0, 0, 'Turned off during the round.')
+
+
+def test_a_sale_delist_followup_sweep_skips_unchanged_shops_and_reads_narrow_columns(cloud):  # noqa: F811
+    """Cold follow-up sweep uses narrow projections and skips vendoo/seller sales; unchanged sweeps only check seller_changes."""
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.services import sale_delist_followup as followup
+    from anteroom.services.hosted_context import for_seller
+    from anteroom.services.service_context import use
+
+    _, engine = cloud
+    now = datetime.now(UTC).replace(tzinfo=None)
+    _seed(engine, now)
+    # Add recent vendoo and seller sales on live items: still_listed(detected_only=True) must never load them.
+    with Session(engine) as db:
+        db.add_all([
+            MarketplaceSale(
+                user_id=USER_ID, id='sale-vendoo-recent', marketplace='ebay', order_id='vo-1', line_id='vl-1',
+                listing_id='990001', conversation_id=f'item-{SOLD}', source='vendoo', quantity=1,
+                order_status='paid', state='matched', sold_at=now - timedelta(days=1), received_at=now - timedelta(days=1),
+            ),
+            MarketplaceSale(
+                user_id=USER_ID, id='sale-seller-recent', marketplace='depop', order_id='so-1', line_id='sl-1',
+                listing_id='d-recent', conversation_id=f'item-{SOLD + 1}', source='seller', quantity=1,
+                order_status='paid', state='matched', sold_at=now - timedelta(days=1), received_at=now - timedelta(days=1),
+            ),
+        ])
+        db.commit()
+
+    context = for_seller(USER_ID)
+    with use(context):
+        # Cold sweep: reads only marketplace-detected sales in window, with narrow conversation/listing columns.
+        with Sent(engine) as cold:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        cold.report('sale-delist follow-up (cold)')
+        assert cold.whole_rows() == {}, cold.whole_rows()
+        # Vendoo and seller sales were excluded in SQL, not fetched and dropped in Python.
+        assert not any(
+            'marketplace_sales.source IN' in sql and 'vendoo' in sql
+            for sql in cold.rows
+        )
+
+        # Steady-state unchanged sweep: skips still_listed completely, reading only seller_changes.
+        with Sent(engine) as warm:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        warm.report('sale-delist follow-up (steady-state)')
+        rows, size = warm.total
+        assert warm.rows_from('marketplace_sales') == 0
+        assert warm.rows_from('conversations') == 0
+        assert warm.rows_from('marketplace_listings') == 0
+        assert warm.rows_from('listings') == 0
+        assert warm.rows_from('listing_revisions') == 0
+        assert warm.rows_from('seller_changes') <= 3
+        assert size <= 500, (rows, size)
+
+
+def test_a_sale_delist_followup_sweep_wakes_on_changes_setting_flip_and_deadlines(cloud, monkeypatch):  # noqa: F811
+    """A cached quiet sweep still wakes immediately on a sale, listing edit, setting flip, retry, stale delete, or busy job."""
+    from anteroom.models.job import Job
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.models.user_preference import UserPreference
+    from anteroom.services import sale_delist_followup as followup
+    from anteroom.services.hosted_context import for_seller
+    from anteroom.services.service_context import use
+    from anteroom.services.vendoo_import import merge_notes
+
+    _, engine = cloud
+    base = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    clock = [base]
+    monkeypatch.setattr(followup, '_now', lambda: clock[0])
+
+    context = for_seller(USER_ID)
+    with use(context):
+        with context.session_factory() as db:
+            conv = Conversation(
+                title='Vintage denim jacket',
+                status='active',
+                notes=json.dumps({
+                    'sellerNotes': 'Heavy notes ' * 100,
+                    'vendooListingUrls': {
+                        'ebay': 'https://www.ebay.com/itm/111222333444',
+                        'poshmark': 'https://poshmark.com/listing/Denim-0000000000000000000000aa',
+                        'depop': 'https://www.depop.com/products/shop-denim-jacket-1234/',
+                    },
+                }),
+            )
+            db.add(conv)
+            db.flush()
+            conv_id = conv.id
+            db.add(MarketplaceListing(
+                conversation_id=conv_id, marketplace='ebay', state='published',
+                listing_id='111222333444', listing_url='https://www.ebay.com/itm/111222333444',
+                listed_at=(base - timedelta(days=5)).replace(tzinfo=None),
+                ebay_images=['x' * 500],
+            ))
+            db.commit()
+
+        # 1. Initial quiet sweep (no sales yet): warms cache with act=False.
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=False) == []
+        with Sent(engine) as skipped:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=False) == []
+        assert skipped.rows_from('marketplace_sales') == 0
+
+        # 2. New marketplace sale commits ('sales' topic): wakes sweep immediately and pins targets even with act=False.
+        with context.session_factory() as db:
+            sale = MarketplaceSale(
+                marketplace='depop', order_id='depop-1', line_id='depop-1-line',
+                listing_id='shop-denim-jacket-1234', conversation_id=conv_id,
+                source='marketplace', quantity=1, order_status='paid', state='new',
+                sold_at=(base - timedelta(minutes=2)).replace(tzinfo=None),
+                received_at=(base - timedelta(minutes=2)).replace(tzinfo=None),
+            )
+            db.add(sale)
+            db.commit()
+            sale_id = sale.id
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=False) == []
+        # Second sweep with act=False warms the post-pin version, third sweep skips.
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=False) == []
+        with Sent(engine) as skipped_off:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=False) == []
+        assert skipped_off.rows_from('marketplace_sales') == 0
+
+        # 3. Flipping act False -> True wakes immediately even without a seller_changes bump.
+        with context.session_factory() as db:
+            due = followup._sweep(db, act=True)
+        assert due == [(conv_id, sale_id, {'ebay': '111222333444', 'poshmark': '0000000000000000000000aa'})]
+
+        # 4. Failed delist waits until at + retry_after(attempts), skipping intermediate sweeps and waking on time.
+        failed_at = base
+        with context.session_factory() as db:
+            row = db.get(Conversation, conv_id)
+            assert row is not None
+            row.notes = merge_notes(row.notes, {'marketplaceDelists': {
+                'ebay': {'state': 'failed', 'listing_id': '111222333444', 'attempts': 1, 'at': failed_at.isoformat()},
+                'poshmark': {'state': 'deleted', 'listing_id': '0000000000000000000000aa', 'at': failed_at.isoformat()},
+            }})
+            db.commit()
+        clock[0] = failed_at + timedelta(minutes=1)
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == []
+        # Before the 5-minute retry deadline: skips still_listed.
+        clock[0] = failed_at + timedelta(minutes=4)
+        with Sent(engine) as before_retry:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        assert before_retry.rows_from('marketplace_sales') == 0
+        # At the 5-minute retry deadline: wakes without any seller_changes update.
+        clock[0] = failed_at + timedelta(minutes=5)
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == [(conv_id, sale_id, {'ebay': '111222333444'})]
+
+        # 5. Stale 'deleting' waits until at + STALE_DELETING, skipping intermediate sweeps and waking on time.
+        deleting_at = clock[0]
+        with context.session_factory() as db:
+            row = db.get(Conversation, conv_id)
+            assert row is not None
+            row.notes = merge_notes(row.notes, {'marketplaceDelists': {
+                'ebay': {'state': 'deleting', 'listing_id': '111222333444', 'at': deleting_at.isoformat()},
+                'poshmark': {'state': 'deleted', 'listing_id': '0000000000000000000000aa', 'at': failed_at.isoformat()},
+            }})
+            db.commit()
+        clock[0] = deleting_at + timedelta(minutes=1)
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == []
+        clock[0] = deleting_at + timedelta(minutes=9)
+        with Sent(engine) as before_stale:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        assert before_stale.rows_from('marketplace_sales') == 0
+        clock[0] = deleting_at + timedelta(minutes=10)
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == [(conv_id, sale_id, {'ebay': '111222333444'})]
+
+        # 6. A busy native_delist job defers the item without suppressing the next sweep once the job finishes.
+        with context.session_factory() as db:
+            job = Job(
+                conversation_id=conv_id, approved_revision_id='rev-1', listing_snapshot={},
+                status='dispatched', current_step='native_delist',
+            )
+            db.add(job)
+            db.commit()
+            job_id = job.id
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == []
+        with context.session_factory() as db:
+            db.get(Job, job_id).status = 'completed'
+            db.commit()
+        clock[0] = clock[0] + timedelta(minutes=1)
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == [(conv_id, sale_id, {'ebay': '111222333444'})]
+
+        # 7. Listing resolved ('listings' topic) goes quiet; a settings update ('settings' topic) wakes the sweep.
+        with context.session_factory() as db:
+            row = db.get(Conversation, conv_id)
+            assert row is not None
+            row.notes = merge_notes(row.notes, {'marketplaceDelists': {
+                'ebay': {'state': 'deleted', 'listing_id': '111222333444', 'at': clock[0].isoformat()},
+                'poshmark': {'state': 'deleted', 'listing_id': '0000000000000000000000aa', 'at': failed_at.isoformat()},
+            }})
+            db.commit()
+        with context.session_factory() as db:
+            assert followup._sweep(db, act=True) == []
+        with Sent(engine) as quiet_again:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        assert quiet_again.rows_from('marketplace_sales') == 0
+
+        with context.session_factory() as db:
+            db.add(UserPreference(key='settings', value={'autodelist_on_sale': True}))
+            db.commit()
+        with Sent(engine) as after_settings:
+            with context.session_factory() as db:
+                assert followup._sweep(db, act=True) == []
+        assert after_settings.rows_from('marketplace_sales') >= 1

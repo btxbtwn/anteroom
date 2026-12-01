@@ -193,8 +193,8 @@ def listings(db: Session, conv_id: str, *, conv: Conversation | None = None, nat
 
 
 def native_for(db: Session, conv_ids) -> dict[str, dict[str, dict]]:
-    """Each item's direct marketplace listing records, by marketplace, in one query."""
-    return MarketplaceListingRepo(db).for_conversations(conv_ids)
+    """Each item's direct marketplace listing records for delist checks, in one narrow query."""
+    return MarketplaceListingRepo(db).stock_records_for(conv_ids)
 
 
 def listings_for(db: Session, convs: Sequence[Conversation | ItemSummary], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:

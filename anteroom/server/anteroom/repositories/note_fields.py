@@ -27,6 +27,14 @@ SUMMARY_NOTE_KEYS = (
     "mergedInto", "condition",
 )
 
+# Every key sale_delist_followup.still_listed and marketplace_delist.listings_for
+# read from notes: listing links, removals, seller marks, pinned sale targets,
+# and Vendoo sale dates/marketplace reports.
+DELIST_NOTE_KEYS = (
+    "vendooListingUrls", "marketplaceDelists", "marketplaceMarks",
+    "saleDelistTargets", "vendooSale", "vendooDates",
+)
+
 
 def note_fields(notes: InstrumentedAttribute[str | None], bind,
                 keys: tuple[str, ...] = SUMMARY_NOTE_KEYS) -> ColumnElement:

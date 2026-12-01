@@ -1,0 +1,1 @@
+- Skip redundant background post-sale delist follow-up reads on hosted accounts when no listings, sales, or settings changed and no retry is due.

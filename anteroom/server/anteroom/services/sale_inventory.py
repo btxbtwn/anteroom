@@ -12,6 +12,7 @@ from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.note_fields import note_fields
 from anteroom.services.vendoo_import import parse_notes
 
 
@@ -52,10 +53,16 @@ def stocks_after_sales(db: Session, keys: Iterable[StockKey]) -> dict[StockKey, 
     ids = {key[0] for key in sold}
     records = {
         (cid, market): record
-        for cid, by_market in MarketplaceListingRepo(db).for_conversations(ids).items()
+        for cid, by_market in MarketplaceListingRepo(db).stock_records_for(ids).items()
         for market, record in by_market.items()
     }
-    notes = {conv.id: parse_notes(conv.notes) for conv in db.query(Conversation).filter(Conversation.id.in_(ids))}
+    notes = {
+        conv_id: parse_notes(raw_notes)
+        for conv_id, raw_notes in db.execute(
+            select(Conversation.id, note_fields(Conversation.notes, db.get_bind(), ("marketplaceMarks", "marketplaceDelists")))
+            .where(Conversation.id.in_(ids))
+        )
+    }
     undecided = []
     for key in sold:
         stock = _observed_stock(key, lines[key], records.get(key[:2], {}), notes.get(key[0], {}))
@@ -65,8 +72,13 @@ def stocks_after_sales(db: Session, keys: Iterable[StockKey]) -> dict[StockKey, 
             result[key] = stock
     if not undecided:
         return result
-    current = {listing.conversation_id: listing.current_revision_id for listing in
-               db.query(Listing).filter(Listing.conversation_id.in_({key[0] for key in undecided}))}
+    current = {
+        conv_id: rev_id
+        for conv_id, rev_id in db.execute(
+            select(Listing.conversation_id, Listing.current_revision_id)
+            .where(Listing.conversation_id.in_({key[0] for key in undecided}))
+        )
+    }
     wanted = {*(current.get(key[0]) for key in undecided),
               *(records.get(key[:2], {}).get("revision_id") for key in undecided)} - {None}
     revisions = _revision_quantities(db, wanted, {
