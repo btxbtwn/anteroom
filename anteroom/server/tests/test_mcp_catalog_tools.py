@@ -382,18 +382,16 @@ def test_hosted_account_settings_distinguish_publishing_and_cloud(
     cloud, signing_keys, monkeypatch, cloud_state, poshmark_connection,  # noqa: F811
 ):
     client, engine = cloud
+    # Old deployments may still name Chrome-only marketplaces in this setting.
     monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "depop,poshmark,mercari")
     if cloud_state != "signed_out":
         now = utcnow()
         expires_at = now + timedelta(hours=1 if cloud_state == "signed_in" else -1)
         with Session(engine) as db:
-            db.add_all([
-                CloudMarketplaceSession(
-                    user_id=USER_ID, marketplace=market, state="connected", expires_at=expires_at,
-                    account_label="private-cloud-account",
-                )
-                for market in ("depop", "poshmark")
-            ])
+            db.add(CloudMarketplaceSession(
+                user_id=USER_ID, marketplace="poshmark", state="connected", expires_at=expires_at,
+                account_label="private-cloud-account",
+            ))
             db.commit()
 
     token = client.post("/api/settings/mcp-tokens", headers=headers(signing_keys), json={"name": "Reader"})
@@ -409,11 +407,7 @@ def test_hosted_account_settings_distinguish_publishing_and_cloud(
     assert depop["publishing"]["connected"] is None
     assert "needs_sign_in" not in depop["publishing"]
     assert "Settings → Connections" in depop["publishing"]["note"]
-    assert depop["cloud_session"] == {
-        "state": cloud_state,
-        "needs_sign_in": cloud_state != "signed_in",
-        "used_for": ["sales_checks", "imports", "standalone_delists"],
-    }
+    assert "cloud_session" not in depop
 
     poshmark = markets["poshmark"]
     assert poshmark["publishing"]["connection"] == poshmark_connection
