@@ -2351,6 +2351,229 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         live = self.db.query(MarketplaceListing).filter_by(conversation_id=conv).one()
         self.assertEqual((live.state, live.listing_id), ("published", "m123456783"))
 
+    def test_publish_revision_reports_plain_failure_text_not_down_needs_relist(self):
+        from anteroom.services import automation_actions
+        from anteroom.services.native_marketplaces import NativeMarketplaceError
+
+        conv, _listing, rev = self._create_draft("Plain Error Shirt")
+
+        async def fake_list(_conv_id, name, _body, **_kwargs):
+            if name == "mercari":
+                raise NativeMarketplaceError(502, "Mercari changed its listing form.")
+            return {"ok": True, "state": "published", "listing_url": "https://www.depop.com/products/seller-shirt/"}
+
+        with patch("anteroom.services.native_marketplaces.list_now", side_effect=fake_list):
+            result = asyncio.run(automation_actions.publish_revision(conv.id, ["mercari", "depop"], rev.id))
+
+        self.assertFalse(result["ok"])
+        self.assertNotIn("down", result)
+        self.assertNotEqual(result.get("state"), "down, needs relist")
+        self.assertNotIn("down, needs relist", result["error"])
+        self.assertEqual(result["error"], "Mercari didn't list: Mercari changed its listing form.")
+
+    def test_failed_scheduled_publish_clears_once_listed_manually_and_updates_partial_errors(self):
+        from anteroom.services import native_marketplaces
+
+        conv, _listing, rev = self._create_draft(
+            "Manual Recovery Tee",
+            depop_specifics={
+                "source": ["Preloved"],
+                "age": "Modern",
+                "style": ["Casual"],
+                "parcelSize": "Medium",
+                "occasion": ["Casual"],
+            },
+        )
+        base_now = _now()
+        due_time = base_now + timedelta(minutes=10)
+        draft_scheduling.schedule_draft(
+            self.db,
+            conv.id,
+            publish_at=due_time,
+            marketplaces=["poshmark", "mercari", "depop"],
+            confirm=True,
+            now=base_now,
+        )
+
+        async def fake_publisher(conv_id: str, markets: list[str], rev_id: str) -> dict:
+            with self.Session() as db:
+                db.add(MarketplaceListing(
+                    id=new_id(),
+                    conversation_id=conv_id,
+                    marketplace="poshmark",
+                    state="published",
+                    listing_id="posh-ok-1",
+                    listing_url="https://poshmark.com/listing/posh-ok-1",
+                ))
+                db.commit()
+            return {
+                "ok": False,
+                "error": "Mercari didn't list: Mercari changed its listing form.; Depop didn't list: Session expired.",
+                "errors": {
+                    "mercari": "Mercari changed its listing form.",
+                    "depop": "Session expired.",
+                },
+            }
+
+        outcomes = asyncio.run(
+            draft_scheduling.run_due_scheduled_publishes(now=due_time + timedelta(seconds=5), publisher=fake_publisher)
+        )
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]["status"], "failed")
+        self.db.expire_all()
+
+        # Failed draft is shown before manual recovery.
+        queued = self.client.get("/api/automations/scheduled-drafts").json()["drafts"]
+        self.assertEqual([d["conversation_id"] for d in queued], [conv.id])
+        self.assertEqual(queued[0]["scheduled_status"], "failed")
+
+        # Seller lists Mercari manually -> failure narrows to Depop only.
+        native_marketplaces._store(self.db, conv.id, "mercari", {
+            "state": "published",
+            "listing_id": "m99887766",
+            "listing_url": "https://www.mercari.com/us/item/m99887766/",
+        })
+        partial = self.client.get(f"/api/conversations/{conv.id}/schedule").json()
+        self.assertEqual(partial["scheduled_status"], "failed")
+        self.assertNotIn("Mercari", partial["scheduled_error"])
+        self.assertIn("Depop didn't list", partial["scheduled_error"])
+
+        # Unconfirmed Depop publish (missing listing_url -> read as "unknown") does NOT clear failure.
+        native_marketplaces._store(self.db, conv.id, "depop", {
+            "state": "published",
+            "listing_id": "depop-no-url",
+            "listing_url": None,
+        })
+        still_failed = self.client.get(f"/api/conversations/{conv.id}/schedule").json()
+        self.assertEqual(still_failed["scheduled_status"], "failed")
+
+        # Seller completes Depop publish with confirmed listing_url -> failure clears completely.
+        native_marketplaces._store(self.db, conv.id, "depop", {
+            "state": "published",
+            "listing_id": "depop-live-1",
+            "listing_url": "https://www.depop.com/products/seller-manual-recovery-tee/",
+        })
+        resolved = self.client.get(f"/api/conversations/{conv.id}/schedule").json()
+        self.assertEqual(resolved["scheduled_status"], "published")
+        self.assertIsNone(resolved["scheduled_error"])
+        self.assertIsNone(resolved["scheduled_publish_at"])
+        self.assertFalse(resolved["ready_to_list"])
+        self.assertEqual(self.client.get("/api/automations/scheduled-drafts").json()["drafts"], [])
+
+    def test_existing_stuck_failed_schedule_clears_on_read_when_already_live(self):
+        conv, listing, rev = self._create_draft("Legacy Stuck Listing")
+        past = _now() - timedelta(days=2)
+        listing.ready_to_list = True
+        listing.scheduled_publish_at = past
+        listing.scheduled_marketplaces = ["mercari", "depop"]
+        listing.scheduled_revision_id = rev.id
+        listing.scheduled_confirmed_at = past - timedelta(hours=1)
+        listing.scheduled_status = "failed"
+        listing.scheduled_error = "mercari, depop: down, needs relist"
+        self.db.add_all([
+            MarketplaceListing(
+                id=new_id(),
+                conversation_id=conv.id,
+                marketplace="mercari",
+                state="published",
+                listing_id="m11223344",
+                listing_url="https://www.mercari.com/us/item/m11223344/",
+            ),
+            MarketplaceListing(
+                id=new_id(),
+                conversation_id=conv.id,
+                marketplace="depop",
+                state="published",
+                listing_id="depop-1122",
+                listing_url="https://www.depop.com/products/seller-legacy-stuck/",
+            ),
+        ])
+        self.db.commit()
+
+        queued = self.client.get("/api/automations/scheduled-drafts").json()["drafts"]
+        self.assertEqual(queued, [])
+
+        schedule = self.client.get(f"/api/conversations/{conv.id}/schedule").json()
+        self.assertEqual(schedule["scheduled_status"], "published")
+        self.assertIsNone(schedule["scheduled_error"])
+        self.assertIsNone(schedule["scheduled_publish_at"])
+        self.assertFalse(schedule["ready_to_list"])
+
+    def test_turning_off_ready_to_list_clears_failed_schedule(self):
+        conv, listing, rev = self._create_draft("Turn Off Failed")
+        past = _now() - timedelta(hours=3)
+        listing.ready_to_list = True
+        listing.scheduled_publish_at = past
+        listing.scheduled_marketplaces = ["mercari"]
+        listing.scheduled_revision_id = rev.id
+        listing.scheduled_confirmed_at = past - timedelta(hours=1)
+        listing.scheduled_status = "failed"
+        listing.scheduled_error = "Mercari didn't list: Session expired."
+        self.db.commit()
+
+        res = self.client.put(f"/api/conversations/{conv.id}/schedule/ready", json={"ready_to_list": False})
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertFalse(body["ready_to_list"])
+        self.assertIsNone(body["scheduled_status"])
+        self.assertIsNone(body["scheduled_error"])
+        self.assertIsNone(body["scheduled_publish_at"])
+        self.assertEqual(self.client.get("/api/automations/scheduled-drafts").json()["drafts"], [])
+
+    def test_reconciliation_fence_preserves_concurrent_reschedule(self):
+        conv, listing, rev = self._create_draft("Concurrent Reschedule")
+        past = _now() - timedelta(hours=2)
+        listing.ready_to_list = True
+        listing.scheduled_publish_at = past
+        listing.scheduled_marketplaces = ["mercari"]
+        listing.scheduled_revision_id = rev.id
+        listing.scheduled_confirmed_at = past - timedelta(hours=1)
+        listing.scheduled_status = "failed"
+        listing.scheduled_error = "Mercari didn't list: Session expired."
+        self.db.add(MarketplaceListing(
+            id=new_id(),
+            conversation_id=conv.id,
+            marketplace="mercari",
+            state="published",
+            listing_id="m77665544",
+            listing_url="https://www.mercari.com/us/item/m77665544/",
+        ))
+        self.db.commit()
+
+        # Simulate a stale reader loading the failed schedule while another session
+        # reschedules the same draft for Poshmark before reconciliation commits.
+        stale_session = self.Session()
+        self.addCleanup(stale_session.close)
+        stale_listing = stale_session.query(Listing).filter_by(conversation_id=conv.id).one()
+        future = _now() + timedelta(days=2)
+        with self.Session() as other:
+            draft_scheduling.schedule_draft(
+                other,
+                conv.id,
+                publish_at=future,
+                marketplaces=["poshmark"],
+                confirm=True,
+                now=_now(),
+            )
+
+        changed = draft_scheduling._reconcile_failed_listing(
+            stale_session,
+            stale_listing,
+            {"mercari": {"state": "published", "listing_url": "https://www.mercari.com/us/item/m77665544/"}},
+            _now(),
+        )
+        stale_session.commit()
+        self.assertFalse(changed)
+        self.assertEqual(stale_listing.scheduled_status, "scheduled")
+        self.assertEqual(stale_listing.scheduled_marketplaces, ["poshmark"])
+
+        with self.Session() as verify:
+            fresh = verify.query(Listing).filter_by(conversation_id=conv.id).one()
+            self.assertEqual(fresh.scheduled_status, "scheduled")
+            self.assertEqual(fresh.scheduled_marketplaces, ["poshmark"])
+            self.assertIsNotNone(fresh.scheduled_publish_at)
+            self.assertTrue(fresh.ready_to_list)
+
 
 if __name__ == "__main__":
     unittest.main()

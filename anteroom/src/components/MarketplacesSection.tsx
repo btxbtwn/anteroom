@@ -428,6 +428,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
+      void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
     }
     wasRunning.current = { convId, runningKey };
   }, [convId, runningKey, queryClient]);
@@ -532,6 +534,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
+      void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
     },
   });
   const delist = useMutation({
@@ -566,6 +570,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: liveKey });
       void queryClient.invalidateQueries({ queryKey: nativeKey });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
     },
   });
   const checkRemoval = useMutation({
