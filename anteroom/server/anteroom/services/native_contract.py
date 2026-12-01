@@ -58,10 +58,19 @@ def is_sale_field(path: str) -> bool:
 
 
 def item_field(row: dict, market: str) -> bool:
+    """Whether a form row describes the item, so the listing agent answers it from the evidence.
+
+    eBay's category aspects are item facts even when their names look like
+    sale settings (Book Title, Format, Unit Quantity, Zipper Type). Brand is
+    left to General, which posting maps onto the aspect.
+    """
     path = path_of(row)
-    return (path.startswith(f"{market}_specifics.") and not row.get("locked")
-            and not is_sale_field(path)
-            and row.get("input_type") not in {"note", "badge", "photos", "inventory", "variations"})
+    if (not path.startswith(f"{market}_specifics.") or row.get("locked")
+            or row.get("input_type") in {"note", "badge", "photos", "inventory", "variations"}):
+        return False
+    if market == "ebay" and row.get("category_specific"):
+        return _fold(path.split("_specifics.", 1)[-1]) != "brand"
+    return not is_sale_field(path)
 
 
 def _category_path(path, listing: dict):

@@ -3,15 +3,18 @@ from __future__ import annotations
 import copy
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
+from worker_sessions import memory_engine, worker_sessions
 
 from anteroom.services import listing_persistence
 from anteroom.database import Base
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services import native_contract as contract
+from anteroom.services import native_field_fill
 from anteroom.services.native_field_fill import validated_values
 
 
@@ -584,6 +587,68 @@ class NativeContractTest(unittest.TestCase):
                 contract.inputs_match(without_zero, "mercari", fields, zero_stored["mercari"]["inputs"]),
                 zero_pkg,
             )
+
+
+class EbayItemFieldTest(unittest.TestCase):
+    def test_ebay_aspects_named_like_sale_fields_are_item_fields(self):
+        def aspect(name, **extra):
+            return {"path": f"ebay_specifics.{name}", "label": name, "category_specific": True, **extra}
+
+        for name in ("Book Title", "Format", "Unit Quantity", "Number of Items in Package", "Card Condition",
+                     "Game Title", "Movie/TV Title", "Release Title", "Zipper Type", "Restored", "Rise"):
+            with self.subTest(name=name):
+                self.assertTrue(contract.item_field(aspect(name), "ebay"))
+        # General owns Brand; sale settings and policies are never aspects.
+        self.assertFalse(contract.item_field(aspect("Brand"), "ebay"))
+        self.assertFalse(contract.item_field(aspect("Format", locked=True), "ebay"))
+        for name in ("listingFormat", "fulfillmentPolicyId", "paymentPolicyId", "returnPolicyId",
+                     "merchantLocationKey", "quantity", "bestOfferEnabled"):
+            with self.subTest(name=name):
+                self.assertFalse(contract.item_field({"path": f"ebay_specifics.{name}", "label": name}, "ebay"))
+        # Other marketplaces keep reading names: their rows say nothing about aspects.
+        self.assertFalse(contract.item_field(
+            {"path": "mercari_specifics.format", "label": "Format", "category_specific": True}, "mercari"))
+        # Pre-flight's own check is unchanged.
+        self.assertTrue(contract.is_sale_field("ebay_specifics.Format"))
+
+
+class EbayFormatRepairTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.engine = memory_engine()
+        Base.metadata.create_all(self.engine)
+        self.enterContext(worker_sessions(self.engine))
+        self.db = sessionmaker(bind=self.engine)()
+        self.conv = ConversationRepo(self.db).create(title="Book")
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    async def test_missing_required_ebay_format_triggers_repair(self):
+        path = "ebay_specifics.Format"
+        form = {"category_id": "261186", "fields": [
+            {"path": "ebay_specifics.Book Title", "label": "Book Title", "required": True, "selection_only": False,
+             "options": [], "category_specific": True, "max_length": 65},
+            {"path": path, "label": "Format", "required": True, "selection_only": True,
+             "options": ["Hardcover", "Paperback"], "category_specific": True},
+        ]}
+        listing = {"title": "Dune paperback", "direct_category_ids": {"ebay": "261186"}}
+        listing[contract.KEY] = contract.capture(listing, {"ebay": form}, ["ebay"])
+        listing_persistence.save_revision(self.db, self.conv.id, listing, "native_schema")
+        evidence = "Cover reads Dune. Paperback edition."
+        replies = [json.dumps({"fields": {"ebay_specifics.Book Title": {"value": "Dune", "evidence": "reads Dune"}}}),
+                   json.dumps({"fields": {path: {"value": "Paperback", "evidence": "Paperback edition"}}})]
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", AsyncMock(side_effect=replies)) as ask:
+            saved = await native_field_fill.fill_native_fields(self.conv.id, object(), evidence=evidence)
+        self.assertIn(f"- {path} | Format | required |", ask.call_args_list[0].args[1][1]["content"])
+        self.assertEqual(ask.await_count, 2)
+        repair = ask.call_args_list[1].args[1][1]["content"]
+        self.assertIn(f"- {path} | Format | required |", repair)
+        self.assertNotIn("- ebay_specifics.Book Title |", repair)
+        self.assertEqual(saved["ebay_specifics"]["Book Title"], "Dune")
+        self.assertEqual(saved["ebay_specifics"]["Format"], "Paperback")
+        self.assertEqual(contract.gaps(saved, "ebay"), [])
 
 
 class NativeContractRevisionTest(unittest.TestCase):
