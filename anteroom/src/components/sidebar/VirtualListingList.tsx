@@ -5,8 +5,9 @@ import { useWorkspaceRuntime } from "../../app/runtime";
 import { displayCoverUrl } from "./coverSrc";
 
 /** Mount just the visible threads; the inventory's full array still drives filters and bulk selection. */
-export function VirtualListingList<T extends { id: string; cover_photo_url?: string | null; vendoo_cover_url?: string | null }>({ rows, renderRow, children }: {
+export function VirtualListingList<T extends { id: string; cover_photo_url?: string | null; vendoo_cover_url?: string | null }>({ rows, selectedId, renderRow, children }: {
   rows: readonly T[];
+  selectedId?: string | null;
   renderRow: (row: T) => ReactNode;
   children?: ReactNode;
 }) {
@@ -69,6 +70,19 @@ export function VirtualListingList<T extends { id: string; cover_photo_url?: str
     void Promise.all(Array.from({ length: 3 }, warm));
     return () => { stopped = true; controller.abort(); };
   }, [rows, first, hosted]);
+
+  const lastScrolledId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedId) {
+      lastScrolledId.current = null;
+      return;
+    }
+    if (mobile || selectedId === lastScrolledId.current) return;
+    const index = rows.findIndex((row) => row.id === selectedId);
+    if (index < 0) return;
+    lastScrolledId.current = selectedId;
+    elementVirtualizer.scrollToIndex(index, { align: "auto" });
+  }, [mobile, selectedId, rows, elementVirtualizer]);
 
   useLayoutEffect(() => {
     const media = window.matchMedia("(max-width: 900px)");
