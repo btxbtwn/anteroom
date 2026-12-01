@@ -423,20 +423,15 @@ final class AnteroomAPI: Sendable {
         titleEnabled: Bool? = nil,
         descriptionEnabled: Bool? = nil
     ) async throws -> ListingFormulas {
-        struct Body: Encodable {
-            let title: String?
-            let description: String?
-            let title_enabled: Bool?
-            let description_enabled: Bool?
-        }
-        return try await decode(request(
+        try await decode(request(
             "PUT",
             "api/settings/formulas",
-            json: Body(
+            json: ListingFormulasUpdate(
                 title: title,
                 description: description,
-                title_enabled: titleEnabled,
-                description_enabled: descriptionEnabled
+                blocks: nil,
+                titleEnabled: titleEnabled,
+                descriptionEnabled: descriptionEnabled
             )
         ))
     }

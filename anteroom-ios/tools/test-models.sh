@@ -137,5 +137,5 @@ xcrun swiftc Sources/Photos/CameraShots.swift Tests/CameraShotsTests.swift -o "$
 "$RUNNER_TEMP/camera-shots-tests"
 
 echo "Test opt-in listing formulas decoding"
-xcrun swiftc Sources/Settings/ListingsSettingsModels.swift Tests/ListingFormulasTests.swift -o "$RUNNER_TEMP/listing-formulas-tests"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Tests/ListingFormulasTests.swift -o "$RUNNER_TEMP/listing-formulas-tests"
 "$RUNNER_TEMP/listing-formulas-tests"

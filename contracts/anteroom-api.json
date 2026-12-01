@@ -1594,6 +1594,45 @@
         "title": "DeleteConversationResult",
         "type": "object"
       },
+      "DescriptionFormulaBlock": {
+        "description": "One section available in the description formula builder.",
+        "properties": {
+          "default": {
+            "title": "Default",
+            "type": "boolean"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "snippet": {
+            "title": "Snippet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "detail",
+          "snippet",
+          "default",
+          "enabled"
+        ],
+        "title": "DescriptionFormulaBlock",
+        "type": "object"
+      },
       "DirectRecord": {
         "description": "Anteroom's own listing of the item on one marketplace.",
         "properties": {
@@ -2914,6 +2953,141 @@
           "can_send"
         ],
         "title": "ListingDocument",
+        "type": "object"
+      },
+      "ListingFormulas": {
+        "description": "Seller's optional title and description formulas used for AI generation.",
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/DescriptionFormulaBlock"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "custom_description": {
+            "default": false,
+            "title": "Custom Description",
+            "type": "boolean"
+          },
+          "default_blocks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Default Blocks",
+            "type": "array"
+          },
+          "default_description": {
+            "title": "Default Description",
+            "type": "string"
+          },
+          "default_title": {
+            "title": "Default Title",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "description_enabled": {
+            "default": false,
+            "description": "True when the seller opted into a custom description formula; false uses the general description formula.",
+            "title": "Description Enabled",
+            "type": "boolean"
+          },
+          "empty_description": {
+            "default": "",
+            "title": "Empty Description",
+            "type": "string"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_enabled": {
+            "default": false,
+            "description": "True when the seller opted into a custom title formula; false uses the general title formula.",
+            "title": "Title Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "default_title",
+          "default_description"
+        ],
+        "title": "ListingFormulas",
+        "type": "object"
+      },
+      "ListingFormulasUpdate": {
+        "description": "Partial update for custom title/description formulas and their opt-in flags.",
+        "properties": {
+          "blocks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "description_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description Enabled"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "title_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Enabled"
+          }
+        },
+        "title": "ListingFormulasUpdate",
         "type": "object"
       },
       "ListingPhoto": {
@@ -6845,6 +7019,68 @@
           }
         },
         "summary": "Runtime"
+      }
+    },
+    "/api/settings/formulas": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListingFormulas"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Listing Formulas"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListingFormulasUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListingFormulas"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The change was refused, such as an empty title or a busy listing."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Listing Formulas"
       }
     },
     "/api/size-tags/read": {

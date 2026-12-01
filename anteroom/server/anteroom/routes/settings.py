@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
+from anteroom.routes.api_contract import ListingFormulas, ListingFormulasUpdate, REFUSED
 from anteroom.services.ai_key_catalog import KEY_PROVIDER_IDS, KEY_PROVIDERS
 from anteroom.services.user_settings import SIGN_IN_PROVIDER_CHOICES
 
@@ -1116,14 +1117,6 @@ def put_ui_prefs(config: UiPrefsConfig, db: Session = Depends(get_db)):
     return {"ok": True, **prefs}
 
 
-class ListingFormulasConfig(BaseModel):
-    title: str | None = None
-    description: str | None = None
-    blocks: list[str] | None = None
-    title_enabled: bool | None = None
-    description_enabled: bool | None = None
-
-
 def _listing_formulas_payload() -> dict:
     from anteroom.services.skill_formulas import (
         DEFAULT_DESCRIPTION_FORMULA,
@@ -1169,13 +1162,13 @@ def _listing_formulas_payload() -> dict:
     }
 
 
-@router.get("/formulas")
+@router.get("/formulas", response_model=ListingFormulas)
 def get_listing_formulas():
     return {"ok": True, **_listing_formulas_payload()}
 
 
-@router.put("/formulas")
-def put_listing_formulas(config: ListingFormulasConfig):
+@router.put("/formulas", response_model=ListingFormulas, responses=REFUSED)
+def put_listing_formulas(config: ListingFormulasUpdate):
     from anteroom.services.skill_formulas import DEFAULT_DESCRIPTION_FORMULA, compile_description_blocks
     from anteroom.services.user_settings import set_listing_formulas
 
