@@ -175,6 +175,43 @@ class ValidatedValuesTest(unittest.TestCase):
         self.assertNotIn("ebay_specifics.Closure", accepted)
         self.assertNotIn("ebay_specifics.Unknown", accepted)
 
+    def test_quote_without_word_characters_or_shorter_than_three_is_rejected(self):
+        evidence = "Wow!!! ab cd. Tag: XL, made in USA."
+        for quote in ("!!!", "...", "ab", "a b", " ab ", "", None, 42):
+            with self.subTest(quote=quote):
+                self.assertIsNone(native_field_fill.evidence_span(quote, evidence))
+        self.assertEqual(native_field_fill.evidence_span("Tag: XL", evidence), "Tag: XL")
+        self.assertEqual(native_field_fill.evidence_span("made  in usa", evidence), "made in USA")
+        # Words must stand side by side, not be pieced together from across the Evidence.
+        self.assertIsNone(native_field_fill.evidence_span("Tag USA", evidence))
+        self.assertIsNone(native_field_fill.evidence_span("made in Canada", evidence))
+        rejected = {}
+        reply = {"fields": {"ebay_specifics.Rise": {"value": "High", "evidence": "!!!"}}}
+        self.assertEqual(validated_values(reply, self.rows, evidence=evidence, rejected=rejected), {})
+        self.assertEqual(rejected, {"ebay_specifics.Rise": "quote not found in Evidence"})
+
+    def test_curly_quotes_match_straight_ones_and_keep_the_evidence_spelling(self):
+        evidence = "Tag reads \u201cLevi\u2019s Strauss\u201d."
+        self.assertEqual(native_field_fill.evidence_span('"Levi\'s Strauss"', evidence), "\u201cLevi\u2019s Strauss\u201d")
+        self.assertEqual(native_field_fill.evidence_span("levi's strauss", evidence), "Levi\u2019s Strauss")
+
+    def test_multi_select_keeps_the_valid_choices_and_drops_invented_ones(self):
+        path = "depop_specifics.attributes.bottom-fit"
+        evidence = "Ripped knees, faded wash."
+        quotes, rejected = {}, {}
+        reply = {"fields": {path: {"value": ["Ripped", "Bleached"], "evidence": "ripped KNEES"}}}
+        accepted = validated_values(reply, self.rows, evidence=evidence, quotes=quotes, rejected=rejected)
+        self.assertEqual(accepted[path], (["ripped"], ["Ripped"]))
+        self.assertEqual(quotes[path], "Ripped knees")
+        self.assertEqual(rejected, {})
+        # More than the field allows is still turned down as a whole.
+        reply = {"fields": {path: {"value": ["Ripped", "Faded", "Acid-washed"], "evidence": "Ripped knees"}}}
+        self.assertEqual(validated_values(reply, self.rows, evidence=evidence, rejected=rejected), {})
+        self.assertEqual(rejected, {path: "too many choices"})
+        reply = {"fields": {path: {"value": ["Bleached"], "evidence": "Ripped knees"}}}
+        self.assertEqual(validated_values(reply, self.rows, evidence=evidence, rejected=rejected), {})
+        self.assertEqual(rejected[path], "'Bleached' is not one of the choices")
+
 
 class WriteValueTest(unittest.TestCase):
     def test_writes_like_the_editor(self):
@@ -214,6 +251,178 @@ class FillNativeFieldsTest(unittest.IsolatedAsyncioTestCase):
         self.db.expire_all()
         saved = self.repo.get_current(self.conv.id)
         return self.repo.get_revision(saved.current_revision_id)
+
+    def _strict(self, forms, **listing):
+        from anteroom.services import native_contract
+
+        listing = {"title": "Jeans", **listing}
+        listing.setdefault("direct_category_ids", {market: str(form["category_id"]) for market, form in forms.items()})
+        listing[native_contract.KEY] = native_contract.capture(listing, forms, list(forms))
+        listing_persistence.save_revision(self.repo.db, self.conv.id, listing, "native_schema")
+
+    def _notes(self, text):
+        return [m.text for m in ConversationRepo(self.db).get_messages(self.conv.id) if text in m.text]
+
+    async def test_quote_matches_ignoring_case_and_spacing_and_stores_the_evidence_span(self):
+        from anteroom.services import native_contract
+
+        path = "mercari_specifics.material"
+        form = {"category_id": "12", "fields": [row(path, "Material", ["Cotton", "Wool"], required=True,
+                                                    option_values={"Cotton": "cotton", "Wool": "wool"},
+                                                    category_specific=True)]}
+        self._strict({"mercari": form})
+        evidence = "Tag reads 100% cotton."
+        reply = json.dumps({"fields": {path: {"value": "Cotton", "evidence": "100%  COTTON"}}})
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"mercari": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", AsyncMock(return_value=reply)) as ask:
+            saved = await fill_native_fields(self.conv.id, object(), evidence=evidence)
+            self.assertEqual(saved["mercari_specifics"]["material"], "cotton")
+            self.assertEqual(saved[native_contract.EVIDENCE_KEY][path], {"value": "cotton", "quote": "100% cotton"})
+            self.assertEqual(ask.await_count, 1)
+            # The stored span is the Evidence's own text, so the next fill sees the answer as proven.
+            ask.reset_mock()
+            await fill_native_fields(self.conv.id, object(), evidence=evidence)
+            ask.assert_not_called()
+
+    async def test_repair_prompt_reports_rejection_reasons(self):
+        form = {"category_id": "11483", "fields": [
+            row("ebay_specifics.Rise", "Rise", ["Low", "Mid", "High"], required=True, category_specific=True),
+            row("ebay_specifics.Closure", "Closure", ["Button", "Zip"], required=True, category_specific=True)]}
+        self._strict({"ebay": form})
+        replies = [json.dumps({"fields": {
+            "ebay_specifics.Rise": {"value": "Sky high", "evidence": "high rise"},
+            "ebay_specifics.Closure": {"value": "Zip", "evidence": "zipper fly"}}}), '{"fields":{}}', '{"fields":{}}']
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", AsyncMock(side_effect=replies)) as ask:
+            await fill_native_fields(self.conv.id, object(), evidence="Tag: high rise, zip fly")
+        self.assertEqual(ask.await_count, 2)
+        self.assertNotIn("rejected", ask.call_args_list[0].args[1][1]["content"])
+        repair = ask.call_args_list[1].args[1][1]["content"]
+        self.assertIn("Your previous answers were rejected:", repair)
+        self.assertIn("ebay_specifics.Rise — 'Sky high' is not one of the choices", repair)
+        self.assertIn("ebay_specifics.Closure — quote not found in Evidence", repair)
+        self.assertIn("Fix them with a quote and an exact listed choice, or omit.", repair)
+
+    async def test_repair_includes_rejected_optional_rows_but_not_omitted_ones(self):
+        form = {"category_id": "11483", "fields": [
+            row("ebay_specifics.Rise", "Rise", ["High"], required=True, category_specific=True),
+            row("ebay_specifics.Closure", "Closure", ["Button", "Zip"], category_specific=True),
+            row("ebay_specifics.Fit", "Fit", ["Slim"], category_specific=True)]}
+        self._strict({"ebay": form})
+        replies = [json.dumps({"fields": {"ebay_specifics.Closure": {"value": "Zip", "evidence": "zipper fly"}}}),
+                   json.dumps({"fields": {"ebay_specifics.Closure": {"value": "Zip", "evidence": "zip fly"}}})]
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", AsyncMock(side_effect=replies)) as ask:
+            saved = await fill_native_fields(self.conv.id, object(), evidence="Tag: zip fly")
+        self.assertEqual(ask.await_count, 2)
+        repair = ask.call_args_list[1].args[1][1]["content"]
+        self.assertIn("- ebay_specifics.Rise |", repair)
+        self.assertIn("- ebay_specifics.Closure |", repair)
+        self.assertNotIn("- ebay_specifics.Fit |", repair)
+        self.assertEqual(saved["ebay_specifics"]["Closure"], "Zip")
+
+    async def test_prompt_shows_unverified_current_value(self):
+        path = "mercari_specifics.material"
+        form = {"category_id": "12", "fields": [row(path, "Material", ["Cotton", "Wool"], value="wool", required=True,
+                                                    option_values={"Cotton": "cotton", "Wool": "wool"},
+                                                    category_specific=True)]}
+        self._strict({"mercari": form}, mercari_specifics={"material": "wool"})
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"mercari": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text",
+                      AsyncMock(return_value='{"fields":{}}')) as ask:
+            saved = await fill_native_fields(self.conv.id, object(), evidence="Tag reads 100% cotton.")
+        messages = ask.call_args_list[0].args[1]
+        self.assertIn(f"- {path} | Material | required |", messages[1]["content"])
+        self.assertIn("current: Wool (unverified)", messages[1]["content"])
+        self.assertIn("confirm it only with a quote from Evidence", messages[0]["content"])
+        # Unconfirmed, the earlier answer is still cleared.
+        self.assertNotIn("material", saved["mercari_specifics"])
+
+    async def test_large_dropdown_suggests_options_named_in_evidence(self):
+        labels = [f"Player {n}" for n in range(5000)] + ["Tony Stewart", "Tony Stewart Racing"]
+        form = {"category_id": "12", "fields": [
+            row("ebay_specifics.Player", "Player", labels, required=True,
+                option_values={label: str(i) for i, label in enumerate(labels)}, category_specific=True)]}
+        self._strict({"ebay": form}, title="Racing tank")
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": form})), \
+                patch("anteroom.services.listing_generate.collect_provider_text",
+                      AsyncMock(return_value='{"fields":{}}')) as ask:
+            await fill_native_fields(self.conv.id, object(), evidence="Graphic reads Tony Stewart.", markets={"ebay"})
+        prompt = ask.call_args_list[0].args[1][1]["content"]
+        line = next(line for line in prompt.splitlines() if line.startswith("- ebay_specifics.Player |"))
+        self.assertIn('"options_lookup"', line)
+        self.assertIn("text matches to look up first (not evidence): Tony Stewart", line)
+        self.assertNotIn("Player 4999", prompt)
+        self.assertEqual(native_field_fill.suggested_options(labels, "", {"title": "Levi's 505 jeans"}), [])
+        self.assertIn("not evidence", ask.call_args_list[0].args[1][0]["content"])
+
+    async def test_one_marketplace_failure_saves_the_others_and_keeps_its_rows(self):
+        from anteroom.services import native_contract
+
+        ebay = {"category_id": "11483", "fields": [row("ebay_specifics.Rise", "Rise", ["High"], required=True,
+                                                       category_specific=True)]}
+        mercari = {"category_id": "12", "fields": [row("mercari_specifics.material", "Material", ["Cotton"],
+                                                       required=True, category_specific=True)]}
+        self._strict({"ebay": ebay, "mercari": mercari}, ebay_specifics={"Rise": "High"})
+
+        async def ask(_provider, messages, **_kwargs):
+            if "### eBay" in messages[1]["content"]:
+                raise RuntimeError("ChatGPT HTTP 503")
+            return json.dumps({"fields": {"mercari_specifics.material": {"value": "Cotton", "evidence": "cotton"}}})
+
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": ebay, "mercari": mercari})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", ask):
+            saved = await fill_native_fields(self.conv.id, object(), evidence="100% cotton, high rise")
+        self.assertEqual(saved["mercari_specifics"]["material"], "Cotton")
+        self.assertEqual(saved["ebay_specifics"]["Rise"], "High")
+        self.assertNotIn("ebay_specifics.Rise", saved.get(native_contract.EVIDENCE_KEY) or {})
+        notes = self._notes("Could not fill")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Could not fill marketplace category fields for eBay.", notes[0])
+        self.assertNotIn("Mercari", notes[0])
+
+    async def test_each_marketplace_gets_its_own_lookup_budget(self):
+        ebay = {"category_id": "11483", "fields": [row("ebay_specifics.Rise", "Rise", ["High"], required=True,
+                                                       category_specific=True)]}
+        mercari = {"category_id": "12", "fields": [row("mercari_specifics.material", "Material", ["Cotton"],
+                                                       required=True, category_specific=True)]}
+        self._strict({"ebay": ebay, "mercari": mercari})
+        catalogs = {}
+
+        async def ask(_provider, messages, *, option_catalog, **_kwargs):
+            market = "ebay" if "### eBay" in messages[1]["content"] else "mercari"
+            catalogs[market] = option_catalog
+            return '{"fields":{}}'
+
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"ebay": ebay, "mercari": mercari})), \
+                patch("anteroom.services.listing_generate.collect_provider_text", ask):
+            await fill_native_fields(self.conv.id, object(), evidence="No details")
+        self.assertEqual(set(catalogs), {"ebay", "mercari"})
+        self.assertIsNot(catalogs["ebay"], catalogs["mercari"])
+        self.assertEqual({market for market, _path in catalogs["ebay"].rows}, {"ebay"})
+        self.assertEqual({market for market, _path in catalogs["mercari"].rows}, {"mercari"})
+
+    async def test_unreadable_replies_post_one_note(self):
+        ebay = {"category_id": "11483", "fields": [row("ebay_specifics.Rise", "Rise", ["High"], required=True,
+                                                       category_specific=True)]}
+        mercari = {"category_id": "12", "fields": [row("mercari_specifics.material", "Material", ["Cotton"],
+                                                       required=True, category_specific=True)]}
+        depop = {"category_id": "menswear_jeans", "fields": [row("depop_specifics.attributes.fit", "Fit", ["Slim"],
+                                                                 required=True, category_specific=True)]}
+        forms = {"ebay": ebay, "mercari": mercari, "depop": depop}
+        self._strict(forms)
+        before = self._current().id
+        with patch.object(native_field_fill, "load_forms", AsyncMock(return_value=forms)), \
+                patch("anteroom.services.listing_generate.collect_provider_text",
+                      AsyncMock(return_value="Sandbox reply")) as ask:
+            await fill_native_fields(self.conv.id, object(), evidence="Slim cotton jeans, high rise")
+        # One corrective attempt per marketplace, then a single note for all of them.
+        self.assertEqual(ask.await_count, 6)
+        self.assertEqual(self._current().id, before)
+        notes = self._notes("unreadable")
+        self.assertEqual(notes, ["The agent returned an unreadable marketplace field response for eBay, Mercari, "
+                                 "Depop. Your saved listing is unchanged. Ask chat to fill the remaining fields, "
+                                 "or review them in each marketplace tab."])
 
     async def test_photo_change_between_category_and_field_passes_rejects_stale_answers(self):
         from anteroom.services.listing_generate import photo_fingerprint
@@ -737,11 +946,12 @@ class FillNativeFieldsTest(unittest.IsolatedAsyncioTestCase):
                     brand_path: {"value": "Adidas", "evidence": quote},
                     no_brand_path: {"value": no_brand, "evidence": quote},
                 }}
-                accepted = validated_values(reply, rows, evidence=quote)
+                quotes = {}
+                accepted = validated_values(reply, rows, evidence=quote, quotes=quotes)
                 self.assertEqual(accepted[no_brand_path][0], no_brand)
                 updated = native_field_fill._save_fill(
                     self.db, self.conv.id, revision.id, photo_fingerprint([]), listing,
-                    {"mercari": form}, rows, reply, accepted, True, False,
+                    {"mercari": form}, rows, quotes, accepted, True, False,
                 )
                 self.assertIsNotNone(updated)
                 self.assertEqual(mercari_form.resolve_brand(self._current().listing_json), (expected_brand, no_brand))
@@ -752,8 +962,13 @@ class FillNativeFieldsTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(native_field_fill, "load_forms", AsyncMock(return_value={"depop": DEPOP, "ebay": EBAY})), \
                 patch("anteroom.services.listing_generate.collect_provider_text", AsyncMock(return_value=reply)) as ask:
             updated = await fill_native_fields(self.conv.id, object(), evidence="Ripped knees, high rise")
-        prompt = ask.call_args.args[1][1]["content"]
+        # One call per marketplace, each showing only its own form.
+        prompts = {call.args[1][1]["content"].split("\n")[1].split(" (")[0]: call.args[1][1]["content"]
+                   for call in ask.call_args_list}
+        self.assertEqual(set(prompts), {"### eBay", "### Depop"})
+        prompt = prompts["### Depop"]
         self.assertIn("depop_specifics.attributes.bottom-fit | Type | optional | selection-only | pick up to 2 | choices: Ripped; Faded; Acid-washed", prompt)
+        self.assertNotIn("ebay_specifics.", prompt)
         self.assertNotIn("Package size", prompt)
         self.assertEqual(updated["depop_specifics"]["attributes"]["bottom-fit"], ["ripped"])
         self.assertEqual(updated["ebay_specifics"]["Rise"], "High")
