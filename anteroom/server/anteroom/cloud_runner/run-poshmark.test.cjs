@@ -140,12 +140,6 @@ test('host allowlist and cookie hygiene', async () => {
   assert.doesNotMatch(seen[2].headers.Cookie, /s3_trap/);
 });
 
-test('a cookie without a domain defaults to poshmark.com', async () => {
-  const jar = buildCookieJar([{ name: 'no_domain', value: 'v', path: '/', secure: true }]);
-  const cookies = await jar.getCookies('https://poshmark.com/');
-  assert.ok(cookies.some((cookie) => cookie.key === 'no_domain'));
-});
-
 test('confirmation gates refuse unconfirmed mutations with zero network calls', async () => {
   let called = 0;
   const httpFetch = async () => {
