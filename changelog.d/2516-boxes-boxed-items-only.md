@@ -1,0 +1,1 @@
+- Speed up loading wholesale boxes by reading only items assigned to a box instead of every item in the shop.
