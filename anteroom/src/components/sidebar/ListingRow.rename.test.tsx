@@ -374,11 +374,16 @@ describe("ListingRow", () => {
     }
   });
 
-  it("cancels an in-flight conversations read so stale data does not overwrite the rename", async () => {
+  it("cancels an in-flight conversations read so stale data does not overwrite the rename, then re-reads the list", async () => {
     const firstRow = makeSummary({ id: "item-1", title: "Vintage Jacket" });
     const staleListRead = deferred<ConversationSummary[]>();
     let aborted = false;
+    const otherRow = makeSummary({ id: "item-2", title: "Wool Coat" });
     const listFn = vi.fn((signal?: AbortSignal) => {
+      if (listFn.mock.calls.length > 1) {
+        // The re-read after the rename settles carries the change the cancelled read was fetching.
+        return Promise.resolve([{ ...firstRow, title: "Wool Chore Coat" }, otherRow]);
+      }
       signal?.addEventListener("abort", () => {
         aborted = true;
         staleListRead.reject(new DOMException("Aborted", "AbortError"));
@@ -419,7 +424,11 @@ describe("ListingRow", () => {
         pendingUpdate.resolve(makeConversation({ id: "item-1", title: "Wool Chore Coat" }));
         await flush();
       });
-      expect(listFn).toHaveBeenCalledTimes(1);
+      // The cancelled list read is fetched again once the rename settles, so the change it carried is not dropped.
+      expect(listFn).toHaveBeenCalledTimes(2);
+      const rows = client.getQueryData<ConversationSummary[]>(["conversations"]);
+      expect(rows?.map((row) => row.id)).toEqual(["item-1", "item-2"]);
+      expect(rows?.[0].title).toBe("Wool Chore Coat");
     } finally {
       await act(() => root.unmount());
       client.clear();

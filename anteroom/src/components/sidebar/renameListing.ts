@@ -1,6 +1,7 @@
 /** Renaming an item in the sidebar: updates the row immediately and rolls back on failure. */
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { refreshInventory } from "../../api/inventoryRefresh";
 import type { Conversation, ConversationSummary } from "../../api/types";
 import { toastManager } from "../ui/toast";
 
@@ -14,6 +15,8 @@ type RenameEntry = {
   confirmedListTitle: string | null;
   hasConvTitle: boolean;
   confirmedConvTitle: string | null;
+  /** A rename for this item cancelled a running inventory list read that has not been re-read yet. */
+  listReadCancelled: boolean;
 };
 
 type RenameRollback = {
@@ -38,6 +41,8 @@ class RenameRollbackError extends Error {
 
 const queues = new WeakMap<QueryClient, Map<string, RenameEntry>>();
 const changeSeqs = new WeakMap<RenameChange, number>();
+/** Latest renames that must re-read the inventory list because a rename cancelled a list read. */
+const relistAfter = new WeakSet<RenameChange>();
 
 function clientQueues(client: QueryClient): Map<string, RenameEntry> {
   let map = queues.get(client);
@@ -130,6 +135,7 @@ export function useRenameListing() {
           confirmedListTitle: listRow?.title ?? null,
           hasConvTitle: Boolean(convRow),
           confirmedConvTitle: convRow?.title ?? null,
+          listReadCancelled: false,
         };
         map.set(change.id, entry);
       }
@@ -146,6 +152,8 @@ export function useRenameListing() {
           listFetching ? client.cancelQueries({ queryKey: ["conversations"], exact: true }) : Promise.resolve(),
           convFetching ? client.cancelQueries({ queryKey: ["conversation", change.id], exact: true }) : Promise.resolve(),
         ]);
+        // The cancelled list read may have carried another change; re-read it once the latest rename settles.
+        if (listFetching) entry.listReadCancelled = true;
       }
 
       if (entry.seq === seq) {
@@ -192,6 +200,10 @@ export function useRenameListing() {
 
       entry.pending -= 1;
       const isLatest = entry.seq === seq;
+      if (isLatest && entry.listReadCancelled) {
+        entry.listReadCancelled = false;
+        relistAfter.add(change);
+      }
       const rollback: RenameRollback = {
         hasListTitle: entry.hasListTitle,
         listTitle: entry.confirmedListTitle,
@@ -225,6 +237,8 @@ export function useRenameListing() {
       if (result?.latest === false) return;
       // Refresh only this item's detail query (and recover if cancelQueries aborted its first read).
       void client.invalidateQueries({ queryKey: ["conversation", change.id], exact: true });
+      // Restart an inventory list read a rename cancelled, so the change it carried is not dropped.
+      if (relistAfter.delete(change)) refreshInventory(client);
     },
   });
 }
