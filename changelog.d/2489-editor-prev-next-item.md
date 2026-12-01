@@ -1,1 +1,0 @@
-- Add previous and next item controls (and `K`/`J` or `Alt+↑`/`Alt+↓` shortcuts) to the listing editor header so you can step through the current sidebar tab, search, and filters on phone and desktop without going back to the list.

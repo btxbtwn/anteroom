@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1371 — 2026-12-01
+
+- Add previous and next item controls (and `K`/`J` or `Alt+↑`/`Alt+↓` shortcuts) to the listing editor header so you can step through the current sidebar tab, search, and filters on phone and desktop without going back to the list.
+
 ## 0.1.1370 — 2026-12-01
 
 - Hiding the listings sidebar keeps your selected listings intact and keeps any running bulk regenerate or price-drop batch visible with its **Stop batch** button at the top of the workspace.
