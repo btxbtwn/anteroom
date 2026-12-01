@@ -1,0 +1,1 @@
+- Show renamed listing titles in the sidebar right away without reloading the whole inventory list, and restore the previous title if saving fails.
