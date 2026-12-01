@@ -3,8 +3,8 @@ import Foundation
 /// List, Update, Save draft and Delist from the phone, on the hosted contracts
 /// the web's Marketplaces pane uses (MarketplacesSection.tsx,
 /// routes/hosted_direct_listing.py), over the records in MarketplaceReadiness.swift.
-/// eBay and Etsy act through their APIs; Poshmark, Mercari and Depop through
-/// the seller's cloud session or signed-in Anteroom tab in desktop Chrome. Every
+/// eBay and Etsy use their APIs. Poshmark uses Cloud or desktop Chrome.
+/// Mercari and Depop use a signed-in Anteroom tab in desktop Chrome. Every
 /// action names its marketplace and carries `confirm`; nothing runs on its own.
 
 /// What a marketplace row says, and what it lets the seller do.
@@ -37,8 +37,7 @@ struct MarketplaceRow: Equatable, Sendable {
 enum MarketplaceActions {
     /// The marketplaces the phone can list on, in the web's order.
     static let order = ["ebay", "poshmark", "mercari", "depop", "etsy"]
-    /// Uses a cloud session or the seller's Chrome.
-    static let sessionMarketplaces: Set<String> = ["poshmark", "mercari", "depop"]
+    private static let chromeOnlyMarketplaces: Set<String> = ["mercari", "depop"]
     /// What Delist does on each marketplace: eBay has no delete.
     static let removed = ["ebay": "Ended", "etsy": "Deleted", "poshmark": "Deleted", "mercari": "Deleted", "depop": "Deleted"]
 
@@ -210,8 +209,10 @@ enum MarketplaceActions {
     }
 
     private static func sessionNote(_ marketplaces: [String]) -> String {
-        guard marketplaces.contains(where: sessionMarketplaces.contains) else { return "" }
-        return "\nAnteroom uses a connected cloud session when available. For Chrome-only connections, keep Anteroom open in desktop Chrome."
+        let chromeMarkets = marketplaces.filter(chromeOnlyMarketplaces.contains).map(Marketplaces.name)
+        let poshmark = marketplaces.contains("poshmark") ? "\nPoshmark uses Cloud when connected. Otherwise, it uses desktop Chrome." : ""
+        let chrome = chromeMarkets.isEmpty ? "" : "\nKeep Anteroom open in desktop Chrome for \(chromeMarkets.formatted(.list(type: .and)))."
+        return poshmark + chrome
     }
 
     private static func parseDate(_ iso: String) -> Date? {

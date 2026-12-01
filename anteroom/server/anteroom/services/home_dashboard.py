@@ -26,6 +26,7 @@ from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
 from anteroom.models.ownership import LOCAL_USER_ID
+from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
 DISMISS_TTL_DAYS = 7
 # A resolved duplicate pair is recorded as a "not the same" review, the same
@@ -422,7 +423,9 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
     seen_session_markets: set[str] = set()
     try:
         with db.begin_nested():
-            cloud_rows = db.query(CloudMarketplaceSession).all()
+            cloud_rows = db.scalars(select(CloudMarketplaceSession).where(
+                CloudMarketplaceSession.marketplace.in_(SUPPORTED_CLOUD_MARKETPLACES),
+            )).all()
         for row in cloud_rows:
             expires = _utc(row.expires_at)
             is_expired = row.state == "connected" and expires is not None and expires <= now_utc

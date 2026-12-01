@@ -87,7 +87,7 @@ async def upload_cloud_session(
     with use(for_seller(upload.seller_id)):
         try:
             cookies, _, _, user_agent = cloud_sessions.validate_and_normalize_cookies(market, body.cookies, body.user_agent)
-            verify = market != "poshmark" or await in_worker_session(cloud_sessions.needs_automation_resume, market)
+            verify = await in_worker_session(cloud_sessions.needs_automation_resume, market)
             label = None
             if verify:
                 outcome = await cloud_marketplace.verify_upload(market, cookies, user_agent, upload.proxy_session_id or "")

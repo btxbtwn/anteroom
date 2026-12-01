@@ -14,13 +14,11 @@ const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const DURABLE_STORAGE_KEYS = new Set(['poshmark_last_share_at', 'orderHistoryFullWalks']);
 const MAX_REDIRECTS = 5;
-const CLOUD_MARKETPLACES = ['poshmark', 'depop'];
 
 const EXTENSION_SCRIPTS = [
   'marketplace-fetch.js',
   'marketplace-catalog.js',
   'poshmark-native.js',
-  'depop-native.js',
   'native-marketplaces.js',
   'marketplace-delete.js',
   'marketplace-promotions.js',
@@ -39,22 +37,15 @@ function isPoshmarkCookieHost(hostname) {
   return ['poshmark.com', 'poshmark.ca'].some(domain => host === domain || host.endsWith('.' + domain));
 }
 
-function cookieHost(marketplace, hostname) {
-  if (marketplace === 'poshmark') return isPoshmarkCookieHost(hostname);
+function isAllowedHost(hostname) {
   const host = String(hostname || '').toLowerCase();
-  return host === `${marketplace}.com` || host.endsWith(`.${marketplace}.com`);
-}
-
-function isAllowedHost(hostname, marketplace = 'poshmark') {
-  const host = String(hostname || '').toLowerCase();
-  if (cookieHost(marketplace, host)) return true;
-  if (marketplace !== 'poshmark') return false;
+  if (isPoshmarkCookieHost(host)) return true;
   if (ALLOWED_S3_HOST.test(host)) return true;
   if (ALLOWED_CLOUDFRONT_HOST.test(host)) return true;
   return false;
 }
 
-function assertAllowedUrl(rawUrl, marketplace) {
+function assertAllowedUrl(rawUrl) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl));
@@ -70,7 +61,7 @@ function assertAllowedUrl(rawUrl, marketplace) {
   if (parsed.port && parsed.port !== '443') {
     throw new Error(`Blocked non-standard port: ${parsed.port}`);
   }
-  if (!isAllowedHost(parsed.hostname, marketplace)) {
+  if (!isAllowedHost(parsed.hostname)) {
     throw new Error(`Blocked outbound host: ${parsed.hostname}`);
   }
   return parsed;
@@ -84,14 +75,14 @@ function isDurableKey(key) {
   );
 }
 
-function buildCookieJar(cookies, marketplace = 'poshmark') {
+function buildCookieJar(cookies) {
   const jar = new CookieJar(undefined, { looseMode: true, allowSpecialUseDomain: false });
   if (!Array.isArray(cookies)) return jar;
   for (const raw of cookies) {
     if (!raw || typeof raw !== 'object' || !raw.name) continue;
-    const rawDomain = String(raw.domain || `${marketplace}.com`).toLowerCase();
+    const rawDomain = String(raw.domain || 'poshmark.com').toLowerCase();
     const cleanDomain = rawDomain.replace(/^\./, '');
-    if (!cookieHost(marketplace, cleanDomain)) continue;
+    if (!isPoshmarkCookieHost(cleanDomain)) continue;
     const hostOnly = !rawDomain.startsWith('.');
     const expires =
       raw.session || !Number.isFinite(Number(raw.expirationDate))
@@ -118,12 +109,12 @@ function buildCookieJar(cookies, marketplace = 'poshmark') {
   return jar;
 }
 
-function exportCookies(jar, marketplace = 'poshmark') {
+function exportCookies(jar) {
   const serialized = jar.serializeSync();
   const out = [];
   for (const entry of serialized.cookies || []) {
     const cleanDomain = String(entry.domain || '').toLowerCase().replace(/^\./, '');
-    if (!cookieHost(marketplace, cleanDomain)) continue;
+    if (!isPoshmarkCookieHost(cleanDomain)) continue;
     const domain = entry.hostOnly ? cleanDomain : `.${cleanDomain}`;
     const hasExpiry = entry.expires && entry.expires !== 'Infinity';
     const expMs = hasExpiry ? Date.parse(entry.expires) : NaN;
@@ -193,11 +184,11 @@ function createDefaultHttpFetch(proxyUrl) {
   return (url, init) => client.fetch(url, init);
 }
 
-function createMarketplaceFetch({ jar, userAgent, httpFetch, marketplace = 'poshmark' }) {
+function createMarketplaceFetch({ jar, userAgent, httpFetch }) {
   const ua = String(userAgent || '').trim() || DEFAULT_USER_AGENT;
 
   return async function marketplaceFetch(rawUrl, init = {}) {
-    let currentUrl = assertAllowedUrl(rawUrl, marketplace);
+    let currentUrl = assertAllowedUrl(rawUrl);
     let method = String(init.method || 'GET').toUpperCase();
     let body = init.body;
     const credentials = init.credentials || 'include';
@@ -220,16 +211,11 @@ function createMarketplaceFetch({ jar, userAgent, httpFetch, marketplace = 'posh
         }
       }
 
-      if (marketplace === 'depop' && currentUrl.hostname === 'webapi.depop.com') {
-        headerMap.set('origin', ['Origin', 'https://www.depop.com']);
-        const page = currentUrl.pathname.includes('/receipts/') ? 'sellinghub/' : 'sellinghub/drafts/';
-        headerMap.set('referer', ['Referer', `https://www.depop.com/${page}`]);
-      }
       if (currentUrl.origin !== new URL(rawUrl).origin) {
         headerMap.delete('authorization');
         headerMap.delete('x-csrf-token');
       }
-      const acceptsCookies = credentials !== 'omit' && cookieHost(marketplace, currentUrl.hostname);
+      const acceptsCookies = credentials !== 'omit' && isPoshmark;
       if (acceptsCookies) {
         const cookieHeader = jar.getCookieStringSync(currentUrl.href);
         if (cookieHeader) {
@@ -269,7 +255,7 @@ function createMarketplaceFetch({ jar, userAgent, httpFetch, marketplace = 'posh
           : null;
 
       if (location && hop < MAX_REDIRECTS) {
-        const nextUrl = assertAllowedUrl(new URL(location, currentUrl.href).href, marketplace);
+        const nextUrl = assertAllowedUrl(new URL(location, currentUrl.href).href);
         if (nextUrl.origin !== currentUrl.origin && method !== 'GET' && method !== 'HEAD') {
           throw new Error('Blocked cross-origin redirect for a marketplace write.');
         }
@@ -301,7 +287,7 @@ function createMarketplaceFetch({ jar, userAgent, httpFetch, marketplace = 'posh
   };
 }
 
-function createChromeShim({ jar, marketplace, initialJournals, onJournalSet, onJournalRemove }) {
+function createChromeShim({ jar, initialJournals, onJournalSet, onJournalRemove }) {
   const store = new Map();
   if (initialJournals && typeof initialJournals === 'object') {
     for (const [k, v] of Object.entries(initialJournals)) {
@@ -323,7 +309,7 @@ function createChromeShim({ jar, marketplace, initialJournals, onJournalSet, onJ
         } catch {
           return null;
         }
-        if (!cookieHost(marketplace, parsed.hostname)) return null;
+        if (!isPoshmarkCookieHost(parsed.hostname)) return null;
         const cookies = jar.getCookiesSync(parsed.href);
         const match = cookies.find(c => c.key === name);
         if (!match) return null;
@@ -439,18 +425,14 @@ async function executeMarketplaceOperation({
   onContextReady = null,
 }) {
   const type = command?.type;
-  // Not Mercari: its edge answers server requests with a Cloudflare challenge, so it runs only in Chrome.
-  if (!CLOUD_MARKETPLACES.includes(marketplace)) {
+  if (marketplace !== 'poshmark') {
     return { result: { ok: false, safe_to_retry: true, error_code: 'rejected', error: 'Unsupported cloud marketplace.' },
       cookies_changed: false, cookies };
   }
   const allowed = ['marketplace.execute', 'marketplace.result', 'marketplace.delete',
     'marketplace.promote', 'marketplace.promotion_check', 'marketplace.promotion_result',
     'marketplace.sessions', 'marketplace.verify_session', 'marketplace.sales', 'marketplace.sales_history',
-    'marketplace.import.page', 'marketplace.import.listing', 'marketplace.like_events'];
-  if (marketplace === 'poshmark') {
-    allowed.push('marketplace.form');
-  }
+    'marketplace.import.page', 'marketplace.import.listing', 'marketplace.like_events', 'marketplace.form'];
   if (!allowed.includes(type)) {
     return { result: { ok: false, safe_to_retry: true, error_code: 'rejected', error: 'Unsupported cloud command.' },
       cookies_changed: false, cookies };
@@ -464,18 +446,12 @@ async function executeMarketplaceOperation({
     : requiresConfirm && payload.confirm !== true
       ? { ok: false, safe_to_retry: true, error_code: 'rejected', error: 'Confirm this marketplace action before running.' }
       : null;
-  if (type === 'marketplace.execute' && marketplace === 'poshmark' && payload.listing?.poshmark_specifics?.videoId) {
+  if (type === 'marketplace.execute' && payload.listing?.poshmark_specifics?.videoId) {
     return { result: { ok: false, safe_to_retry: true, error_code: 'rejected',
       error: 'Poshmark Cloud cannot send the selected video. Remove it or use Chrome.' }, cookies_changed: false, cookies };
   }
   if (refusal) {
     return { result: refusal, cookies_changed: false, cookies };
-  }
-  // Depop rejects cloud POSTs. A relist delete belongs in the same Chrome flow as its replacement.
-  if (marketplace === 'depop' && (type === 'marketplace.execute' || type === 'marketplace.promote'
-      || (type === 'marketplace.delete' && payload.action === 'relist'))) {
-    return { result: { ok: false, safe_to_retry: true, error_code: 'rejected',
-      error: 'This Depop action requires a signed-in Chrome with Anteroom Bridge.' }, cookies_changed: false, cookies };
   }
   if (type === 'marketplace.promote' && payload.action === 'follow') {
     const cfg = payload.follow_config || {};
@@ -493,26 +469,24 @@ async function executeMarketplaceOperation({
     }
   }
 
-  const jar = buildCookieJar(cookies, marketplace);
-  const initialSnapshot = cookieFingerprint(exportCookies(jar, marketplace));
+  const jar = buildCookieJar(cookies);
+  const initialSnapshot = cookieFingerprint(exportCookies(jar));
 
   const transport = httpFetch || createDefaultHttpFetch(proxyUrl);
-  const fetchFn = createMarketplaceFetch({ jar, userAgent, httpFetch: transport, marketplace });
+  const fetchFn = createMarketplaceFetch({ jar, userAgent, httpFetch: transport });
   const chrome = createChromeShim({
     jar,
-    marketplace,
     initialJournals: journals,
     onJournalSet,
     onJournalRemove,
   });
 
-  const logRequests = marketplace === 'poshmark';
-  const stderrConsole = logRequests ? {
+  const stderrConsole = {
     log: (...args) => process.stderr.write(`[cloud-${marketplace}] ${args.join(' ')}\n`),
     info: (...args) => process.stderr.write(`[cloud-${marketplace}] ${args.join(' ')}\n`),
     warn: (...args) => process.stderr.write(`[cloud-${marketplace}] WARN ${args.join(' ')}\n`),
     error: (...args) => process.stderr.write(`[cloud-${marketplace}] ERROR ${args.join(' ')}\n`),
-  } : { log() {}, info() {}, warn() {}, error() {} };
+  };
 
   const sandbox = {
     console: stderrConsole,
@@ -555,14 +529,6 @@ async function executeMarketplaceOperation({
     vm.runInContext(code, context, { filename: scriptName });
   }
 
-  if (marketplace === 'depop') {
-    // Log only shared HTTP diagnostics. Other Depop logs may contain response bodies and listing details.
-    context.marketplaceLog = (_market, step, { method, status, format, attempt, error_code, ms } = {}) => {
-      if (!format) return;
-      process.stderr.write(`[cloud-depop] command=${type} step=${step} method=${method} status=${status} format=${format} attempt=${attempt ?? 0} outcome=${error_code || 'ok'} ms=${ms}\n`);
-    };
-  }
-
   if (typeof onContextReady === 'function') {
     onContextReady(context);
   }
@@ -579,28 +545,17 @@ async function executeMarketplaceOperation({
     try {
       summary = await context.readExtensionSession(marketplace, undefined, command.payload?.seller_region);
       if (summary.state === 'signed_in') {
-        if (marketplace === 'poshmark') await context.poshmarkCsrf(Date.now() + 15000, context.poshmarkOrigin(command.payload?.seller_region));
-        if (marketplace === 'depop') {
-          const me = await context.depopAccountRead('/presentation/api/v1/users/me/', 'verify', Date.now() + 15000);
-          if (!/^\d{1,15}$/.test(String(me?.id ?? ''))) {
-            throw context.marketplaceError('Depop did not confirm the signed-in account.', { code: 'signed_out' });
-          }
-          summary.label = context.sessionLabel({ username: me.username }) || summary.label;
-        }
+        await context.poshmarkCsrf(Date.now() + 15000, context.poshmarkOrigin(command.payload?.seller_region));
       }
       result = { ok: true, session: summary };
     } catch (err) {
       if (summary && err?.code === 'signed_out') {
         result = { ok: true, session: { ...summary, state: 'expired', expiring: false } };
       } else {
-        const code = err?.code || 'network';
-        const error = marketplace === 'depop' && code === 'challenge'
-          ? 'Depop blocked the Cloud connection test. Try again later.'
-          : String(err?.message || err);
-        result = { ok: false, error_code: code, error };
+        result = { ok: false, error_code: err?.code || 'network', error: String(err?.message || err) };
       }
     }
-  } else if (cmdType === 'marketplace.form' && marketplace === 'poshmark') {
+  } else if (cmdType === 'marketplace.form') {
     const refresh = command.payload?.refresh === true;
     const form = await context.readPoshmarkEditorForm(command.payload?.listing || {}, Date.now() + 25000, refresh);
     result = { ok: true, refreshed: refresh, form };
@@ -608,7 +563,7 @@ async function executeMarketplaceOperation({
     result = await context.runCloudMarketplaceCommand(command, Array.isArray(photos) ? photos : []);
   }
 
-  const exported = exportCookies(jar, marketplace);
+  const exported = exportCookies(jar);
   const cookiesChanged = cookieFingerprint(exported) !== initialSnapshot;
   return { result, cookies_changed: cookiesChanged, cookies: exported };
 }

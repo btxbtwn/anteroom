@@ -6,6 +6,42 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1380 — 2026-12-01
+
+- Replace deleted or already-published Depop drafts automatically when Depop answers HTTP 404 instead of failing on every retry.
+
+## 0.1.1379 — 2026-12-01
+
+- Hosted warnings and errors now reach server logs with credentials and private diagnostic values removed, making problems easier to investigate.
+
+## 0.1.1378 — 2026-12-01
+
+- Show which listings need marketplace fields faster when you browse inventory.
+
+## 0.1.1377 — 2026-12-01
+
+- Default Poshmark pricing rules now use the $2.95 flat fee on sales under $15 and 20% from $15 up, with the fee note updated to match.
+
+## 0.1.1376 — 2026-12-01
+
+- Anteroom agents now show Depop publishing through Chrome and report the separate Cloud sign-in for sales checks, imports, and delists.
+
+## 0.1.1375 — 2026-12-01
+
+- Depop now uses your connected Chrome for sales checks, imports, and delisting. Saved Depop Cloud sign-ins are removed, and Settings shows one Chrome sign-in row each for Depop and Mercari. Poshmark can still connect in Cloud.
+
+## 0.1.1374 — 2026-12-01
+
+- Etsy category suggestions use the General category and the item's type to keep everyday clothes out of Swimwear, Pajamas and Kids' Clothing.
+
+## 0.1.1373 — 2026-12-01
+
+- Show active inventory filters as removable chips under the status tabs with a Clear all action, and name active filters and search queries in empty lists with a Clear filters button in both the sidebar and inventory table.
+
+## 0.1.1372 — 2026-12-01
+
+- Show renamed listing titles in the sidebar right away without reloading the whole inventory list, and restore the previous title if saving fails.
+
 ## 0.1.1371 — 2026-12-01
 
 - Add previous and next item controls (and `K`/`J` or `Alt+↑`/`Alt+↓` shortcuts) to the listing editor header so you can step through the current sidebar tab, search, and filters on phone and desktop without going back to the list.

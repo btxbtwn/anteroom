@@ -44,7 +44,7 @@ describe("MarketplaceSessionNotice", () => {
         mercari: { state: "unknown", expires_at: null, label: null, expiring: false },
       },
       sessions: {
-        depop: { state: "signed_out", expires_at: null, label: null, expiring: false, mode: "cloud", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
+        depop: { state: "signed_out", expires_at: null, label: null, expiring: false },
         poshmark: { state: "unknown", expires_at: null, label: null, expiring: false, mode: "chrome", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
         mercari: { state: "unknown", expires_at: null, label: null, expiring: false },
       },
@@ -57,7 +57,7 @@ describe("MarketplaceSessionNotice", () => {
         mercari: { state: "signed_in", expires_at: null, label: "seller", expiring: false },
       },
       sessions: {
-        depop: { state: "signed_out", expires_at: null, label: null, expiring: false, mode: "chrome", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
+        depop: { state: "signed_out", expires_at: null, label: null, expiring: false },
         poshmark: { state: "signed_in", expires_at: null, label: "seller", expiring: false, mode: "chrome", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
         mercari: { state: "signed_in", expires_at: null, label: "seller", expiring: false },
       },
@@ -70,7 +70,7 @@ describe("MarketplaceSessionNotice", () => {
         mercari: { state: "signed_in", expires_at: null, label: "seller", expiring: false },
       },
       sessions: {
-        depop: { state: "signed_in", expires_at: null, label: "seller", expiring: false, mode: "chrome", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
+        depop: { state: "signed_in", expires_at: null, label: "seller", expiring: false },
         poshmark: { state: "signed_in", expires_at: null, label: "seller", expiring: false, mode: "chrome", cloud_available: true, cloud_connected: false, cloud_state: "signed_out" },
         mercari: { state: "signed_in", expires_at: null, label: "seller", expiring: false },
       },

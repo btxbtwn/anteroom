@@ -185,7 +185,8 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Get account settings",
         "description": (
             "Read the seller's region, currency and eBay site, which marketplaces Anteroom offers in "
-            "that region, and which are connected. Never returns tokens, cookies or account names. "
+            "that region, and each marketplace's publishing connection and any separate Cloud session. "
+            "Check Chrome sign-in in Settings → Connections. Never returns tokens, cookies or account names. "
             "Read-only."
         ),
         "annotations": _READ_ANNOTATIONS,
@@ -915,28 +916,46 @@ def _tool_get_account_settings(db: Session, _args: dict[str, Any], **_kw: Any) -
         with db.begin_nested():
             cloud = cloud_sessions.public_sessions(db)
     except Exception:  # noqa: BLE001
-        cloud, unreadable = {}, [*unreadable, "cloud marketplace sessions"]
+        cloud = {market: {} for market in cloud_sessions.enabled_marketplaces()}
+        unreadable.append("cloud marketplace sessions")
     markets: dict[str, dict[str, Any]] = {}
     for market in sorted(MARKETS):
         entry: dict[str, Any] = {"name": NAMES[market], "available_in_region": market in region.marketplaces}
-        api = accounts.get(market)
-        if isinstance(api, dict):
-            # eBay and Etsy: Anteroom's own sign-in. Only whether it works and since when.
-            connected_at = api.get("connectedAt")
-            entry.update(
-                connection="api",
-                connected=bool(api.get("connected")),
-                needs_sign_in=bool(api.get("error")),
-                connected_at=(datetime.fromtimestamp(connected_at, UTC).isoformat()
-                              if isinstance(connected_at, (int, float)) else None),
-            )
-        elif market in cloud:
-            session = cloud[market]
-            entry.update(connection="cloud", connected=bool(session.get("cloud_connected")),
-                         needs_sign_in=session.get("state") in {"expired", "signed_out"})
+        session = cloud.get(market)
+        cloud_can_publish = market in cloud_sessions.CLOUD_WRITE_MARKETPLACES
+        if session is not None:
+            state = session.get("state")
+            used_for = ["sales_checks", "imports", "standalone_delists"]
+            if cloud_can_publish:
+                used_for.append("publishing")
+            entry["cloud_session"] = {
+                "state": state,
+                "needs_sign_in": None if state is None else state in {"expired", "signed_out"},
+                "used_for": used_for,
+            }
+
+        if market in marketplace_accounts.MARKETPLACES:
+            api = accounts.get(market)
+            publishing: dict[str, Any] = {"connection": "api", "connected": None}
+            if isinstance(api, dict):
+                connected_at = api.get("connectedAt")
+                publishing.update(
+                    connected=bool(api.get("connected")),
+                    needs_sign_in=bool(api.get("error")),
+                    connected_at=(datetime.fromtimestamp(connected_at, UTC).isoformat()
+                                  if isinstance(connected_at, (int, float)) else None),
+                )
+        elif cloud_can_publish and session is not None and session.get("cloud_connected") is not False:
+            # An unreadable Cloud session also leaves the selected transport unknown.
+            connected = session.get("cloud_connected")
+            publishing = {"connection": "cloud" if connected else None, "connected": connected}
         else:
-            entry.update(connection="chrome", connected=None, note=(
-                "Signed in through the seller's Chrome; Settings → Connections in Anteroom checks it."))
+            publishing = {
+                "connection": "chrome",
+                "connected": None,
+                "note": "Publishes through Anteroom Bridge in Chrome. Check Chrome sign-in in Settings → Connections.",
+            }
+        entry["publishing"] = publishing
         markets[market] = entry
     out: dict[str, Any] = {
         "region": region.country,

@@ -10,9 +10,7 @@
   const APPROVAL_TTL = 30 * 24 * 60 * 60 * 1000;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const UPLOAD_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{20,200}$/i;
-  // Not Mercari: its edge answers server requests with a Cloudflare challenge, so it runs only in Chrome.
-  const CLOUD_SESSION_MARKETS = new Set(['poshmark', 'depop']);
-  const TOKEN_COOKIES = { poshmark: 'jwt', depop: 'access_token' };
+  const CLOUD_SESSION_MARKET = 'poshmark';
   const PAGE_ACTIONS = new Set(['status', 'connect', 'disconnect']);
   const APPROVAL_ACTIONS = new Set(['details', 'approve', 'deny']);
   const CLOUD_SESSION_APPROVAL_ACTIONS = new Set(['cloud_session_details', 'cloud_session_approve', 'cloud_session_deny']);
@@ -28,9 +26,9 @@
   }
 
   async function defaultUploadCloudSession(api, { marketplace, uploadToken, sellerRegion }) {
-    if (!CLOUD_SESSION_MARKETS.has(marketplace)) return { ok: false, error: 'Unsupported cloud marketplace.' };
+    if (marketplace !== CLOUD_SESSION_MARKET) return { ok: false, error: 'Unsupported cloud marketplace.' };
     if (!api.cookies?.getAll) return { ok: false, error: 'Chrome cookies API is unavailable.' };
-    const domain = marketplace === 'poshmark' && sellerRegion === 'CA' ? 'poshmark.ca' : `${marketplace}.com`;
+    const domain = sellerRegion === 'CA' ? 'poshmark.ca' : 'poshmark.com';
     const rawCookies = await api.cookies.getAll({ domain });
     const cookies = (Array.isArray(rawCookies) ? rawCookies : [])
       .filter(cookie => cookie && typeof cookie.name === 'string' && typeof cookie.value === 'string' && isMarketplaceCookieDomain(cookie.domain, domain))
@@ -44,10 +42,8 @@
         sameSite: cookie.sameSite || 'unspecified',
         ...(Number.isFinite(cookie.expirationDate) ? { expirationDate: cookie.expirationDate } : {}),
       }));
-    const tokenCookie = TOKEN_COOKIES[marketplace];
-    if (!cookies.some(cookie => cookie.value && (!tokenCookie || cookie.name === tokenCookie))) {
-      const name = marketplace[0].toUpperCase() + marketplace.slice(1);
-      return { ok: false, error: `Sign in to ${name} in Chrome first, then try again.` };
+    if (!cookies.some(cookie => cookie.value && cookie.name === 'jwt')) {
+      return { ok: false, error: 'Sign in to Poshmark in Chrome first, then try again.' };
     }
     const userAgent = typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
     const response = await fetch(`${ORIGIN}/api/cloud-sessions/${marketplace}/upload`, {
@@ -154,7 +150,7 @@
       if (!page(sender) || !UUID.test(message.accountId || '')
           || Object.keys(message).some(key => !allowed.includes(key))
           || typeof message.email !== 'string' || message.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(message.email)
-          || !CLOUD_SESSION_MARKETS.has(message.marketplace)
+          || message.marketplace !== CLOUD_SESSION_MARKET
           || (message.sellerRegion !== undefined && message.sellerRegion !== 'CA')
           || typeof message.uploadToken !== 'string' || !UPLOAD_TOKEN_RE.test(message.uploadToken)
           || message.uploadToken.slice(0, 36).toLowerCase() !== message.accountId.toLowerCase()) {
@@ -208,6 +204,7 @@
       const pending = await readCloudSessions();
       const entry = pending[message.requestId];
       if (!entry) return { ok: false };
+      if (entry.marketplace !== CLOUD_SESSION_MARKET) return { ok: false, error: 'Unsupported cloud marketplace.' };
       if (now() - entry.createdAt >= CLOUD_SESSION_TTL) {
         delete pending[message.requestId];
         await writeCloudSessions(pending);

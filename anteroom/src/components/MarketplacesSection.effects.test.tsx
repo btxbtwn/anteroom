@@ -43,11 +43,12 @@ describe("MarketplacesSection lifecycle effects", () => {
     vi.clearAllMocks();
   });
 
-  it("reconnects Depop listing actions in Chrome even with a saved Cloud sign-in", async () => {
-    mockQueries({ depop: { state: "not_saved", error: "Depop asked to sign in again.", error_code: "signed_out" } });
+  it.each(["depop", "mercari"] as const)("reconnects %s listing actions in Chrome", async (market) => {
+    const name = market === "depop" ? "Depop" : "Mercari";
+    mockQueries({ [market]: { state: "not_saved", error: `${name} asked to sign in again.`, error_code: "signed_out" } });
     getQueryData.mockReturnValueOnce({
       chrome_connected: true,
-      sessions: { depop: { state: "signed_in", mode: "cloud", cloud_available: true } },
+      sessions: { [market]: { state: "expired" } },
     });
     const chrome = vi.spyOn(api.marketplaceSessions, "connect").mockResolvedValue({ ok: true, signed_in: true });
     const cloud = vi.spyOn(api.cloudSessions, "connectToken").mockRejectedValue(new Error("Unexpected Cloud reconnect"));
@@ -60,13 +61,13 @@ describe("MarketplacesSection lifecycle effects", () => {
     try {
       await act(() => root.render(
         <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted: true, account: { id: "seller", email: "seller@example.test" } }}>
-          <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />
+          <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected={market} />
         </WorkspaceRuntimeProvider>,
       ));
-      const button = [...container.querySelectorAll("button")].find(node => node.textContent === "Reconnect Depop");
+      const button = [...container.querySelectorAll("button")].find(node => node.textContent === `Reconnect ${name}`);
       expect(button).toBeDefined();
       await act(async () => { button!.click(); await action; });
-      expect(chrome).toHaveBeenCalledWith("depop");
+      expect(chrome).toHaveBeenCalledWith(market);
       expect(cloud).not.toHaveBeenCalled();
     } finally {
       await act(() => root.unmount());

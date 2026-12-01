@@ -9,7 +9,8 @@ import type { BulkRegenerate } from "./useBulkRegenerate";
 import { MobileNavButton } from "./MobileNav";
 import type { WorkspaceView } from "./workspaceCrumbs";
 import {
-  activeFilterCount,
+  DEFAULT_LISTING_FILTERS,
+  activeFilterChips,
   emptyTabLabel,
   labelCounts,
   labelOptions,
@@ -19,6 +20,7 @@ import {
   marketplaceOptions,
   favoriteCount,
   needsActionCount,
+  noMatchingListingsMessage,
   notListedCount,
   notListedOnCounts,
   unsentCount,
@@ -32,6 +34,7 @@ import {
 } from "./inventoryFilters";
 import { ArrowLeftIcon, PlusIcon, SearchIcon, Table2Icon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
 import { SIDEBAR_ICON_BUTTON, SIDEBAR_ROW } from "./sidebar/sidebarStyles";
 import { ListingRow } from "./sidebar/ListingRow";
@@ -234,6 +237,13 @@ export function ListingSidebar({
     setSidebarFilters(next);
   };
 
+  const activeChips = useMemo(() => activeFilterChips(filters), [filters]);
+  const isFiltered = Boolean(needle) || activeChips.length > 0;
+  const clearFiltersAndSearch = () => {
+    setSidebarFilters({ ...DEFAULT_LISTING_FILTERS, status: filters.status, sort: filters.sort });
+    if (listingQuery) setListingSearch("");
+  };
+
   return (
     <aside
       id="listings-sidebar"
@@ -430,9 +440,20 @@ export function ListingSidebar({
               emptyState ?? <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">No listings yet</p>
             )}
             {conversations && conversations.length > 0 && shownListings.length === 0 && (
-              <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">
-                {needle || activeFilterCount(filters) ? "No matching listings" : emptyTabLabel(filters.status)}
-              </p>
+              isFiltered ? (
+                <div className="flex flex-col items-center gap-2.5 px-2.5 py-6 text-center">
+                  <p className="text-xs text-sidebar-muted-foreground">
+                    {noMatchingListingsMessage(activeChips, deferredQuery)}
+                  </p>
+                  <Button variant="outline" size="xs" onClick={clearFiltersAndSearch}>
+                    Clear filters
+                  </Button>
+                </div>
+              ) : (
+                <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">
+                  {emptyTabLabel(filters.status)}
+                </p>
+              )
             )}
           </VirtualListingList>
         </>

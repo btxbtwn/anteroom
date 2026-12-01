@@ -18,7 +18,42 @@ from anteroom.services.vendoo_item_build import _general_details, _listing_secti
 log = logging.getLogger("anteroom.native_form")
 
 
-def resolve_category(listing: dict[str, Any], marketplace: str, *, db=None) -> None:
+def _category_parts(listing: dict, marketplace: str) -> list[str]:
+    paths = listing.get("marketplace_categories")
+    return path_parts(paths.get(marketplace)) if isinstance(paths, dict) else []
+
+
+def category_path(listing: dict, marketplace: str) -> str:
+    """The normalized breadcrumb used to look up a seeded leaf."""
+    return " > ".join(path_parts(" > ".join(_category_parts(listing, marketplace))))
+
+
+def _category_resolution(objects: dict, marketplace: str, parts: list[str], *,
+                         db=None, leaves=None) -> tuple[dict | None, bool]:
+    stored = objects.get(marketplace)
+    if isinstance(stored, dict) and stored.get("id") and stored.get("path") \
+            and path_parts(stored.get("displayPath")) == parts:
+        return stored, True
+    from anteroom.services.leaf_schemas import tree_leaf
+
+    path = " > ".join(parts)
+    hit = (tree_leaf(marketplace, path, db=db) if leaves is None
+           else leaves.get((marketplace, " > ".join(path_parts(path)))))
+    return category_from_hit(hit, path), False
+
+
+def vendoo_schema_key(listing: dict, marketplace: str, leaves: dict) -> tuple[str, str]:
+    """The Vendoo schema this form will read after resolving its saved breadcrumb."""
+    ids = listing.get("marketplace_category_ids", {})
+    objects = listing.get("marketplace_category_objects", {})
+    parts = _category_parts(listing, marketplace)
+    if parts and isinstance(ids, dict) and isinstance(objects, dict):
+        leaf, _ = _category_resolution(objects, marketplace, parts, leaves=leaves)
+        return marketplace, str((leaf or {}).get("id") or "")
+    return marketplace, str(ids.get(marketplace) or "") if isinstance(ids, dict) else ""
+
+
+def resolve_category(listing: dict[str, Any], marketplace: str, *, db=None, leaves=None) -> None:
     """Point the listing's ids for ``marketplace`` at the leaf its breadcrumb names now.
 
     A stored category object is kept only while it still names the same path:
@@ -26,22 +61,18 @@ def resolve_category(listing: dict[str, Any], marketplace: str, *, db=None) -> N
     its ancestor id chain come from the seeded tree, and a path the tree does
     not know clears the old ids rather than reusing them for a new category.
     """
-    paths = listing.get("marketplace_categories")
-    path = path_parts(paths.get(marketplace)) if isinstance(paths, dict) else []
-    if not path:
+    parts = _category_parts(listing, marketplace)
+    if not parts:
         return
     ids = listing.setdefault("marketplace_category_ids", {})
     objects = listing.setdefault("marketplace_category_objects", {})
     if not isinstance(ids, dict) or not isinstance(objects, dict):
         return
-    stored = objects.get(marketplace)
-    if isinstance(stored, dict) and stored.get("id") and stored.get("path") \
-            and path_parts(stored.get("displayPath")) == path:
-        ids[marketplace] = str(stored["id"])
+    leaf, stored = _category_resolution(objects, marketplace, parts, db=db, leaves=leaves)
+    if stored and leaf is not None:
+        ids[marketplace] = str(leaf["id"])
         return
-    from anteroom.services.leaf_schemas import tree_leaf
 
-    leaf = category_from_hit(tree_leaf(marketplace, " > ".join(path), db=db), " > ".join(path))
     specifics = listing.get(f"{marketplace}_specifics")
     if isinstance(specifics, dict):
         specifics.pop("categoryId", None)
@@ -53,13 +84,17 @@ def resolve_category(listing: dict[str, Any], marketplace: str, *, db=None) -> N
         objects.pop(marketplace, None)
 
 
-def _leaf_specs(marketplace: str, leaf_id: str, *, db=None):
+def _leaf_specs(marketplace: str, leaf_id: str, *, db=None, schemas=None):
     """Vendoo's cached field schema for the leaf, when one has been read."""
     from anteroom.services.category_fields import load_fields
+    from anteroom.services.vendoo_specifics import specs_from_rows
 
     if not leaf_id:
         return None
     try:
+        if schemas is not None:
+            rows = schemas.get((marketplace, leaf_id))
+            return specs_from_rows(rows) if rows is not None else None
         if db is not None:
             with db.begin_nested():
                 return load_fields(marketplace, leaf_id, db=db)
@@ -69,7 +104,7 @@ def _leaf_specs(marketplace: str, leaf_id: str, *, db=None):
         return None
 
 
-def vendoo_form(listing: dict[str, Any], marketplace: str, *, db=None) -> dict[str, Any]:
+def vendoo_form(listing: dict[str, Any], marketplace: str, *, db=None, schemas=None) -> dict[str, Any]:
     """Overrides, marketplace specifics, and category aspects for one marketplace.
 
     Built even when Vendoo would leave the form empty (modern resale on Etsy).
@@ -80,7 +115,8 @@ def vendoo_form(listing: dict[str, Any], marketplace: str, *, db=None) -> dict[s
     general = _general_details(listing, schema, [], unresolved)
     ids = listing.get("marketplace_category_ids")
     leaf_id = str(ids.get(marketplace) or "") if isinstance(ids, dict) else ""
-    section = _listing_section(marketplace, listing, general, schema, unresolved, _leaf_specs(marketplace, leaf_id, db=db))
+    specs = _leaf_specs(marketplace, leaf_id, db=db, schemas=schemas)
+    section = _listing_section(marketplace, listing, general, schema, unresolved, specs)
     return {
         "overrides": section.get("overrides") or {},
         "specifics": section.get("marketplaceSpecifics") or {},
@@ -90,17 +126,17 @@ def vendoo_form(listing: dict[str, Any], marketplace: str, *, db=None) -> dict[s
     }
 
 
-def attach_form(snapshot: dict[str, Any], marketplace: str, *, db=None) -> dict[str, Any]:
+def attach_form(snapshot: dict[str, Any], marketplace: str, *, db=None, leaves=None, schemas=None) -> dict[str, Any]:
     from anteroom.services.user_settings import (
         apply_mercari_shoebox_default,
         get_mercari_shipping_label,
         get_ships_from_zip,
     )
 
-    resolve_category(snapshot, marketplace, db=db)
+    resolve_category(snapshot, marketplace, db=db, leaves=leaves)
     form = ({"overrides": {"categoryV2": (snapshot.get("marketplace_category_objects") or {}).get("mercari") or {}},
              "specifics": {}, "aspects": {}, "unresolved": []} if marketplace == "mercari"
-            else vendoo_form(snapshot, marketplace, db=db))
+            else vendoo_form(snapshot, marketplace, db=db, schemas=schemas))
     from anteroom.services.stock_locations import stock_location
 
     stocked = stock_location(snapshot)
