@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from anteroom.services.device_routes import claim, lookup, replay_instance
 from anteroom.services.hosted_limits import bounded_route_class
-from anteroom.services.mac_inference import ErrorKind, MacUnavailable, relay_for
+from anteroom.services.mac_inference import POLL_WAIT_S, ErrorKind, MacUnavailable, relay_for
 from anteroom.services.service_context import current
 
 # Mac vision/listing inference replies are structured JSON; cap raw body size against OOM.
@@ -60,7 +60,7 @@ async def next_call(body: Poll):
     # claim() talks to Postgres; keep it off the request event loop.
     if pinned := await asyncio.to_thread(_pinned, 'mac', claim_route=True):
         return pinned
-    deadline = asyncio.get_running_loop().time() + 20
+    deadline = asyncio.get_running_loop().time() + POLL_WAIT_S
     connection = relay()
     while True:
         try:

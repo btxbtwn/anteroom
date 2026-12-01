@@ -21,6 +21,8 @@ VISION_OPERATIONS = frozenset({'analyze_photos', 'vision_chat'})
 # The Mac's own provider deadlines (provider_deadlines on the Mac) end a call
 # within CALL_DEADLINE_SEC and say why; this wait only has to outlast them.
 INVOKE_DEADLINE_SEC = CALL_DEADLINE_SEC + 30
+# How long the Mac's poll waits for a call before it answers that there is none.
+POLL_WAIT_S = 20.0
 
 # Why a call failed on the Mac. The Mac sends only one of these words, never
 # the provider's own error text, so nothing private crosses to the server.

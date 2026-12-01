@@ -250,3 +250,166 @@ def test_inherited_worker_cannot_record_after_request_or_leak_dynamic_keys():
         assert request_phases.current.get() is None
 
     asyncio.run(scenario())
+
+
+def _warns(caplog, method: str, route: str, duration: float, status: int = 200) -> bool:
+    """Whether a response started after ``duration`` seconds logs a slow line."""
+    caplog.clear()
+
+    async def app(scope, receive, send):
+        scope["route"] = type("Route", (), {"path": route})()
+        await send({"type": "http.response.start", "status": status})
+
+    async def send(message):
+        pass
+
+    with patch("anteroom.services.request_timing.time.perf_counter", side_effect=[0, duration]):
+        asyncio.run(RequestTimingMiddleware(app)({"type": "http", "method": method}, None, send))
+    return bool(caplog.records)
+
+
+# One bounded Chrome, cloud runner or AI provider check before the answer.
+CHECK_ROUTES = [
+    ("POST", "/internal/browser-relay/request"),
+    ("POST", "/internal/browser-relay/read"),
+    ("POST", "/internal/cloud-marketplace/execute"),
+    ("POST", "/internal/cloud-marketplace/verify-upload"),
+    ("GET", "/api/marketplaces/sessions"),
+    ("POST", "/api/marketplaces/{marketplace}/connect"),
+    ("POST", "/api/cloud-sessions/{marketplace}/upload"),
+    ("POST", "/api/cloud-sessions/{marketplace}/verify"),
+    ("GET", "/api/conversations/{identity}/native-marketplaces/{marketplace}/form"),
+    ("POST", "/api/conversations/{identity}/native-marketplaces/{marketplace}/form/refresh"),
+    ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
+    ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/update"),
+    ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/draft"),
+    ("POST", "/api/settings/provider/test"),
+    ("POST", "/api/settings/provider/mimo/test"),
+    ("POST", "/api/settings/ai-keys/{provider_id}/test"),
+]
+# Marketplace commands and imports, and AI model or photo work.
+WORK_ROUTES = [
+    ("POST", "/api/conversations/{conv_id}/photos/studio"),
+    ("POST", "/api/measurements/read"),
+    ("POST", "/api/size-tags/read"),
+    ("POST", "/api/conversations/{conv_id}/measurements/read"),
+    ("POST", "/api/conversations/{conv_id}/size-tags/read"),
+    ("POST", "/api/listings/bulk-edit/marketplace-text/{conv_id}"),
+    ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/check"),
+    ("POST", "/api/conversations/{conv_id}/marketplace-listings/delist"),
+    ("POST", "/api/conversations/{conv_id}/marketplace-listings/check-sales"),
+    ("POST", "/api/marketplace-sales/tracker/{event_id}/retry"),
+    ("POST", "/api/automations/{automation_id}/run"),
+    ("POST", "/api/automations/auto-relist/run"),
+    ("POST", "/api/promotions/preview"),
+    ("POST", "/api/promotions/{promotion_id}/perform"),
+    ("POST", "/api/promotions/{promotion_id}/check"),
+    ("GET", "/api/chrome-import/{marketplace}/active"),
+    ("POST", "/api/chrome-import/{marketplace}"),
+    ("POST", "/api/ebay/import"),
+    ("POST", "/api/etsy/import"),
+    ("POST", "/api/ebay/actions/confirm"),
+    ("POST", "/api/ebay-offers/send"),
+]
+
+
+@pytest.mark.parametrize("method,route,limit", [
+    *((method, route, 60) for method, route in CHECK_ROUTES),
+    *((method, route, 300) for method, route in WORK_ROUTES),
+    # The Mac answers within INVOKE_DEADLINE_SEC (630 s) or the call has failed.
+    ("POST", "/internal/mac-inference/invoke", 635),
+])
+def test_external_wait_routes_warn_only_past_their_own_limit(caplog, method, route, limit):
+    for duration in (6, 15, limit - 0.001):
+        assert not _warns(caplog, method, route, duration), duration
+    assert _warns(caplog, method, route, limit)
+    assert f"Slow response: {method} {route} 200 {limit * 1000}ms" in caplog.text
+    # A failure that took that long is no less slow.
+    assert _warns(caplog, method, route, limit + 1, status=502)
+
+
+@pytest.mark.parametrize("method,route", [
+    ("GET", "/api/conversations"),
+    ("POST", "/api/conversations"),
+    ("GET", "/api/home"),
+    ("GET", "/api/drafts"),
+    ("PATCH", "/api/drafts/{draft_id}"),
+    ("GET", "/api/ebay/read/{section}"),
+    ("GET", "/api/etsy/listings"),
+    ("PUT", "/api/conversations/{conv_id}/photos/{photo_id}/edits"),
+    ("POST", "/api/browser-relay/replies"),
+    ("POST", "/internal/browser-relay/send"),
+    ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/cancel"),
+    # A limit belongs to one method of a route, not to everything under its path.
+    ("GET", "/api/conversations/{conv_id}/photos/studio"),
+    ("DELETE", "/api/marketplaces/{marketplace}/connect"),
+    ("POST", "unmatched"),
+])
+def test_interactive_routes_keep_the_five_second_limit(caplog, method, route):
+    assert not _warns(caplog, method, route, 4.999)
+    assert _warns(caplog, method, route, 5)
+
+
+def test_mac_poll_allows_its_own_wait_but_not_excess_delay(caplog):
+    route = "/api/mac-ai/next"
+    for status in (200, 204):
+        assert not _warns(caplog, "POST", route, 20.079, status)
+        assert not _warns(caplog, "POST", route, 24.999, status)
+        assert _warns(caplog, "POST", route, 25, status)
+    assert _warns(caplog, "POST", route, 6, 503)
+    assert _warns(caplog, "GET", route, 6, 204)
+
+
+def test_every_route_limit_names_a_hosted_route():
+    """A renamed route would quietly fall back to the interactive limit."""
+    from fastapi.routing import iter_route_contexts
+
+    from anteroom.hosted import create_app
+    from anteroom.services import request_timing
+
+    registered = {(method, context.path) for context in iter_route_contexts(create_app().routes)
+                  for method in context.methods or ()}
+    assert set(request_timing.ROUTE_SECONDS) | set(request_timing.POLL_SECONDS) <= registered
+
+
+@pytest.mark.parametrize("path,body,caller_deadline", [
+    # A sales-history read pages through older orders for up to twenty minutes.
+    ("/internal/browser-relay/read", {"command": "marketplace.sales_history", "payload": {}}, 1200),
+    ("/internal/browser-relay/request", {"message": {}}, 270),
+    ("/internal/cloud-marketplace/execute", {"marketplace": "poshmark", "command": {}}, 1200),
+    ("/internal/cloud-marketplace/execute", {"marketplace": "depop", "command": {}}, 270),
+])
+@pytest.mark.parametrize("overrun,warns", [(-1, False), (6, True)])
+def test_relayed_command_is_slow_only_past_its_callers_deadline(
+    monkeypatch, caplog, path, body, caller_deadline, overrun, warns,
+):
+    from contextlib import nullcontext
+
+    from anteroom.routes import internal_devices
+    from anteroom.services import cloud_marketplace, hosted_context, request_timing, service_context
+
+    clock = [0.0]
+
+    async def answer(*_args, **_kwargs):
+        clock[0] = caller_deadline + overrun
+        return {"ok": True}
+
+    relay = SimpleNamespace(read_local=answer, request_local=answer)
+    monkeypatch.setattr(internal_devices, "token_matches", lambda token: True)
+    monkeypatch.setattr(internal_devices, "chrome_for", lambda owner: relay)
+    monkeypatch.setattr(cloud_marketplace, "execute_local", answer)
+    monkeypatch.setattr(hosted_context, "for_seller", lambda owner: None)
+    monkeypatch.setattr(service_context, "use", lambda context: nullcontext())
+    monkeypatch.setattr(request_timing, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+    app = FastAPI()
+    app.add_middleware(RequestTimingMiddleware)
+    app.include_router(internal_devices.router)
+    with TestClient(app) as client:
+        response = client.post(path, headers={"Authorization": "Bearer process-token"}, json={
+            "user_id": "00000000-0000-0000-0000-000000000001", "timeout": caller_deadline, **body,
+        })
+    assert response.status_code == 200
+    lines = [record.getMessage() for record in caplog.records if record.name == request_timing.__name__]
+    assert bool(lines) is warns, lines
+    if warns:
+        assert f"deadline_s={caller_deadline}" in lines[0]
