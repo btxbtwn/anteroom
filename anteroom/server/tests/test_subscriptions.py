@@ -221,13 +221,14 @@ def test_photo_studio_meters_and_refunds_past_free_threshold_when_limits_off(db,
         display_order=1,
     )
     db.add_all([conv, p1, p2])
-    # Pre-seed 50 spent credits (at the Free threshold).
+    # Seed Free starter usage past the threshold while enforcement is off.
     db.add(
         PlanUsageEvent(
             user_id=SELLER_A,
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
             credits=50,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -807,6 +808,7 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
             credits=50,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -875,6 +877,7 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
     assert len(resp.json()["photos"]) == 1
     assert resp.json()["errors"] == []
     assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 51
+    assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 51
 
 
 def test_saved_starter_assignment_resolves_to_growth(db):
