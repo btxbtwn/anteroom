@@ -311,12 +311,8 @@ def _draft_gone(result: dict) -> bool:
         return True
     if result.get("draft_gone") is False:
         return False
-    text = f"{result.get('error') or ''} {result.get('marketplace_message') or ''}".lower()
-    if "could not find draft" in text:
-        return True
-    # Transition window (added 2026-11-30, remove after extension 0.2.110 replaces <=0.2.109):
-    # <=0.2.109 does not set draft_gone when Depop answers a deleted-draft read with its generic 404 body.
-    return "request failed with status code 404" in text
+    text = f"{result.get('error') or ''} {result.get('marketplace_message') or ''}"
+    return "could not find draft" in text.lower()
 
 
 def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:

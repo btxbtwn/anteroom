@@ -1401,16 +1401,16 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         })
         self.assertIsNone(gone["draft_url"])
         self.assertEqual(gone["state"], "not_saved")
-        # Legacy extension (<=0.2.109) without draft_gone still sends Depop's generic 404 body.
-        legacy_gone = native._outcome("depop", "save_draft", record, {
+        # Ambiguous legacy 404 without draft_gone or "could not find draft" keeps draft_url intact.
+        ambiguous_404 = native._outcome("depop", "save_draft", record, {
             "ok": False, "safe_to_retry": True,
             "error": "Depop refused the request (HTTP 404).",
             "marketplace_message": 'Request failed with status code 404 | {"message":"Request failed with status code 404"}',
             "error_code": "rejected",
             "draft_url": old,
         })
-        self.assertIsNone(legacy_gone["draft_url"])
-        self.assertEqual(legacy_gone["state"], "not_saved")
+        self.assertEqual(ambiguous_404["draft_url"], old)
+        self.assertEqual(ambiguous_404["state"], "draft")
         # An explicit draft_gone=False (non-draft 404) never clears the saved draft link.
         other_404 = native._outcome("depop", "save_draft", record, {
             "ok": False, "safe_to_retry": True, "draft_gone": False,
