@@ -117,15 +117,16 @@ test("hosted Chrome imports, saved-off rules and sale switches are available", a
   await page.getByLabel("Password").fill("sandbox");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
-  await navigate(page, "Marketplaces", phone);
+  await openConnections(page, phone);
   for (const name of ["Poshmark", "Mercari", "Depop"]) {
-    await page.getByRole("tablist", { name: "Marketplaces" }).getByRole("tab").filter({ hasText: name }).click();
+    await page.getByRole("button", { name: `Import from ${name}`, exact: true }).click();
     await expect(page.getByRole("heading", { name: `Import from ${name}`, exact: true })).toBeVisible();
-    await expect(page.getByText(/connect Chrome first/).first()).toBeVisible();
+    await expect(page.getByText(`Connect Anteroom Bridge in desktop Chrome, signed in to ${name}, to read your ${name} listings.`, { exact: true })).toBeVisible();
     if (name === "Poshmark") {
       await page.getByRole("heading", { name: `Import from ${name}`, exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: `e2e/results/hosted/session-import-${info.project.name}.png` });
     }
+    await page.getByRole("button", { name: "Back to Connections", exact: true }).click();
   }
   await navigate(page, "Automations", phone);
   await expect(page.getByRole("heading", { name: "Your automations", exact: true })).toBeVisible();
