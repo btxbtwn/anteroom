@@ -24,12 +24,16 @@ for (const tablet of [false, true]) {
       await openListing(page, mobile, title);
       if (mobile) await page.getByRole("tab", { name: "Listing", exact: true }).click();
       await openForm(page, mobile, "Depop");
-      const recovery = page.getByRole("button", { name: "Edit Package size", exact: true });
+      // When preflight also flags Package size (e.g. after saving an unrecognized
+      // wire value), the refusal consolidates into the upper review header's Fix button
+      // instead of duplicating Edit Package size below.
+      const recovery = page.getByRole("button", { name: /^(?:Edit|Fix) Package size$/ });
       await expect(recovery).toHaveCount(1);
       await expect(page.getByText(/Check Package size here/)).toBeVisible();
       await expect(page.getByRole("button", { name: "Edit National shipping" })).toHaveCount(0);
       const size = page.getByRole("combobox", { name: /^Package size/ });
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(recovery).toHaveCount(1);
         await expect(size).toBeVisible({ timeout: 20_000 });
         await recovery.click();
         await expect(size).toBeFocused({ timeout: 15_000 });
