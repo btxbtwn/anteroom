@@ -37,6 +37,7 @@ def pytest_configure(config):
     Without one, a run without xdist would write into the repo's data/ folder.
     """
     config.addinivalue_line("markers", "sqlite_only(reason): needs the Mac's SQLite database file")
+    config.addinivalue_line("markers", "hosted_logging: exercises hosted stderr logging installation")
     worker = os.environ.get("PYTEST_XDIST_WORKER")
     if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
         # Timestamps are stored as UTC without a zone, and Supabase sessions run
@@ -107,6 +108,29 @@ def _not_draining():
     from anteroom.services import process_handoff
 
     process_handoff.reset()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_hosted_logging(request, monkeypatch):
+    """Keep hosted lifespan tests from disabling root-logger propagation for pytest's caplog."""
+    import logging
+
+    from anteroom.services import error_alerts, hosted_logging
+
+    saved = [
+        (logging.getLogger(name), logging.getLogger(name).propagate, list(logging.getLogger(name).handlers),
+         logging.getLogger(name).level)
+        for name in error_alerts.LOGGERS
+    ]
+    if request.node.get_closest_marker("hosted_logging") is None:
+        monkeypatch.setattr(hosted_logging, "install", lambda: None)
+    try:
+        yield
+    finally:
+        for logger, propagate, handlers, level in saved:
+            logger.propagate = propagate
+            logger.handlers[:] = handlers
+            logger.setLevel(level)
 
 
 @pytest.fixture(scope="session")
