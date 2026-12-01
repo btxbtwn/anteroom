@@ -1,7 +1,7 @@
 import Observation
 import SwiftUI
 
-/// One item's marketplaces: where it is live, and List, Update, Save draft and
+/// One item's marketplaces: where it is live, and List, Update and
 /// Delist, as the web's Marketplaces pane does them. Each action that changes a
 /// live listing names its marketplace and waits for the seller's confirmation;
 /// nothing here acts on its own. Listing on several at once is List everywhere.
@@ -108,14 +108,6 @@ final class MarketplaceActionsModel {
         await run(marketplace) {
             try await self.api.updateOnMarketplace(self.listingID, marketplace: marketplace, revisionID: revisionID,
                                                    confirmation: confirmation)
-        }
-    }
-
-    /// Saves an unpublished draft on the marketplace. Nothing goes live.
-    func saveDraft(_ marketplace: String) async {
-        guard let revisionID else { return }
-        await run(marketplace) {
-            try await self.api.saveMarketplaceDraft(self.listingID, marketplace: marketplace, revisionID: revisionID)
         }
     }
 
@@ -317,11 +309,6 @@ struct MarketplaceActionsView: View {
                         Button("Delist…", role: .destructive) { confirming = .delist(title: title, marketplaces: [row.marketplace]) }
                             .buttonStyle(.bordered)
                             .disabled(busy || model.delisting)
-                    }
-                    if row.canSaveDraft {
-                        Button("Save draft") { Task { await model.saveDraft(row.marketplace) } }
-                            .buttonStyle(.bordered)
-                            .disabled(busy || model.retryIn(row.marketplace) > 0 || model.revisionID == nil)
                     }
                     if row.canList {
                         let wait = model.retryIn(row.marketplace)

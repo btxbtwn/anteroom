@@ -12,7 +12,7 @@ import { ApiRequestError } from "../api/transport";
  * closing or reloading the page drops everything still waiting.
  */
 
-type WaitingKind = "list" | "update" | "save_draft" | "delist";
+type WaitingKind = "list" | "update" | "delist";
 
 export type WaitingAction = {
   id: string;

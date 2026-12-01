@@ -1090,10 +1090,6 @@ export const api = {
     sheet: (marketplace: NativeMarketplace, convIds: readonly string[]) =>
       request<ListingSheetResponse>(
         `/listing-sheet?marketplace=${encodeURIComponent(marketplace)}&${convIds.map((id) => `ids=${encodeURIComponent(id)}`).join("&")}`),
-    saveDraft: (convId: string, marketplace: NativeMarketplace, revisionId: string) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/draft`, {
-        method: "POST", body: JSON.stringify({ revision_id: revisionId }),
-      }),
     list: (convId: string, marketplace: NativeMarketplace, revisionId: string, confirmedEbayAdRate?: string) =>
       request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/list`, {
         method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),

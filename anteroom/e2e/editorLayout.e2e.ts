@@ -1,4 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
+import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 // The form gets the room by default: Ant waits as a launcher on a listing with
 // no chat, the listing's actions share one row, and scheduling shows only on a draft.
@@ -92,18 +92,23 @@ test("the listing's actions share one row, scheduling opens from them, and a sal
     await sale.getByRole("button", { name: "Cancel" }).click();
     await expect(sale).toBeHidden();
 
-    // A marketplace's menu keeps its bookkeeping under Tracking.
+    // A marketplace's actions offer List… without Save draft, and its menu keeps bookkeeping under Tracking.
+    await openForm(page, phone, "Mercari");
+    await expect(page.getByRole("button", { name: "List…", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save draft", exact: true })).toHaveCount(0);
     if (phone) {
-      await rail.getByRole("button", { name: /^Form, / }).click();
-      await page.getByRole("menuitem", { name: /^Mercari/ }).click();
       await page.getByRole("button", { name: "Mercari actions" }).click();
     } else {
       await rail.getByRole("listitem", { name: "Mercari" }).hover();
       await rail.getByRole("button", { name: "Mercari actions" }).click();
     }
+    await expect(page.getByRole("menuitem", { name: "Save draft" })).toHaveCount(0);
     const tracking = page.getByRole("group", { name: "Tracking" });
     await expect(tracking.getByRole("menuitem")).toHaveText(["Mark as listed…", "Mark as sold…"]);
     await page.screenshot({ path: info.outputPath("marketplace-menu.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    await page.screenshot({ path: info.outputPath("marketplace-menu-dark.png") });
   } finally {
     await request.delete(`/api/conversations/${id}`);
   }

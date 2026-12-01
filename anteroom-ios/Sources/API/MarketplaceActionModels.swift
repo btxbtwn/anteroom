@@ -1,6 +1,6 @@
 import Foundation
 
-/// List, Update, Save draft and Delist from the phone, on the hosted contracts
+/// List, Update and Delist from the phone, on the hosted contracts
 /// the web's Marketplaces pane uses (MarketplacesSection.tsx,
 /// routes/hosted_direct_listing.py), over the records in MarketplaceReadiness.swift.
 /// eBay and Etsy use their APIs. Poshmark uses Cloud or desktop Chrome.
@@ -25,8 +25,6 @@ struct MarketplaceRow: Equatable, Sendable {
     /// The last action's outcome is not known yet; Check result before acting again.
     var unconfirmed = false
     var canList = false
-    /// Save draft: an unpublished draft on the marketplace, offered wherever List is.
-    var canSaveDraft: Bool { canList }
     /// Update: send the saved version to the live listing.
     var canUpdate = false
     /// The live listing holds an older saved version than the one in Anteroom.

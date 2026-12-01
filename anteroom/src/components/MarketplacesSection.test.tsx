@@ -100,14 +100,14 @@ describe("marketplaces section", () => {
     expect(enabledButton(html, "Edit Package size")).toBe(true);
   });
 
-  it("waits for the saved listing before offering List or Save draft", () => {
+  it("waits for the saved listing before offering List", () => {
     // A slow listing read leaves no revision to send yet; List must not answer "Fill in the listing first."
     const loading = render({}, {}, { selected: "ebay", revisionId: null });
     expect(disabledButton(loading, "List…")).toBe(true);
-    expect(disabledButton(loading, "Save draft")).toBe(true);
+    expect(loading).not.toContain("Save draft");
     const loaded = render({}, {}, { selected: "ebay" });
     expect(enabledButton(loaded, "List…")).toBe(true);
-    expect(enabledButton(loaded, "Save draft")).toBe(true);
+    expect(loaded).not.toContain("Save draft");
     // List everywhere stays in place, disabled, rather than disappearing while the listing loads.
     const listEverywhere = /<button[^>]*title="List on [^"]*"[^>]*>/;
     expect(loading.match(listEverywhere)?.[0]).toContain('disabled=""');
@@ -226,28 +226,30 @@ describe("marketplaces section", () => {
   });
 
   it("puts the selected marketplace's actions beside its form, and lists Poshmark in one step", () => {
-    const html = render({}, {}, { selected: "poshmark" });
+    const html = withMenus(() => render({}, {}, { selected: "poshmark" }));
     expect(row(html, "Poshmark")).toContain('aria-current="true"');
     expect(enabledButton(html, "List…")).toBe(true);
-    expect(enabledButton(html, "Save draft")).toBe(true);
+    expect(html).not.toContain("Save draft");
     expect(html).not.toContain("Publish…");
     expect(row(render({ poshmark: { state: "draft", revision_id: "current", draft_url: "https://poshmark.com/edit-listing/x" } }), "Poshmark")).toContain("Draft");
   });
 
-  it("saves native private drafts separately from listing and shows unsaved draft edits", () => {
-    const mercari = render({}, {}, { selected: "mercari" });
+  it("shows existing remote drafts and unsaved draft edits without a Save draft button", () => {
+    const mercari = withMenus(() => render({}, {}, { selected: "mercari" }));
     expect(enabledButton(mercari, "List…")).toBe(true);
-    expect(enabledButton(mercari, "Save draft")).toBe(true);
+    expect(mercari).not.toContain("Save draft");
     expect(mercari).not.toContain("Publish…");
     const saved = render({ mercari: { state: "draft", revision_id: "current", draft_url: "https://www.mercari.com/sell/draft/x/" } }, {}, { selected: "mercari" });
     expect(row(saved, "Mercari")).toContain("Draft");
     expect(saved).not.toContain("Draft saved");
     expect(saved).not.toContain("Open draft");
+    expect(saved).not.toContain("Save draft");
     expect(enabledButton(saved, "List…")).toBe(true);
     const stale = render({ depop: { state: "draft", revision_id: "older", draft_url: "https://www.depop.com/sellinghub/drafts/edit/1/" } }, {}, { selected: "depop" });
     expect(row(stale, "Depop")).toContain("Draft");
     expect(stale).toContain("Changes in Anteroom have not been saved");
     expect(stale).not.toContain("Save changes");
+    expect(stale).not.toContain("Save draft");
     expect(enabledButton(stale, "List…")).toBe(true);
   });
 
@@ -260,6 +262,15 @@ describe("marketplaces section", () => {
     expect(html).not.toContain("Check result");
     expect(html).not.toContain('aria-label="View on Mercari"');
     expect(html).not.toContain("Publish…");
+  });
+
+  it("keeps a failed marketplace draft save separate from the List action", () => {
+    const html = render({ mercari: { state: "not_saved", action: "save_draft", error: "Mercari timed out.", error_code: "network" } },
+      {}, { selected: "mercari" });
+    expect(html).toContain("Mercari timed out.");
+    expect(enabledButton(html, "List…")).toBe(true);
+    expect(html).not.toContain("Try again…");
+    expect(html).not.toContain("Try saving draft again");
   });
 
   it("links to the original listing while a delist is unconfirmed", () => {

@@ -8,8 +8,8 @@ password reset by email link, which reopens the app through `anteroom://`), draf
 draft's title, notes and General fields, and adding photos from the camera or
 library. The listing assistant connects native generation and text chat to the
 hosted durable-task API when the server advertises generation and has a provider.
-Each marketplace tab has its own List or Update button; List everywhere, and
-Save draft and Delist per marketplace, work from a listing's actions menu; see
+Each marketplace tab has its own List or Update button; List everywhere and
+Delist per marketplace work from a listing's actions menu; see
 "Listing and delisting" below. A draft with photos and no description shows
 Generate listing under its photos.
 
@@ -218,8 +218,6 @@ Marketplaces pane (`MarketplacesSection.tsx`), ported in
   Update and Delist instead.
 - Update… sends the saved revision to a live listing after a confirmation; it
   is highlighted when the live listing is behind the saved version.
-- Save draft saves an unpublished draft on the marketplace wherever List is
-  offered. Buyers cannot see it, so it asks no confirmation, as on the web.
 - Delist… names each marketplace and what happens there (eBay ends the
   listing, the others delete it) and sends `confirm`.
 - eBay and Etsy list through their APIs. Poshmark, Mercari and Depop go
