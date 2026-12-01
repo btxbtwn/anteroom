@@ -138,6 +138,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             "required_pytest": [{"cause": "A", "database": db, "nodeid": self.required_nodeid}
                                 for db in ("sqlite", "postgres")],
             "required_browser": self.browser_cases,
+            "supplemental_browser": [],
             "not_evidenced": ["The earlier assertion has not passed on any commit."],
         }
         self._publish_manifest()

@@ -11,7 +11,8 @@ const gitSha = /^[0-9a-f]{40}$/;
 const limit = 1024 * 1024;
 
 // The corrected browser cases of incident #2617
-// (.github/recovery/incident-2617.json, required_browser). Each must run in its
+// (.github/recovery/incident-2617.json, required_browser and
+// supplemental_browser). Each must run in its
 // project and pass on its first attempt. Titles never leave the runner: the
 // published inventory carries only hashes.
 export const BROWSER_REGRESSIONS = Object.freeze([
@@ -27,6 +28,14 @@ export const BROWSER_REGRESSIONS = Object.freeze([
     repoFile: "anteroom/e2e/accessibility.e2e.ts",
     title: "xs, icon-xs, and aligned buttons have centered 44 point hit areas on a phone",
   })),
+  // Supplemental: failed its first attempt and passed on retry in phone-webkit
+  // on ed0eba34. Its spec is unchanged; the target must pass it first time.
+  {
+    project: "phone-webkit",
+    relativeFile: "reloadMarketplaceFields.e2e.ts",
+    repoFile: "anteroom/e2e/reloadMarketplaceFields.e2e.ts",
+    title: "a saved reload recovers from a failed form read by returning to the tab",
+  },
 ].map(Object.freeze));
 
 export const regressionKey = ({ project, repoFile, title }) =>

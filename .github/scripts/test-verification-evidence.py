@@ -56,6 +56,7 @@ def incident_manifest():
                            'red_blob': 'a' * 40, 'corrected_blob': 'f' * 40, 'statement': 'Assertion replaced.'}],
         'required_pytest': [{'cause': 'A', 'database': db, 'nodeid': REQUIRED_NODEID} for db in ('sqlite', 'postgres')],
         'required_browser': [{**case, 'project': 'desktop'}, {**case, 'project': 'phone-webkit'}],
+        'supplemental_browser': [],
         'not_evidenced': ['The earlier assertion has not passed on any commit.'],
     }
 
@@ -418,6 +419,7 @@ class VerificationEvidence(unittest.TestCase):
         self.assertEqual({c['kind'] for c in manifest['changed_files']}, {'test', 'product'})
         # Both engines and both databases are required to pass at the target.
         self.assertEqual({c['project'] for c in manifest['required_browser']}, set(evidence.BROWSER_PROJECTS))
+        self.assertEqual(len(manifest['required_browser']) + len(manifest['supplemental_browser']), 6)
         self.assertEqual({c['database'] for c in manifest['required_pytest']}, {'sqlite', 'postgres'})
 
     def test_committed_incident_manifest_matches_the_browser_cases_node_requires(self):
@@ -431,7 +433,73 @@ class VerificationEvidence(unittest.TestCase):
             self.skipTest('node is not installed')
         keys = json.loads(subprocess.run([node, '--input-type=module', '-e', script], cwd=ROOT, check=True,
                                          capture_output=True, text=True, timeout=30).stdout)
-        self.assertEqual(keys, sorted(evidence.browser_key(c) for c in manifest['required_browser']))
+        self.assertEqual(keys, sorted(evidence.browser_key(c) for c in
+                                      [*manifest['required_browser'], *manifest['supplemental_browser']]))
+
+    def test_supplemental_retry_is_required_first_time_without_becoming_a_failed_job(self):
+        manifest = evidence.validate_incident(json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text()))
+        (reload,) = manifest['supplemental_browser']
+        self.assertEqual((reload['project'], reload['file']),
+                         ('phone-webkit', 'anteroom/e2e/reloadMarketplaceFields.e2e.ts'))
+        self.assertEqual(reload['title'], 'a saved reload recovers from a failed form read by returning to the tab')
+        self.assertEqual((reload['observed']['first_attempt'], reload['observed']['retry']), ('failed', 'passed'))
+        self.assertIn('Not a failed job of its own', reload['statement'])
+        # It is recorded inside an already-failed job of ed0eba34, and adds no job to any failure.
+        failure = next(f for f in manifest['failures'] if f['sha'] == reload['observed']['sha'])
+        self.assertTrue(failure['sha'].startswith('ed0eba34'))
+        self.assertIn(reload['observed']['job_id'], [j['id'] for j in failure['jobs']])
+        self.assertEqual(sum(len(f['jobs']) for f in manifest['failures']), 100)
+        self.assertNotIn('E', manifest['causes'])
+
+        self.incident['supplemental_browser'] = [{
+            'project': 'phone-webkit', 'file': 'anteroom/e2e/retried.e2e.ts', 'title': 'retried case',
+            'unchanged_blob': 'c' * 40,
+            'observed': {'sha': SECOND_FAILURE, 'run_id': 502, 'attempt': 1, 'job_id': 5021,
+                         'first_attempt': 'failed', 'retry': 'passed'},
+            'statement': 'Passed on retry.'}]
+        source = evidence.build_source(self.fake_git, TARGET, BASE, 'owner/repo', '42', '2')
+        key = evidence.browser_key(self.incident['supplemental_browser'][0])
+        # Required on the first attempt like the corrected cases, and disclosed separately.
+        self.assertIn({'key_sha256': key, 'project': 'phone-webkit'}, source['required_browser'])
+        self.assertEqual(len(source['required_browser']), 3)
+        self.assertEqual(source['supplemental_browser'][0]['observed']['retry'], 'passed')
+        self.assertEqual(len(source['failures'][1]['jobs']), 2)
+        rows = [{'id': evidence.digest(c['key_sha256']), 'project': c['project'], 'file': evidence.digest('f'),
+                 'expected': 'passed'} for c in source['required_browser']]
+        rows.append({'id': evidence.digest('phone'), 'project': 'phone', 'file': evidence.digest('f'), 'expected': 'passed'})
+        ok = [{'status': 'passed', 'duration': 5, 'retry': 0}]
+        retried = [{'status': 'failed', 'duration': 5, 'retry': 0}, {'status': 'passed', 'duration': 5, 'retry': 1}]
+        def inventory(attempts_for_supplemental):
+            return {'schema': 2, **{k: source[k] for k in ('target', 'tree', 'ci_blob', 'run_id', 'attempt')},
+                    'regressions': [{**c, 'case_id': evidence.digest(c['key_sha256'])} for c in source['required_browser']],
+                    'full': rows,
+                    'cases': [{**row, 'shard': 1, 'attempts': attempts_for_supplemental
+                               if row['id'] == evidence.digest(key) else ok} for row in rows]}
+        self.assertEqual(len(evidence.validate_browser_inventory(inventory(ok), source)['regressions']), 3)
+        # The same retry that happened on the failed commit is not accepted at the target.
+        with self.assertRaisesRegex(ValueError, 'first attempt'):
+            evidence.validate_browser_inventory(inventory(retried), source)
+
+        def rejected(change):
+            manifest = incident_manifest()
+            manifest['supplemental_browser'] = copy.deepcopy(self.incident['supplemental_browser'])
+            change(manifest['supplemental_browser'][0])
+            with self.assertRaises(ValueError):
+                evidence.validate_incident(manifest)
+        rejected(lambda c: c['observed'].update(job_id=999))            # not a job of that failed run
+        rejected(lambda c: c['observed'].update(sha='d' * 40))          # not a failed commit of the incident
+        rejected(lambda c: c['observed'].update(run_id=501))            # another commit's run
+        rejected(lambda c: c['observed'].update(first_attempt='passed'))
+        rejected(lambda c: c['observed'].update(retry='failed'))
+        rejected(lambda c: c.update(statement=''))
+        rejected(lambda c: c.update(project='desktop', file='anteroom/e2e/fixed.e2e.ts', title='fixed case'))
+        # The spec must be byte-identical between the observed retry and the target.
+        def drifted(*args):
+            if args == ('rev-parse', f'{TARGET}:anteroom/e2e/retried.e2e.ts'):
+                return 'e' * 40
+            return self.fake_git(*args)
+        with self.assertRaisesRegex(ValueError, 'must be unchanged'):
+            evidence.build_source(drifted, TARGET, BASE, 'owner/repo', '42', '2')
 
     def test_committed_incident_manifest_matches_this_repository_history(self):
         import subprocess

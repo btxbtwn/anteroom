@@ -860,6 +860,23 @@
       "title": "xs, icon-xs, and aligned buttons have centered 44 point hit areas on a phone"
     }
   ],
+  "supplemental_browser": [
+    {
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/reloadMarketplaceFields.e2e.ts",
+      "title": "a saved reload recovers from a failed form read by returning to the tab",
+      "unchanged_blob": "dfb38fd6130ae11e64e4f95d64538cd1fc40be57",
+      "observed": {
+        "sha": "ed0eba340e9f203f50815682b6c9b6eb8d3aee28",
+        "run_id": 46602652127,
+        "attempt": 1,
+        "job_id": 142497700400,
+        "first_attempt": "failed",
+        "retry": "passed"
+      },
+      "statement": "Not a failed job of its own: in the phone-webkit project on ed0eba34 this case failed its first attempt and passed on Playwright's retry, in a job that failed for cause B. The spec is unchanged since, and the verified target must pass it on the first attempt."
+    }
+  ],
   "not_evidenced": [
     "No push CI run passed at any of the 16 failed commits; each has one attempt and it failed.",
     "The earlier assertion that a women's jeans draft with General size L and eBay size 12 is refused has not passed on any commit in this span. The corrected test asserts General 10 against eBay 12 instead (issue #2609 is open).",

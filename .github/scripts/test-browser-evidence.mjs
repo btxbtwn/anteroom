@@ -61,7 +61,7 @@ test("three independent private namespaces preserve exact union and verification
   delete expected.regressions;
   const { full: complete, collections, counts } = verifyProjectEvidence(records, expected, "success");
   assert.equal(complete.length, BROWSER_REGRESSIONS.length);
-  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 2]);
+  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 3]);
   const receipt = buildVerificationInventory(complete, collections, {
     regressions: records.flatMap(({ metadata }) => metadata.regressions), target: expected.sha, tree: expected.tree,
     ciBlob: expected.workflowBlob, runId: expected.run, attempt: expected.attempt,
@@ -71,7 +71,7 @@ test("three independent private namespaces preserve exact union and verification
   assert.equal(receipt.target, expected.sha);
   // Both engines: Chromium (desktop, phone) and WebKit (phone-webkit) each prove their own cases.
   assert.deepEqual(receipt.regressions.map(({ project }) => project).sort(),
-    ["desktop", "phone", "phone", "phone-webkit", "phone-webkit"]);
+    ["desktop", "phone", "phone", "phone-webkit", "phone-webkit", "phone-webkit"]);
   // One project cannot vouch for another project's case.
   const borrowed = records.flatMap(({ metadata }) => metadata.regressions)
     .map((regression) => regression.project === "phone-webkit" ? { ...regression, project: "phone" } : regression);
@@ -250,16 +250,20 @@ test("verification inventory proves every corrected incident case passed first t
 
   const payload = buildVerificationInventory(baseFull, collections(), meta);
   assert.equal(payload.schema, 2);
-  assert.equal(payload.cases.length, 6);
+  assert.equal(payload.cases.length, BROWSER_REGRESSIONS.length + 1);
   assert.deepEqual(payload.regressions.map(({ key_sha256 }) => key_sha256), BROWSER_REGRESSIONS.map(regressionKey).sort());
-  assert.deepEqual(new Set(payload.regressions.map(({ case_id }) => case_id)).size, 5);
+  assert.deepEqual(new Set(payload.regressions.map(({ case_id }) => case_id)).size, BROWSER_REGRESSIONS.length);
+  assert.equal(BROWSER_REGRESSIONS.length, 6);
+  // The supplemental reload case is required in WebKit only, where it retried.
+  assert.deepEqual(BROWSER_REGRESSIONS.filter(({ relativeFile }) => relativeFile === "reloadMarketplaceFields.e2e.ts")
+    .map(({ project }) => project), ["phone-webkit"]);
   // Titles and file names never leave the runner.
   for (const { title, relativeFile } of BROWSER_REGRESSIONS) {
     assert.ok(!JSON.stringify(payload).includes(title));
     assert.ok(!JSON.stringify(payload).includes(relativeFile));
   }
 
-  // Each of the five cases, in either engine, fails closed when retried, skipped or absent.
+  // Each of the six cases, in either engine, fails closed when retried, skipped or absent.
   for (const [index, regression] of BROWSER_REGRESSIONS.entries()) {
     const target = baseFull[index];
     const withCase = (replacement) => {

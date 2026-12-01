@@ -84,7 +84,8 @@ def validate_incident(manifest) -> dict:
     if not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] != 1:
         raise ValueError('Invalid incident manifest schema.')
     expected_keys = {'schema', 'incident', 'repository', 'production_base', 'final_correction', 'corrections',
-                     'causes', 'failures', 'changed_files', 'required_pytest', 'required_browser', 'not_evidenced'}
+                     'causes', 'failures', 'changed_files', 'required_pytest', 'required_browser',
+                     'supplemental_browser', 'not_evidenced'}
     if set(manifest) != expected_keys or not _text(manifest['incident'], 40) or not _text(manifest['repository'], 140):
         raise ValueError('Incident manifest has missing or unknown fields.')
     require_sha(manifest['production_base'])
@@ -159,6 +160,27 @@ def validate_incident(manifest) -> dict:
             or 'phone-webkit' not in {c['project'] for c in browser_cases}
             or not {'desktop', 'phone'} & {c['project'] for c in browser_cases}):
         raise ValueError('Required browser cases must be unique and cover both browser engines.')
+    supplemental = manifest['supplemental_browser']
+    by_sha = {f['sha']: f for f in failures}
+    if not isinstance(supplemental, list) or any(
+            not isinstance(c, dict)
+            or set(c) != {'project', 'file', 'title', 'unchanged_blob', 'observed', 'statement'}
+            or c['project'] not in BROWSER_PROJECTS or not _text(c['file'], 300) or not _text(c['title'])
+            or not _text(c['statement'], 900) or not isinstance(c['observed'], dict)
+            or set(c['observed']) != {'sha', 'run_id', 'attempt', 'job_id', 'first_attempt', 'retry'}
+            or c['observed']['first_attempt'] != 'failed' or c['observed']['retry'] != 'passed'
+            for c in supplemental):
+        raise ValueError('Malformed supplemental browser case.')
+    for case in supplemental:
+        require_sha(case['unchanged_blob'])
+        observed = case['observed']
+        failure = by_sha.get(observed['sha'])
+        # The retry is recorded against the job it happened in; it adds no failed job of its own.
+        if (failure is None or failure['run_id'] != observed['run_id'] or failure['attempt'] != observed['attempt']
+                or observed['job_id'] not in {j['id'] for j in failure['jobs']}):
+            raise ValueError('A supplemental retry must be recorded in a job of a failed commit of this incident.')
+    if len({browser_key(c) for c in [*browser_cases, *supplemental]}) != len(browser_cases) + len(supplemental):
+        raise ValueError('Supplemental browser cases must not repeat a required case.')
     missing = manifest['not_evidenced']
     if not isinstance(missing, list) or not missing or any(not _text(m, 900) for m in missing):
         raise ValueError('The incident must state what its evidence does not show.')
@@ -192,6 +214,10 @@ def incident_source(read_git, target: str, production: str) -> dict:
                 or read_git('rev-parse', f"{target}:{item['path']}") != item['corrected_blob']):
             raise ValueError(
                 f"{item['path']} is not the reviewed corrected file at the target, or not the recorded failing one.")
+    for case in manifest['supplemental_browser']:
+        if (read_git('rev-parse', f"{case['observed']['sha']}:{case['file']}") != case['unchanged_blob']
+                or read_git('rev-parse', f"{target}:{case['file']}") != case['unchanged_blob']):
+            raise ValueError(f"{case['file']} must be unchanged between the observed retry and the target.")
     return {
         'incident': manifest['incident'], 'incident_manifest': INCIDENT_MANIFEST, 'incident_blob': blob,
         'failures': manifest['failures'],
@@ -200,8 +226,14 @@ def incident_source(read_git, target: str, production: str) -> dict:
         'required_pytest_sha256': {
             database: sorted(digest(c['nodeid']) for c in manifest['required_pytest'] if c['database'] == database)
             for database in ('sqlite', 'postgres')},
+        # Corrected cases and supplemental ones alike must pass on the first attempt.
         'required_browser': sorted(({'key_sha256': browser_key(c), 'project': c['project']}
-                                    for c in manifest['required_browser']), key=lambda c: c['key_sha256']),
+                                    for c in [*manifest['required_browser'], *manifest['supplemental_browser']]),
+                                   key=lambda c: c['key_sha256']),
+        'supplemental_browser': sorted(({'key_sha256': browser_key(c), 'project': c['project'],
+                                         'unchanged_blob': c['unchanged_blob'], 'observed': c['observed'],
+                                         'statement': c['statement']}
+                                        for c in manifest['supplemental_browser']), key=lambda c: c['key_sha256']),
         'not_evidenced': manifest['not_evidenced'],
     }
 
