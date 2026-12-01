@@ -7,7 +7,7 @@
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClockIcon, ChevronDownIcon } from "lucide-react";
+import { ArrowRightIcon, CalendarClockIcon, ChevronDownIcon } from "lucide-react";
 
 import { api } from "../api/client";
 import { refreshInventory } from "../api/inventoryRefresh";
@@ -59,8 +59,12 @@ function formatWhen(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "Not scheduled";
 }
 
+function isFailedStatus(status: string | null | undefined): boolean {
+  return status === "failed" || status === "needs_review";
+}
+
 function statusSummary(draft: DraftScheduleState): string {
-  if (draft.scheduled_status === "failed") {
+  if (isFailedStatus(draft.scheduled_status)) {
     return `Failed: ${draft.scheduled_error || "Marketplace did not confirm publish."}`;
   }
   if (draft.scheduled_publish_at && draft.scheduled_marketplaces.length) {
@@ -172,7 +176,7 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
   const logs = logsQuery.data ?? [];
   const selectedIds = drafts.filter((d) => selected[d.conversation_id]).map((d) => d.conversation_id);
   const busy = bulkSchedule.isPending || bulkUnschedule.isPending || unscheduleOne.isPending || saveCadence.isPending;
-  const failedDrafts = drafts.filter((d) => d.scheduled_status === "failed");
+  const failedDrafts = drafts.filter((d) => isFailedStatus(d.scheduled_status));
 
   const toggleMarket = (market: string, checked: boolean) => {
     setMarkets((prev) => (checked ? [...new Set([...prev, market])] : prev.filter((m) => m !== market)));
@@ -456,7 +460,7 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
                     <span className="truncate font-medium text-foreground">{draft.title || draft.conversation_id}</span>
                     <span
                       className={
-                        draft.scheduled_status === "failed"
+                        isFailedStatus(draft.scheduled_status)
                           ? "text-xs text-destructive-foreground sm:truncate"
                           : "text-xs text-muted-foreground sm:truncate"
                       }
@@ -466,13 +470,15 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
                   </span>
                 </label>
                 <div className="flex items-center gap-2 pl-6 sm:pl-0">
-                  <Button size="xs" variant="ghost" onClick={() => onOpenListing(draft.conversation_id)}>
-                    Open draft
+                  <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(draft.conversation_id)}>
+                    Open listing
+                    <ArrowRightIcon />
                   </Button>
-                  {draft.scheduled_publish_at ? (
+                  {draft.scheduled_publish_at || isFailedStatus(draft.scheduled_status) ? (
                     <Button
+                      type="button"
                       size="xs"
-                      variant="outline"
+                      variant="ghost"
                       disabled={busy}
                       onClick={() => unscheduleOne.mutate(draft.conversation_id)}
                     >
@@ -496,16 +502,24 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
             <Panel>
               {logs.map((entry) => (
                 <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-foreground">
                       {entry.title || entry.conversation_id} · {entry.marketplaces.map(marketplaceName).join(", ")}
                     </p>
-                    <p className={entry.status === "failed" ? "text-destructive-foreground" : "text-muted-foreground"}>
+                    <p className={isFailedStatus(entry.status) ? "text-destructive-foreground" : "text-muted-foreground"}>
                       {entry.status}
                       {entry.error ? ` · ${entry.error}` : ""}
                     </p>
                   </div>
-                  <span className="tabular-nums text-muted-foreground">{formatWhen(entry.created_at)}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="tabular-nums text-muted-foreground">{formatWhen(entry.created_at)}</span>
+                    {entry.conversation_id ? (
+                      <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(entry.conversation_id)}>
+                        Open listing
+                        <ArrowRightIcon />
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </Panel>

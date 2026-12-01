@@ -445,8 +445,10 @@ def _mark(db: Session, conv_id: str, marketplace: str, state: str, url: str | No
         if unschedule_on_sale(db, conv_id):
             db.commit()
     if state == "listed":
+        from anteroom.services.draft_scheduling import reconcile_schedule_after_publish
         from anteroom.services.relay_sales import reconcile_unmatched
 
+        reconcile_schedule_after_publish(db, conv_id)
         reconcile_unmatched(db, conversation_id=conv_id)
     return listings(db, conv_id)
 

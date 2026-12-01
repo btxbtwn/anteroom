@@ -196,7 +196,7 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
               ? "Time adjusts automatically as other drafts change. Editing this draft unschedules it."
               : "Editing this draft unschedules it, so unreviewed changes never go live."}
           </p>
-          {state.scheduled_status === "failed" && state.scheduled_error ? (
+          {(state.scheduled_status === "failed" || state.scheduled_status === "needs_review") && state.scheduled_error ? (
             <p className="text-destructive-foreground">Last publish error: {state.scheduled_error}</p>
           ) : null}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => unschedule.mutate()}>

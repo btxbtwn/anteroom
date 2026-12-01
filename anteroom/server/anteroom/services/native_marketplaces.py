@@ -154,7 +154,7 @@ def _store(
 
         conn_id = marketplace_connections.active_connection_id(db, marketplace)
     try:
-        return MarketplaceListingRepo(db).save(
+        saved = MarketplaceListingRepo(db).save(
             conv_id,
             marketplace,
             values,
@@ -164,6 +164,11 @@ def _store(
         )
     except ActiveListingConflictError as exc:
         raise NativeMarketplaceError(409, str(exc)) from None
+    if saved.get("state") in LIVE_STATES:
+        from anteroom.services.draft_scheduling import reconcile_schedule_after_publish
+
+        reconcile_schedule_after_publish(db, conv_id)
+    return saved
 
 
 _CLEARED_ERROR = {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None, "retry_after": None}

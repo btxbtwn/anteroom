@@ -43,9 +43,11 @@ from anteroom.services.vendoo_import import parse_notes
 log = logging.getLogger("anteroom.draft_scheduling")
 
 SCHEDULABLE_MARKETPLACES = MARKETPLACES
+_MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 MAX_BULK_SCHEDULE = 100
 ABANDONED_PUBLISH_GRACE = timedelta(minutes=15)
 LIVE_PUBLISH_STATES = frozenset({"published", "pending_review"})
+UNRESOLVED_FAILURE_STATUSES = frozenset({"failed", "needs_review"})
 SCHEDULE_MODES = frozenset({"specific", "cadence"})
 DEFAULT_CADENCE_DAILY_LIMIT = 5
 DEFAULT_CADENCE_WINDOW_START = "09:00"
@@ -902,13 +904,16 @@ def set_ready_to_list(db: Session, conv_id: str, ready: bool) -> dict[str, Any]:
     if ready:
         listing, _revision = _validate_ready(db, conv_id)
         listing.ready_to_list = True
+        if listing.scheduled_status == "published":
+            listing.scheduled_status = None
+            listing.scheduled_error = None
     else:
         listing = db.query(Listing).filter(Listing.conversation_id == conv_id).with_for_update().first()
         if listing is None:
             return schedule_view(None, conv)
         if listing.scheduled_status == "publishing":
             raise SchedulePublishError("This draft is currently publishing and cannot be turned off yet.", 409)
-        if listing.scheduled_status == "scheduled":
+        if listing.scheduled_status in ("scheduled", *UNRESOLVED_FAILURE_STATUSES):
             if _clear_schedule(db, listing, reason="Unscheduled because Ready to list was turned off."):
                 db.flush()
                 reflow_cadence(db, commit=False)
@@ -1176,19 +1181,126 @@ def bulk_unschedule(db: Session, conv_ids: list[str], *, reason: str | None = No
     return {"unscheduled": unscheduled, "failed": failed}
 
 
+def _error_mentions_marketplace(error: str, marketplace: str) -> bool:
+    lowered = error.lower()
+    label = _MARKET_NAMES.get(marketplace, marketplace).lower()
+    return marketplace.lower() in lowered or label in lowered
+
+
+def _format_unresolved_error(
+    remaining: list[str],
+    current_error: str | None,
+    records: dict[str, dict[str, Any]],
+) -> str:
+    segments = [part.strip() for part in str(current_error or "").split(";") if part.strip()]
+    parts: list[str] = []
+    for market in remaining:
+        label = _MARKET_NAMES.get(market, market.title())
+        prefix = f"{label} didn't list".lower()
+        existing = next((seg for seg in segments if seg.lower().startswith(prefix)), None)
+        if existing:
+            parts.append(existing)
+            continue
+        rec_err = str((records.get(market) or {}).get("error") or "").strip()
+        if rec_err and "down, needs relist" not in rec_err.lower():
+            parts.append(f"{label} didn't list: {rec_err}")
+        else:
+            parts.append(f"{label} didn't list.")
+    return "; ".join(parts)
+
+
+def _reconcile_failed_listing(listing: Listing, records: dict[str, dict[str, Any]], moment: datetime) -> bool:
+    """Clear or narrow a failed/needs_review schedule when its target marketplaces are now live."""
+    if listing.scheduled_status not in UNRESOLVED_FAILURE_STATUSES:
+        return False
+    targets = [m for m in (listing.scheduled_marketplaces or []) if m in SCHEDULABLE_MARKETPLACES]
+    if not targets:
+        return False
+    live_markets = {
+        m for m in targets if m in records and records[m].get("state") in LIVE_PUBLISH_STATES
+    }
+    remaining = [m for m in targets if m not in live_markets]
+    if not remaining:
+        listing.scheduled_status = "published"
+        listing.scheduled_error = None
+        listing.scheduled_publish_at = None
+        listing.scheduled_confirmed_at = None
+        listing.scheduled_mode = None
+        listing.scheduled_queue_position = None
+        listing.ready_to_list = False
+        listing.updated_at = moment
+        return True
+    if live_markets and listing.scheduled_error:
+        err = listing.scheduled_error
+        stale_error = "down, needs relist" in err.lower() or any(
+            _error_mentions_marketplace(err, m) for m in live_markets
+        )
+        if stale_error:
+            next_error = _format_unresolved_error(remaining, err, records)
+            if next_error != err:
+                listing.scheduled_error = next_error
+                listing.updated_at = moment
+                return True
+    return False
+
+
+def reconcile_schedule_after_publish(db: Session, conv_id: str, *, commit: bool = True) -> bool:
+    """Clear a stale failed scheduled-publish state once the item is listed on its target marketplaces."""
+    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
+    if listing is None or listing.scheduled_status not in UNRESOLVED_FAILURE_STATUSES:
+        return False
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+    changed = _reconcile_failed_listing(listing, MarketplaceListingRepo(db).for_conversation(conv_id), _now())
+    if changed and commit:
+        db.commit()
+    return changed
+
+
+def get_schedule_view(db: Session, conv_id: str, conv: Conversation | None = None) -> dict[str, Any]:
+    """Return one draft's schedule view, reconciling any failed state whose targets are now live."""
+    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
+    if listing is not None and listing.scheduled_status in UNRESOLVED_FAILURE_STATUSES:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+        if _reconcile_failed_listing(listing, MarketplaceListingRepo(db).for_conversation(conv_id), _now()):
+            db.commit()
+    return schedule_view(listing, conv)
+
+
 def list_scheduled_drafts(db: Session) -> list[dict[str, Any]]:
     rows = (
         db.query(Listing, Conversation)
         .join(Conversation, Conversation.id == Listing.conversation_id)
         .filter(
-            (Listing.ready_to_list.is_(True))
-            | (Listing.scheduled_status.isnot(None))
-            | (Listing.scheduled_publish_at.isnot(None))
+            (
+                Listing.ready_to_list.is_(True)
+                & (Listing.scheduled_status.is_(None) | (Listing.scheduled_status != "published"))
+            )
+            | Listing.scheduled_status.in_(("scheduled", "publishing", *UNRESOLVED_FAILURE_STATUSES))
+            | Listing.scheduled_publish_at.isnot(None)
         )
         .order_by(Listing.scheduled_publish_at.asc(), Listing.updated_at.desc())
         .all()
     )
-    return [schedule_view(listing, conv) for listing, conv in rows]
+    failed_ids = [listing.conversation_id for listing, _conv in rows if listing.scheduled_status in UNRESOLVED_FAILURE_STATUSES]
+    if failed_ids:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(failed_ids)
+        moment = _now()
+        changed = False
+        for listing, _conv in rows:
+            if listing.scheduled_status in UNRESOLVED_FAILURE_STATUSES:
+                if _reconcile_failed_listing(listing, records_by_conv.get(listing.conversation_id) or {}, moment):
+                    changed = True
+        if changed:
+            db.commit()
+    return [
+        schedule_view(listing, conv)
+        for listing, conv in rows
+        if not (listing.scheduled_status == "published" and not listing.ready_to_list and listing.scheduled_publish_at is None)
+    ]
 
 
 def list_publish_logs(db: Session, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -1328,6 +1440,7 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
         values["scheduled_confirmed_at"] = None
         values["scheduled_mode"] = None
         values["scheduled_queue_position"] = None
+        values["ready_to_list"] = False
     # Guard by the exact claimed schedule identity so a replacement schedule saved
     # while this publish was in flight is never overwritten.
     db.execute(

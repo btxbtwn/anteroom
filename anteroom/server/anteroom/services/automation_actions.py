@@ -148,7 +148,7 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
         return {"ok": False, "error": "This item is already sold and cannot be published."}
     live, fresh = await _db_work(_partition, conv_id, marketplaces)
     detail: list[dict] = []
-    down: list[str] = []
+    failed: list[str] = []
     errors: dict[str, str] = {}
     hard_error = None
     if live:
@@ -156,16 +156,15 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
     if fresh:
         listed = await _list_remaining(conv_id, fresh, revision_id, confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
         detail.extend(listed.get("detail") or [])
-        down.extend(listed.get("down") or [])
+        failed.extend(listed.get("down") or [])
         errors.update(listed.get("errors") or {})
         if not listed.get("ok") and not listed.get("down"):
-            hard_error = hard_error or listed.get("error") or "Relist failed."
-    if down:
+            hard_error = hard_error or listed.get("error") or "Publish failed."
+    if failed:
         return {
             "ok": False,
-            "state": DOWN_STATE,
-            "down": down,
-            "error": _down_message(down),
+            "failed": failed,
+            "error": _publish_failure_message(failed, errors),
             "detail": detail,
             "errors": errors,
         }
@@ -411,8 +410,23 @@ async def update_revision(conv_id: str, marketplaces: list[str], revision_id: st
     return {"ok": True, "detail": detail}
 
 
+_MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
+
+
 def _down_message(names: list[str]) -> str:
     return f"{', '.join(names)}: {DOWN_STATE}"
+
+
+def _publish_failure_message(failed: list[str], errors: dict[str, str]) -> str:
+    parts: list[str] = []
+    for name in failed:
+        label = _MARKET_NAMES.get(name, name.title())
+        detail = str(errors.get(name) or "").strip()
+        if not detail or detail == "Relist failed.":
+            parts.append(f"{label} didn't list.")
+        else:
+            parts.append(f"{label} didn't list: {detail}")
+    return "; ".join(parts) if parts else "Publish did not confirm."
 
 
 async def _regenerate(conv_id: str) -> dict:

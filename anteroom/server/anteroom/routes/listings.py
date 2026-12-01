@@ -342,8 +342,7 @@ def get_draft_schedule(conv_id: str, db: Session = Depends(get_db, scope="functi
     conv = ConversationRepo(db).get(conv_id)
     if not conv:
         raise HTTPException(404, "Conversation not found")
-    listing = ListingRepo(db).get_current(conv_id)
-    return draft_scheduling.schedule_view(listing, conv)
+    return draft_scheduling.get_schedule_view(db, conv_id, conv)
 
 
 @router.put("/api/conversations/{conv_id}/schedule/ready", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)

@@ -114,7 +114,7 @@ test("configure publishing cadence, queue drafts, and auto-reflow on unschedule"
     expect(afterSlot3.scheduled_publish_at).toBe(slot2.scheduled_publish_at);
 
     // Open the unscheduled draft and schedule it from the per-draft Schedule dialog in Cadence mode.
-    await section.locator("li").filter({ hasText: slot1.title }).getByRole("button", { name: "Open draft" }).click();
+    await section.locator("li").filter({ hasText: slot1.title }).getByRole("button", { name: "Open listing" }).click();
     if (phone) {
       const listingTab = page.getByRole("tab", { name: "Listing", exact: true });
       if (await listingTab.isVisible()) await listingTab.click();
