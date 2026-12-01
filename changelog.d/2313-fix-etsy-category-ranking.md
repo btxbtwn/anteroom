@@ -1,1 +1,0 @@
-- Etsy category suggestions use the General category and the item's type to keep everyday clothes out of Swimwear, Pajamas and Kids' Clothing.

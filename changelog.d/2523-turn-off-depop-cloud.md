@@ -1,1 +1,0 @@
-- Depop now uses your connected Chrome for sales checks, imports, and delisting. Saved Depop Cloud sign-ins are removed, and Settings shows one Chrome sign-in row each for Depop and Mercari. Poshmark can still connect in Cloud.

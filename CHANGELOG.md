@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1375 — 2026-12-01
+
+- Depop now uses your connected Chrome for sales checks, imports, and delisting. Saved Depop Cloud sign-ins are removed, and Settings shows one Chrome sign-in row each for Depop and Mercari. Poshmark can still connect in Cloud.
+
+## 0.1.1374 — 2026-12-01
+
+- Etsy category suggestions use the General category and the item's type to keep everyday clothes out of Swimwear, Pajamas and Kids' Clothing.
+
 ## 0.1.1373 — 2026-12-01
 
 - Show active inventory filters as removable chips under the status tabs with a Clear all action, and name active filters and search queries in empty lists with a Clear filters button in both the sidebar and inventory table.
