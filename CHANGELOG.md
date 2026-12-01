@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1395 — 2026-12-01
+
+- The separate Marketplaces page is gone. Each marketplace's **Import** button now sits on its row in Settings → Connections and opens a full-screen importer for that marketplace, with a Back button to return. Settings search finds "Import from eBay" (and Etsy, Poshmark, Mercari, Depop) too.
+- Settings → Connections on the web shows Anteroom Bridge's live status with Connect and Disconnect, the same connection as the account menu, and it keeps carrying your marketplace actions whichever page you open.
+- Recovering older eBay and Etsy orders is now under Settings → Connections → After a sale → Recover older orders.
+- Sales reporting stays in Analytics and eBay offers in Automations; the eBay and Etsy seller dashboards and the sale calendar were removed.
+
 ## 0.1.1394 — 2026-12-01
 
 - Removed the Save draft button from a listing's marketplace actions on web, Mac, and iPhone.
