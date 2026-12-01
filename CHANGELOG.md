@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1390 — 2026-12-01
+
+- Stop expected waits on marketplaces, Chrome and AI photo work from being reported as slow, so those warnings no longer crowd the error emails. Slow screens and saves are still reported after 5 seconds.
+
 ## 0.1.1389 — 2026-12-01
 
 - Show marketplace review issues only in the upper review header instead of repeating them below, with **Fix with Ant** placed next to each **Fix** field button.

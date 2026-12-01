@@ -1,1 +1,0 @@
-- Stop expected waits on marketplaces, Chrome and AI photo work from being reported as slow, so those warnings no longer crowd the error emails. Slow screens and saves are still reported after 5 seconds.
