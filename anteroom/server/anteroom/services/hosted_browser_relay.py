@@ -180,11 +180,12 @@ class BrowserRelay(ReplyWaits):
             request_id = uuid.uuid4().hex
             command.update(message_id=request_id, payload={**(command["payload"] or {}), "request_id": request_id})
         self._outbox.append(command)
-        if _tracks_job_timing(command):
+        message_id = command.get("message_id")
+        if _tracks_job_timing(command) and isinstance(message_id, str):
             while len(self._sent) >= SENT_KEPT:
                 self._sent.pop(next(iter(self._sent)))
-            self._sent[command["message_id"]] = {"job_id": command["job_id"], "type": command["type"],
-                                                  "queued": time.monotonic()}
+            self._sent[message_id] = {"job_id": command["job_id"], "type": command["type"],
+                                      "queued": time.monotonic()}
         self._ready.set()
         return True
 
