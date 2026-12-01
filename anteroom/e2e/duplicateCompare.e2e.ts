@@ -131,7 +131,6 @@ test("Review duplicates opens a side-by-side comparison popup instead of navigat
   // Confirm we stayed on Today and opened the side-by-side comparison popup.
   const dialog = page.getByRole("dialog", { name: "Compare possible duplicates" });
   await expect(dialog).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole("heading", { name: /Needs attention/ })).toBeVisible();
   await expect(dialog.getByText("Same SKU")).toBeVisible();
 
   const colA = dialog.locator("section").filter({ hasText: titleA });
@@ -160,5 +159,6 @@ test("Review duplicates opens a side-by-side comparison popup instead of navigat
   // Mark as Not duplicates from inside the popup and confirm the alert resolves.
   await dialog.getByRole("button", { name: "Not duplicates" }).click();
   await expect(dialog).toBeHidden({ timeout: 5_000 });
+  await expect(page.getByRole("heading", { name: /Needs attention/ })).toBeVisible();
   await expect(dupRow).toHaveCount(0);
 });
