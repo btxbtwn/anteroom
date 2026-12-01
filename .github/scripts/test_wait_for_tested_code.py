@@ -1321,6 +1321,12 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         self.assertIn("    needs: deploy\n", job)
         self.assertLess(job.index('if [ "$GITHUB_REF" != "refs/heads/main" ]; then'), job.index("actions/checkout@"))
         self.assertNotIn("always()", job)
+        # Its scripts come from the dispatched commit, with full history; never from a moving main.
+        self.assertIn("          ref: ${{ github.sha }}\n          fetch-depth: 0\n          persist-credentials: false\n", job)
+        self.assertNotIn("ref: main", job)
+        # The ordinary deploy job still starts from main and lets its gate choose.
+        self.assertEqual(deploy_job.count("          ref: main\n          fetch-depth: 0\n"), 1)
+        self.assertNotIn("github.sha }}\n          fetch-depth", deploy_job)
         self.assertIn("group: deploy-hosted\n      cancel-in-progress: false", job)
         self.assertIn("environment: production", job)
         # The ordinary deploy job keeps its trigger condition exactly, and in this

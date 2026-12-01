@@ -485,7 +485,8 @@ deploy job in the same run chooses nothing and finishes first; the reconcile
 job then takes the deploy slot. If a deploy queued by another run replaces it
 while it waits, the run ends cancelled with nothing recorded: start it again. Only the seller check
 and the Fly configuration it reads are taken from `02c66928`, each verified
-against Git's object for that commit; everything else runs from `main`. Any
+against Git's object for that commit; everything else runs from the commit
+the run was started on, not from a `main` that moved while it waited. Any
 mismatch stops it before the notice. If the commit is already recorded it succeeds without
 running the seller check or writing a second notice, so running it twice is
 safe; if a re-run of 46719796281 is ever started, its evidence is gone and the

@@ -312,9 +312,13 @@ jobs:
             exit 1
           fi
 
+      # The commit this run was started on, not whatever main has become while
+      # the job waited for the deploy slot: the scripts below are the ones that
+      # were reviewed and dispatched. Full history, so origin/main is there for
+      # the ancestry check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
