@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1380 — 2026-12-01
+
+- Replace deleted or already-published Depop drafts automatically when Depop answers HTTP 404 instead of failing on every retry.
+
 ## 0.1.1379 — 2026-12-01
 
 - Hosted warnings and errors now reach server logs with credentials and private diagnostic values removed, making problems easier to investigate.

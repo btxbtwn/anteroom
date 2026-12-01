@@ -1,1 +1,0 @@
-- Replace deleted or already-published Depop drafts automatically when Depop answers HTTP 404 instead of failing on every retry.
