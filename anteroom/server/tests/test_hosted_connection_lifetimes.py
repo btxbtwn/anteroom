@@ -213,7 +213,7 @@ def test_live_category_lookup_does_not_hold_the_tree_connection(single_connectio
 
     completed = []
 
-    async def lookup(query):
+    async def lookup(query, *, hint=""):
         with single_connection() as other:
             other.query(CategoryTree).all()
         completed.append(query)
