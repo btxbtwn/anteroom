@@ -379,16 +379,16 @@ function ChromeSessionRow({
     <SettingsRow
       id={`chrome-${marketplace}`}
       title={<span className="flex items-center gap-2"><MarketplaceLogo id={marketplace} label={name} size={16} />{name}</span>}
-      description={hosted ? undefined : help}
-      status={hosted ? undefined : <SignInStatus state={state} />}
+      description={cloud ? undefined : hosted ? <span id={helpId}>{help}</span> : help}
+      status={cloud ? undefined : <SignInStatus state={state} />}
       control={
         <span className="flex flex-wrap items-center gap-2">
           {salesSwitch?.(salesBlocked)}
-          {hosted ? null : signIn}
+          {cloud ? null : signIn}
         </span>
       }
     >
-      {hosted ? (
+      {cloud ? (
         <div className="grid gap-3 border-t border-border/50 pt-3 sm:grid-flow-col sm:auto-cols-fr">
           <div role="group" aria-label="Chrome" className="min-w-0 space-y-2">
             <p className="text-xs font-medium text-foreground">Chrome</p>
@@ -414,9 +414,8 @@ function awaitingCloudSignIn(pending: CloudSignInPending | undefined, session: M
 }
 
 function CloudSignIn({
-  marketplace, session, statusError, checkedAt, pending, setPending,
+  session, statusError, checkedAt, pending, setPending,
 }: {
-  marketplace: ExtensionSessionMarket;
   session?: MarketplaceCloudStatus;
   statusError: boolean;
   checkedAt: number;
@@ -425,6 +424,7 @@ function CloudSignIn({
 }) {
   const queryClient = useQueryClient();
   const { account } = useWorkspaceRuntime();
+  const marketplace = "poshmark";
   const name = EXTENSION_SESSION_NAMES[marketplace];
   const helpId = `${marketplace}-cloud-sign-in-help`;
   const refresh = () => {
@@ -483,9 +483,7 @@ function CloudSignIn({
     <div role="group" aria-label="Cloud" className="min-w-0 space-y-2 border-t border-border/50 pt-3 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
       <p className="text-xs font-medium text-foreground">Cloud</p>
       <SettingsNote id={helpId}>
-        {marketplace === "depop"
-          ? "Anteroom saves an encrypted sign-in for sales checks, imports, and standalone delists. Keep Chrome connected for drafts, publishing, edits, relists, and offers."
-          : "Anteroom saves an encrypted sign-in so listing actions, sales checks, and enabled automations can run with Chrome closed."}
+        Anteroom saves an encrypted sign-in so listing actions, sales checks, and enabled automations can run with Chrome closed.
       </SettingsNote>
       <SignInStatus state={state} />
       {checkedAt && !statusError ? (
@@ -530,7 +528,7 @@ function HostedChromeSessions({ salesSwitch, checks }: {
   salesSwitch?: (marketplace: string, name: string) => SalesSwitch;
   checks?: Record<string, string>;
 }) {
-  const [pending, setPending] = useState<Partial<Record<ExtensionSessionMarket, CloudSignInPending>>>({});
+  const [pending, setPending] = useState<CloudSignInPending>();
   const chrome = useQuery({
     queryKey: ["marketplace-sessions"],
     queryFn: api.marketplaceSessions.status,
@@ -544,26 +542,26 @@ function HostedChromeSessions({ salesSwitch, checks }: {
     queryFn: ({ signal }) => api.cloudSessions.status({ signal }),
     retry: false,
     refetchOnWindowFocus: "always",
-    refetchInterval: (query) => pollMs(CHROME_MARKET_ORDER.some(
-      (market) => awaitingCloudSignIn(pending[market], query.state.data?.sessions[market]),
-    ) ? BUSY_POLL_MS : IDLE_POLL_MS),
+    refetchInterval: (query) => pollMs(
+      awaitingCloudSignIn(pending, query.state.data?.sessions.poshmark) ? BUSY_POLL_MS : IDLE_POLL_MS,
+    ),
   });
 
   return (
     <>
       {CHROME_MARKET_ORDER.map((marketplace) => {
         const chromeSession = chromeSessions?.[marketplace];
-        const cloudSession = cloud.data?.sessions[marketplace];
+        const cloudEnabled = marketplace === "poshmark" && cloud.data?.enabled.includes(marketplace);
+        const cloudSession = cloudEnabled ? cloud.data?.sessions.poshmark : undefined;
         return (
           <ChromeSessionRow key={marketplace} marketplace={marketplace} chromeReady={chromeReady}
             session={chromeSession?.mode === "cloud" ? undefined : chromeSession}
             checking={chrome.isPending} unavailable={chrome.error?.message}
             salesSwitch={salesSwitch?.(marketplace, EXTENSION_SESSION_NAMES[marketplace])} checkError={checks?.[marketplace]} hosted
             cloudConnected={cloudSession?.cloud_connected}
-            cloud={cloud.data?.enabled.includes(marketplace) ? (
-              <CloudSignIn marketplace={marketplace} session={cloudSession} statusError={cloud.isError}
-                checkedAt={cloud.dataUpdatedAt} pending={pending[marketplace]}
-                setPending={(attempt) => setPending((current) => ({ ...current, [marketplace]: attempt }))} />
+            cloud={cloudEnabled ? (
+              <CloudSignIn session={cloudSession} statusError={cloud.isError}
+                checkedAt={cloud.dataUpdatedAt} pending={pending} setPending={setPending} />
             ) : null} />
         );
       })}

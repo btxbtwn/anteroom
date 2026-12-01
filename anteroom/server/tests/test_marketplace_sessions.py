@@ -1,5 +1,7 @@
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from anteroom.main import app
@@ -34,26 +36,24 @@ def test_status_preserves_chrome_sign_in_when_cloud_is_active():
     chrome = {"state": "signed_in", "expires_at": None, "label": "chrome-account", "expiring": False}
     cloud = {"state": "signed_in", "expires_at": None, "label": "cloud-account", "expiring": False, "cloud_connected": True}
     with (
-        patch("anteroom.services.cloud_sessions.enabled_marketplaces", return_value={"depop"}),
-        patch("anteroom.services.cloud_sessions.public_sessions", return_value={"depop": cloud}),
+        patch("anteroom.services.cloud_sessions.enabled_marketplaces", return_value={"poshmark"}),
+        patch("anteroom.services.cloud_sessions.public_sessions", return_value={"poshmark": cloud}),
         patch("anteroom.services.extension_connection._web_chrome", new=AsyncMock(return_value={
-            "sessions": {"depop": {**chrome, "access_token": "secret-token"}},
+            "sessions": {"poshmark": {**chrome, "access_token": "secret-token"}},
         })),
     ):
         response = TestClient(app).get("/api/marketplaces/sessions")
     assert response.status_code == 200
-    assert response.json()["sessions"]["depop"]["label"] == "cloud-account"
-    assert response.json()["chrome_sessions"]["depop"] == chrome
+    assert response.json()["sessions"]["poshmark"]["label"] == "cloud-account"
+    assert response.json()["chrome_sessions"]["poshmark"] == chrome
     assert "secret-token" not in response.text
 
 
 def test_disconnected_chrome_keeps_unconnected_cloud_marketplaces_unknown_but_reports_expired_cloud():
     from fastapi import HTTPException
 
-    from anteroom.services import cloud_sessions
     from anteroom.services.hosted_browser_relay import CHROME_DISCONNECTED
 
-    never_connected = cloud_sessions.serialize_session_row("depop", None)
     expired_cloud = {
         "marketplace": "poshmark",
         "state": "expired",
@@ -65,9 +65,8 @@ def test_disconnected_chrome_keeps_unconnected_cloud_marketplaces_unknown_but_re
         "last_error": "Poshmark asked to sign in again.",
     }
     with (
-        patch("anteroom.services.cloud_sessions.enabled_marketplaces", return_value=frozenset({"depop", "poshmark"})),
+        patch("anteroom.services.cloud_sessions.enabled_marketplaces", return_value=frozenset({"poshmark"})),
         patch("anteroom.services.cloud_sessions.public_sessions", return_value={
-            "depop": never_connected,
             "poshmark": expired_cloud,
         }),
         patch("anteroom.services.extension_connection._web_chrome", new=AsyncMock(
@@ -78,24 +77,23 @@ def test_disconnected_chrome_keeps_unconnected_cloud_marketplaces_unknown_but_re
     assert response.status_code == 200
     body = response.json()
     assert body["chrome_connected"] is False
-    assert body["chrome_sessions"]["depop"]["state"] == "unknown"
-    assert body["sessions"]["depop"]["state"] == "unknown"
-    assert body["sessions"]["depop"]["mode"] == "chrome"
-    assert body["sessions"]["depop"]["cloud_available"] is True
-    assert body["sessions"]["depop"]["cloud_connected"] is False
+    for market in ("depop", "mercari"):
+        assert body["sessions"][market] == body["chrome_sessions"][market]
+        assert body["sessions"][market]["state"] == "unknown"
+        assert "cloud_available" not in body["sessions"][market]
     assert body["sessions"]["poshmark"]["state"] == "expired"
     assert body["sessions"]["poshmark"]["mode"] == "cloud"
-    assert body["sessions"]["mercari"]["state"] == "unknown"
 
 
-def test_connect_response_cannot_carry_a_token():
+@pytest.mark.parametrize("market", ["depop", "mercari"])
+def test_connect_response_cannot_carry_a_token(market):
     def request(job, message_type, payload=None, timeout=40):
         assert message_type == "marketplace.connect"
-        assert payload["marketplace"] == "depop"
+        assert payload["marketplace"] == market
         return {"ok": True, "state": "signed_in", "signed_in": True, "label": "ada", "access_token": "secret-token", "page_read_status": 200}
 
     with patch("anteroom.services.browser_bridge.request", new=AsyncMock(side_effect=request)):
-        response = TestClient(app).post("/api/marketplaces/depop/connect")
+        response = TestClient(app).post(f"/api/marketplaces/{market}/connect")
     assert response.status_code == 200
     assert response.json()["signed_in"] is True
     assert "secret" not in response.text

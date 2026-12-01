@@ -92,7 +92,8 @@ describe("Poshmark form capability", () => {
 });
 
 describe("Marketplace cloud session connect capability", () => {
-  it.each(["poshmark", "depop"] as const)("posts %s upload tokens without access_token", async (marketplace) => {
+  it("posts Poshmark upload tokens without access_token", async () => {
+    const marketplace = "poshmark";
     const c = channel();
     const bridge = cloudExtension(ACCOUNT, c.target);
     const token = `${ACCOUNT.id}.${"b".repeat(32)}`;

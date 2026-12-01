@@ -60,6 +60,15 @@ test('page cannot send credentials, marketplace commands or embedded/cross-origi
   assert.deepEqual(s.sent, []);
 });
 
+test('content script forwards Cloud sign-in only for Poshmark', async () => {
+  const s = setup();
+  for (const marketplace of ['depop', 'mercari', 'poshmark']) {
+    s.emit({ data: { ...s.data, action: 'cloud_session_connect', marketplace, uploadToken: `${ACCOUNT}.test-token` } });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(s.sent.map(message => message.marketplace), ['poshmark']);
+});
+
 test('late disconnect from an old account does not invalidate the new document identity', async () => {
   const s = setup();
   const bob = '33333333-3333-4333-8333-333333333333';

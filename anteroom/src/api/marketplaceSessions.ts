@@ -106,7 +106,7 @@ export interface SessionAlert {
 
 /** One notice when a sign-in has actually ended. A same-day expiry is only a status line. */
 export function sessionNotification(
-  id: string,
+  id: ExtensionSessionMarket,
   name: string,
   session: ExtensionSession | undefined,
   previous: ExtensionSessionState | undefined,
@@ -114,14 +114,13 @@ export function sessionNotification(
   chromeConnected = true,
 ): SessionAlert | null {
   if (!session || session.state === "unknown") return null;
+  if (id !== "poshmark" && session.mode === "cloud") return null;
   if (session.state === "expired") {
     if (session.mode === "cloud") {
       return {
         key: `${id}:cloud-expired:${session.expires_at ?? "cookie"}`,
         title: `${name} cloud session expired`,
-        description: id === "depop"
-          ? "Reconnect in Settings to resume Depop sales checks, imports, and standalone delists in Cloud."
-          : "Reconnect in Settings so cloud listing and sales checks can continue.",
+        description: "Reconnect in Settings so cloud listing and sales checks can continue.",
       };
     }
     if (!chromeConnected) return null;

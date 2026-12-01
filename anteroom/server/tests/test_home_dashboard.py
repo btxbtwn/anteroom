@@ -260,6 +260,8 @@ def test_home_sorts_marketplace_sign_in_alert_with_other_urgent_alerts(monkeypat
     cloud_updated_at = datetime(2026, 5, 13, 19, tzinfo=UTC)
     with SessionLocal() as db:
         db.add(CloudMarketplaceSession(marketplace="poshmark", state="expired", updated_at=cloud_updated_at))
+        db.add(CloudMarketplaceSession(marketplace="depop", state="expired", updated_at=cloud_updated_at))
+        db.add(CloudMarketplaceSession(marketplace="mercari", state="expired", updated_at=cloud_updated_at))
         db.commit()
 
     response = TestClient(app).get("/api/home")
