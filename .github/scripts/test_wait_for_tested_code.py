@@ -1316,8 +1316,11 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         job = text[start:text.index("\n  notify:\n")]
         deploy_job = text[text.index("\n  deploy:\n"):start]
         # Manual, from main only, in the deploy slot and the protected environment.
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release &&", job)
-        self.assertIn("github.ref == 'refs/heads/main'", job)
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release\n", job)
+        # It runs after this run's deploy job, so the two never wait for the deploy slot together.
+        self.assertIn("    needs: deploy\n", job)
+        self.assertLess(job.index('if [ "$GITHUB_REF" != "refs/heads/main" ]; then'), job.index("actions/checkout@"))
+        self.assertNotIn("always()", job)
         self.assertIn("group: deploy-hosted\n      cancel-in-progress: false", job)
         self.assertIn("environment: production", job)
         # The ordinary deploy job keeps its trigger condition exactly, and in this

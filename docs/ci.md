@@ -480,8 +480,10 @@ environment it:
 3. proves all of step 1 again, so nothing moved while the seller check ran;
 4. writes the `Deployed commit` notice for `02c66928`.
 
-It has no build, migration, category-tree or rollout step, and the ordinary
-deploy job in the same run chooses nothing and skips. Only the seller check
+It has no build, migration, category-tree or rollout step. The ordinary
+deploy job in the same run chooses nothing and finishes first; the reconcile
+job then takes the deploy slot. If a deploy queued by another run replaces it
+while it waits, the run ends cancelled with nothing recorded: start it again. Only the seller check
 and the Fly configuration it reads are taken from `02c66928`, each verified
 against Git's object for that commit; everything else runs from `main`. Any
 mismatch stops it before the notice. If the commit is already recorded it succeeds without
