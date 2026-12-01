@@ -278,18 +278,17 @@ async def read_measurements(
             log.info("measurement read: no yardstick photo among %d (%s)", len(paths), reader_name(provider))
             return {"photos_read": 0, "measurements": {}}
 
-        async def _refund(claimed: tuple[int, str]) -> None:
-            credits, period = claimed
-            if credits <= 0:
+        async def _refund(claimed: subscriptions.CreditCharge | None) -> None:
+            if claimed is None:
                 return
             try:
                 await in_worker_session(
                     lambda db: subscriptions.refund_measurement_credit(
-                        db, credits, conversation_id=conversation_id, reference_id=garment, period=period,
+                        db, claimed, conversation_id=conversation_id, reference_id=garment,
                     )
                 )
             except Exception:
-                log.exception("failed to refund %d measurement credits for %s", credits, conversation_id)
+                log.exception("failed to refund %d measurement credits for %s", claimed.credits, conversation_id)
 
         claimed = await claim_in_worker_session(
             lambda db: subscriptions.reserve_measurement_credit(db, conversation_id, reference_id=garment),

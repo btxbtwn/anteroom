@@ -228,7 +228,7 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
 
     listing, revisions, analysis, outcomes, age_days = _preview_inputs(conv_id, db)
     evidence = fields_from_listing(listing)
-    charged_comps, charged_period = subscriptions.charge_comps_refresh(db, conv_id) if comps_search_available() else (0, "")
+    charge = subscriptions.charge_comps_refresh(db, conv_id) if comps_search_available() else None
     # Sold comps run for minutes; do not pin a pool connection for the stream.
     db.close()
 
@@ -291,17 +291,15 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
             yield "data: [DONE]\n\n"
         finally:
             task.cancel()
-            if charged_comps > 0 and not got_results:
+            if charge is not None and not got_results:
                 try:
                     await asyncio.shield(
                         in_worker_session(
-                            lambda db: subscriptions.refund_comps_refresh(
-                                db, conv_id, charged_comps, period=charged_period,
-                            )
+                            subscriptions.refund_comps_refresh, conv_id, charge,
                         )
                     )
                 except Exception:
-                    log.exception("failed to refund %d sold comps credits for %s", charged_comps, conv_id)
+                    log.exception("failed to refund %d sold comps credits for %s", charge.credits, conv_id)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
 

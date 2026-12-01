@@ -179,7 +179,7 @@ def test_ai_listing_generation_charges_and_enforces_free_tier_when_enabled(db, m
             task = background_tasks.enqueue(db, conv.id, "generate", {"text": ""})
             assert task.kind == "generate"
 
-        assert subscriptions.lifetime_credits_used(db, SELLER_A) == 25
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 25
 
         # 6th AI listing generation is refused with HTTP 402 + plan_credit_limit.
         extra = Conversation(id="conv-extra", user_id=SELLER_A, title="Extra")
@@ -412,6 +412,7 @@ def test_photo_studio_charges_cutouts_and_refunds_on_failure_when_enabled(db, mo
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
             credits=21,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -548,7 +549,7 @@ def test_seller_and_operator_http_routes(db, monkeypatch):
     assert body["credits"]["limit"] == 25
     assert body["credits"]["one_time"] is True
     assert body["listed_items"]["limit"] == 10
-    assert [p["id"] for p in body["plans"]] == ["free", "lister", "growth", "pro", "business"]
+    assert [p["id"] for p in body["plans"]] == ["free", "lister", "starter", "pro", "business"]
 
     # 2. Non-operator cannot access operator plan endpoints.
     monkeypatch.setenv("ANTEROOM_OPERATOR_USER_ID", OPERATOR_ID)
@@ -623,6 +624,14 @@ def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migration_en
                 conversation_id="conv-a",
             )
         )
+        db_a.add(PlanUsageEvent(
+            user_id=SELLER_A,
+            period="2026-10",
+            kind=subscriptions.KIND_AI_LISTING,
+            credits=10,
+            starter_credit=True,
+            conversation_id="conv-starter",
+        ))
         db_a.commit()
 
         # Attempt to self-upgrade to unlimited must fail under Postgres grants (no UPDATE/INSERT on seller_plans).
@@ -646,6 +655,12 @@ def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migration_en
     seller_a_row = next(row for row in report["sellers"] if row["user_id"] == SELLER_A)
     assert seller_a_row["plan_id"] == "pro"
     assert seller_a_row["credits_used"] == 5
+
+    subscriptions.set_seller_plan(SELLER_A, "free")
+    report = subscriptions.list_seller_plans(period="2026-11")
+    seller_a_row = next(row for row in report["sellers"] if row["user_id"] == SELLER_A)
+    assert seller_a_row["plan_id"] == "free"
+    assert seller_a_row["credits_used"] == 10
 
 
 def test_account_import_rejects_subscription_and_credit_tables(db):
@@ -672,18 +687,24 @@ def test_photo_refund_stays_in_reserved_period_across_month_boundary(db):
     dec_start = datetime(2026, 12, 1, 0, 0, 5, tzinfo=UTC)
     subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
     with service_context.use(_ctx(SELLER_A, SessionLocal)):
-        cost, period = subscriptions.reserve_photo_credit(
+        charge = subscriptions.reserve_photo_credit(
             db, "conv-boundary", "photo-1", StudioOptions(ghost_mannequin=True), now=nov_end,
         )
-        assert cost == 5
-        assert period == "2026-11"
+        assert charge is not None
+        assert charge.credits == 5
+        assert charge.period == "2026-11"
         assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 5
 
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        subscriptions.charge_ai_listing(db, "free-listing", now=dec_start)
+        db.commit()
         subscriptions.refund_photo_credit(
-            db, "conv-boundary", "photo-1", cost, period=period, now=dec_start,
+            db, "conv-boundary", "photo-1", charge, now=dec_start,
         )
         assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 0
-        # December must remain completely clean (no negative credit spillover).
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=dec_start)["credits"]["used"] == 5
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        # December's monthly balance must exclude the refund and the starter debit.
         dec_summary = subscriptions.seller_subscription_summary(db, SELLER_A, now=dec_start)
         assert dec_summary["credits"]["used"] == 0
         assert dec_summary["credits"]["breakdown"]["photo_refund"]["count"] == 0
@@ -856,6 +877,70 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
     assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 51
 
 
+def test_saved_starter_assignment_resolves_to_growth(db):
+    db.add(SellerPlan(user_id=SELLER_A, plan_id="starter", billing_interval="annual"))
+    db.commit()
+
+    summary = subscriptions.seller_subscription_summary(db, SELLER_A)
+    assert summary["plan"]["name"] == "Growth"
+    assert summary["plan"]["billing_interval"] == "annual"
+    assert summary["listed_items"]["limit"] is None
+    operator = subscriptions.list_seller_plans(db=db)
+    assert operator["sellers"][0]["plan_name"] == "Growth"
+
+
+def test_legacy_monthly_usage_does_not_spend_new_starter_balance(migration_engine):  # noqa: F811
+    from alembic import command
+    from sqlalchemy.orm import Session
+
+    from anteroom.services import schema_migrations
+
+    config = schema_migrations.alembic_config(migration_engine.url.render_as_string(hide_password=False))
+    command.upgrade(config, "5d83c1a9f4e2")
+    with migration_engine.begin() as connection:
+        connection.execute(
+            sa.text("""
+                INSERT INTO plan_usage_events (id, user_id, period, kind, credits, created_at)
+                VALUES ('legacy-debit', :owner, '2026-11', 'ai_listing', 25, CURRENT_TIMESTAMP)
+            """),
+            {"owner": SELLER_A},
+        )
+    schema_migrations.ensure_schema(migration_engine)
+
+    with Session(migration_engine) as migrated:
+        legacy = migrated.get(PlanUsageEvent, "legacy-debit")
+        assert legacy is not None
+        assert legacy.credits == 25
+        assert not legacy.starter_credit
+        assert subscriptions.seller_subscription_summary(migrated, SELLER_A)["credits"]["remaining"] == 25
+
+
+def test_free_balance_survives_assignment_edits_and_paid_cycles(db, monkeypatch):
+    from datetime import UTC, datetime
+
+    from anteroom.database import SessionLocal
+
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    nov = datetime(2026, 11, 15, tzinfo=UTC)
+    dec = datetime(2026, 12, 2, tzinfo=UTC)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        subscriptions.charge_ai_listing(db, "free-listing", now=nov)
+        db.commit()
+        subscriptions.set_seller_plan(SELLER_A, "free", note="Beta seller", db=db)
+        subscriptions.set_seller_plan(SELLER_A, "free", note="Updated note", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["remaining"] == 20
+
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["used"] == 0
+        subscriptions.charge_ai_listing(db, "paid-listing", now=nov)
+        db.commit()
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["used"] == 5
+
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=dec)["credits"]["remaining"] == 20
+        assert subscriptions.list_seller_plans(period="2026-12", db=db)["sellers"][0]["credits_used"] == 5
+
+
 def test_free_starter_credits_are_one_time_and_do_not_reset_next_month(db, monkeypatch):
     from datetime import UTC, datetime
 
@@ -888,7 +973,7 @@ def test_free_starter_credits_are_one_time_and_do_not_reset_next_month(db, monke
         db.commit()
 
 
-@pytest.mark.parametrize(("plan_id", "previous_cap"), [("lister", 100), ("growth", 350)])
+@pytest.mark.parametrize(("plan_id", "previous_cap"), [("lister", 100), ("starter", 350)])
 def test_paid_tiers_allow_new_items_past_previous_caps(db, monkeypatch, plan_id, previous_cap):
     from anteroom.database import SessionLocal
 
@@ -966,15 +1051,18 @@ def test_comps_refresh_and_feature_entitlements(db, monkeypatch):
         subscriptions.require_feature(db, "growth_automations")
         subscriptions.require_feature(db, "plaid_expenses")
         subscriptions.require_feature(db, "mcp_access")
-        charged_comps, comps_period = subscriptions.charge_comps_refresh(db, "conv-comps")
-        assert charged_comps == 2
-        assert subscriptions.lifetime_credits_used(db, SELLER_A) == 2
-        subscriptions.refund_comps_refresh(db, "conv-comps", charged_comps, period=comps_period)
-        assert subscriptions.lifetime_credits_used(db, SELLER_A) == 0
+        charge = subscriptions.charge_comps_refresh(db, "conv-comps")
+        assert charge is not None
+        assert charge.credits == 2
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 2
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        subscriptions.refund_comps_refresh(db, "conv-comps", charge)
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 0
 
     # When enforcement is active, Lister/Growth are blocked on Pro+ features; Pro & Unlimited pass.
     monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
-    subscriptions.set_seller_plan(SELLER_A, "growth", db=db)
+    subscriptions.set_seller_plan(SELLER_A, "starter", db=db)
     with service_context.use(_ctx(SELLER_A, SessionLocal)):
         subscriptions.require_feature(db, "core_sync")
         for gated in ("growth_automations", "plaid_expenses", "mcp_access"):

@@ -75,6 +75,7 @@ def test_regenerate_and_clear_wipe_only_owned_idle_items(cloud, signing_keys, mo
         assert charge.credits == subscriptions.COMPS_REFRESH_CREDITS
         assert refund.credits == -charge.credits
         assert refund.period == charge.period
+        assert charge.starter_credit and refund.starter_credit
     assert client.post(path + '/price-drop/comps', headers=bob).status_code == 404
     assert client.post(path + '/price-drop/comps').status_code == 401
 

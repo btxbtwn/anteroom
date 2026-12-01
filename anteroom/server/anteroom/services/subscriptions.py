@@ -23,7 +23,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from anteroom.models.ownership import LOCAL_USER_ID
@@ -177,7 +177,8 @@ PLANS: tuple[PlanDefinition, ...] = (
         public=True,
     ),
     PlanDefinition(
-        id="growth",
+        # Keep the stored ID of the paid tier now displayed as Growth.
+        id="starter",
         name="Growth",
         tagline="Part-time resellers using AI drafting every week",
         monthly_price_cents=3499,
@@ -338,30 +339,22 @@ def credits_used(db: Session, user_id: str, period: str) -> int:
     return max(0, int(total or 0))
 
 
-def _free_plan_since(db: Session, user_id: str) -> datetime | None:
-    """Start timestamp of an explicit Free plan row (e.g., after a downgrade), else None."""
-    row = db.scalar(select(SellerPlan).where(SellerPlan.user_id == user_id))
-    if row is not None and row.plan_id == "free":
-        return row.updated_at
-    return None
-
-
-def lifetime_credits_used(db: Session, user_id: str, *, since: datetime | None = None) -> int:
-    """Cumulative Smart Credits spent across periods (used for Free's one-time allowance)."""
+def _allowance_filters(user_id: str, plan: PlanDefinition, period: str):
     filters = [
         PlanUsageEvent.user_id == user_id,
         PlanUsageEvent.kind != KIND_LISTED_ITEM,
+        PlanUsageEvent.starter_credit.is_(plan.credits_one_time),
     ]
-    if since is not None:
-        filters.append(PlanUsageEvent.created_at >= since)
-    total = db.scalar(select(func.coalesce(func.sum(PlanUsageEvent.credits), 0)).where(*filters))
-    return max(0, int(total or 0))
+    if not plan.credits_one_time:
+        filters.append(PlanUsageEvent.period == period)
+    return filters
 
 
 def credits_used_for_plan(db: Session, user_id: str, plan: PlanDefinition, period: str) -> int:
-    if plan.credits_one_time:
-        return lifetime_credits_used(db, user_id, since=_free_plan_since(db, user_id))
-    return credits_used(db, user_id, period)
+    total = db.scalar(
+        select(func.coalesce(func.sum(PlanUsageEvent.credits), 0)).where(*_allowance_filters(user_id, plan, period))
+    )
+    return max(0, int(total or 0))
 
 
 def listed_items_used(db: Session, user_id: str, period: str) -> int:
@@ -418,6 +411,13 @@ def require_feature(db: Session, feature: FeatureName) -> None:
         raise PlanLimitError(_feature_locked_message(plan, feature), reason=REASON_FEATURE_LOCKED)
 
 
+@dataclass(frozen=True)
+class CreditCharge:
+    credits: int
+    period: str
+    starter_credit: bool
+
+
 def _charge_credits_in_tx(
     db: Session,
     *,
@@ -427,10 +427,10 @@ def _charge_credits_in_tx(
     conversation_id: str | None = None,
     reference_id: str | None = None,
     now: datetime | None = None,
-) -> tuple[int, str]:
+) -> CreditCharge | None:
     active = _active_seller()
     if active is None:
-        return 0, ""
+        return None
     user_id, email = active
     _lock_seller_usage(db, user_id)
     plan, _ = resolve_plan(db, user_id, email)
@@ -449,12 +449,13 @@ def _charge_credits_in_tx(
             period=period,
             kind=kind,
             credits=cost,
+            starter_credit=plan.credits_one_time,
             conversation_id=conversation_id,
             reference_id=reference_id,
             created_at=now or datetime.now(UTC),
         )
     )
-    return cost, period
+    return CreditCharge(cost, period, plan.credits_one_time)
 
 
 def charge_ai_listing(
@@ -469,7 +470,7 @@ def charge_ai_listing(
     Returns the credits charged (``0`` on desktop). Does not commit; the caller
     commits atomically alongside enqueuing the draft task.
     """
-    cost, _period = _charge_credits_in_tx(
+    charge = _charge_credits_in_tx(
         db,
         kind=KIND_AI_LISTING,
         cost=AI_LISTING_CREDITS,
@@ -478,7 +479,7 @@ def charge_ai_listing(
         reference_id=reference_id,
         now=now,
     )
-    return cost
+    return charge.credits if charge is not None else 0
 
 
 def charge_comps_refresh(
@@ -487,9 +488,9 @@ def charge_comps_refresh(
     *,
     reference_id: str | None = None,
     now: datetime | None = None,
-) -> tuple[int, str]:
+) -> CreditCharge | None:
     """Record (and enforce when active) Smart Credits for a standalone sold-comps search and commit."""
-    cost, period = _charge_credits_in_tx(
+    charge = _charge_credits_in_tx(
         db,
         kind=KIND_COMPS_REFRESH,
         cost=COMPS_REFRESH_CREDITS,
@@ -498,22 +499,20 @@ def charge_comps_refresh(
         reference_id=reference_id,
         now=now,
     )
-    if cost > 0:
+    if charge is not None:
         db.commit()
-    return cost, period
+    return charge
 
 
-def refund_comps_refresh(
+def _refund_credit(
     db: Session,
-    conversation_id: str,
-    credits: int,
+    charge: CreditCharge,
     *,
-    period: str | None = None,
-    now: datetime | None = None,
+    kind: str,
+    conversation_id: str | None,
+    reference_id: str | None = None,
+    now: datetime | None,
 ) -> None:
-    """Refund reserved sold-comps credits when a standalone lookup fails, aborts, or returns no results."""
-    if credits <= 0:
-        return
     active = _active_seller()
     if active is None:
         return
@@ -521,14 +520,27 @@ def refund_comps_refresh(
     db.add(
         PlanUsageEvent(
             user_id=user_id,
-            period=period or current_period(now),
-            kind=KIND_COMPS_REFUND,
-            credits=-credits,
+            period=charge.period,
+            kind=kind,
+            credits=-charge.credits,
+            starter_credit=charge.starter_credit,
             conversation_id=conversation_id,
+            reference_id=reference_id,
             created_at=now or datetime.now(UTC),
         )
     )
     db.commit()
+
+
+def refund_comps_refresh(
+    db: Session,
+    conversation_id: str,
+    charge: CreditCharge,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Refund reserved sold-comps credits to the original allowance."""
+    _refund_credit(db, charge, kind=KIND_COMPS_REFUND, conversation_id=conversation_id, now=now)
 
 
 def reserve_measurement_credit(
@@ -537,9 +549,9 @@ def reserve_measurement_credit(
     *,
     reference_id: str | None = None,
     now: datetime | None = None,
-) -> tuple[int, str]:
+) -> CreditCharge | None:
     """Atomically meter (and enforce when active) credits for a yardstick measurement read before calling the model."""
-    cost, period = _charge_credits_in_tx(
+    charge = _charge_credits_in_tx(
         db,
         kind=KIND_MEASUREMENT_READ,
         cost=MEASUREMENT_READ_CREDITS,
@@ -548,39 +560,23 @@ def reserve_measurement_credit(
         reference_id=reference_id,
         now=now,
     )
-    if cost > 0:
+    if charge is not None:
         db.commit()
-    return cost, period
+    return charge
 
 
 def refund_measurement_credit(
     db: Session,
-    credits: int,
+    charge: CreditCharge,
     *,
     conversation_id: str | None = None,
     reference_id: str | None = None,
-    period: str | None = None,
     now: datetime | None = None,
 ) -> None:
-    """Refund reserved measurement credits into the period originally charged when the vision call fails."""
-    if credits <= 0:
-        return
-    active = _active_seller()
-    if active is None:
-        return
-    user_id, _ = active
-    db.add(
-        PlanUsageEvent(
-            user_id=user_id,
-            period=period or current_period(now),
-            kind=KIND_MEASUREMENT_REFUND,
-            credits=-credits,
-            conversation_id=conversation_id,
-            reference_id=reference_id,
-            created_at=now or datetime.now(UTC),
-        )
+    """Refund a failed vision call to the original allowance."""
+    _refund_credit(
+        db, charge, kind=KIND_MEASUREMENT_REFUND, conversation_id=conversation_id, reference_id=reference_id, now=now,
     )
-    db.commit()
 
 
 def check_photo_batch(
@@ -616,10 +612,10 @@ def reserve_photo_credit(
     options: StudioOptions,
     *,
     now: datetime | None = None,
-) -> tuple[int, str]:
+) -> CreditCharge | None:
     """Atomically meter (and enforce when active) credits for one AI Studio photo call before hitting Photoroom."""
     kind, cost = photo_credit_cost(options)
-    charged, period = _charge_credits_in_tx(
+    charge = _charge_credits_in_tx(
         db,
         kind=kind,
         cost=cost,
@@ -628,39 +624,21 @@ def reserve_photo_credit(
         reference_id=photo_id,
         now=now,
     )
-    if charged > 0:
+    if charge is not None:
         db.commit()
-    return charged, period
+    return charge
 
 
 def refund_photo_credit(
     db: Session,
     conversation_id: str,
     photo_id: str,
-    credits: int,
-    period: str | None = None,
+    charge: CreditCharge,
     *,
     now: datetime | None = None,
 ) -> None:
-    """Refund reserved photo credits into the period originally charged when Photoroom fails."""
-    if credits <= 0:
-        return
-    active = _active_seller()
-    if active is None:
-        return
-    user_id, _ = active
-    db.add(
-        PlanUsageEvent(
-            user_id=user_id,
-            period=period or current_period(now),
-            kind=KIND_PHOTO_REFUND,
-            credits=-credits,
-            conversation_id=conversation_id,
-            reference_id=photo_id,
-            created_at=now or datetime.now(UTC),
-        )
-    )
-    db.commit()
+    """Refund a failed Photoroom call to the original allowance."""
+    _refund_credit(db, charge, kind=KIND_PHOTO_REFUND, conversation_id=conversation_id, reference_id=photo_id, now=now)
 
 
 def _item_already_counted(db: Session, user_id: str, period: str, conversation_id: str) -> bool:
@@ -742,23 +720,13 @@ def seller_subscription_summary(
     instant = (now or datetime.now(UTC)).astimezone(UTC)
     period = current_period(instant)
     plan, billing_interval = resolve_plan(db, user_id, email)
-    credit_filters = [
-        PlanUsageEvent.user_id == user_id,
-        PlanUsageEvent.kind != KIND_LISTED_ITEM,
-    ]
-    if plan.credits_one_time:
-        free_since = _free_plan_since(db, user_id)
-        if free_since is not None:
-            credit_filters.append(PlanUsageEvent.created_at >= free_since)
-    else:
-        credit_filters.append(PlanUsageEvent.period == period)
     rows = db.execute(
         select(
             PlanUsageEvent.kind,
             func.count(PlanUsageEvent.id),
             func.coalesce(func.sum(PlanUsageEvent.credits), 0),
         )
-        .where(*credit_filters)
+        .where(*_allowance_filters(user_id, plan, period))
         .group_by(PlanUsageEvent.kind)
     ).all()
 
@@ -960,15 +928,18 @@ def list_seller_plans(
     period: str | None = None,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """List every assigned seller plan and active-month usage for operator administration."""
+    """List assigned plans and usage against each seller's current allowance."""
     target_period = period or current_period()
 
     if db is not None:
         plans = {row.user_id: row for row in db.scalars(select(SellerPlan)).all()}
         credit_rows = db.execute(
-            select(PlanUsageEvent.user_id, func.coalesce(func.sum(PlanUsageEvent.credits), 0))
-            .where(PlanUsageEvent.period == target_period, PlanUsageEvent.kind != KIND_LISTED_ITEM)
-            .group_by(PlanUsageEvent.user_id)
+            select(PlanUsageEvent.user_id, PlanUsageEvent.starter_credit, func.sum(PlanUsageEvent.credits))
+            .where(
+                PlanUsageEvent.kind != KIND_LISTED_ITEM,
+                or_(PlanUsageEvent.starter_credit.is_(True), PlanUsageEvent.period == target_period),
+            )
+            .group_by(PlanUsageEvent.user_id, PlanUsageEvent.starter_credit)
         ).all()
         item_rows = db.execute(
             select(PlanUsageEvent.user_id, func.count(func.distinct(PlanUsageEvent.conversation_id)))
@@ -979,9 +950,9 @@ def list_seller_plans(
             )
             .group_by(PlanUsageEvent.user_id)
         ).all()
-        credits_by_user = {str(uid): max(0, int(total or 0)) for uid, total in credit_rows}
+        credits_by_allowance = {(str(uid), starter): max(0, int(total or 0)) for uid, starter, total in credit_rows}
         items_by_user = {str(uid): int(total or 0) for uid, total in item_rows}
-        owners = sorted(set(plans) | set(credits_by_user) | set(items_by_user))
+        owners = sorted(set(plans) | {uid for uid, _ in credits_by_allowance} | set(items_by_user))
         sellers = []
         for uid in owners:
             row = plans.get(uid)
@@ -996,7 +967,7 @@ def list_seller_plans(
                 "note": row.note if row is not None else None,
                 "created_at": _iso_or_none(row.created_at) if row is not None else None,
                 "updated_at": _iso_or_none(row.updated_at) if row is not None else None,
-                "credits_used": credits_by_user.get(uid, 0),
+                "credits_used": credits_by_allowance.get((uid, plan_def.credits_one_time), 0),
                 "monthly_credits": plan_def.monthly_credits,
                 "credits_one_time": plan_def.credits_one_time,
                 "listed_items_used": items_by_user.get(uid, 0),

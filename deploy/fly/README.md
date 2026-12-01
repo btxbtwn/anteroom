@@ -440,7 +440,9 @@ anteroom api request GET /api/operator/usage --query format=csv
 
 Hosted accounts default to the **Free** tier (10 distinct items listed/month, 25 one-time starter Smart Credits) unless assigned a paid or internal tier in `seller_plans` or matched by `ANTEROOM_UNLIMITED_EMAILS` (comma-separated emails; defaults to the two approved owner accounts). Local desktop accounts are never metered or limited.
 
-All paid tiers include unlimited new items and cross-listing, plus core post-sale auto-delist and quantity sync. Monthly Smart Credit allowances are 50 for `lister`, 400 for `growth`, 900 for `pro`, and 1,400 for `business`. Pro ($59.99/mo) and Business ($99.99/mo) also include marketplace growth automations (sharing, auto-offers, auto-relist/eBay auto-recreate, scheduled automations), Plaid expense sync, and MCP access.
+All paid tiers include unlimited new items and cross-listing, plus core post-sale auto-delist and quantity sync. Monthly Smart Credit allowances are 50 for Lister, 400 for Growth, 900 for Pro, and 1,400 for Business. Growth uses the existing `starter` plan ID. Pro ($59.99/mo) and Business ($99.99/mo) also include marketplace growth automations (sharing, auto-offers, auto-relist/eBay auto-recreate, scheduled automations), Plaid expense sync, and MCP access.
+
+The revised starter balance includes only Free-plan credits recorded after the ledger upgrade. It carries across months and plan changes. Refunds go back to the balance charged for the original action.
 
 Yardstick measurement reads meter 4 Smart Credits (only when a yardstick photo is detected, refunded on failure) and standalone price-drop comp refreshes meter 2 Smart Credits (refunded on failure or empty results).
 
@@ -460,7 +462,7 @@ Operators (`ANTEROOM_OPERATOR_USER_ID`) can inspect and assign plans:
 curl -sS -H "Authorization: Bearer <operator-access-token>" \
   "https://api.myanteroom.com/api/operator/plans"
 
-# Assign a seller to a tier (free, lister, growth, pro, business, unlimited)
+# Assign a seller to a tier (free, lister, starter [Growth], pro, business, unlimited)
 curl -sS -X PUT -H "Authorization: Bearer <operator-access-token>" \
   -H "Content-Type: application/json" \
   -d '{"plan_id":"pro","billing_interval":"monthly","note":"Beta subscriber"}' \

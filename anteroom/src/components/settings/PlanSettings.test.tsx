@@ -59,7 +59,7 @@ const PUBLIC_PLANS: SubscriptionSummary["plans"] = [
     recommended: false,
   },
   {
-    id: "growth",
+    id: "starter",
     name: "Growth",
     tagline: "Part-time resellers using AI drafting every week",
     monthly_price_cents: 3499,
