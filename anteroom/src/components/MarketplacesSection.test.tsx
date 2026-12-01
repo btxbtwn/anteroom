@@ -745,6 +745,35 @@ describe("validation summary", () => {
     expect(html.match(/Depop keeps 8 photos/g)).toHaveLength(1);
     expect(html.match(/Depop needs a parcel size/g)).toHaveLength(1);
   });
+
+  it("keeps Edit <field> reachable when the upper review header has no mounted Fix target for a matching refusal", () => {
+    const html = render(
+      {
+        depop: {
+          state: "not_saved",
+          error: "Depop needs photos.",
+          error_code: "missing_fields",
+          error_fields: [{ field: "photos", message: "Depop needs photos." }],
+          marketplace_message: "At least one photo is required.",
+        },
+      },
+      {},
+      {
+        selected: "depop",
+        onAskChat: vi.fn(),
+        onEditField: vi.fn(),
+        preflight: {
+          marketplaces: {
+            depop: {
+              ready: false,
+              gaps: [{ field: "photos", message: "Depop needs photos.", blocking: true }],
+            },
+          },
+        },
+      },
+    );
+    expect(enabledButton(html, "Edit Photos")).toBe(true);
+  });
 });
 
 it("disables only the agent's target row and labels it while other fields stay editable", () => {

@@ -22,9 +22,11 @@ test("the pinned validation summary takes a delisted Depop draft to Size", async
     const disclosure = summary.getByRole("button", { name: /to review/ });
     const fix = summary.getByRole("button", { name: "Fix Size", exact: true });
     const fixWithAnt = summary.getByRole("button", { name: "Fix with Ant", exact: true });
+    const fixAllWithAnt = summary.getByRole("button", { name: "Fix all with Ant", exact: true });
     const message = "Choose a clothing size for this Depop category.";
     await expect(summary.getByText(message, { exact: true })).toBeInViewport();
-    await expect(fixWithAnt).toBeEnabled();
+    await expect(fixAllWithAnt).toBeEnabled();
+    await expect(fixWithAnt).toHaveCount(2);
     await expect(fix).toBeEnabled();
 
     if (phone) await fix.tap();
@@ -54,6 +56,9 @@ test("the pinned validation summary takes a delisted Depop draft to Size", async
     await expect(summary.getByText(message, { exact: true })).toHaveCount(0);
     await expect(fix).toHaveCount(0);
     await expect(summary.getByRole("button", { name: "Fix Package size" })).toBeVisible();
+    await expect(fixAllWithAnt).toHaveCount(0);
+    await expect(fixWithAnt).toHaveCount(1);
+    await expect(fixWithAnt).toBeEnabled();
 
     const [reply] = await Promise.all([
       page.waitForResponse((response) => response.url().endsWith(`/api/conversations/${id}/messages`)
@@ -100,6 +105,53 @@ test("Edit on a marketplace refusal focuses that field's input", async ({ page, 
     await openForm(page, phone, "Poshmark");
     await page.getByRole("button", { name: "Edit Title", exact: true }).first().click();
     await expect(page.getByRole("textbox", { name: "Title *", exact: true })).toBeFocused();
+  } finally {
+    await request.delete(`/api/conversations/${id}`);
+  }
+});
+
+test("a refusal matching a review issue appears only in the upper header with Fix with Ant beside Fix <field>", async ({ page, phone, request }, info) => {
+  const title = `Single header issue ${info.project.name} ${Date.now()}`;
+  const id = await createListing(request, title);
+  try {
+    const saved = await request.put(`/api/conversations/${id}/listing`, { data: { expected_revision_id: "", listing: {
+      title, description: "Outdoor windbreaker jacket", price: 17, quantity: 1,
+      direct_category_ids: { depop: "menswear_tshirts" },
+      depop_specifics: { size: "", parcelSize: "under_1lb", condition: "used_good" },
+    } } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    const rev = (await saved.json()).current_revision_id;
+    const gapMessage = "Choose a clothing size for this Depop category.";
+    const depopReply = "Size is missing. Select a valid size and try again.";
+    await page.route(`**/api/conversations/${id}/native-marketplaces**`, async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/preflight")) {
+        await route.fulfill({ json: { revision_id: rev, marketplaces: {
+          depop: { ready: false, gaps: [{ field: "depop_specifics.size", message: gapMessage, blocking: true }],
+            missing: [{ field: "depop_specifics.size", label: "Size", message: gapMessage }] },
+        } } });
+      } else if (path.endsWith("/native-marketplaces")) {
+        await route.fulfill({ json: { depop: { state: "not_saved", running: false, error_code: "missing_fields",
+          error: gapMessage, marketplace_message: depopReply,
+          error_fields: [{ field: "depop_specifics.size", message: gapMessage }] } } });
+      } else await route.continue();
+    });
+    await openListing(page, phone, title);
+    if (phone) await page.getByRole("tab", { name: "Listing", exact: true }).click();
+    await openForm(page, phone, "Depop");
+
+    const summary = page.getByRole("region", { name: "Depop validation" });
+    const pane = page.locator('[data-marketplace-pane="depop"]');
+    await expect(summary.getByRole("button", { name: "1 issue to review" })).toBeVisible();
+    await expect(summary.getByText(gapMessage, { exact: true })).toBeVisible();
+    await expect(summary.getByText(`Depop said: ${depopReply}`, { exact: true })).toBeVisible();
+    const issueRow = summary.locator("li").first();
+    await expect(issueRow.getByRole("button")).toHaveText(["Fix Size", "Fix with Ant"]);
+
+    await expect(pane.getByText(/Depop said:/)).toHaveCount(0);
+    await expect(pane.getByRole("button", { name: "Edit Size", exact: true })).toHaveCount(0);
+    await expect(pane.getByRole("button", { name: "Fix with Ant", exact: true })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("review-issue-header-only.png") });
   } finally {
     await request.delete(`/api/conversations/${id}`);
   }

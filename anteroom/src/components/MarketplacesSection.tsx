@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import { ApiRequestError } from "../api/transport";
 import { pollMs } from "../api/polling";
 import type { DelistMarketplace, MarketplaceListing, MarketplaceListings, MarketplaceMark, SaleMarketplace, SellerSale } from "../api/marketplaceListings";
-import type { NativeDraft, NativeDrafts, NativeMarketplace, PreflightCheck, PreflightGap } from "../api/nativeMarketplaces";
+import type { NativeDraft, NativeDrafts, NativeErrorField, NativeMarketplace, PreflightCheck, PreflightGap } from "../api/nativeMarketplaces";
 import { EXTENSION_SESSION_MARKETS, type ExtensionSessionConnect, type ExtensionSessionMarket, type ExtensionSessions } from "../api/marketplaceSessions";
 import { fromAgent } from "../lib/agentAttribution";
 import { isBusyRefusal, useWaitlist, type WaitingAction } from "../lib/marketplaceWaitlist";
@@ -39,7 +39,7 @@ import {
   settingsTargetForField,
 } from "./marketplaceErrors";
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
-import { rowForField } from "./nativeFieldWarnings";
+import { canonicalFieldKey, rowForField } from "./nativeFieldWarnings";
 import { ebayPromotionMessage, ebayPromotionRate } from "../listingPaths";
 
 type Marketplace = DelistMarketplace;
@@ -89,6 +89,20 @@ export function askChatPrompt(marketplace: Marketplace, draft: NativeDraft): str
   lines.push(`Fill or fix those fields in this listing so ${name} accepts it. Do not list it; I will press List again.`);
   lines.push("Then tell me in plain words what you changed, naming fields as the form labels them. No codes or field keys.");
   return lines.join("\n");
+}
+
+function preflightChatPrompt(name: string, gaps: readonly PreflightGap[]): string {
+  const blocking = gaps.some((gap) => gap.blocking);
+  const single = gaps.length === 1;
+  return [
+    blocking
+      ? `Anteroom suggests reviewing ${single ? "this field" : "these fields"}. You can still try listing on ${name}.`
+      : `Anteroom may leave ${single ? "this field" : "these fields"} empty. You can still try listing on ${name}.`,
+    ...gaps.map((gap) => `${gap.field}: ${gap.message}`),
+    blocking
+      ? `Fill ${single ? "that field" : "those fields"} in this listing. Do not list it; I will press List again.`
+      : `Set ${single ? "it" : "each one"} to the closest of ${name}'s choices in this listing. Do not list it; I will press List again.`,
+  ].join("\n");
 }
 
 // Problems outside the listing: chat cannot sign in, wait out a limit, fix an outage or check a result.
@@ -751,33 +765,143 @@ export function MarketplacesLayout({
     );
   }
 
-  function preflightNotice(marketplace: Marketplace, gaps: readonly PreflightGap[]): ReactNode {
+  function preflightNotice(
+    marketplace: Marketplace,
+    gaps: readonly PreflightGap[],
+    absorbed?: { detail?: string; said?: string } | null,
+  ): ReactNode {
     const draft = drafts[marketplace];
     const name = marketplaceName(marketplace);
     const targets = fixTargets[marketplace] ?? [];
-    const issues = new Map<string, { target?: FixTarget; messages: string[] }>();
+    type ReviewIssue = {
+      target?: FixTarget;
+      messages: string[];
+      details: string[];
+      gaps: PreflightGap[];
+      errorFields: NativeErrorField[];
+      canFixWithAnt: boolean;
+      fromRefusal: boolean;
+    };
+    const resolveTarget = (field: string): FixTarget | undefined => resolveTargetFor(marketplace, field, targets);
+    const issueKeyFor = (field: string, fallbackMessage: string): string =>
+      reviewKeyFor(marketplace, field, targets) || `message:${fallbackMessage}`;
+
+    const issues = new Map<string, ReviewIssue>();
     for (const gap of gaps) {
       const message = gap.message.trim();
       if (!message) continue;
-      const row = rowForField(marketplace, gap.field, targets);
-      const target = isEbayInventoryLocationEdit(gap.field) ? { key: gap.field, label: marketplaceFieldLabel(gap.field) }
-        : targets.find((field) => field.key === row);
-      const key = target?.key ?? `message:${message}`;
-      const issue = issues.get(key) ?? { target, messages: [] };
+      const target = resolveTarget(gap.field);
+      const key = issueKeyFor(gap.field, message);
+      const issue = issues.get(key) ?? {
+        target,
+        messages: [],
+        details: [],
+        gaps: [],
+        errorFields: [],
+        canFixWithAnt: false,
+        fromRefusal: false,
+      };
+      if (!issue.target && target) issue.target = target;
       if (!issue.messages.includes(message)) issue.messages.push(message);
+      issue.gaps.push(gap);
+      if (!settingsTargetForField(gap.field, marketplace)) issue.canFixWithAnt = true;
       issues.set(key, issue);
     }
+
+    const matchedKeys = new Set<string>();
+    let extraRefusalDetails: string[] = [];
+    if (absorbed && draft?.error) {
+      const draftFields = recoveryFields(marketplace, draft);
+      const shipping = shippingRecovery(marketplace, draft);
+      const draftCanFix = chatCanFix(draft, marketplace);
+      for (const item of draftFields) {
+        if (settingsTargetForField(item.field, marketplace) && !isEbayInventoryLocationEdit(item.field)) continue;
+        const itemMessage = item.message.trim();
+        const key = issueKeyFor(item.field, itemMessage || absorbed.detail || marketplaceFieldLabel(item.field));
+        const existing = issues.get(key);
+        if (existing) {
+          existing.errorFields.push(item);
+          existing.fromRefusal = true;
+          if (draftCanFix && !settingsTargetForField(item.field, marketplace)) existing.canFixWithAnt = true;
+          if (shipping && item.field === "depop_specifics.parcelSize" && !existing.details.includes(shipping)) {
+            existing.details.push(shipping);
+          }
+          matchedKeys.add(key);
+        }
+      }
+      if (matchedKeys.size === 1) {
+        const [onlyKey] = [...matchedKeys];
+        const issue = issues.get(onlyKey)!;
+        const [extraDetail] = uniqueMarketplaceMessages([absorbed.detail], [...issue.messages, ...issue.details]);
+        if (extraDetail) issue.messages.push(extraDetail);
+        const [extraSaid] = uniqueMarketplaceMessages([absorbed.said], [...issue.messages, ...issue.details]);
+        if (extraSaid) issue.details.push(extraSaid);
+      } else if (matchedKeys.size === 0) {
+        const gapMessages = gaps.map((gap) => gap.message);
+        const [extraDetail] = uniqueMarketplaceMessages([absorbed.detail], gapMessages);
+        const [extraSaid] = uniqueMarketplaceMessages([absorbed.said], [...gapMessages, extraDetail ?? ""]);
+        if (!extraDetail && extraSaid && issues.size === 1) {
+          const [onlyIssue] = [...issues.values()];
+          onlyIssue.details.push(extraSaid);
+          onlyIssue.fromRefusal = true;
+        } else if (extraDetail || extraSaid) {
+          issues.set("refusal", {
+            target: undefined,
+            messages: extraDetail ? [extraDetail] : [],
+            details: extraSaid ? [extraSaid] : [],
+            gaps: [],
+            errorFields: [],
+            canFixWithAnt: draftCanFix,
+            fromRefusal: true,
+          });
+        }
+      } else {
+        const allMessages = [...issues.values()].flatMap((entry) => [...entry.messages, ...entry.details]);
+        extraRefusalDetails = uniqueMarketplaceMessages([absorbed.detail, absorbed.said], allMessages);
+      }
+    }
+
     if (!issues.size) return null;
-    const blocking = gaps.some((gap) => gap.blocking);
-    const prompt = [
-      blocking
-        ? `Anteroom suggests reviewing these fields. You can still try listing on ${name}.`
-        : `Anteroom may leave these fields empty. You can still try listing on ${name}.`,
-      ...gaps.map((gap) => `${gap.field}: ${gap.message}`),
-      blocking
-        ? "Fill those fields in this listing. Do not list it; I will press List again."
-        : `Set each one to the closest of ${name}'s choices in this listing. Do not list it; I will press List again.`,
-    ].join("\n");
+
+    const promptForIssue = (issue: ReviewIssue): string => {
+      if (issue.fromRefusal && draft?.error) {
+        if (issue.errorFields.length > 0 && matchedKeys.size > 1) {
+          const fieldNames = issue.target?.label
+            ?? [...new Set(issue.errorFields.map((item) => marketplaceFieldLabel(item.field)))].join(", ");
+          const fieldSummary = issue.errorFields.map((item) => `${item.field} (${item.message})`).join("; ");
+          const primary = humanizeMarketplaceError(draft.error, marketplace);
+          const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
+          const lines = [
+            `Listing this item on ${name} failed. Fix only ${fieldNames} in this listing so ${name} accepts it; leave other fields unchanged.`,
+            `Fields: ${fieldSummary}`,
+          ];
+          if (detail) lines.push(`Context (${name} said): ${detail}`);
+          const shipping = shippingRecovery(marketplace, { ...draft, error_fields: issue.errorFields });
+          if (shipping) lines.push(`${shipping} Anteroom cannot edit that account address.`);
+          lines.push("Do not list it; I will press List again.");
+          lines.push("Then tell me in plain words what you changed, naming fields as the form labels them. No codes or field keys.");
+          return lines.join("\n");
+        }
+        const refusalPrompt = askChatPrompt(marketplace, draft);
+        const extraGaps = issue.gaps.filter((gap) => !refusalPrompt.includes(gap.message));
+        return extraGaps.length
+          ? `${refusalPrompt}\n${extraGaps.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
+          : refusalPrompt;
+      }
+      return preflightChatPrompt(name, issue.gaps);
+    };
+    const fixableIssues = [...issues.values()].filter((issue) => issue.canFixWithAnt);
+    const allPrompt = (() => {
+      if (absorbed && draft?.error && chatCanFix(draft, marketplace)) {
+        const refusal = askChatPrompt(marketplace, draft);
+        const extraGaps = gaps.filter((gap) => !refusal.includes(gap.message));
+        return extraGaps.length
+          ? `${refusal}\nAdditional fields to review:\n${extraGaps.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
+          : refusal;
+      }
+      return preflightChatPrompt(name, gaps);
+    })();
+
     return (
       <section aria-label={`${name} validation`} className="mx-3 mt-3 max-w-3xl rounded-lg border border-warning/30 bg-warning/5 px-2.5 text-xs">
         <Collapsible key={marketplace} open={!collapsedSummaries[marketplace]}
@@ -787,23 +911,53 @@ export function MarketplacesLayout({
               <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90" />
               {issues.size} {issues.size === 1 ? "issue" : "issues"} to review
             </CollapsibleTrigger>
-            {onAskChat && !draft?.error && !collapsedSummaries[marketplace] && (
-              <Button size="xs" variant="outline" className="my-1 max-[900px]:min-h-11" title="Ant uses AI to correct the flagged fields in this draft."
-                onClick={() => onAskChat(prompt)}><SparklesIcon aria-hidden />Fix with Ant</Button>
+            {onAskChat && fixableIssues.length > 1 && !collapsedSummaries[marketplace] && (
+              <Button size="xs" variant="outline" className="my-1 max-[900px]:min-h-11" title="Ant uses AI to correct all flagged fields in this draft."
+                onClick={() => onAskChat(allPrompt)}><SparklesIcon aria-hidden />Fix all with Ant</Button>
             )}
           </div>
           <CollapsiblePanel animate={false} className="max-h-[min(12rem,24dvh)] overflow-y-auto px-0.5 pb-2">
             <ul className="divide-y divide-border">
-              {[...issues].map(([key, { target, messages }], index) => (
-                <li key={key} className="flex items-center justify-between gap-2 py-1.5">
-                  <div id={`${summaryId}-${index}`} className="min-w-0 break-words text-foreground">
-                    {messages.map((message) => <p key={message}>{message}</p>)}
-                  </div>
-                  {target && onEditField && <Button size="xs" variant="outline" className="h-auto max-w-[45%] shrink-0 whitespace-normal max-[900px]:min-h-11"
-                    aria-describedby={`${summaryId}-${index}`} onClick={() => onEditField(target.key, marketplace)}>Fix {target.label}</Button>}
-                </li>
-              ))}
+              {[...issues].map(([key, issue], index) => {
+                const showFixField = Boolean(issue.target && onEditField);
+                const showFixWithAnt = Boolean(onAskChat && issue.canFixWithAnt);
+                return (
+                  <li key={key} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                    <div id={`${summaryId}-${index}`} className="min-w-[12rem] flex-1 break-words text-foreground">
+                      {issue.messages.map((message) => <p key={message}>{message}</p>)}
+                      {issue.details.map((note) => (
+                        <p key={note} className="mt-0.5 whitespace-pre-wrap text-muted-foreground" data-marketplace-message>{note}</p>
+                      ))}
+                    </div>
+                    {(showFixField || showFixWithAnt) && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {showFixField && issue.target && onEditField && (
+                          <Button size="xs" variant="outline" className="h-auto max-w-full whitespace-normal max-[900px]:min-h-11"
+                            aria-describedby={`${summaryId}-${index}`} onClick={() => onEditField(issue.target!.key, marketplace)}>
+                            Fix {issue.target.label}
+                          </Button>
+                        )}
+                        {showFixWithAnt && onAskChat && (
+                          <Button size="xs" variant="outline" className="max-[900px]:min-h-11"
+                            aria-describedby={`${summaryId}-${index}`}
+                            title="Ant uses AI to correct this flagged field in this draft."
+                            onClick={() => onAskChat(promptForIssue(issue))}>
+                            <SparklesIcon aria-hidden />Fix with Ant
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+            {extraRefusalDetails.length > 0 && (
+              <div className="border-t border-border pt-1.5 text-muted-foreground">
+                {extraRefusalDetails.map((note) => (
+                  <p key={note} className="whitespace-pre-wrap break-words" data-marketplace-message>{note}</p>
+                ))}
+              </div>
+            )}
           </CollapsiblePanel>
         </Collapsible>
       </section>
@@ -904,8 +1058,12 @@ export function MarketplacesLayout({
       }
     }
     if (onEditField) {
+      const coveredKeys = marketplace === selectedMarketplace ? preflightFieldKeys : new Set<string>();
+      const targets = fixTargets[marketplace] ?? [];
       for (const item of fields) {
         if (settingsTargetForField(item.field, marketplace)) continue;
+        const target = resolveTargetFor(marketplace, item.field, targets);
+        if (target && coveredKeys.has(target.key)) continue;
         buttons.push(<Button key={`edit-${item.field}`} size="xs" variant="outline" className="max-[900px]:min-h-11" title={item.message}
           onClick={() => onEditField(item.field, marketplace)}>Edit {marketplaceFieldLabel(item.field)}</Button>);
       }
@@ -988,17 +1146,83 @@ export function MarketplacesLayout({
     listable: listable(marketplace, statusById.get(marketplace)!) && !running(marketplace) && !startingOn(marketplace),
     check: preflightCheck(marketplace),
   }));
+  const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined =>
+    isEbayInventoryLocationEdit(field)
+      ? { key: field, label: marketplaceFieldLabel(field) }
+      : targets.find((fieldItem) => fieldItem.key === rowForField(marketplace, field, targets));
+  const reviewKeyFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): string => {
+    const target = resolveTargetFor(marketplace, field, targets);
+    if (target) return target.key;
+    const canonical = canonicalFieldKey(marketplace, field);
+    return canonical && canonical !== "listing" ? canonical : "";
+  };
   const selectedMarketplace = MANAGED.has(selected) ? selected as Marketplace : null;
   const selectedStatus = selectedMarketplace ? statusById.get(selectedMarketplace) : undefined;
+  const selectedDraft = selectedMarketplace ? drafts[selectedMarketplace] : undefined;
+  const selectedTargets = selectedMarketplace ? (fixTargets[selectedMarketplace] ?? []) : [];
   const selectedGaps = selectedMarketplace && !running(selectedMarketplace) && !unconfirmed(selectedMarketplace)
     ? preflightGaps(selectedMarketplace) : [];
+  // Only treat a gap field as covered by the upper header when the header row
+  // has a reachable Fix <field> target, so sellers never lose a direct field link.
+  const preflightFieldKeys = new Set(
+    selectedMarketplace
+      ? selectedGaps
+          .map((gap) => resolveTargetFor(selectedMarketplace, gap.field, selectedTargets)?.key ?? "")
+          .filter(Boolean)
+      : [],
+  );
   const summaryMessages = selectedGaps.map((gap) => gap.message);
   const [paneError] = uniqueMarketplaceMessages([mark.error?.message || actionError || (delist.error || native.error || live.error)?.message], summaryMessages);
-  const [detail] = uniqueMarketplaceMessages([selectedStatus?.detail], [...summaryMessages, paneError ?? ""]);
-  const [said] = uniqueMarketplaceMessages([selectedStatus?.said], [...summaryMessages, paneError ?? "", detail ?? ""]);
+  const [rawDetail] = uniqueMarketplaceMessages([selectedStatus?.detail], [...summaryMessages, paneError ?? ""]);
+  const [rawSaid] = uniqueMarketplaceMessages([selectedStatus?.said], [...summaryMessages, paneError ?? "", rawDetail ?? ""]);
   // The validation summary repeats its messages at the controls. Other status
   // messages only need to be shown above the form.
-  const shownMessages = uniqueMarketplaceMessages([paneError, detail, said]);
+  const shownMessages = uniqueMarketplaceMessages([paneError, rawDetail, rawSaid]);
+  const selectedDraftFields = selectedMarketplace && selectedDraft?.error && !isRunning(selectedDraft)
+    ? recoveryFields(selectedMarketplace, selectedDraft) : [];
+  const selectedSettingsTarget = selectedMarketplace && selectedDraft?.error && !isRunning(selectedDraft)
+    ? inferSettingsTarget(selectedMarketplace, selectedDraft.error, selectedDraft.error_code, selectedDraftFields) : null;
+  const isLocationOnlySettings = selectedSettingsTarget?.targetId === "ebay-inventory-location";
+  const selectedEditableDraftFields = selectedMarketplace
+    ? selectedDraftFields.filter((item) => !settingsTargetForField(item.field, selectedMarketplace) || isEbayInventoryLocationEdit(item.field))
+    : [];
+  const allDraftFieldsInPreflight = selectedMarketplace !== null && (
+    (selectedEditableDraftFields.length > 0 && selectedEditableDraftFields.every((item) => {
+      const target = resolveTargetFor(selectedMarketplace, item.field, selectedTargets);
+      return Boolean(target && preflightFieldKeys.has(target.key));
+    }))
+    || (selectedDraftFields.length === 0 && !rawDetail && selectedGaps.length === 1)
+  );
+  // When the upper review header already covers every field in a listing-field
+  // refusal, absorb that refusal into the upper header so it never shows twice.
+  const absorbDraftError = Boolean(
+    selectedMarketplace
+    && selectedStatus
+    && selectedGaps.length > 0
+    && allDraftFieldsInPreflight
+    && !updatable(selectedMarketplace, selectedStatus)
+    && canAct(selectedMarketplace)
+    && selectedDraft?.error
+    && !isRunning(selectedDraft)
+    && !unconfirmed(selectedMarketplace)
+    && listings[selectedMarketplace]?.state !== "failed"
+    && !isDeletedDraftError(selectedDraft)
+    && !isDepopAccountAddressError(selectedMarketplace, selectedDraft)
+    && (!selectedSettingsTarget || isLocationOnlySettings)
+    && (chatCanFix(selectedDraft, selectedMarketplace) || isLocationOnlySettings),
+  );
+  const detail = absorbDraftError ? undefined : rawDetail;
+  const said = absorbDraftError ? undefined : rawSaid;
+  const absorbedRefusal = absorbDraftError ? { detail: rawDetail, said: rawSaid } : null;
+  const seenAbsorbedError = useRef<string | null>(null);
+  const absorbedErrorKey = absorbDraftError && selectedMarketplace && selectedDraft?.error
+    ? `${convId}|${selectedMarketplace}|${selectedDraft.error}|${selectedDraft.marketplace_message ?? ""}`
+    : null;
+  useEffect(() => {
+    if (!absorbedErrorKey || !selectedMarketplace || seenAbsorbedError.current === absorbedErrorKey) return;
+    seenAbsorbedError.current = absorbedErrorKey;
+    setCollapsedSummaries((current) => current[selectedMarketplace] ? { ...current, [selectedMarketplace]: false } : current);
+  }, [absorbedErrorKey, selectedMarketplace]);
 
   // A form's one-line state, under its name on the rail and in the phone's picker.
   function formState(id: string): { status?: Status; check: PreflightCheck | null; line: ReactNode } {
@@ -1101,7 +1325,7 @@ export function MarketplacesLayout({
       }}
       onEditField={onEditField} />}
     {selectedMarketplace && <HeldWhileChecking checking={rechecking} holdKey={selectedMarketplace}>
-      {preflightNotice(selectedMarketplace, selectedGaps)}
+      {preflightNotice(selectedMarketplace, selectedGaps, absorbedRefusal)}
     </HeldWhileChecking>}
     {/* Content stops at a readable line length; the pane still scrolls edge to edge. */}
     <div ref={paneRef} onScroll={event => scrollPositions.current.set(selected, event.currentTarget.scrollTop)}
@@ -1145,7 +1369,7 @@ export function MarketplacesLayout({
             role={(selectedStatus.tone === "failed" || selectedStatus.hasError) ? "alert" : undefined}>{detail}</p>}
           {said && <p className="whitespace-pre-wrap break-words text-muted-foreground" data-marketplace-message>{said}</p>}
           {reconnectNotice(selectedMarketplace)}
-          {errorActions(selectedMarketplace, selectedStatus)}
+          {!absorbDraftError && errorActions(selectedMarketplace, selectedStatus)}
           {settings(selectedMarketplace)}
           {linkForm(selectedMarketplace)}
           {drafts[selectedMarketplace]?.candidates?.map(({ url, photo }) => (
