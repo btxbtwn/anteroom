@@ -1,1 +1,0 @@
-- When a garment has measurements but no size tag, Anteroom uses one estimated size in the title and across marketplaces and explains the estimate in the description.

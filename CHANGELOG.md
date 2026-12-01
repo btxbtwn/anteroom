@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1392 — 2026-12-01
+
+- When a garment has measurements but no size tag, Anteroom uses one estimated size in the title and across marketplaces and explains the estimate in the description.
+
 ## 0.1.1391 — 2026-12-01
 
 - Unresolved Auto-Relist failures, unconfirmed marketplace relist outcomes, and failed scheduled automation runs now appear in Home's Needs Attention list and clear automatically once resolved.
