@@ -4,6 +4,7 @@ import {
   LISTING_STATUS_TABS,
   compactCount,
   emptyTabLabel,
+  activeFilterChips,
   activeFilterCount,
   filterListings,
   labelOptions,
@@ -11,6 +12,8 @@ import {
   listingTab,
   marketplaceOptions,
   matchesSearch,
+  noMatchingListingsMessage,
+  removeActiveFilter,
   sortListings,
   statusForSort,
   statusCounts,
@@ -563,5 +566,103 @@ describe("an item Anteroom recorded as sold", () => {
     expect(filterListings([top], "", { ...sold, marketplaces: ["mercari"] })).toHaveLength(0);
     expect(notListedCount([top])).toBe(0);
     expect(marketplaceCounts([top])).toEqual({ poshmark: 1 });
+  });
+});
+
+describe("active filter chips and empty-list messaging", () => {
+  it("lists every active filter in menu order and matches activeFilterCount", () => {
+    const filters = {
+      ...DEFAULT_LISTING_FILTERS,
+      favorites: true,
+      marketplaces: ["ebay", "poshmark"],
+      notListed: true,
+      notListedMarketplaces: ["mercari", "depop"],
+      needsAction: true,
+      unsent: true,
+      missingSale: true,
+      inactive: true,
+      priceDrift: true,
+      missingSku: true,
+      staleDays: 60,
+      labels: ["Summer"],
+      excludeLabels: ["Consigned"],
+    };
+    const chips = activeFilterChips(filters);
+    expect(chips).toHaveLength(activeFilterCount(filters));
+    expect(chips.map((chip) => chip.label)).toEqual([
+      "Favorites",
+      "Listed on eBay",
+      "Listed on Poshmark",
+      "Not listed anywhere",
+      "Not listed on Mercari",
+      "Not listed on Depop",
+      "Needs action",
+      "Unsent edits",
+      "Missing sale details",
+      "Inactive",
+      "Price inconsistency",
+      "Missing SKU",
+      "Stale 60+ days",
+      "Label: Summer",
+      "Exclude label: Consigned",
+    ]);
+  });
+
+  it("removes one filter chip at a time without clearing sibling filters", () => {
+    let current = {
+      ...DEFAULT_LISTING_FILTERS,
+      status: "draft" as const,
+      sort: "price_desc" as const,
+      favorites: true,
+      marketplaces: ["ebay", "poshmark"],
+      notListedMarketplaces: ["mercari", "depop"],
+      needsAction: true,
+      unsent: true,
+      missingSale: true,
+      inactive: true,
+      priceDrift: true,
+      missingSku: true,
+      staleDays: 30,
+      labels: ["Summer", "Vintage"],
+      excludeLabels: ["Consigned"],
+    };
+    const chips = activeFilterChips(current);
+    const mercariChip = chips.find((chip) => chip.key === "not-listed-marketplace:mercari")!;
+    current = removeActiveFilter(current, mercariChip);
+    expect(current.notListedMarketplaces).toEqual(["depop"]);
+    expect(current.marketplaces).toEqual(["ebay", "poshmark"]);
+    expect(current.status).toBe("draft");
+    expect(current.sort).toBe("price_desc");
+
+    for (const chip of activeFilterChips(current)) {
+      current = removeActiveFilter(current, chip);
+    }
+    expect(activeFilterChips(current)).toEqual([]);
+    expect(activeFilterCount(current)).toBe(0);
+    expect(current.status).toBe("draft");
+    expect(current.sort).toBe("price_desc");
+  });
+
+  it("names active filters and search query in the empty-list message", () => {
+    const favorites = activeFilterChips({ favorites: true });
+    const two = activeFilterChips({ notListedMarketplaces: ["mercari", "depop"] });
+    const three = activeFilterChips({ favorites: true, marketplaces: ["ebay"], needsAction: true });
+
+    expect(noMatchingListingsMessage([], "Denim")).toBe('No matching listings for "Denim".');
+    expect(noMatchingListingsMessage([], "  Denim  ")).toBe('No matching listings for "Denim".');
+    expect(noMatchingListingsMessage(favorites)).toBe("No matching listings for Favorites.");
+    expect(noMatchingListingsMessage(two)).toBe(
+      "No matching listings for Not listed on Mercari and Not listed on Depop.",
+    );
+    expect(noMatchingListingsMessage(three)).toBe(
+      "No matching listings for Favorites, Listed on eBay, and Needs action.",
+    );
+    expect(noMatchingListingsMessage(favorites, "Denim")).toBe(
+      'No matching listings for "Denim" with Favorites.',
+    );
+    expect(noMatchingListingsMessage(two, "Denim")).toBe(
+      'No matching listings for "Denim" with Not listed on Mercari and Not listed on Depop.',
+    );
+    expect(noMatchingListingsMessage([])).toBe("No matching listings");
   });
 });

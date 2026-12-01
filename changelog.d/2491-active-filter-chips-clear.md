@@ -1,0 +1,1 @@
+- Show active inventory filters as removable chips under the status tabs with a Clear all action, and name active filters and search queries in empty lists with a Clear filters button in both the sidebar and inventory table.

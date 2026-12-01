@@ -225,12 +225,20 @@ export function FormField({
   );
 }
 
-/** A quiet line standing in for a list with nothing in it. */
-export function EmptyRow({ children }: { children: ReactNode }) {
+/** A quiet line standing in for a list with nothing in it, with an optional next-step action. */
+export function EmptyRow({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  if (!action) {
+    return (
+      <p className="rounded-xl border border-dashed border-border/70 px-4 py-5 text-center text-xs text-muted-foreground">
+        {children}
+      </p>
+    );
+  }
   return (
-    <p className="rounded-xl border border-dashed border-border/70 px-4 py-5 text-center text-xs text-muted-foreground">
-      {children}
-    </p>
+    <div className="flex flex-col items-center gap-2.5 rounded-xl border border-dashed border-border/70 px-4 py-5 text-center">
+      <p className="max-w-md text-xs text-muted-foreground">{children}</p>
+      {action}
+    </div>
   );
 }
 
