@@ -357,6 +357,10 @@ Keep the merge lane moving:
   it, so you rarely queue by hand. It skips a PR labelled `hold-merge`: use
   that label for a PR that must wait for the owner, since a "Disarmed" comment
   only holds until the next push.
+- A PR that changes how production is tested, built, migrated or rolled out is
+  deploy-sensitive. At most one is queued and one more prepared behind it,
+  labelled `hold-merge`; its owner stays until production runs it and then
+  hands off. See [Deploy-sensitive pull requests](docs/ci.md#deploy-sensitive-pull-requests).
 - When about ten PRs are open, finish and merge those before opening another.
   File new work as an issue meanwhile.
 
