@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BROWSER_REGRESSION, regressionIdentity, verifyProjectCollections, buildVerificationInventory } from "./verify-browser-evidence.mjs";
+import { regressionIdentities, verifyProjectCollections, buildVerificationInventory } from "./verify-browser-evidence.mjs";
 
 export const projects = ["desktop", "phone", "phone-webkit"];
 export const executionNode = "v22.23.5";
@@ -49,6 +49,11 @@ export function verifyProjectEvidence(records, expected, dependencyResult) {
       throw new Error("Browser source, workflow, locks, runtime or attempt mismatch");
     }
   }
+  // A runner vouches only for its own project's corrected cases.
+  if (records.some(({ metadata }) => metadata.regressions !== undefined && (!Array.isArray(metadata.regressions)
+    || metadata.regressions.some((regression) => regression?.project !== metadata.project)))) {
+    throw new Error("A project's evidence names another project's regression case");
+  }
   return verifyProjectCollections(records.map(({ metadata, full, cases }) => ({ project: metadata.project, full, cases })));
 }
 
@@ -62,7 +67,7 @@ function main() {
     mkdirSync(directory, { recursive: true });
     const key = randomBytes(32);
     writeFileSync(join(directory, "identity-key"), key, { flag: "wx", mode: 0o600 });
-    writeFileSync(join(directory, "metadata.json"), JSON.stringify({ ...expected, project, regression: regressionIdentity(key) }), { flag: "wx" });
+    writeFileSync(join(directory, "metadata.json"), JSON.stringify({ ...expected, project, regressions: regressionIdentities(key, project) }), { flag: "wx" });
     return;
   }
   if (mode !== "verify") throw new Error("Use prepare or verify");
@@ -80,11 +85,11 @@ function main() {
   const validator = Object.fromEntries(runtimeFields.map((field) => [field, expected[field]]));
   writeFileSync(join(directory, "evidence/profile.json"), JSON.stringify({ schema: 1, provenance: { ...expected, ...execution }, validator, counts, cases }), { flag: "wx" });
   if (process.env.VERIFICATION_BROWSER_INVENTORY_PATH) {
+    // Each project's runner hashed its own corrected cases with its own key.
     const payload = buildVerificationInventory(full, collections, {
-      regression: records.find(({ metadata }) => metadata.project === BROWSER_REGRESSION.project).metadata.regression,
+      regressions: records.flatMap(({ metadata }) => metadata.regressions ?? []),
       target: expected.sha, tree: expected.tree, ciBlob: expected.workflowBlob,
       runId: expected.run, attempt: expected.attempt,
-      regressionFileBlob: git("rev-parse", `HEAD:${BROWSER_REGRESSION.repoFile}`),
     });
     writeFileSync(process.env.VERIFICATION_BROWSER_INVENTORY_PATH, JSON.stringify(payload) + "\n", { flag: "wx" });
   }

@@ -221,25 +221,21 @@ Linux CI component runs, even for a release-only or narrowly selected target.
 Ordinary PR/push CI selection is unchanged. The opt-in pytest collector captures
 full collection before pytest-split and selected items afterward, hashes test
 IDs, and validates both shard unions against full collection for SQLite and
-Postgres (requiring the historical Postgres assistant regression to pass).
+Postgres (requiring every corrected backend test of the active incident to pass, not skip).
 When `full_verification: true`, `Studio browser tests (sandbox)` also retains
 a 30-day `verification-browser-<run_id>-<attempt>` inventory that proves exact
-three-project (`desktop`, `phone`, `phone-webkit`) shard parity, binds the
-unchanged Git blob of `anteroom/e2e/chatStreaming.e2e.ts`
-(`0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9`), and proves that `[phone-webkit] ›
-e2e/chatStreaming.e2e.ts:158` (`a reply delivered in large chunks is revealed
-word by word`) passed on its first attempt (`retry=0`, no skip or retry),
-without publishing raw test titles. Other declared skips/expected failures
-remain visible in the evidence.
+three-project (`desktop`, `phone`, `phone-webkit`) shard parity and that each
+corrected browser case of the active incident ran in its project and passed on
+its first attempt (`retry=0`, no skip or retry), without publishing raw test
+titles. Other declared skips/expected failures remain visible in the evidence.
 
 The operator must provide full `expected_target` and `production_base` SHAs.
-Target must equal the workflow event SHA and checkout, contain the active
-historical failure (`cc22db3fae820d52c3e1b61af209e19221fa9502`, PR `#2257`) and
-correcting merge (`9c5df2f6d655f46313ba7218036deca1a75bf0c4`, PR `#2291`), keep
-`anteroom/e2e/chatStreaming.e2e.ts` byte-identical to the failed commit, and
-follow the base on `main`'s first-parent line. Select a `main` ref resolving to
-that exact SHA; moving `main` causes a mismatch and failure, not an implicit
-update to a newer target.
+Target must equal the workflow event SHA and checkout and follow the base on
+`main`'s first-parent line, and the active incident manifest
+(`.github/recovery/incident-2617.json`) must match Git at that target: see
+[Hosted deploy gate recovery checkpoint](#hosted-deploy-gate-recovery-checkpoint).
+Select a `main` ref resolving to that exact SHA; moving `main` causes a
+mismatch and failure, not an implicit update to a newer target.
 
 Artifacts retained for 30 days bind repository, target/tree, declared production
 base, workflow/CI blobs, unchanged browser regression test blob, run/attempt,
@@ -311,7 +307,12 @@ receipts), checks each archive's provenance/digest and bounded single-file
 structure, recomputes both database shard unions (requiring the historical
 Postgres regression to pass), and for schema-2 pins recomputes the 3-project
 sandbox browser shard union and requires the unchanged `phone-webkit`
-`chatStreaming.e2e.ts` regression test to pass on its first attempt (`retry=0`). It compares the receipt with
+`chatStreaming.e2e.ts` regression test to pass on its first attempt (`retry=0`).
+For schema-3 incident pins (`--incident-blob`) it instead rebuilds the source
+from the incident manifest in Git at the target, requires every corrected
+backend and browser case to pass (browser cases on the first attempt), and
+reads each failed commit's push CI again, refusing a re-run or any change to
+its non-passing jobs. It compares the receipt with
 those independent observations and rechecks the latest run after downloads.
 Missing/expired artifacts, unknown extra evidence artifacts, incomplete
 pagination, later reruns, wrong IDs/blobs/trees or altered receipt/archives
@@ -344,8 +345,8 @@ python3 .github/scripts/recovery_evidence.py \
 
 The pin carries its own `historical_failure` / `correcting_merge` pair (here the
 spent `fa824f9a` / `#1653` pair). Module-level `verification_evidence.HISTORICAL`
-/ `CORRECTED` name the next recovery (`cc22db3f` / `9c5df2f6`) and must not
-replace the archived pair when inspecting an older receipt.
+/ `CORRECTED` name the active incident (#2617: `0818154e` / `82e9e90f`) and
+must not replace the archived pair when inspecting an older receipt.
 
 A successful standalone inspection explicitly returns `deployment_authorized: false`,
 `runtime_authority: disabled` and `live_reconciliation: not performed`. On its
@@ -367,63 +368,100 @@ repository.
 
 ## Hosted deploy gate recovery checkpoint
 
-Push CI run `46036588227` on [#2257](https://github.com/btxbtwn/anteroom/pull/2257)
-(`cc22db3fae820d52c3e1b61af209e19221fa9502`) failed `Studio browser tests
-(sandbox)` on `[phone-webkit] › e2e/chatStreaming.e2e.ts:158:1` (`a reply
-delivered in large chunks is revealed word by word`), blocking deployments past
-production `0.1.1286` (`2334fe2f33b97ff6a9ec8aba6e256d71c86743c9`).
-[#2291](https://github.com/btxbtwn/anteroom/pull/2291)
-(`9c5df2f6d655f46313ba7218036deca1a75bf0c4`) fixed WebKit streaming pacing
-without changing `anteroom/e2e/chatStreaming.e2e.ts` (Git blob
-`0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9`).
+**Incident #2617 (1 December 2026).** Sixteen merges on `main` failed push CI
+between production `3804f48e` (`0.1.1371`) and `82e9e90f`
+([#2614](https://github.com/btxbtwn/anteroom/pull/2614)), so `Deploy hosted`
+stops at the first of them, `0818154e`. Re-running them cannot pass: the
+failing tests are in each commit's own tree.
+`.github/recovery/incident-2617.json` is the reviewed record:
 
-The pinned [Descendant verification run](https://github.com/btxbtwn/anteroom/actions/runs/46093755351)
-passed all 17 jobs on `be0144a0f218d359c73ed33281f7ff9e5ef32a70` (`0.1.1289`,
-tree `513a02d462217033f72b262b9df47263b8cf549b`). Its schema-2 attempt 1
-receipt (artifact `15243004283`,
-`sha256:2a98eb5e6a9efd67a9c1ca20a5925b134c84390f0bce1415109d4d19762a095d`) is
-pinned in `HISTORICAL_RECOVERY_CHECKPOINT` in
-`.github/scripts/wait-for-tested-code.py` (replacing the spent `23f8ab01` /
-`0.1.1211` pin) and covers the full source span from `2334fe2f` through
-`be0144a0`, proving the unchanged `phone-webkit` `chatStreaming` regression
-passed on its first attempt (`retry=0`, `attempts=1`). Recovery requires all
-of the following inside `Deploy hosted`'s serialized `deploy-hosted`
-concurrency group:
+- every failed commit with its push CI run, attempt, non-passing job IDs and
+  cause;
+- the causes: a stale Depop Cloud expectation (5 commits, corrected by
+  [#2571](https://github.com/btxbtwn/anteroom/pull/2571)); the women's jeans
+  size expectations and an unused variable after #2560 (11 commits) and the
+  phone accessibility fixture (4 of those), corrected by #2614; one desktop
+  browser install failure;
+- every file that was edited to go green, with its blob at a failed commit and
+  at the correction, and a sentence saying what changed;
+- the corrected tests that must pass at the verified target: four backend
+  tests on Postgres and one on SQLite, and five browser cases across Chromium
+  (`desktop`, `phone`) and WebKit (`phone-webkit`), each on its first attempt;
+- `supplemental_browser`: one case that was not a failed job of its own. On
+  `ed0eba34` the `phone-webkit` project retried `reloadMarketplaceFields.e2e.ts`
+  ("…by returning to the tab") and it passed on the retry. The spec is
+  unchanged, and the target must pass it on the first attempt too;
+- `not_evidenced`: what this evidence does not show. In particular, the earlier
+  assertion that General size L against eBay size 12 is refused **has not
+  passed on any commit**; the corrected test asserts 10 against 12
+  ([#2609](https://github.com/btxbtwn/anteroom/issues/2609)).
 
-- Recorded `production_commit` equals `2334fe2f33b97ff6a9ec8aba6e256d71c86743c9`,
-  corroborated by HTTPS `HEALTH_URL` reporting `status: ok`,
-  `service: anteroom-hosted`, and version `0.1.1286`.
-- Only `cc22db3fae820d52c3e1b61af209e19221fa9502` is eligible for supersession
-  when its push CI conclusion is `failure`, and it must precede `9c5df2f6` and
-  the exact verified schema-2 checkpoint (binding unchanged
-  `anteroom/e2e/chatStreaming.e2e.ts` blob
-  `0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9` and proving the `phone-webkit`
-  regression passed on its first attempt without skip or retry) on `origin/main` first-parent history at or before `HEAD`.
-- Every other non-release commit in `production..HEAD` — including every commit
-  merged after the checkpoint — passes its own push `CI` first; the receipt is
-  never applied to any other SHA.
-- Before any build push, migration, category-tree write, or Fly rollout,
-  `Reconcile live production base for recovery` (`--reconcile-live-base`)
-  re-verifies that recorded `production_commit` is still `2334fe2f`, live
-  `HEALTH_URL` still reports `0.1.1286`, **both** Fly `app` (web) and `worker`
-  Machines are `started` on exact image tag `v0.1.1286-2334fe2f` and digest
-  `sha256:169925b25de2919256f7bb23e7dec2495b727daecb6b60417929cb69de4d241c`, and
-  the live Postgres Alembic revision (`python -m alembic current` over
-  `verify-full` TLS) is still `f1b4c8d2e930`.
-- Workflow permissions stay read-only (`contents: read`, `actions: read`,
-  `checks: read`, and `issues: read` for the production hold); no new
-  environments, rulesets, or tokens are added.
+**No receipt is pinned.** `HISTORICAL_RECOVERY_CHECKPOINT` in
+`.github/scripts/wait-for-tested-code.py` is `None`, so every one of the
+sixteen failures still fails the deploy ("No recovery checkpoint is
+configured."). Recovery needs these steps, each a separate, owner-approved
+action:
 
-Once a deploy mutates the database past `f1b4c8d2e930`, moves either
-Fly `app` or `worker` Machine off `v0.1.1286-2334fe2f`, or records a newer
-`Deployed commit` notice, the pinned checkpoint fails closed on any subsequent
-run and cannot be reused against partially mutated state. Post-rollout,
-`Confirm every Machine runs the new image` passes `--require-group app
---require-group worker` to `check-fly-machines.py`, so both web and worker
-Machines must be `started` on the new image before `Deployed commit` is
-recorded. Remove `HISTORICAL_RECOVERY_CHECKPOINT` in a cleanup PR once
-production is verified past `2334fe2f`. The offline gate-recovery tests live in
-`.github/scripts/test_wait_for_tested_code.py` and run in `Repo checks`.
+1. Dispatch **Descendant verification** on a `main` commit at or after the
+   merge of this change (the manifest and these scripts are read from the
+   target itself), with `production_base` set to the full SHA of `3804f48e`.
+   `prepare` refuses a target where the manifest does not match Git: a failed
+   commit off the span or out of order, or a declared **test** file (or the
+   supplemental spec) that is no longer the reviewed blob. Any later merge that
+   edits one of those four tests or that spec makes the manifest stale, so
+   dispatch soon after the merge. The one declared product file,
+   `services/validation.py`, is bound only at the failed commit and at the
+   correction; it may change afterwards.
+2. The run's `evidence` job reads each failed commit's push CI from GitHub and
+   refuses unless it is still the one recorded run and attempt with the same
+   non-passing jobs, then writes a schema-3 receipt.
+3. Pin that receipt (`incident_blob`, run, attempt, artifact ID and digest,
+   target, tree, workflow and CI blobs) in its own reviewed change.
+
+With a pin, `Deploy hosted` supersedes those sixteen failures only when all of
+the following hold inside its serialized `deploy-hosted` group:
+
+- Recorded `production_commit` equals `3804f48e`, corroborated by HTTPS
+  `HEALTH_URL` reporting `status: ok`, `service: anteroom-hosted` and version
+  `0.1.1371`.
+- Only commits in `HISTORICAL_RECOVERY_FAILURES` are eligible, each with push
+  CI conclusion `failure`, all before `82e9e90f` and the verified target on
+  `origin/main`'s first-parent line. A test holds that list to the manifest.
+- Every other non-release commit in `production..HEAD`, including every commit
+  merged after the verified target, passes its own push `CI` first.
+- The receipt is re-verified live: run and attempt finally successful, every
+  job passed, all seven artifacts match their digests, the source document is
+  rebuilt from Git, both database shard unions and the three-project browser
+  union are recomputed, every corrected case passed (browser cases on the first
+  attempt), and the sixteen failed runs are read again and must be unchanged.
+  The receipt must list exactly the gate's sixteen failures.
+- Before any build push, migration, category-tree write or Fly rollout,
+  `Reconcile live production base for recovery` re-verifies that recorded
+  `production_commit` is still `3804f48e`, live `HEALTH_URL` still reports
+  `0.1.1371`, **both** Fly `app` and `worker` Machines are `started` on image
+  tag `v0.1.1371-3804f48e` with digest
+  `sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381`,
+  and the live Postgres Alembic revision is still `d2a6c81f3e57`.
+- Workflow permissions stay read-only; no environment, ruleset or token is
+  added.
+
+Once a deploy migrates the database past `d2a6c81f3e57`, moves either Machine
+off that image, or records a newer `Deployed commit`, the pin fails closed on
+every later run. Remove it in a cleanup PR once production is verified past
+`3804f48e`.
+
+The span's one migration, `5d83c1a9f4e2`, deletes saved Depop Cloud sign-ins
+and their operation records and has a no-op downgrade: rolling the image back
+does not restore them.
+
+The receipt is Linux evidence. Native iPhone checks, the Mac release build,
+backups and load are separate (see
+[Corrected-descendant verification](#corrected-descendant-verification-evidence-only)).
+The offline tests live in `.github/scripts/test-verification-evidence.py`,
+`test_wait_for_tested_code.py`, `test_recovery_evidence.py` and
+`test-browser-evidence.mjs`, and run in `Repo checks`. The earlier WebKit
+incident (`cc22db3f` / #2291, receipt run 46093755351) is spent; its schema-2
+receipt can still be inspected with `recovery_evidence.py`.
 
 ## CI timing and coverage
 
