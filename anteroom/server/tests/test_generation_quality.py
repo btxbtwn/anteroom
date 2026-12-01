@@ -240,7 +240,7 @@ def test_timing_preparation_updates_outcome_and_excludes_incomplete_runs(db, mon
 
 
 def test_description_repair_keeps_exact_seller_flaws_and_measurements(monkeypatch):
-    original = {**BASE, "description": "Broken description"}
+    original = {**BASE, "description": ""}
     monkeypatch.setattr(listing_generate, "collect_provider_text", AsyncMock(return_value=json.dumps([
         {"op": "replace", "path": "/description", "value": BASE["description"]},
     ])))
