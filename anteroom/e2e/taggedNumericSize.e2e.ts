@@ -9,6 +9,7 @@ test("a tagged women's jeans size survives saving and reloading General", async 
       category_path: "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
       direct_category_ids: { ebay: "11554" },
       size: "L", sizeType: "Regular",
+      _generation_size: { value: "12", source: "tag" },
       ebay_specifics: { size: "12", sizeType: "Regular", waistSize: "30", inseam: "28" },
       depop_specifics: { size: "12" },
     } } });
@@ -18,7 +19,7 @@ test("a tagged women's jeans size survives saving and reloading General", async 
       expect(response.ok()).toBe(true);
       return (await response.json()).errors;
     };
-    const mismatch = { field: "ebay_specifics.size", message: "eBay size must match the general size" };
+    const mismatch = { field: "size", message: "General size must match the confirmed jeans tag size 12." };
     expect(await validate()).toContainEqual(mismatch);
 
     await openListing(page, phone, title);

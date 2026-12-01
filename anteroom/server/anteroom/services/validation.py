@@ -29,6 +29,7 @@ from anteroom.services.ebay_fields import (
     exact_ebay_season,
     flatten_ebay_specifics,
     infer_ebay_season,
+    is_tagged_jeans_size,
     normalize_ebay_fabric_weight,
     normalize_ebay_season_value,
     promote_required_ebay_specifics,
@@ -694,6 +695,21 @@ def _check_cross_marketplace_sizes(
     if general_spec is not None:
         entries.append(("General", general_raw, general_spec))
 
+    # Letter and numeric scales aren't generally comparable. An observed numeric
+    # jeans tag is different: it is evidence for this item's General size, not
+    # a conversion inferred from another marketplace's answer.
+    evidence = as_mapping(payload.get("_generation_size")) or {}
+    category_ids = as_mapping(payload.get("direct_category_ids")) or {}
+    tag = text_value(evidence.get("value"))
+    if ("ebay" in selected_set and evidence.get("source") == "tag"
+            and is_tagged_jeans_size(text_value(category_ids.get("ebay")), tag.upper().removesuffix("P"))
+            and general_spec is not None):
+        tag_spec = parse_size(tag)
+        if (tag_spec is not None
+                and (not (general_spec.numbers or general_spec.double_zero) or not sizes_compatible(general_spec, tag_spec))):
+            add_issue(result, "size", f"General size must match the confirmed jeans tag size {tag}.")
+            return
+
     for market, label in _CROSS_SIZE_MARKETPLACES:
         if market not in selected_set:
             continue
@@ -809,7 +825,6 @@ def validate_listing(
 
     title = text_value(payload.get("title"))
     description = text_value(payload.get("description"))
-    size = text_value(payload.get("size") or payload.get("size_us"))
     if title and len(title) > 80 and not any(err["field"] == "title" for err in result.errors):
         add_issue(result, "title", "Title must be 80 characters or less")
     if digital_listing and description and "instant download" not in description.lower() and "no physical item" not in description.lower():
