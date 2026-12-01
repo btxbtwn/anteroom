@@ -345,7 +345,7 @@ Anteroom fills Auto-accept and Minimum into eBay's Best Offer (auto-accept / dec
 5. **📌 TITLE MUST MATCH FORMULA EXACTLY** — Brand Size Vibe Item Color Fit order
 6. **📌 DESCRIPTION MUST MATCH THE APPLICABLE FORMULA EXACTLY** — use the physical-item template by default, or the Etsy Digital Download Description Formula for Etsy digital products
 7. **Pricing MUST follow formula** (comp × 1.35, whole dollars only)
-8. **Put open questions in your reply to the seller.** The buyer-facing description includes the measurement-derived size disclosure from the DESCRIPTION Formula when applicable. Leave unsupported details empty.
+8. **Put open questions in your reply to the seller.** The buyer-facing description includes the measurement-derived size disclosure from the description template when applicable. Leave unsupported details empty.
 9. **Reference anteroom_listing_template.md BEFORE generating** — structure/order priority
 10. **For Etsy digital downloads, use the Etsy Digital Download Description Formula** — do not use the physical-item description template
 11. **For Etsy digital downloads, return the Etsy Digital Download Output Format** — do not output JSON
