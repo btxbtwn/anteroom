@@ -489,6 +489,25 @@ class PersistListingTest(unittest.TestCase):
     def test_cardigan_can_use_the_estimate_from_photo_measurements(self):
         self._check_cardigan_size(tag_size="", expected="M", mercari_id="4", photo_measurements=True)
 
+    def test_tagless_one_size_accessory_is_not_estimated_from_its_length(self):
+        from anteroom.services.listing_generate import photo_fingerprint
+
+        evidence = {
+            "brand": {"value": "Example"},
+            "measurements": [{"label": "Length", "value": "60 in", "source": "ruler"}],
+            "uncertainties": [{"field": "size", "issue": "No size tag"}],
+        }
+        ConversationRepo(self.db).add_message(self.conv.id, "system", format_photo_analysis(evidence),
+                                              photo_fingerprint=photo_fingerprint([]))
+        for size in ("One Size", "OS", "osfa", "O/S"):
+            with self.subTest(size=size):
+                saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+                    **LISTING_JSON, "size": size, "description": "Soft knit scarf.",
+                })
+                assert saved is not None
+                self.assertNotIn("estimated from measurements", saved["description"])
+                self.assertNotIn("_generation_size", saved)
+
     def _check_cardigan_size(self, *, tag_size, expected, mercari_id, photo_measurements=False):
         from anteroom.services import mercari_form, native_contract, native_field_fill, poshmark_form
         from anteroom.services.listing_generate import photo_fingerprint

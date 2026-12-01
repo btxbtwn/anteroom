@@ -1600,6 +1600,8 @@ _GARMENT_MEASUREMENT_RE = re.compile(
 _PHOTO_SIZE_RE = re.compile(r"(?im)^- size: (.+?) \(source: (tag|measurement-derived)\)$")
 _PHOTO_SIZE_TAG_RE = re.compile(r'(?im)^- tag text: [^\n]*?\bsize tag "([^"]+)"')
 _UNKNOWN_GENERATED_SIZES = _UNREADABLE_VALUES | {"other", "n/a", "none", "no size tag"}
+# A tagless scarf, hat or bag is "One Size" whatever its length; measurements never estimate it.
+_ONE_SIZE_VALUES = {"one size", "onesize", "os", "o/s", "osfa", "one size fits all", "one size fits most", "osfm"}
 _GENERATION_SIZE_FIELDS = {"size", "nativesizeid", "inventoryrows", "sizetype", "sizegrouping", "sizesetid", "sizesystem"}
 
 
@@ -1630,8 +1632,8 @@ def _measured_generation_size(listing: dict, seller: dict, analysis: str) -> tup
     estimate = sanitize_size_value(listing.get("size"))
     if (not estimate or estimate.casefold() in _UNKNOWN_GENERATED_SIZES) and observed and observed[2].casefold() == "measurement-derived":
         estimate = sanitize_size_value(observed[1])
-    if estimate.casefold() in _UNKNOWN_GENERATED_SIZES:
-        estimate = ""
+    if estimate.casefold() in _UNKNOWN_GENERATED_SIZES or estimate.casefold() in _ONE_SIZE_VALUES:
+        return "", ""
     return estimate, "measurement"
 
 
