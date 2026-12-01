@@ -456,6 +456,20 @@ off that image, or records a newer `Deployed commit`, the pin fails closed on
 every later run. Remove it in a cleanup PR once production is verified past
 `3804f48e`.
 
+**If the recovery deploy fails after "Apply pending migrations".** The
+database is then at `5d83c1a9f4e2` while no `Deployed commit` was recorded, so
+every later run fails `Reconcile live production base for recovery` and the
+sixteen failures block again. Do not re-run the deploy and do not edit
+production by hand to get past it. Check what sellers see first: the migration
+changes no table or column, so the old image keeps serving, with saved Depop
+Cloud sign-ins gone. Then the release owner chooses one reviewed step: a small
+PR that sets `HISTORICAL_BASE_DB_REVISION` to `5d83c1a9f4e2` after confirming
+the live revision and that both Machines are still on `v0.1.1371-3804f48e`,
+so the next deploy passes through this same gate; or the manual release in
+[deploy/fly/README.md](../deploy/fly/README.md#hosted-release-owner). A
+failure before that step changes nothing and the next deploy run starts
+clean.
+
 The span's one migration, `5d83c1a9f4e2`, deletes saved Depop Cloud sign-ins
 and their operation records and has a no-op downgrade: rolling the image back
 does not restore them.
