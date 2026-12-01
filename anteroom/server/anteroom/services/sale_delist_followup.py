@@ -19,15 +19,19 @@ sale, and no sale is created or changed here.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
 import logging
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
+from anteroom.models.seller_change import SellerChange
 
 log = logging.getLogger("anteroom.sale_delist_followup")
 
@@ -43,9 +47,61 @@ SWEEP_GAP_S = 60
 # Alert the operator on the first failed try, then every this many tries.
 ALERT_EVERY = 6
 
+# Topics whose writes can change still-listed sales, pins, or autodelist state.
+_SWEEP_TOPICS = ("listings", "sales", "settings")
+_SWEEP_CACHE_SIZE = 512
+
+
+@dataclass(frozen=True)
+class _SweepState:
+    version: tuple[tuple[str, datetime], ...]
+    act: bool
+    next_due_at: datetime | None
+
+
 _next: dict[str, float] = {}
 _running: set[str] = set()
 _tasks: set[asyncio.Task] = set()
+_sweep_cache: OrderedDict[tuple[str, str], _SweepState] = OrderedDict()
+_sweep_lock = threading.Lock()
+
+
+def _earlier(current: datetime | None, candidate: datetime) -> datetime:
+    return candidate if current is None or candidate < current else current
+
+
+def _sweep_cache_key(db: Session) -> tuple[str, str] | None:
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql" or not isinstance(db, SellerDatabaseSession):
+        return None
+    if db.new or db.dirty or db.deleted or db.info.get("changed_topics"):
+        return None
+    return (bind.engine.url.database or "", db.user_id)
+
+
+def _sweep_version(db: Session) -> tuple[tuple[str, datetime], ...]:
+    rows = db.execute(
+        select(SellerChange.topic, SellerChange.changed_at)
+        .where(SellerChange.topic.in_(_SWEEP_TOPICS))
+        .order_by(SellerChange.topic)
+    )
+    return tuple((str(topic), changed_at) for topic, changed_at in rows)
+
+
+def _remember_sweep(cache_key: tuple[str, str], state: _SweepState) -> None:
+    with _sweep_lock:
+        _sweep_cache[cache_key] = state
+        _sweep_cache.move_to_end(cache_key)
+        while len(_sweep_cache) > _SWEEP_CACHE_SIZE:
+            _sweep_cache.popitem(last=False)
+
+
+def _invalidate_sweep_cache(seller_id: str) -> None:
+    with _sweep_lock:
+        for cache_key in [key for key in _sweep_cache if key[1] == seller_id]:
+            _sweep_cache.pop(cache_key, None)
 
 
 def _now() -> datetime:
@@ -91,31 +147,49 @@ def _went_up_after(name: str, item_id: str, native: dict, marks: dict, sold_at: 
     return False
 
 
-def still_listed(db: Session) -> list[dict]:
+def still_listed(db: Session, *, detected_only: bool = False) -> list[dict]:
     """Sold-out items sold recently that Anteroom still has listed elsewhere, newest sale first.
 
     ``followed`` says whether the follow-up may delist that listing: it is the one
     the sale left up, by listing ID, never one put up after the sale.
     """
+    from anteroom.repositories.item_summaries import item_summaries
+    from anteroom.repositories.note_fields import DELIST_NOTE_KEYS
     from anteroom.services.marketplace_delist import MARKETPLACES, listings_for, native_for, sale_pins
     from anteroom.services.sale_inventory import stocks_after_sales
     from anteroom.services.vendoo_import import parse_notes
 
     since = (_now() - WINDOW).replace(tzinfo=None)
-    sales = (db.query(MarketplaceSale)
-             .filter(MarketplaceSale.order_status.in_(PAID_STATUSES), MarketplaceSale.conversation_id.isnot(None),
-                     MarketplaceSale.source.in_(("marketplace", "seller", "vendoo")),
-                     func.coalesce(MarketplaceSale.sold_at, MarketplaceSale.received_at) >= since)
-             .order_by(MarketplaceSale.received_at.desc()).all())
-    # A sale the seller recorded (in person included) or imported from Vendoo is shown; only a reported one is delisted automatically.
-    sales = [sale for sale in sales
-             if sale.source in {"seller", "vendoo"} or sale.source == "marketplace" and sale.marketplace in MARKETPLACES]
+    sales_query = db.query(MarketplaceSale).filter(
+        MarketplaceSale.order_status.in_(PAID_STATUSES),
+        MarketplaceSale.conversation_id.isnot(None),
+        func.coalesce(MarketplaceSale.sold_at, MarketplaceSale.received_at) >= since,
+    )
+    if detected_only:
+        sales_query = sales_query.filter(
+            MarketplaceSale.source == "marketplace",
+            MarketplaceSale.marketplace.in_(MARKETPLACES),
+        )
+    else:
+        sales_query = sales_query.filter(
+            MarketplaceSale.source.in_(("marketplace", "seller", "vendoo")),
+        )
+    sales = sales_query.order_by(MarketplaceSale.received_at.desc()).all()
+    if not detected_only:
+        # A sale the seller recorded (in person included) or imported from Vendoo is shown; only a reported one is delisted automatically.
+        sales = [sale for sale in sales
+                 if sale.source in {"seller", "vendoo"} or sale.source == "marketplace" and sale.marketplace in MARKETPLACES]
+    if not sales:
+        return []
     # Today shows these alerts: read every sale's stock and item together, not
     # one sale at a time on the seller's connection.
     stocks = stocks_after_sales(db, [(str(sale.conversation_id), sale.marketplace, sale.listing_id) for sale in sales])
     sold_out = {str(sale.conversation_id) for sale in sales
                 if stocks[(str(sale.conversation_id), sale.marketplace, sale.listing_id)]["status"] == "sold_out"}
-    convs = {conv.id: conv for conv in db.query(Conversation).filter(Conversation.id.in_(sold_out))} if sold_out else {}
+    convs = (
+        {conv.id: conv for conv in item_summaries(db, Conversation.id.in_(sold_out), keys=DELIST_NOTE_KEYS)}
+        if sold_out else {}
+    )
     native_by_conv = native_for(db, convs) if convs else {}
     known_by_conv = listings_for(db, list(convs.values()), native=native_by_conv) if convs else {}
     found: dict[str, dict] = {}
@@ -199,7 +273,16 @@ def _sweep(db: Session, *, act: bool) -> list[tuple[str, str, dict[str, str]]]:
     from anteroom.repositories.queries import JobRepo
     from anteroom.services.marketplace_delist import pin_sale
 
-    items = [item for item in still_listed(db) if item["detected"]]
+    cache_key = _sweep_cache_key(db)
+    version = _sweep_version(db) if cache_key is not None else None
+    if cache_key is not None and version is not None:
+        with _sweep_lock:
+            cached = _sweep_cache.get(cache_key)
+        if cached is not None and cached.version == version and cached.act == act:
+            if cached.next_due_at is None or _now() < cached.next_due_at:
+                return []
+
+    items = still_listed(db, detected_only=True)
     for item in items:
         if not item["pinned"]:
             targets = {entry["marketplace"]: entry["listingId"] for entry in item["stillListed"] if entry["followed"]}
@@ -207,25 +290,49 @@ def _sweep(db: Session, *, act: bool) -> list[tuple[str, str, dict[str, str]]]:
             for entry in item["stillListed"]:
                 entry["followed"] = entry["followed"] and pinned.get(entry["marketplace"]) == entry["listingId"]
     if not act:
+        if cache_key is not None and version is not None:
+            _remember_sweep(cache_key, _SweepState(version=version, act=False, next_due_at=None))
         return []
-    busy = {job.conversation_id for job in JobRepo(db).get_running()
-            if str(job.current_step or "") == "native_delist"}
+    busy = (
+        {job.conversation_id for job in JobRepo(db).get_running()
+         if str(job.current_step or "") == "native_delist"}
+        if items else set()
+    )
     now = _now()
     due = []
+    next_due_at: datetime | None = None
     for item in items:
         if item["conversationId"] in busy:
+            if any(entry["followed"] for entry in item["stillListed"]):
+                next_due_at = _earlier(next_due_at, now)
             continue
         targets = {}
         for entry in item["stillListed"]:
             if not entry["followed"]:
                 continue
+            state = entry["state"]
             at = _time(entry["at"])
-            if (entry["state"] == "live"
-                    or entry["state"] == "failed" and (at is None or at + retry_after(entry["attempts"]) <= now)
-                    or entry["state"] == "deleting" and (at is None or at + STALE_DELETING <= now)):
+            if state == "live":
                 targets[entry["marketplace"]] = entry["listingId"]
+                next_due_at = _earlier(next_due_at, now)
+            elif state == "failed":
+                ready_at = None if at is None else at + retry_after(entry["attempts"])
+                if ready_at is None or ready_at <= now:
+                    targets[entry["marketplace"]] = entry["listingId"]
+                    next_due_at = _earlier(next_due_at, now)
+                else:
+                    next_due_at = _earlier(next_due_at, ready_at)
+            elif state == "deleting":
+                ready_at = None if at is None else at + STALE_DELETING
+                if ready_at is None or ready_at <= now:
+                    targets[entry["marketplace"]] = entry["listingId"]
+                    next_due_at = _earlier(next_due_at, now)
+                else:
+                    next_due_at = _earlier(next_due_at, ready_at)
         if targets:
             due.append((item["conversationId"], item["saleId"], targets))
+    if cache_key is not None and version is not None:
+        _remember_sweep(cache_key, _SweepState(version=version, act=True, next_due_at=next_due_at))
     return due
 
 
@@ -292,24 +399,27 @@ async def _follow(conv_id: str, sale_id: str, targets: dict[str, str]) -> None:
     from anteroom.services import cloud_sessions
     from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
 
-    def _cloud_ready() -> set[str]:
-        return {
-            name for name in targets
-            if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name)
-        }
+    try:
+        def _cloud_ready() -> set[str]:
+            return {
+                name for name in targets
+                if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name)
+            }
 
-    cloud_ready = await asyncio.to_thread(_cloud_ready)
-    server_side = {
-        name: item for name, item in targets.items()
-        if name not in BROWSER_MARKETPLACES or name in cloud_ready
-    }
-    chrome_only = {
-        name: item for name, item in targets.items()
-        if name in BROWSER_MARKETPLACES and name not in cloud_ready
-    }
-    for group in (server_side, chrome_only):
-        if group:
-            await _follow_group(conv_id, sale_id, group)
+        cloud_ready = await asyncio.to_thread(_cloud_ready)
+        server_side = {
+            name: item for name, item in targets.items()
+            if name not in BROWSER_MARKETPLACES or name in cloud_ready
+        }
+        chrome_only = {
+            name: item for name, item in targets.items()
+            if name in BROWSER_MARKETPLACES and name not in cloud_ready
+        }
+        for group in (server_side, chrome_only):
+            if group:
+                await _follow_group(conv_id, sale_id, group)
+    finally:
+        _invalidate_sweep_cache(_seller_key())
 
 
 async def _follow_group(conv_id: str, sale_id: str, targets: dict[str, str]) -> None:

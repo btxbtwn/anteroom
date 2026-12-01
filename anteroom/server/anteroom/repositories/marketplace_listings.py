@@ -135,6 +135,44 @@ class MarketplaceListingRepo:
             grouped.setdefault(conv_id, {})[marketplace] = {} if listing_url is None else {"listing_url": listing_url}
         return grouped
 
+    def stock_records_for(self, conv_ids) -> dict[str, dict[str, dict]]:
+        """``for_conversations`` with only the fields sale stock and delist checks read.
+
+        Skips heavy marketplace payloads (``ebay_images``, photo IDs, variant offers,
+        error fields) that stock checks and post-sale follow-up never read.
+        """
+        ids = set(conv_ids)
+        if not ids:
+            return {}
+        rows = self.db.execute(
+            select(
+                MarketplaceListing.conversation_id,
+                MarketplaceListing.marketplace,
+                MarketplaceListing.listing_id,
+                MarketplaceListing.listing_url,
+                MarketplaceListing.listed_at,
+                MarketplaceListing.revision_id,
+                MarketplaceListing.inventory_observation,
+            )
+            .where(MarketplaceListing.conversation_id.in_(ids))
+            .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
+        )
+        grouped: dict[str, dict[str, dict]] = {}
+        for conv_id, marketplace, listing_id, listing_url, listed_at, revision_id, observation in rows:
+            record: dict = {}
+            if listing_id is not None:
+                record["listing_id"] = listing_id
+            if listing_url is not None:
+                record["listing_url"] = listing_url
+            if listed_at is not None:
+                record["listed_at"] = (listed_at if listed_at.tzinfo else listed_at.replace(tzinfo=UTC)).isoformat()
+            if revision_id is not None:
+                record["revision_id"] = revision_id
+            if observation is not None:
+                record["inventory_observation"] = observation
+            grouped.setdefault(conv_id, {})[marketplace] = record
+        return grouped
+
     def for_conversations(self, conv_ids) -> dict[str, dict[str, dict]]:
         ids = set(conv_ids)
         if not ids:
