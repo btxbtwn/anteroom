@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1398 — 2026-12-01
+
+- Updates reach myanteroom.com sooner on busy days: a release no longer fails just because its final checks were still waiting in line.
+
 ## 0.1.1397 — 2026-12-01
 
 - No change to the app: the step that starts a finished change's final tests no longer runs after results that cannot have made anything ready.
