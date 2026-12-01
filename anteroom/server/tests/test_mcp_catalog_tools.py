@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_mcp_http import _call_tool, _clean_mcp_tables, _rpc  # noqa: F401
@@ -15,6 +17,8 @@ from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.database import SessionLocal
 from anteroom.main import app
 from anteroom.models.catalog import CategoryFieldSchema, CategoryTree, CategoryTreeNode
+from anteroom.models.cloud_session import CloudMarketplaceSession
+from anteroom.models.conversation import utcnow
 from anteroom.services import mcp_catalog_tools, mcp_http
 from anteroom.services.native_category_match import native_rows
 
@@ -340,6 +344,7 @@ def test_saved_ebay_form_is_returned_with_when_its_fields_were_read(ebay_tree):
 def test_account_settings_report_connections_without_secrets(monkeypatch):
     from anteroom.services import marketplace_accounts
 
+    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "depop,poshmark")
     monkeypatch.setattr(marketplace_accounts, "get_marketplace_accounts", lambda: {
         "ebay": {"accessToken": "v^1.1#secret-token", "refreshToken": "refresh-secret", "label": "seller@example.com",
                  "accountId": "ebay-user-1", "connectedAt": 1_700_000_000},
@@ -349,15 +354,80 @@ def test_account_settings_report_connections_without_secrets(monkeypatch):
     result, is_error = _call_tool(client, "get_account_settings", {})
     assert not is_error, result
     assert result["region"] == "US" and result["currency"] == "USD"
-    assert set(result["marketplaces"]) == {"ebay", "etsy", "poshmark", "mercari", "depop"}
-    assert result["marketplaces"]["ebay"]["connected"] is True
-    assert result["marketplaces"]["ebay"]["connected_at"]
-    assert result["marketplaces"]["etsy"]["connected"] is False
-    assert result["marketplaces"]["etsy"]["needs_sign_in"] is True
-    assert result["marketplaces"]["poshmark"]["available_in_region"] is True
+    markets = result["marketplaces"]
+    assert set(markets) == {"ebay", "etsy", "poshmark", "mercari", "depop"}
+    assert markets["ebay"]["publishing"] == {
+        "connection": "api", "connected": True, "needs_sign_in": False, "connected_at": "2023-11-14T22:13:20+00:00",
+    }
+    assert markets["etsy"]["publishing"] == {
+        "connection": "api", "connected": False, "needs_sign_in": True, "connected_at": None,
+    }
+    for market in ("depop", "poshmark", "mercari"):
+        publishing = markets[market]["publishing"]
+        assert publishing["connection"] == "chrome"
+        assert publishing["connected"] is None
+        assert "needs_sign_in" not in publishing
+        assert "Settings → Connections" in publishing["note"]
+    assert all("cloud_session" not in entry for entry in markets.values())
+    assert markets["poshmark"]["available_in_region"] is True
     text = json.dumps(result)
     for secret in ("secret", "seller@example.com", "Shop Owner", "ebay-user-1", "accessToken", "authorizeUrl"):
         assert secret not in text
+
+
+@pytest.mark.parametrize(("cloud_state", "poshmark_connection"), [
+    ("signed_out", "chrome"), ("expired", "chrome"), ("signed_in", "cloud"),
+])
+def test_hosted_account_settings_distinguish_publishing_and_cloud(
+    cloud, signing_keys, monkeypatch, cloud_state, poshmark_connection,  # noqa: F811
+):
+    client, engine = cloud
+    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "depop,poshmark,mercari")
+    if cloud_state != "signed_out":
+        now = utcnow()
+        expires_at = now + timedelta(hours=1 if cloud_state == "signed_in" else -1)
+        with Session(engine) as db:
+            db.add_all([
+                CloudMarketplaceSession(
+                    user_id=USER_ID, marketplace=market, state="connected", expires_at=expires_at,
+                    account_label="private-cloud-account",
+                )
+                for market in ("depop", "poshmark")
+            ])
+            db.commit()
+
+    token = client.post("/api/settings/mcp-tokens", headers=headers(signing_keys), json={"name": "Reader"})
+    assert token.status_code == 201, token.text
+    result, is_error = _call_tool(client, "get_account_settings", {}, {
+        "Authorization": f"Bearer {token.json()['token']}",
+    })
+    assert not is_error, result
+    markets = result["marketplaces"]
+    depop = markets["depop"]
+    assert "connected" not in depop and "needs_sign_in" not in depop and "connection" not in depop
+    assert depop["publishing"]["connection"] == "chrome"
+    assert depop["publishing"]["connected"] is None
+    assert "needs_sign_in" not in depop["publishing"]
+    assert "Settings → Connections" in depop["publishing"]["note"]
+    assert depop["cloud_session"] == {
+        "state": cloud_state,
+        "needs_sign_in": cloud_state != "signed_in",
+        "used_for": ["sales_checks", "imports", "standalone_delists"],
+    }
+
+    poshmark = markets["poshmark"]
+    assert poshmark["publishing"]["connection"] == poshmark_connection
+    assert poshmark["publishing"]["connected"] is (True if poshmark_connection == "cloud" else None)
+    assert poshmark["cloud_session"]["state"] == cloud_state
+    assert poshmark["cloud_session"]["needs_sign_in"] is (cloud_state != "signed_in")
+    assert "publishing" in poshmark["cloud_session"]["used_for"]
+    assert markets["mercari"]["publishing"]["connection"] == "chrome"
+    assert "cloud_session" not in markets["mercari"]
+    for market in ("ebay", "etsy"):
+        assert markets[market]["publishing"]["connection"] == "api"
+        assert markets[market]["publishing"]["connected"] is False
+        assert "cloud_session" not in markets[market]
+    assert "private-cloud-account" not in json.dumps(result)
 
 
 def _assert_guidelines_are_private(client: TestClient, bearer: dict[str, str]) -> None:
