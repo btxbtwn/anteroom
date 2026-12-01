@@ -62,6 +62,8 @@ interface Props {
   selectedConvId: string | null;
   activeView: WorkspaceView;
   settingsSection: SettingsSectionId;
+  /** Desktop: collapsed while staying mounted so selection and filters survive hiding. */
+  hidden?: boolean;
   mobileOpen?: boolean;
   /** Optional custom empty state shown when the seller has zero listings (e.g. hosted phone onboarding). */
   emptyState?: ReactNode;
@@ -89,6 +91,7 @@ export function ListingSidebar({
   selectedConvId,
   activeView,
   settingsSection,
+  hidden = false,
   mobileOpen,
   emptyState,
   onSearch,
@@ -150,7 +153,13 @@ export function ListingSidebar({
     [shownListings],
   );
   const eligibleIds = listingEligibleIds;
-  const selection = useListingSelection({ eligibleIds, listingsById, bulk });
+  const sidebarVisible = !hidden && mobileOpen !== false;
+  const selection = useListingSelection({
+    eligibleIds,
+    listingsById,
+    bulk,
+    active: sidebarVisible && !settingsMode,
+  });
   const { selecting, setSelecting, selectedIds, exitSelecting, toggleSelect } = selection;
   const toggleListingSelect = useCallback(
     (id: string, shift: boolean) => toggleSelect(id, shift, listingEligibleIds),
@@ -212,7 +221,7 @@ export function ListingSidebar({
   const filterMissingSkuCount = useMemo(
     () => (listingWarnings?.missing_sku ? missingSkuCount(facetSource) : undefined), [facetSource, listingWarnings?.missing_sku]);
   const labels = useMemo(() => labelOptions(conversations || []), [conversations]);
-  const settingsSearch = useSettingsSearch(settingsMode, onSettingsSearchResult);
+  const settingsSearch = useSettingsSearch(settingsMode, onSettingsSearchResult, sidebarVisible);
   const {
     settingsSearchRef,
     settingsQuery,
@@ -240,6 +249,7 @@ export function ListingSidebar({
       data-app-sidebar
       className={`panel sidebar${settingsMode ? " sidebar-settings" : ""}`}
       aria-label={settingsMode ? "Settings" : "Listings"}
+      hidden={hidden}
       aria-hidden={mobileOpen === false ? true : undefined}
     >
       {/* Phones only: the desktop sidebar has no header of its own. */}

@@ -65,3 +65,74 @@ test("bulk marketplace text reports saved and skipped fields when preview fails"
     await request.delete(`/api/conversations/${id}`);
   }
 });
+
+test("selection survives hiding the sidebar and a running batch stays visible with Stop", async ({ page, phone, request }, info) => {
+  test.setTimeout(90_000);
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const titles = [`Bulk hide first ${suffix}`, `Bulk hide second ${suffix}`, `Bulk hide viewer ${suffix}`];
+  const ids = await Promise.all(titles.map((title) => createListing(request, title)));
+  let releaseGenerate!: () => void;
+  const held = new Promise<void>((resolve) => { releaseGenerate = resolve; });
+  const started = new Set<string>();
+  await page.route("**/api/conversations/*/generate", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/")[3]!;
+    started.add(id);
+    await held;
+    await route.fulfill({ contentType: "text/event-stream", body: 'data: {"title":"Saved test draft"}\n\ndata: [DONE]\n\n' });
+  });
+  try {
+    await page.goto("/");
+    if (phone) {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+      await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Inventory" }).click();
+    }
+    await showStatusTab(page, "Draft");
+    await page.getByRole("button", { name: "Select listings", exact: true }).click();
+    const list = page.getByRole("list", { name: "Listings" });
+    await list.getByRole("checkbox", { name: `Select ${titles[0]}`, exact: true }).click();
+    await list.getByRole("checkbox", { name: `Select ${titles[1]}`, exact: true }).click();
+    const bar = page.getByRole("region", { name: "Bulk listing actions" });
+    await expect(bar.getByRole("status")).toHaveText("2 selected");
+
+    if (!phone) {
+      await page.getByRole("button", { name: "Hide listings" }).click();
+      await expect(page.getByRole("complementary", { name: "Listings" })).toBeHidden();
+      // Escape outside the hidden sidebar must not clear the saved selection.
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Show listings" }).click();
+      await expect(bar.getByRole("status")).toHaveText("2 selected");
+      await expect(list.getByRole("checkbox", { name: `Deselect ${titles[0]}`, exact: true })).toBeChecked();
+      await expect(list.getByRole("checkbox", { name: `Deselect ${titles[1]}`, exact: true })).toBeChecked();
+    }
+
+    await bar.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Regenerate…", exact: true }).click();
+    await page.getByRole("button", { name: "Rewrite 2", exact: true }).click();
+    await expect.poll(() => started.size).toBeGreaterThan(0);
+
+    if (phone) {
+      await list.getByRole("link", { name: titles[2], exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Hide listings" }).click();
+      await expect(page.getByRole("complementary", { name: "Listings" })).toBeHidden();
+    }
+
+    const banner = page.getByRole("region", { name: "Bulk action progress" });
+    await expect(banner).toBeVisible();
+    await expect(banner.getByRole("status")).toContainText(/Rewriting /);
+    const stop = banner.getByRole("button", { name: "Stop batch", exact: true });
+    await expect(stop).toBeEnabled();
+    await info.attach("bulk-hidden-banner.png", { body: await page.screenshot(), contentType: "image/png" });
+
+    await stop.click();
+    await expect(banner.getByRole("button", { name: "Finishing…", exact: true })).toBeDisabled();
+    await expect(banner.getByRole("status")).toContainText(/^Finishing /);
+
+    releaseGenerate();
+    await expect(banner).toBeHidden({ timeout: 30_000 });
+  } finally {
+    releaseGenerate();
+    await page.unrouteAll({ behavior: "wait" });
+    for (const id of ids) await request.delete(`/api/conversations/${id}`);
+  }
+});

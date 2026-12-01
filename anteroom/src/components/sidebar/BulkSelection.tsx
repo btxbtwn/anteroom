@@ -12,6 +12,7 @@ import { useWorkspaceRuntime } from "../../app/runtime";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Spinner } from "../ui/spinner";
 
 /** The bar under the list while selecting or while a bulk run is going.
  *  Like Polaris's bulk actions: the count leads, the common actions sit in
@@ -157,23 +158,55 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
   );
 }
 
+/** Compact workspace strip that keeps a running bulk batch and its Stop button
+ *  visible whenever the sidebar's BulkActionBar is hidden or off-screen. */
+export function BulkRunBanner({ bulk }: { bulk: BulkRegenerate }) {
+  const { run } = bulk;
+  if (!bulk.running || !run) return null;
+  const label = bulkRunStatusLabel(run);
+  return (
+    <div
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-card/40 px-3 py-2"
+      data-bulk-run-banner
+      role="region"
+      aria-label="Bulk action progress"
+    >
+      <Spinner size="xs" tone="muted" aria-hidden="true" role="presentation" aria-label={undefined} className="shrink-0" />
+      <p role="status" title={label} className="min-w-0 flex-1 truncate text-xs font-medium leading-snug text-foreground tabular-nums">
+        {label}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={run.cancelRequested}
+        onClick={() => bulk.cancel()}
+      >
+        {run.cancelRequested ? "Finishing…" : "Stop batch"}
+      </Button>
+    </div>
+  );
+}
+
+function bulkRunStatusLabel(run: BulkRegenerateRun): string {
+  if (run.mode === "generate") {
+    if (run.cancelRequested) return `Finishing ${run.active.size} active listings…`;
+    return `Generating ${run.active.size} listings · ${run.finished} of ${run.total} finished`;
+  }
+  const { title } = run;
+  const place = `${run.index + 1} of ${run.total}`;
+  if (run.cancelRequested) return `Finishing ${title}…`;
+  if (run.phase === "dropping") return `Dropping the price on ${title} (${place})`;
+  if (run.phase === "finishing") return `Finishing fields on ${title} (${place})`;
+  return `Rewriting ${title} (${place})`;
+}
+
 function bulkStatusLabel(
   run: BulkRegenerateRun | null,
   selectedCount: number,
   eligibleCount: number,
 ): string {
-  if (run) {
-    if (run.mode === "generate") {
-      if (run.cancelRequested) return `Finishing ${run.active.size} active listings…`;
-      return `Generating ${run.active.size} listings · ${run.finished} of ${run.total} finished`;
-    }
-    const { title } = run;
-    const place = `${run.index + 1} of ${run.total}`;
-    if (run.cancelRequested) return `Finishing ${title}…`;
-    if (run.phase === "dropping") return `Dropping the price on ${title} (${place})`;
-    if (run.phase === "finishing") return `Finishing fields on ${title} (${place})`;
-    return `Rewriting ${title} (${place})`;
-  }
+  if (run) return bulkRunStatusLabel(run);
   if (eligibleCount === 0) return "No listings to select";
   return `${selectedCount} selected`;
 }

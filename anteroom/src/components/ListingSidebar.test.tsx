@@ -65,3 +65,30 @@ it("never renders Suggestions or queries /api/suggestions", async () => {
   expect(container.textContent).not.toContain("Suggestions");
   expect(queriedKeys.some((key) => key[0] === "suggestions")).toBe(false);
 });
+
+it("preserves select mode when hidden and reopened", async () => {
+  await act(() => root.render(
+    <WorkspaceRuntimeProvider value={desktopRuntime}>
+      <ListingSidebar {...base} conversations={[draft]} hidden={false} />
+    </WorkspaceRuntimeProvider>,
+  ));
+  const selectButton = () => container.querySelector('button[aria-label="Select listings"], button[aria-label="Stop selecting"]') as HTMLButtonElement;
+  expect(selectButton().getAttribute("aria-pressed")).toBe("false");
+  await act(() => selectButton().click());
+  expect(selectButton().getAttribute("aria-pressed")).toBe("true");
+
+  await act(() => root.render(
+    <WorkspaceRuntimeProvider value={desktopRuntime}>
+      <ListingSidebar {...base} conversations={[draft]} hidden={true} />
+    </WorkspaceRuntimeProvider>,
+  ));
+  expect(container.querySelector("aside#listings-sidebar")?.hasAttribute("hidden")).toBe(true);
+
+  await act(() => root.render(
+    <WorkspaceRuntimeProvider value={desktopRuntime}>
+      <ListingSidebar {...base} conversations={[draft]} hidden={false} />
+    </WorkspaceRuntimeProvider>,
+  ));
+  expect(container.querySelector("aside#listings-sidebar")?.hasAttribute("hidden")).toBe(false);
+  expect(selectButton().getAttribute("aria-pressed")).toBe("true");
+});

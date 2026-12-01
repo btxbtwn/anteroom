@@ -21,10 +21,13 @@ export function useListingSelection({
   eligibleIds,
   listingsById,
   bulk,
+  active = true,
 }: {
   eligibleIds: string[];
   listingsById: ReadonlyMap<string, Listing>;
   bulk: BulkRegenerate;
+  /** False while the sidebar is hidden so Escape outside it does not clear the selection. */
+  active?: boolean;
 }) {
   const [selecting, setSelecting] = useState(false);
   const [pricePrompt, setPricePrompt] = useState<BulkRegenerateListing[] | null>(null);
@@ -62,14 +65,14 @@ export function useListingSelection({
   }, []);
 
   useEffect(() => {
-    if (!selecting) return;
+    if (!selecting || !active) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || isConfirmDialogOpen() || pricePrompt || reviewPrompt || markdownIds || editIds || copyIds || marketIds || promoteIds || deleteIds) return;
       exitSelecting();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selecting, pricePrompt, reviewPrompt, markdownIds, editIds, copyIds, marketIds, promoteIds, deleteIds, exitSelecting]);
+  }, [selecting, active, pricePrompt, reviewPrompt, markdownIds, editIds, copyIds, marketIds, promoteIds, deleteIds, exitSelecting]);
 
   const toggleSelect = useCallback((id: string, shift: boolean, orderedIds: readonly string[]) => {
     selectionVersion.current += 1;
