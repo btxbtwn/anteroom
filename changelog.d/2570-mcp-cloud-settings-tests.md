@@ -1,0 +1,1 @@
+- Keep the account-settings tests aligned with Depop and Mercari connecting through Chrome and Poshmark supporting Cloud.

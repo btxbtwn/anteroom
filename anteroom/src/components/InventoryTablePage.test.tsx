@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "../app/runtime";
 import { InventoryTablePage } from "./InventoryTablePage";
+import { getListingSearch, setListingSearch } from "./sidebar/listingSearch";
 import type { Listing } from "./sidebar/listingShelves";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -133,6 +134,7 @@ async function mountPage(props: ComponentProps<typeof InventoryTablePage>) {
 }
 
 afterEach(() => {
+  setListingSearch("");
   document.body.innerHTML = "";
 });
 
@@ -361,8 +363,85 @@ describe("InventoryTablePage", () => {
       });
       expect(view.container.textContent).toContain("Failed Depop Boots");
       expect(view.container.textContent).not.toContain("eBay Poshmark Jacket");
+
+      // Active filters show as removable chips under the status tabs; removing Needs action brings back the first item.
+      const chipGroup = view.container.querySelector('[role="group"][aria-label="Active filters"]');
+      expect(chipGroup).not.toBeNull();
+      expect(chipGroup?.textContent).toContain("Not listed on Mercari");
+      expect(chipGroup?.textContent).toContain("Not listed on Depop");
+      expect(chipGroup?.textContent).toContain("Needs action");
+      const removeNeedsAction = chipGroup?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove Needs action filter"]',
+      );
+      expect(removeNeedsAction).not.toBeNull();
+      await act(async () => {
+        removeNeedsAction?.click();
+      });
+      expect(view.container.textContent).toContain("eBay Poshmark Jacket");
+      expect(view.container.textContent).not.toContain("Already On Mercari Coat");
+
+      // Clear all restores every listing and removes the chip bar.
+      const clearAll = [...(chipGroup?.querySelectorAll("button") ?? [])].find(
+        (button) => button.textContent?.trim() === "Clear all",
+      );
+      expect(clearAll).toBeDefined();
+      await act(async () => {
+        clearAll?.click();
+      });
+      expect(view.container.querySelector('[role="group"][aria-label="Active filters"]')).toBeNull();
+      expect(view.container.textContent).toContain("Already On Mercari Coat");
     } finally {
       await view.unmount();
     }
   });
+
+  it.each([
+    { tab: "overview" as const, phone: false },
+    { tab: "overview" as const, phone: true },
+    { tab: "depop" as const, phone: false },
+  ])(
+    "names active filters and search in the empty state with a Clear filters button on $tab (phone=$phone)",
+    async ({ tab, phone }) => {
+      const restoreMedia = mockPhoneMedia(phone);
+      const view = await mountPage({
+        conversations: [sampleListing],
+        initialTab: tab,
+        onOpenListing: () => {},
+      });
+      try {
+        const filtersButton = [...view.container.querySelectorAll("button")].find(
+          (button) => button.getAttribute("aria-label") === "Filters",
+        );
+        await act(async () => {
+          filtersButton?.click();
+        });
+        const favoritesItem = [...document.querySelectorAll('[role="menuitemcheckbox"]')].find(
+          (item) => item.textContent?.includes("Favorites"),
+        );
+        expect(favoritesItem).toBeDefined();
+        await act(async () => {
+          (favoritesItem as HTMLElement).click();
+        });
+        await act(async () => {
+          setListingSearch("Cashmere");
+        });
+
+        expect(view.container.textContent).toContain('No matching listings for "Cashmere" with Favorites.');
+        const clearFilters = [...view.container.querySelectorAll("button")].find(
+          (button) => button.textContent?.trim() === "Clear filters",
+        );
+        expect(clearFilters).toBeDefined();
+        await act(async () => {
+          clearFilters?.click();
+        });
+
+        expect(getListingSearch()).toBe("");
+        expect(view.container.querySelector('[role="group"][aria-label="Active filters"]')).toBeNull();
+        expect(view.container.textContent).toContain("Vintage Denim Jacket");
+      } finally {
+        await view.unmount();
+        restoreMedia();
+      }
+    },
+  );
 });

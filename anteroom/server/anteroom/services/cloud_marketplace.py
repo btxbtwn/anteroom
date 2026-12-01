@@ -311,13 +311,12 @@ async def _run_subprocess(
     timeout: float,
 ) -> dict[str, Any]:
     node_bin = _node_binary()
-    script = _RUNNER_SCRIPT if marketplace == "poshmark" else _RUNNER_SCRIPT.with_name(f"run-{marketplace}.cjs")
-    if marketplace not in cloud_sessions.SUPPORTED_CLOUD_MARKETPLACES or not script.is_file():
+    if marketplace not in cloud_sessions.SUPPORTED_CLOUD_MARKETPLACES or not _RUNNER_SCRIPT.is_file():
         raise CloudExecutionUnavailable("Cloud marketplace runner script is missing.")
 
     proc = await asyncio.create_subprocess_exec(
         node_bin,
-        str(script),
+        str(_RUNNER_SCRIPT),
         limit=16 * 1024 * 1024,  # NDJSON includes the full cookie bundle and operation results.
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,

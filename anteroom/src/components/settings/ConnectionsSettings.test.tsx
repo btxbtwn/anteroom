@@ -159,13 +159,12 @@ describe("Connections settings", () => {
         return { isSuccess: true, data: {
           chrome_connected: true,
           chrome_sessions: { depop: browser },
-          sessions: { depop: { ...browser, mode: "cloud", label: "old-cloud-account" } },
+          sessions: { depop: browser },
         } };
       }
       if (options.queryKey[0] === "cloud-sessions") {
-        return { data: { enabled: ["poshmark", "depop"], sessions: {
+        return { data: { enabled: ["poshmark"], sessions: {
           poshmark: { state: "signed_in", cloud_connected: true, label: "poshmark-cloud", expires_at: null, expiring: false },
-          depop: { state: "expired", cloud_connected: false, expires_at: null, expiring: false },
         } } };
       }
       return base(options);
@@ -174,9 +173,9 @@ describe("Connections settings", () => {
       <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted: true }}><ConnectionsSettings /></WorkspaceRuntimeProvider>,
     );
     expect(html).toContain("Signed in as browser-account");
-    expect(html).toContain("Sign-in expired");
     expect(html).toContain('aria-label="Sign in to Depop in Chrome"');
-    expect(html).toContain('aria-label="Sign in to Depop in Cloud"');
+    expect(html).not.toContain('aria-label="Sign in to Depop in Cloud"');
+    expect(html.match(/role="group" aria-label="Chrome"/g)).toHaveLength(1);
     expect(html).toContain('aria-label="Sign in to Poshmark in Chrome"');
     expect(html).toContain('aria-label="Sign in to Poshmark in Cloud"');
     expect(html).toContain('aria-label="Sign in to Mercari in Chrome"');
@@ -184,8 +183,6 @@ describe("Connections settings", () => {
     expect(html).not.toContain('aria-label="Sign in to Mercari in Cloud"');
     expect(html).toContain("Keep your sign-in in your browser. Leave Chrome open for listing actions and sales checks.");
     expect(html).toContain("Anteroom saves an encrypted sign-in so listing actions, sales checks, and enabled automations can run with Chrome closed.");
-    expect(html).toContain("Keep Chrome connected for drafts, publishing, edits, relists, and offers.");
-    expect(html).not.toContain("old-cloud-account");
   });
 
   it("on the web, says why Chrome's sign-ins cannot be read", () => {

@@ -1398,10 +1398,18 @@ def put_sale_detection(body: SaleDetectionConfig):
     return _sale_detection_status()
 
 
+class PricingRuleTierConfig(BaseModel):
+    below: float = Field(gt=0, le=1000)
+    percent: float = Field(ge=-90, le=500)
+    fixed: float = Field(ge=-1000, le=1000)
+    on: Literal["price", "anchor"] = "price"
+
+
 class PricingRuleConfig(BaseModel):
     percent: float = Field(ge=-90, le=500)
     fixed: float = Field(ge=-1000, le=1000)
     rounding: Literal["none", "99", "whole"] = "none"
+    under: PricingRuleTierConfig | None = None
 
 
 class PricingRulesConfig(BaseModel):
@@ -1424,7 +1432,10 @@ def put_pricing_rules(body: PricingRulesConfig):
     from anteroom.services import pricing_rules
 
     try:
-        rules = {market: rule.model_dump() for market, rule in body.rules.items()} if body.rules is not None else None
+        rules = (
+            {market: rule.model_dump(exclude_none=True) for market, rule in body.rules.items()}
+            if body.rules is not None else None
+        )
         if body.reset:
             rules = pricing_rules.default_rules(body.anchor or pricing_rules.get_pricing_rules()["anchor"])
         saved = pricing_rules.set_pricing_rules(enabled=body.enabled, anchor=body.anchor, rules=rules)

@@ -133,27 +133,17 @@ The design does not assume a Mac.
 
 | Seller has | What works |
 |---|---|
-| iPhone or web only | Everything that runs on the server: generation, editing, photos, history, analytics. eBay and Etsy list through their official APIs. Poshmark Cloud supports listing actions, sales checks, imports, and promotions while Chrome is closed. Depop Cloud supports sales checks, imports, and standalone delists. Mercari always runs in Chrome. |
+| iPhone or web only | Everything that runs on the server: generation, editing, photos, history, analytics. eBay and Etsy list through their official APIs. Poshmark Cloud supports listing actions, sales checks, imports, and promotions while Chrome is closed. Depop and Mercari require desktop Chrome with Anteroom Bridge. |
 | Any computer with desktop Chrome | The above, plus Poshmark, Mercari, Depop actions through the Bridge extension, and one-time Cloud session connect or reconnect. |
 | The Mac app | The above, plus Mac-only work: Apple Vision background removal and local SDK sign-ins. |
 
 ### Opt-in marketplace Cloud sessions
 
-Hosted accounts can opt in to server-side Poshmark and Depop actions.
-`ANTEROOM_CLOUD_MARKETPLACES=poshmark,depop` makes both available for sellers to connect.
-Mercari is not a cloud marketplace (removed 2026-11-24, #2029): Mercari's Cloudflare edge
-answers every server request to `www.mercari.com/v1/api` with a challenge (`403`,
-`cf-mitigated: challenge`), while the same requests from the Bridge in a real Chrome go
-through, and Mercari has no server API for sellers. Every Mercari action runs in the
-seller's Chrome. Do not work around the challenge (proxies, clearance cookies, disguised
-browsers); add Mercari back only through an authorized Mercari API.
-Local desktop mode is unchanged and stays strictly on local Chrome.
-
-Depop rejects cloud draft creation and photo upload with an HTML access block.
-Draft saves, publishing, live edits, Auto-Relist, and offers use the seller's
-connected Chrome. Auto-Relist checks shipping and verifies access to drafts through
-Chrome before removing the old listing. The cloud runner logs Depop HTTP status,
-response format, and outcome without recording URLs, bodies, or cookies.
+Hosted accounts can opt in to server-side Poshmark actions with
+`ANTEROOM_CLOUD_MARKETPLACES=poshmark`. Depop (#2523) and Mercari (#2029) run
+all listings, sales checks, imports, delists, and promotions in the seller's
+connected Chrome. Their saved Cloud credentials and operation journals were
+removed. Local desktop mode uses local Chrome.
 
 - **One-time direct capture:** When the seller chooses **Connect in Cloud** in
   Settings → Connections and approves in the extension's `cloud-session-connect.html`
@@ -174,7 +164,7 @@ response format, and outcome without recording URLs, bodies, or cookies.
 <!-- coderabbit-ai-generated-section:v1:f6be35b883480db5b69db6020df226bf796a7b6cb3f2a5d8cee758426a607635 -->
 
 - **Fresh isolated subprocess per operation:** Workers execute each operation in a fresh Node 22 subprocess
-  (`cloud_runner/run-<marketplace>.cjs`) using `impit` and a per-marketplace `tough-cookie` jar, with an optional sticky residential proxy (`ANTEROOM_CLOUD_PROXY_URL`)
+  (`cloud_runner/run-poshmark.cjs`) using `impit` and a `tough-cookie` jar, with an optional sticky residential proxy (`ANTEROOM_CLOUD_PROXY_URL`)
   and per-Machine concurrency cap (`ANTEROOM_CLOUD_MAX_CONCURRENCY`, default 4).
   Write-ahead operation journals persist to Postgres `cloud_operation_journals`, and
   each active listing/promotion pins its executor (`cloud` vs `chrome`) so recovery,
@@ -188,7 +178,6 @@ response format, and outcome without recording URLs, bodies, or cookies.
   before each delist; approved photos are loaded directly from `photo_store()` with
   SHA-256 verification.
 
-Depop sign-ins are verified by the worker before replacing Vault credentials.
 Depop offers follow the seller's saved rule settings in Chrome. Sellers can
 turn paused Depop offer rules back on after connecting Chrome. Verified cloud
 reconnects can still resume Poshmark rules paused by a cloud disconnect.

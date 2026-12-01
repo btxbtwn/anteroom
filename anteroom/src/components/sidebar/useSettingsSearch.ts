@@ -12,6 +12,7 @@ export type SettingsSearch = ReturnType<typeof useSettingsSearch>;
 export function useSettingsSearch(
   settingsMode: boolean,
   onSettingsSearchResult: (item: SettingsSearchItem) => void,
+  visible = true,
 ) {
   const [settingsQuery, setSettingsQuery] = useState("");
   const [activeResultIndex, setActiveResultIndex] = useState(0);
@@ -36,7 +37,7 @@ export function useSettingsSearch(
   }, [settingsResults.length]);
 
   useEffect(() => {
-    if (!settingsMode) return;
+    if (!settingsMode || !visible) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target;
@@ -55,7 +56,7 @@ export function useSettingsSearch(
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settingsMode]);
+  }, [settingsMode, visible]);
 
   const clearSettingsSearch = useCallback(() => {
     setSettingsQuery("");

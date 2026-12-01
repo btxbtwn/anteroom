@@ -11,7 +11,9 @@ import { AntAvatar } from "../components/AntAvatar";
 import { ListingSession } from "../components/listingSession";
 import { HostedSetupChecklist, SetupChecklist } from "../components/SetupChecklist";
 import { ListingSidebar } from "../components/ListingSidebar";
+import { ListingItemPager } from "../components/ListingItemPager";
 import { AssistantThreadPanel } from "../components/sidebar/AssistantThreadPanel";
+import { BulkRunBanner } from "../components/sidebar/BulkSelection";
 import { DraftScheduleTag } from "../components/sidebar/ListingBits";
 import { NavRail } from "../components/sidebar/NavRail";
 import { ArrowLeftIcon, HistoryIcon, PlusIcon, SearchIcon, SquarePenIcon } from "lucide-react";
@@ -67,6 +69,7 @@ import {
 import { ListingChatPane, ListingEditorPane, pageLoading, type ListingPaneActions } from "./ListingPanes";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { setListingSearch, useListingSearch } from "../components/sidebar/listingSearch";
+import { syncFollowedListing } from "../components/sidebar/sidebarFilters";
 import { prefetchListingReads } from "../api/navigationQueries";
 import { prefetchPageReads } from "../api/pageQueries";
 
@@ -298,6 +301,10 @@ export function App() {
   }, [status]);
 
   const selectedListing = conversations?.find((listing: { id: string }) => listing.id === selectedConvId);
+  const openListingId = activeView === "listings" ? selectedConvId : null;
+  useLayoutEffect(() => {
+    syncFollowedListing(openListingId, openListingId ? selectedListing : undefined);
+  }, [openListingId, selectedListing]);
   const workspaceTitle = activeView === "home"
     ? "Today"
     : activeView === "settings"
@@ -778,6 +785,9 @@ export function App() {
     ? <MarketplaceActivity jobs={queue.data?.jobs} checkedAt={queue.dataUpdatedAt} onOpen={openListing} />
     : null;
 
+  const sidebarBulkBarHidden = isMobile ? !mobileListOpen : sidebarHidden || activeView === "settings";
+  const bulkBanner = bulk.running && sidebarBulkBarHidden ? <BulkRunBanner bulk={bulk} /> : null;
+
   const listingSchedule = activeView === "listings" && !mobileListOpen && selectedListing?.scheduled_publish_at ? (
     <div role="status" aria-label="Draft schedule" className="shrink-0 border-b border-border px-3 py-2">
       <DraftScheduleTag publishAt={selectedListing.scheduled_publish_at} />
@@ -790,6 +800,17 @@ export function App() {
       <WorkspaceTopbar
         accountControls={isMobile ? undefined : runtime.accountControls}
         activity={isMobile ? undefined : activity}
+        navigation={
+          !isMobile && activeView === "listings" && selectedConvId ? (
+            <ListingItemPager
+              conversations={conversations}
+              selectedConvId={selectedConvId}
+              active={true}
+              variant="desktop"
+              onSelect={openListing}
+            />
+          ) : undefined
+        }
         crumbs={crumbs}
         sidebarOpen={!sidebarHidden}
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
@@ -837,40 +858,39 @@ export function App() {
             onOpenSettings={openSettings}
           />
         )}
-        {sidebarHidden ? null : (
-          <ListingSidebar
-            conversations={conversations}
-            loadFailed={inventoryFailed}
-            selectedConvId={selectedConvId}
-            activeView={activeView}
-            settingsSection={settingsSection}
-            mobileOpen={!isMobile || mobileListOpen}
-            emptyState={
-              isMobile && activeView === "listings" && !selectedConvId && !needsSetup && runtime.hosted && status !== undefined && conversations !== undefined && conversations.length === 0 ? (
-                <HostedSetupChecklist
-                  managedAI={runtime.features.has("managed_ai")}
-                  providerConfigured={providerConfigured}
-                  creating={createConv.isPending}
-                  onOpenProviders={openProviders}
-                  onOpenConnections={openConnections}
-                  onCreate={createListing}
-                />
-              ) : undefined
-            }
-            onSearch={openSidebarForSearch}
-            onSelect={openListing}
-            onDelete={deleteListing}
-            onCreate={createListing}
-            creating={createConv.isPending}
-            onToggleInventoryTable={toggleInventoryTable}
-            onOpenMobileNav={() => setMobileNavOpen(true)}
-            onCloseSettings={closeSettings}
-            onSettingsSectionChange={handleSettingsSectionChange}
-            onSettingsSearchResult={handleSettingsSearchResult}
-            onEditPhotos={startPhotoBatch}
-            bulk={bulk}
-          />
-        )}
+        <ListingSidebar
+          conversations={conversations}
+          loadFailed={inventoryFailed}
+          selectedConvId={selectedConvId}
+          activeView={activeView}
+          settingsSection={settingsSection}
+          hidden={sidebarHidden}
+          mobileOpen={!isMobile || mobileListOpen}
+          emptyState={
+            isMobile && activeView === "listings" && !selectedConvId && !needsSetup && runtime.hosted && status !== undefined && conversations !== undefined && conversations.length === 0 ? (
+              <HostedSetupChecklist
+                managedAI={runtime.features.has("managed_ai")}
+                providerConfigured={providerConfigured}
+                creating={createConv.isPending}
+                onOpenProviders={openProviders}
+                onOpenConnections={openConnections}
+                onCreate={createListing}
+              />
+            ) : undefined
+          }
+          onSearch={openSidebarForSearch}
+          onSelect={openListing}
+          onDelete={deleteListing}
+          onCreate={createListing}
+          creating={createConv.isPending}
+          onToggleInventoryTable={toggleInventoryTable}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          onCloseSettings={closeSettings}
+          onSettingsSectionChange={handleSettingsSectionChange}
+          onSettingsSearchResult={handleSettingsSearchResult}
+          onEditPhotos={startPhotoBatch}
+          bulk={bulk}
+        />
         {sidebarHidden ? null : (
           <PanelResizeHandle
             label="Resize listings sidebar"
@@ -900,6 +920,15 @@ export function App() {
             )}
             <div className="mobile-workspace-title" data-mobile-title>{workspaceTitle}</div>
             {isMobile && activity}
+            {isMobile && activeView === "listings" && selectedConvId ? (
+              <ListingItemPager
+                conversations={conversations}
+                selectedConvId={selectedConvId}
+                active={!mobileListOpen}
+                variant="mobile"
+                onSelect={openListing}
+              />
+            ) : null}
             {activeView === "assistant" && hasChats ? (
               <button
                 type="button"
@@ -938,9 +967,11 @@ export function App() {
               </div>
             ) : null}
           </header>
+          {isMobile && bulkBanner}
           {isMobile && listingSchedule}
           <div className="workspace-body">
             <main className="panel main-panel" ref={mainPanelRef}>
+              {!isMobile && bulkBanner}
               {!isMobile && listingSchedule}
               <ErrorBoundary label="This page" resetKey={activeView === "settings" ? `settings:${settingsSection}` : activeView}>
                 {activeView === "home" ? (

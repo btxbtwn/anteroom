@@ -18,9 +18,24 @@ import { usePhoneLayout } from "../lib/usePhoneLayout";
 import { cn } from "../lib/utils";
 import { editorTabs } from "./editorTabs";
 import { formatMoney } from "./analyticsFormat";
-import { LISTING_SORTS, LISTING_STATUS_LABELS, LISTING_STATUS_TABS, emptyTabLabel, statusCounts, matchesSearch, statusForSort, type ListingSortId, type ListingStatusFilter } from "./inventoryFilters";
+import {
+  LISTING_SORTS,
+  LISTING_STATUS_LABELS,
+  LISTING_STATUS_TABS,
+  activeFilterChips,
+  emptyTabLabel,
+  inStatusTab,
+  matchesSearch,
+  noMatchingListingsMessage,
+  removeActiveFilter,
+  statusCounts,
+  statusForSort,
+  type ListingSortId,
+  type ListingStatusFilter,
+} from "./inventoryFilters";
 import { marketplacePrice, marketplacePriceDescription } from "./inventoryPrices";
 import { inventoryRows, listedCounts, marketplaceCell, type MarketplaceCellKind } from "./inventoryTable";
+import { ActiveFilterChips } from "./ListingFilters";
 import { MarketplaceLogo } from "./MarketplaceLogo";
 import { marketplaceName } from "./marketplaceNames";
 import { InventoryLoadError, MarketplaceSheetView } from "./MarketplaceSheetView";
@@ -28,6 +43,7 @@ import { DraftScheduleTag, ListingThumb } from "./sidebar/ListingBits";
 import { displayCoverUrl } from "./sidebar/coverSrc";
 import type { Listing } from "./sidebar/listingShelves";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Skeleton } from "./ui/skeleton";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
@@ -35,8 +51,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { useInventoryReadiness } from "./useInventoryReadiness";
 import { FavoriteToggle } from "./favorites";
-import { InventoryTableFilters, NO_TABLE_FILTERS, tableFilterCount, type TableFilters } from "./InventoryTableFilters";
-import { inStatusTab } from "./inventoryFilters";
+import { InventoryTableFilters, NO_TABLE_FILTERS, type TableFilters } from "./InventoryTableFilters";
 import { EmptyRow, Panel, WorkspacePage } from "./WorkspacePage";
 import { setListingSearch, useListingSearch } from "./sidebar/listingSearch";
 import "./ebay/ebay.css";
@@ -114,7 +129,8 @@ export function InventoryTablePage({
   const { data: pricingRules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules });
   const { data: listingWarnings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
   const warnMissingSku = Boolean(listingWarnings?.missing_sku);
-  const needle = useDeferredValue(query).trim().toLowerCase();
+  const deferredQuery = useDeferredValue(query);
+  const needle = deferredQuery.trim().toLowerCase();
   const { data: marketplaceSettings } = useQuery({ queryKey: ["settings-marketplaces"], queryFn: api.settings.marketplaces });
   const { data: uiPrefs } = useQuery({ queryKey: ["settings-ui"], queryFn: api.settings.ui });
   const nameBySku = uiPrefs?.listing_names === "sku";
@@ -137,8 +153,22 @@ export function InventoryTablePage({
   const rows = useMemo(() => inventoryRows(all, needle, status, sort, tableFilters), [all, needle, status, sort, tableFilters]);
   const tabListings = useMemo(() => searched.filter((listing) => inStatusTab(listing, status)), [searched, status]);
   const listed = useMemo(() => listedCounts(rows, marketplaces), [rows, marketplaces]);
-  const hasTableFilters = tableFilterCount(tableFilters) > 0;
-  const emptyListMessage = hasTableFilters ? "No matching listings" : emptyTabLabel(status);
+  const tableChips = useMemo(() => activeFilterChips(tableFilters), [tableFilters]);
+  const isFiltered = Boolean(needle) || tableChips.length > 0;
+  const clearFiltersAndSearch = () => {
+    setTableFilters(NO_TABLE_FILTERS);
+    if (query) setListingSearch("");
+  };
+  const emptyListMessage = !all.length
+    ? "No listings yet"
+    : isFiltered
+      ? noMatchingListingsMessage(tableChips, deferredQuery)
+      : emptyTabLabel(status);
+  const emptyAction = all.length > 0 && isFiltered ? (
+    <Button variant="outline" size="sm" onClick={clearFiltersAndSearch}>
+      Clear filters
+    </Button>
+  ) : undefined;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line react/incompatible-library -- The app does not use the React Compiler; nothing memoizes this component.
@@ -179,57 +209,65 @@ export function InventoryTablePage({
           ))}
         </Tabs.List>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* One search box on screen: the sidebar's shares this text. */}
-          {sidebarSearch ? null : (
-            <InputGroup className="w-full sm:w-64">
-              <InputGroupAddon><SearchIcon /></InputGroupAddon>
-              <InputGroupInput
-                type="search"
-                value={query}
-                onChange={(event) => setListingSearch(event.target.value)}
-                placeholder="Search title, SKU or label"
-                aria-label="Search listings by title, SKU or label"
-              />
-            </InputGroup>
-          )}
-          <ToggleGroup
-            aria-label="Listing status"
-            value={[status]}
-            onValueChange={(next) => {
-              const value = next[0] as ListingStatusFilter | undefined;
-              if (value) setStatus(value);
-            }}
-          >
-            {LISTING_STATUS_TABS.map((tab) => (
-              <Toggle key={tab} value={tab}>
-                {LISTING_STATUS_LABELS[tab]}
-                {loading ? null : " "}
-                {loading ? null : <span className="text-2xs text-muted-foreground tabular-nums">{counts[tab] ?? 0}</span>}
-              </Toggle>
-            ))}
-          </ToggleGroup>
-          <InventoryTableFilters
-            listings={tabListings}
-            allListings={all}
-            preferredMarketplaces={marketplaceSettings?.selected ?? marketplaces}
-            filters={tableFilters}
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* One search box on screen: the sidebar's shares this text. */}
+            {sidebarSearch ? null : (
+              <InputGroup className="w-full sm:w-64">
+                <InputGroupAddon><SearchIcon /></InputGroupAddon>
+                <InputGroupInput
+                  type="search"
+                  value={query}
+                  onChange={(event) => setListingSearch(event.target.value)}
+                  placeholder="Search title, SKU or label"
+                  aria-label="Search listings by title, SKU or label"
+                />
+              </InputGroup>
+            )}
+            <ToggleGroup
+              aria-label="Listing status"
+              value={[status]}
+              onValueChange={(next) => {
+                const value = next[0] as ListingStatusFilter | undefined;
+                if (value) setStatus(value);
+              }}
+            >
+              {LISTING_STATUS_TABS.map((tab) => (
+                <Toggle key={tab} value={tab}>
+                  {LISTING_STATUS_LABELS[tab]}
+                  {loading ? null : " "}
+                  {loading ? null : <span className="text-2xs text-muted-foreground tabular-nums">{counts[tab] ?? 0}</span>}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+            <InventoryTableFilters
+              listings={tabListings}
+              allListings={all}
+              preferredMarketplaces={marketplaceSettings?.selected ?? marketplaces}
+              filters={tableFilters}
+              labelColors={uiPrefs?.label_colors}
+              pricingRulesOn={Boolean(pricingRules?.enabled)}
+              warnMissingSku={warnMissingSku}
+              onChange={setTableFilters}
+            />
+            <Select value={sort} onValueChange={(value) => {
+              if (!value) return;
+              const next = value as ListingSortId;
+              setSort(next);
+              setStatus(statusForSort(next, status));
+            }}>
+              <SelectTrigger aria-label="Sort listings" className="ms-auto w-56 max-sm:ms-0 max-sm:w-full">
+                <SelectValue>{LISTING_SORTS.find((item) => item.id === sort)?.label}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>{LISTING_SORTS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectPopup>
+            </Select>
+          </div>
+          <ActiveFilterChips
+            chips={tableChips}
             labelColors={uiPrefs?.label_colors}
-            pricingRulesOn={Boolean(pricingRules?.enabled)}
-            warnMissingSku={warnMissingSku}
-            onChange={setTableFilters}
+            onRemove={(chip) => setTableFilters(removeActiveFilter(tableFilters, chip))}
+            onClearAll={() => setTableFilters(NO_TABLE_FILTERS)}
           />
-          <Select value={sort} onValueChange={(value) => {
-            if (!value) return;
-            const next = value as ListingSortId;
-            setSort(next);
-            setStatus(statusForSort(next, status));
-          }}>
-            <SelectTrigger aria-label="Sort listings" className="ms-auto w-56 max-sm:ms-0 max-sm:w-full">
-              <SelectValue>{LISTING_SORTS.find((item) => item.id === sort)?.label}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>{LISTING_SORTS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectPopup>
-          </Select>
         </div>
 
         <Tabs.Panel ref={overviewContainerRef} value={currentTab} className="flex min-h-0 flex-1 flex-col">
@@ -243,7 +281,7 @@ export function InventoryTablePage({
                     <PhoneOverviewSkeleton />
                   ) : rows.length === 0 ? (
                     <div className="p-4">
-                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyListMessage}</EmptyRow>
+                      <EmptyRow action={emptyAction}>{emptyListMessage}</EmptyRow>
                     </div>
                   ) : (
                     <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
@@ -322,7 +360,9 @@ export function InventoryTablePage({
                     {loading ? (
                       <InventoryRowsSkeleton columns={columns} marketplaces={marketplaces.length} />
                     ) : rows.length === 0 ? (
-                      <EmptyRow>{!all.length ? "No listings yet" : needle ? "No matching listings" : emptyListMessage}</EmptyRow>
+                      <div className="p-4">
+                        <EmptyRow action={emptyAction}>{emptyListMessage}</EmptyRow>
+                      </div>
                     ) : (
                       <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                         {visible.map((item) => {
@@ -392,6 +432,7 @@ export function InventoryTablePage({
               allCount={all.length}
               needle={needle}
               emptyLabel={emptyListMessage}
+              emptyAction={emptyAction}
               loading={loading}
               loadFailed={loadFailed}
               loadError={loadError}

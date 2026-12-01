@@ -1,5 +1,6 @@
 /** Inventory filters and sorts over Studio's own listing rows. */
 
+import { marketplaceName } from "./marketplaceNames";
 import { soldAtMs } from "./sidebar/listingShelves";
 import { hasLiveListing, inventoryStatus, isHiddenImportedMarketplace, liveMarketplaces } from "./sidebar/listingStatus";
 
@@ -582,4 +583,235 @@ export function priceDriftCount(listings: FilterableListing[]): number {
 /** Listings without a SKU. */
 export function missingSkuCount(listings: FilterableListing[]): number {
   return listings.filter(missingSku).length;
+}
+
+export type ActiveFilterChipKind =
+  | "favorites"
+  | "marketplace"
+  | "notListed"
+  | "notListedMarketplace"
+  | "needsAction"
+  | "unsent"
+  | "missingSale"
+  | "inactive"
+  | "priceDrift"
+  | "missingSku"
+  | "staleDays"
+  | "label"
+  | "excludeLabel";
+
+export interface ActiveFilterChip {
+  key: string;
+  label: string;
+  removeLabel: string;
+  kind: ActiveFilterChipKind;
+  value?: string;
+}
+
+/**
+ * Every active filter in menu order, as removable chips shared by the sidebar
+ * and the inventory table.
+ */
+export function activeFilterChips(filters: Partial<ListingFilters>): ActiveFilterChip[] {
+  const chips: ActiveFilterChip[] = [];
+  if (filters.favorites) {
+    chips.push({
+      key: "favorites",
+      label: "Favorites",
+      removeLabel: "Remove Favorites filter",
+      kind: "favorites",
+    });
+  }
+  for (const id of filters.marketplaces || []) {
+    const name = marketplaceName(id);
+    const label = `Listed on ${name}`;
+    chips.push({
+      key: `marketplace:${id}`,
+      label,
+      removeLabel: `Remove ${label} filter`,
+      kind: "marketplace",
+      value: id,
+    });
+  }
+  if (filters.notListed) {
+    chips.push({
+      key: "not-listed",
+      label: "Not listed anywhere",
+      removeLabel: "Remove Not listed anywhere filter",
+      kind: "notListed",
+    });
+  }
+  for (const id of filters.notListedMarketplaces || []) {
+    const name = marketplaceName(id);
+    const label = `Not listed on ${name}`;
+    chips.push({
+      key: `not-listed-marketplace:${id}`,
+      label,
+      removeLabel: `Remove ${label} filter`,
+      kind: "notListedMarketplace",
+      value: id,
+    });
+  }
+  if (filters.needsAction) {
+    chips.push({
+      key: "needs-action",
+      label: "Needs action",
+      removeLabel: "Remove Needs action filter",
+      kind: "needsAction",
+    });
+  }
+  if (filters.unsent) {
+    chips.push({
+      key: "unsent",
+      label: "Unsent edits",
+      removeLabel: "Remove Unsent edits filter",
+      kind: "unsent",
+    });
+  }
+  if (filters.missingSale) {
+    chips.push({
+      key: "missing-sale",
+      label: "Missing sale details",
+      removeLabel: "Remove Missing sale details filter",
+      kind: "missingSale",
+    });
+  }
+  if (filters.inactive) {
+    chips.push({
+      key: "inactive",
+      label: "Inactive",
+      removeLabel: "Remove Inactive filter",
+      kind: "inactive",
+    });
+  }
+  if (filters.priceDrift) {
+    chips.push({
+      key: "price-drift",
+      label: "Price inconsistency",
+      removeLabel: "Remove Price inconsistency filter",
+      kind: "priceDrift",
+    });
+  }
+  if (filters.missingSku) {
+    chips.push({
+      key: "missing-sku",
+      label: "Missing SKU",
+      removeLabel: "Remove Missing SKU filter",
+      kind: "missingSku",
+    });
+  }
+  if (filters.staleDays && filters.staleDays > 0) {
+    const label = `Stale ${filters.staleDays}+ days`;
+    chips.push({
+      key: `stale:${filters.staleDays}`,
+      label,
+      removeLabel: `Remove ${label} filter`,
+      kind: "staleDays",
+    });
+  }
+  for (const rawLabel of filters.labels || []) {
+    const label = `Label: ${rawLabel}`;
+    chips.push({
+      key: `label:${rawLabel.toLowerCase()}`,
+      label,
+      removeLabel: `Remove ${label} filter`,
+      kind: "label",
+      value: rawLabel,
+    });
+  }
+  for (const rawLabel of filters.excludeLabels || []) {
+    const label = `Exclude label: ${rawLabel}`;
+    chips.push({
+      key: `exclude-label:${rawLabel.toLowerCase()}`,
+      label,
+      removeLabel: `Remove ${label} filter`,
+      kind: "excludeLabel",
+      value: rawLabel,
+    });
+  }
+  return chips;
+}
+
+/** Return a copy of `filters` with a single active filter chip removed. */
+export function removeActiveFilter<T extends Partial<ListingFilters>>(
+  filters: T,
+  chip: ActiveFilterChip,
+): T {
+  switch (chip.kind) {
+    case "favorites":
+      return { ...filters, favorites: false };
+    case "marketplace":
+      return {
+        ...filters,
+        marketplaces: (filters.marketplaces || []).filter((entry) => entry !== chip.value),
+      };
+    case "notListed":
+      return { ...filters, notListed: false };
+    case "notListedMarketplace":
+      return {
+        ...filters,
+        notListedMarketplaces: (filters.notListedMarketplaces || []).filter(
+          (entry) => entry !== chip.value,
+        ),
+      };
+    case "needsAction":
+      return { ...filters, needsAction: false };
+    case "unsent":
+      return { ...filters, unsent: false };
+    case "missingSale":
+      return { ...filters, missingSale: false };
+    case "inactive":
+      return { ...filters, inactive: false };
+    case "priceDrift":
+      return { ...filters, priceDrift: false };
+    case "missingSku":
+      return { ...filters, missingSku: false };
+    case "staleDays":
+      return { ...filters, staleDays: 0 };
+    case "label": {
+      const target = (chip.value || "").toLowerCase();
+      return {
+        ...filters,
+        labels: (filters.labels || []).filter((entry) => entry.toLowerCase() !== target),
+      };
+    }
+    case "excludeLabel": {
+      const target = (chip.value || "").toLowerCase();
+      return {
+        ...filters,
+        excludeLabels: (filters.excludeLabels || []).filter(
+          (entry) => entry.toLowerCase() !== target,
+        ),
+      };
+    }
+  }
+}
+
+function joinFilterNames(names: string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+}
+
+/**
+ * Seller-facing empty-list copy naming the active filters and/or search query,
+ * paired with a Clear filters button so the seller can recover in one click.
+ */
+export function noMatchingListingsMessage(
+  chips: readonly ActiveFilterChip[],
+  searchQuery = "",
+): string {
+  const trimmed = searchQuery.trim();
+  const filterNames = joinFilterNames(chips.map((chip) => chip.label));
+  if (trimmed && filterNames) {
+    return `No matching listings for "${trimmed}" with ${filterNames}.`;
+  }
+  if (trimmed) {
+    return `No matching listings for "${trimmed}".`;
+  }
+  if (filterNames) {
+    return `No matching listings for ${filterNames}.`;
+  }
+  return "No matching listings";
 }

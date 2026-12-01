@@ -2,13 +2,11 @@ import { marketplaceName } from "../marketplaceNames";
 import { ListingTemplatesDialog } from "../ListingTemplatesDialog";
 import { CopyListingDialog } from "../CopyListingDialog";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { useQueryClient } from "@tanstack/react-query";
 import { MarketplaceLogo } from "../MarketplaceLogo";
 import { LayoutTemplateIcon, CopyIcon, EllipsisIcon, PencilIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { FavoriteStar, useSetFavorite } from "../favorites";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { toastManager } from "../ui/toast";
 import { cn } from "../../lib/utils";
 import { confirmDialog } from "../../ui/confirmDialog";
 import { DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
@@ -17,6 +15,7 @@ import { statusIsListed } from "../fillLog/marketplaces";
 import { failedMarketplaces } from "../inventoryFilters";
 import { inventoryStatus, listedFromImport, listingRowPrice, marketplacesLabel, partialSale, quantityLabel, statusHint, withDirectListings } from "./listingStatus";
 import { compactRelativeTime, type Listing } from "./listingShelves";
+import { useRenameListing } from "./renameListing";
 import { prefetchListingReads } from "../../api/navigationQueries";
 import { preloadListingCode } from "../../app/pageLoaders";
 import { isBrowserLinkClick, listingHref } from "../../app/openListing";
@@ -90,20 +89,7 @@ export const ListingRow = memo(function ListingRow({
   const toggleFavorite = () => setFavorite.mutate({ id: listing.id, favorite: !favorite });
   const favoriteLabel = favorite ? "Remove from favorites" : "Add to favorites";
 
-  const renameListing = useMutation({
-    mutationFn: (nextTitle: string) => api.conversations.update(listing.id, { title: nextTitle }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      setRenaming(false);
-    },
-    onError: (err: Error) => {
-      toastManager.add({
-        type: "error",
-        title: "Could not rename the listing",
-        description: err.message || "Check your connection and try again.",
-      });
-    },
-  });
+  const renameListing = useRenameListing();
 
   // What the import recorded, plus Anteroom's own listings.
   const importedRows = useMemo(
@@ -165,11 +151,9 @@ export const ListingRow = memo(function ListingRow({
       return;
     }
     const next = draftTitle.trim();
-    if (!next || next === title) {
-      setRenaming(false);
-      return;
-    }
-    renameListing.mutate(next);
+    setRenaming(false);
+    if (!next || next === title) return;
+    renameListing.mutate({ id: listing.id, title: next });
   };
 
   useEffect(() => {
@@ -218,7 +202,6 @@ export const ListingRow = memo(function ListingRow({
               className="w-full bg-transparent p-0 text-base font-medium leading-snug text-sidebar-foreground outline-none"
               value={draftTitle}
               aria-label={`Rename ${title}`}
-              disabled={renameListing.isPending}
               onChange={(e) => setDraftTitle(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -330,7 +313,6 @@ export const ListingRow = memo(function ListingRow({
             className={actionClass}
             title="Rename listing"
             aria-label={`Rename ${title}`}
-            disabled={renameListing.isPending}
             onClick={(e) => {
               e.stopPropagation();
               startRename();
@@ -369,7 +351,7 @@ export const ListingRow = memo(function ListingRow({
               {favorite ? <StarOffIcon /> : <StarIcon />}
               {favoriteLabel}
             </MenuItem>
-            <MenuItem disabled={renameListing.isPending} onClick={startRename}>
+            <MenuItem onClick={startRename}>
               <PencilIcon />
               Rename
             </MenuItem>
