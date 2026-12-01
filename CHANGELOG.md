@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1382 — 2026-12-01
+
+- Your hosted account's Chrome relay no longer attempts database timing writes for promotion previews and like checks that don't belong to a listing job, avoiding unnecessary database errors.
+
 ## 0.1.1381 — 2026-12-01
 
 - Keep the account-settings tests aligned with Depop and Mercari connecting through Chrome and Poshmark supporting Cloud.

@@ -1,1 +1,0 @@
-- Your hosted account's Chrome relay no longer attempts database timing writes for promotion previews and like checks that don't belong to a listing job, avoiding unnecessary database errors.
