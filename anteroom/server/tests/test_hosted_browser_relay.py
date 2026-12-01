@@ -225,6 +225,164 @@ def test_a_replys_timing_is_kept_on_its_job(cloud, signing_keys):  # noqa: F811
     assert recorded['queued_ms'] >= 0 and recorded['total_ms'] >= recorded['queued_ms']
 
 
+def test_record_timing_skips_missing_job_without_fk_error_and_records_existing_job():
+    import uuid
+    from sqlalchemy import event, select, text
+
+    from anteroom.database import SessionLocal, engine
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.job import Job, JobEvent
+    from anteroom.routes.hosted_browser_relay import _record_timing
+
+    if engine.dialect.name == 'sqlite':
+        with engine.connect() as connection:
+            assert connection.execute(text('PRAGMA foreign_keys')).scalar() == 1
+
+    statements: list[str] = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        for synthetic_id, command_type in [
+            ('promotion-batch-1', 'marketplace.promotion_check'),
+            ('likes-auto-1', 'marketplace.like_events'),
+            ('deleted-or-unknown-job', 'marketplace.promotion_result'),
+        ]:
+            _record_timing({'job_id': synthetic_id, 'type': command_type, 'queued_ms': 4, 'total_ms': 19})
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+    assert not any('job_events' in sql and 'INSERT' in sql.upper() for sql in statements)
+    assert not any('listing_snapshot' in sql for sql in statements)
+
+    conv_id = f'conv-timing-{uuid.uuid4().hex[:8]}'
+    job_id = f'job-timing-{uuid.uuid4().hex[:8]}'
+    with SessionLocal() as db:
+        db.add(Conversation(id=conv_id, title='Jacket'))
+        db.add(Job(id=job_id, conversation_id=conv_id, approved_revision_id='rev-1',
+                   listing_snapshot={}, status='dispatched', current_step='native_poshmark_delete'))
+        db.commit()
+
+    _record_timing({'job_id': job_id, 'type': 'marketplace.delete', 'queued_ms': 7, 'total_ms': 42,
+                    'photos_ms': 10, 'photo_bytes': 2048, 'chrome_ms': 25})
+
+    with SessionLocal() as db:
+        events = db.scalars(select(JobEvent).where(JobEvent.job_id == job_id)).all()
+    assert len(events) == 1
+    assert events[0].event_type == 'relay_timing'
+    assert events[0].step == 'marketplace.delete'
+    assert events[0].payload == {'type': 'marketplace.delete', 'queued_ms': 7, 'total_ms': 42,
+                                 'photos_ms': 10, 'photo_bytes': 2048, 'chrome_ms': 25}
+
+
+def test_synthetic_promotion_and_like_commands_do_not_track_job_timing():
+    async def scenario():
+        relay = hosted_browser_relay.BrowserRelay(USER_ID)
+        caps = {MARKETPLACE_ACTIONS, hosted_browser_relay.MARKETPLACE_PROMOTIONS}
+        relay.note_seen(caps)
+
+        non_job_commands = [
+            {'type': 'marketplace.promotion_check', 'job_id': 'promotion-batch-1', 'message_id': '1' * 32,
+             'payload': {'marketplace': 'poshmark', 'action': 'offer', 'listing_id': 'a' * 24, 'discount_percent': 10}},
+            {'type': 'marketplace.like_events', 'job_id': 'likes-auto-1', 'message_id': '2' * 32,
+             'payload': {'marketplace': 'poshmark'}},
+            {'type': 'marketplace.promote', 'job_id': 'promo-account-1', 'message_id': '3' * 32,
+             'payload': {'marketplace': 'poshmark', 'action': 'follow', 'listing_id': '__account__', 'confirm': True}},
+            {'type': 'marketplace.promotion_result', 'job_id': 'promotion-row-1', 'message_id': '4' * 32,
+             'payload': {'action_id': 'row-1'}},
+        ]
+        for command in non_job_commands:
+            assert await relay.deliver_local(command)
+            assert await relay.next_message(caps, 0) is not None
+            assert relay.timing(command['message_id']) is None
+
+        real_job_commands = [
+            {'type': 'marketplace.delete', 'job_id': 'job-real-1', 'message_id': '5' * 32,
+             'payload': {'marketplace': 'poshmark', 'listing_id': 'a' * 24, 'confirm': True}},
+            {'type': 'marketplace.promote', 'job_id': 'job-real-2', 'message_id': '6' * 32,
+             'payload': {'marketplace': 'poshmark', 'action': 'share', 'listing_id': 'a' * 24, 'confirm': True}},
+        ]
+        for command in real_job_commands:
+            assert await relay.deliver_local(command)
+            assert await relay.next_message(caps, 0) is not None
+            timing = relay.timing(command['message_id'])
+            assert timing is not None
+            assert timing['job_id'] == command['job_id']
+            assert timing['type'] == command['type']
+
+    asyncio.run(scenario())
+
+
+def test_hosted_reply_for_synthetic_ids_skips_db_write_without_fk_error(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from sqlalchemy import event, text
+    from anteroom.routes import hosted_browser_relay as route
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    hosted_browser_relay._relays.clear()
+    relay = hosted_browser_relay.relay_for(USER_ID)
+    caps = frozenset({MARKETPLACE_ACTIONS, hosted_browser_relay.MARKETPLACE_PROMOTIONS})
+    relay._seen_at, relay._capabilities = time.monotonic(), caps
+
+    recorded_calls: list[dict] = []
+    original_record_timing = route._record_timing
+
+    def spy_record_timing(timing: dict) -> None:
+        recorded_calls.append(dict(timing))
+        original_record_timing(timing)
+
+    monkeypatch.setattr(route, '_record_timing', spy_record_timing)
+
+    statements: list[str] = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        cases = [
+            ('c' * 32, 'marketplace.promotion_check', 'promotion-batch-1',
+             {'marketplace': 'poshmark', 'action': 'offer', 'listing_id': 'a' * 24, 'discount_percent': 10}, False),
+            ('d' * 32, 'marketplace.like_events', 'likes-auto-1',
+             {'marketplace': 'poshmark'}, False),
+            ('e' * 32, 'marketplace.promotion_result', 'missing-job-uuid',
+             {'action_id': 'row-1'}, True),
+        ]
+        for request_id, command_type, job_id, payload, expect_lookup in cases:
+            recorded_calls.clear()
+
+            async def send(rid=request_id, ctype=command_type, jid=job_id, body=payload):
+                waiter = relay.register_wait(rid, jid)
+                assert await relay.send_message({'type': ctype, 'job_id': jid, 'message_id': rid, 'payload': body})
+                return waiter
+
+            waiter = asyncio.run_coroutine_threadsafe(send(), loop).result(5)
+            command = client.get('/api/browser-relay/next?capabilities=marketplace.actions,marketplace.promotions',
+                                 headers=alice)
+            assert command.status_code == 200 and command.json()['message_id'] == request_id
+            reply = client.post('/api/browser-relay/replies', headers=alice, json={
+                'request_id': request_id, 'payload': {'ok': True, 'events': []},
+                'timing': {'photos_ms': 0, 'photo_bytes': 0, 'chrome_ms': 12},
+            })
+            assert reply.status_code == 200
+            assert asyncio.run_coroutine_threadsafe(asyncio.wait_for(waiter, 5), loop).result(6) == {'ok': True, 'events': []}
+            assert bool(recorded_calls) is expect_lookup
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+
+    assert not any('job_events' in sql and 'INSERT' in sql.upper() for sql in statements)
+    with engine.connect() as connection:
+        count = connection.execute(text("SELECT COUNT(*) FROM job_events WHERE job_id IN ('promotion-batch-1', 'likes-auto-1', 'missing-job-uuid')")).scalar()
+    assert count == 0
+
+
 async def _send(relay):
     request_id = 'a' * 32
     waiter = relay.register_wait(request_id, 'job1')
