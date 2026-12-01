@@ -304,6 +304,154 @@ def test_deploy_needs_ci_on_every_merge_since_production(
         assert "nearest merge" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("ci", "code", "deferred"),
+    [
+        # Queued or running: stop without deploying; that CI run's pass deploys.
+        ({"m1": ("queued", ""), "m2": ("completed", "success")}, 0, True),
+        ({"m1": ("completed", "success"), "m2": ("in_progress", "")}, 0, True),
+        # A failed or cancelled merge fails the deploy even while another is pending.
+        ({"m1": ("completed", "failure"), "m2": ("queued", "")}, 1, False),
+        ({"m1": ("queued", ""), "m2": ("completed", "failure")}, 1, False),
+        ({"m1": ("completed", "cancelled"), "m2": ("completed", "success")}, 1, False),
+        ({"m1": ("completed", "success"), "m2": ("completed", "success")}, 0, False),
+        # No CI run at all is not "pending": it keeps its own short grace, then fails.
+        ({"m1": ("missing", ""), "m2": ("completed", "success")}, 1, False),
+        ({"m1": ("missing", ""), "m2": ("queued", "")}, 1, False),
+    ],
+)
+def test_a_deploy_ci_started_defers_instead_of_waiting_for_pending_ci(
+    main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys, ci, code, deferred
+) -> None:
+    shas = main_since_production
+    gate = _load_gate()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "0", "--defer-pending"])
+    monkeypatch.setattr(gate, "production_commit", lambda repo: shas["production"])
+    monkeypatch.setattr(gate, "ci_state", lambda repo, sha: {shas[name]: state for name, state in ci.items()}[sha])
+    monkeypatch.setattr(gate, "verify_push_coverage", lambda *args, **kwargs: ("unknown", "no push run"))
+
+    def no_polling(seconds):
+        raise AssertionError("a deferred deploy must not poll")
+
+    monkeypatch.setattr(gate.time, "sleep", no_polling)
+    assert gate.main() == code
+    written = output.read_text() if output.exists() else ""
+    assert ("deferred=true" in written) is deferred
+    out = capsys.readouterr().out
+    if deferred:
+        # It authorizes nothing: no recovery_checkpoint output, so no later step could run.
+        assert "recovery_checkpoint" not in written
+        assert "::notice title=Deploy deferred::" in out and "Nothing was built, migrated or rolled out" in out
+    elif code == 0:
+        assert written == "recovery_checkpoint=false\n"
+
+
+def test_a_manual_deploy_still_waits_for_pending_ci(
+    main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shas = main_since_production
+    gate = _load_gate()
+    output = tmp_path / "github-output"
+    polls = []
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "60", "--interval", "0"])
+    monkeypatch.setattr(gate, "production_commit", lambda repo: shas["production"])
+    monkeypatch.setattr(gate, "ci_state", lambda repo, sha: ("completed", "success") if polls or sha == shas["m2"] else ("queued", ""))
+    monkeypatch.setattr(gate.time, "sleep", polls.append)
+    assert gate.main() == 0
+    assert polls == [0]
+    assert output.read_text() == "recovery_checkpoint=false\n"
+
+
+def test_ci_results_in_any_order_ship_the_newest_tested_commit_once_all_passed(
+    main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Deploy runs as the workflow starts them: one per passed push CI run, each deferring or shipping."""
+    shas = main_since_production
+    wait, gate = _load_gate(), _load_script("deploy-gate")
+    ci: dict[str, tuple[str, str]] = {shas[name]: ("queued", "") for name in ("m1", "m2", "release")}
+    world = {"production": shas["production"]}
+    shipped: list[str] = []
+    monkeypatch.setattr(wait, "production_commit", lambda repo: world["production"])
+    monkeypatch.setattr(wait, "ci_state", lambda repo, sha: ci[sha])
+    monkeypatch.setattr(wait.time, "sleep", lambda seconds: pytest.fail("polled"))
+
+    def finish(name: str, conclusion: str) -> str:
+        """CI finishes on a commit; the workflow starts a deploy run only when it passed."""
+        ci[shas[name]] = ("completed", conclusion)
+        if conclusion != "success":
+            return "no deploy run"
+        # m1 changed the app, so its notes are pending until the release commit.
+        target, _ = gate.choose(gate.candidates(shas[name]), {shas["m1"]}.__contains__, ci.__getitem__)
+        if target is None:
+            return "skipped"
+        output = tmp_path / f"output-{len(list(tmp_path.glob('output-*')))}"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", target, "--timeout", "0", "--defer-pending"])
+        if wait.main():
+            return "failed"
+        if "deferred=true" in output.read_text():
+            return "deferred"
+        world["production"] = target
+        shipped.append(target)
+        return "shipped"
+
+    # Out of order: the release commit's small CI passes while both merges still wait for runners.
+    assert finish("release", "success") == "deferred"
+    # m2 passes; the newest tested commit is still the release, and m1 below it is still queued.
+    assert finish("m2", "success") == "deferred"
+    assert shipped == []
+    # m1 fails: no deploy run starts, and a re-run that passes ships the newest tested commit.
+    assert finish("m1", "failure") == "no deploy run"
+    assert finish("m1", "success") == "shipped"
+    assert shipped == [shas["release"]]
+    # A duplicate or late (superseded) run for an older commit never moves production backwards.
+    assert finish("m2", "success") == "shipped"
+    assert shipped == [shas["release"], shas["release"]]
+
+
+def test_a_failed_merge_blocks_the_deploy_a_later_pass_starts(
+    main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    shas = main_since_production
+    gate = _load_gate()
+    ci = {shas["m1"]: ("completed", "failure"), shas["m2"]: ("completed", "success")}
+    monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "0", "--defer-pending"])
+    monkeypatch.setattr(gate, "production_commit", lambda repo: shas["production"])
+    monkeypatch.setattr(gate, "ci_state", lambda repo, sha: ci[sha])
+    assert gate.main() == 1
+    assert f"CI on {shas['m1'][:8]} finished as 'failure', and this deploy ships its code" in capsys.readouterr().out
+
+
+def test_only_passed_ci_for_a_push_to_this_repositorys_main_starts_a_deploy() -> None:
+    deploy = workflow("deploy-hosted.yml")
+    assert deploy["on"]["workflow_run"] == {"workflows": ["CI"], "types": ["completed"], "branches": ["main"]}
+    job = deploy["jobs"]["deploy"]
+    assert " ".join(job["if"].split()) == (
+        "github.event_name == 'workflow_dispatch' || "
+        "(github.event.workflow_run.conclusion == 'success' && "
+        "github.event.workflow_run.event == 'push' && "
+        "github.event.workflow_run.head_branch == 'main' && "
+        "github.event.workflow_run.head_repository.full_name == github.repository)"
+    )
+    # The protected environment and its main-only rule still guard every secret.
+    assert job["environment"] == "production"
+    steps = job["steps"]
+    wait = next(step for step in steps if step.get("id") == "wait")
+    # Only a run CI started defers; a manual run waits as before.
+    assert wait["env"]["DEFER"] == "${{ github.event_name == 'workflow_run' && '--defer-pending' || '' }}"
+    assert wait["run"].endswith('--repo "$GITHUB_REPOSITORY" $DEFER')
+    # The gate and the wait read GitHub with the read-only workflow token; no
+    # step before them, and neither of them, sees a production secret.
+    before = steps[: steps.index(wait) + 1]
+    assert all("secrets." not in json.dumps(step) for step in before)
+    # Every step that can reach production is skipped on a deferred run.
+    assert all("steps.wait.outputs.deferred != 'true'" in step["if"] for step in steps[steps.index(wait) + 1 :])
+    assert "Record the deployed commit" == steps[-1]["name"]
+
+
 def test_production_commit_is_the_last_recorded_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
     gate = _load_gate()
     deployed = "d" * 40
@@ -351,7 +499,13 @@ def test_deploy_fetches_main_and_gates_it_before_anything_else() -> None:
     assert steps[0]["with"]["ref"] == "main"
     assert steps[0]["with"]["persist-credentials"] == "false"
     assert "deploy-gate.py" in steps[1]["run"]
-    assert all(step.get("if") == "steps.gate.outputs.skip != 'true'" for step in steps[2:])
+    assert steps[2]["name"] == "Wait for CI on the code being shipped"
+    assert steps[2]["if"] == "steps.gate.outputs.skip != 'true'"
+    # Nothing after the wait runs when the gate skipped or the wait deferred.
+    assert all(
+        step.get("if") == "steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'"
+        for step in steps[3:]
+    )
 
 
 T, M, R, N = "t" * 40, "m" * 40, "r" * 40, "n" * 40

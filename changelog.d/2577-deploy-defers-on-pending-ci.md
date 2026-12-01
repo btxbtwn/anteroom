@@ -1,0 +1,1 @@
+- Updates reach myanteroom.com sooner on busy days: a release no longer fails just because its final checks were still waiting in line.

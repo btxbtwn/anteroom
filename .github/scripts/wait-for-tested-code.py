@@ -20,6 +20,13 @@ recorded with a "Deployed commit" notice. Without one, only the nearest merge
 is checked. It exits 1 if a check fails, is cancelled, never appears or does
 not finish in time.
 
+With ``--defer-pending`` (a deploy that CI started) it does not wait for a CI
+run that is queued or running. It writes ``deferred=true`` and exits 0, and the
+workflow builds, migrates and rolls out nothing: every CI run on main that
+passes starts its own deploy run, so the run that finishes last starts the
+deploy that ships. A failed or cancelled check still exits 1, and a merge with
+no CI run still gets ten minutes to register one before it does.
+
 When recorded and live production are still on 2334fe2f (0.1.1286), the
 push CI failure on #2257 (cc22db3f, phone-webkit e2e/chatStreaming.e2e.ts;
 fixed in #2291 / 9c5df2f6) may be superseded only after all other commits in
@@ -988,6 +995,11 @@ def main() -> int:
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--timeout", type=int, default=40 * 60)
     parser.add_argument("--interval", type=int, default=30)
+    parser.add_argument(
+        "--defer-pending",
+        action="store_true",
+        help="Stop without deploying when CI is queued or running, instead of waiting for it.",
+    )
     parser.add_argument("--health-url", default=os.environ.get("HEALTH_URL", ""))
     parser.add_argument("--reconcile-live-base", action="store_true")
     parser.add_argument("--fly-app", default=os.environ.get("FLY_APP", ""))
@@ -1135,6 +1147,19 @@ def main() -> int:
                 f"verification checkpoint {report['target'][:8]} (run {report['run_id']} attempt {report['attempt']}, "
                 f"receipt artifact {report['receipt_artifact_id']}; live base {report['production_base'][:8]} "
                 f"confirmed at {report['live_base_version']}). Every other commit through {head_sha[:8]} passed push CI."
+            )
+            return 0
+        if args.defer_pending and not missing_since:
+            # Everything left has a CI run that is queued or running. Each one
+            # that passes starts its own deploy run, so holding a runner to
+            # poll adds nothing; only a merge with no run at all keeps waiting,
+            # for the ten minutes above.
+            _write_github_output("deferred", "true")
+            listed = ", ".join(f"{sha[:8]} ({status})" for sha, status in waiting)
+            print(
+                f"::notice title=Deploy deferred::CI has not finished on {listed}. Nothing was built, migrated "
+                "or rolled out. The deploy starts again when one of those CI runs passes; a failed one is "
+                "reported by the next deploy run."
             )
             return 0
         # Recheck accepted coverage on every poll, including the final poll.

@@ -30,11 +30,16 @@ env:
 jobs:
   deploy:
     name: Migrate and deploy
-    # Only pushes to main that passed CI. Pull request runs never deploy.
+    # Only a passed CI run for a push to this repository's main. Pull request
+    # runs and runs from a fork never deploy. The event only starts the run:
+    # the gate below reads main and GitHub's results for ci.yml itself to
+    # choose and check what ships.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push')
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     # One deploy at a time and never cancelled mid-migration or mid-rollout.
     # On the job, not the workflow: a run whose job is skipped above (failed or
     # pull request CI) must not join the group and replace a queued deploy.
@@ -77,13 +82,17 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # A deploy that CI started does not wait for CI that is queued or
+          # running: it ends here as deferred, and the CI run that passes last
+          # starts the deploy that ships. A manual run waits, as before.
+          DEFER: ${{ github.event_name == 'workflow_run' && '--defer-pending' || '' }}
         # Every merge since the commit production runs (the last "Deployed
         # commit" notice) must have passed CI: CI on main checks only what each
         # merge changed. A release commit's merge may still be running.
-        run: python3 .github/scripts/wait-for-tested-code.py --repo "$GITHUB_REPOSITORY"
+        run: python3 .github/scripts/wait-for-tested-code.py --repo "$GITHUB_REPOSITORY" $DEFER
 
       - name: Check deploy secrets
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -100,20 +109,20 @@ jobs:
           exit "$missing"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         with:
           python-version: "3.12"
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         with:
           version: "0.12.13"
 
       - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1.6
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
 
       - name: Install the hosted server
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         working-directory: anteroom
         run: ./scripts/install-locked.sh python hosted
 
@@ -121,7 +130,7 @@ jobs:
       # build push, migration, or rollout that live web/worker Machines and the
       # live Postgres Alembic revision still match the proven pre-recovery base.
       - name: Reconcile live production base for recovery
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -146,7 +155,7 @@ jobs:
 
       - name: Build the image
         id: image
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
@@ -160,7 +169,7 @@ jobs:
           echo "ref=registry.fly.io/${FLY_APP}:${label}" >> "$GITHUB_OUTPUT"
 
       - name: Apply pending migrations
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         working-directory: anteroom
         env:
           # Session pooler (port 5432) URI for the migration login. Never the
@@ -181,7 +190,7 @@ jobs:
           python -m alembic current
 
       - name: Refresh category trees when the seed changed
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         working-directory: anteroom
         env:
           ANTEROOM_MIGRATION_DATABASE_URL: ${{ secrets.ANTEROOM_MIGRATION_DATABASE_URL }}
@@ -192,7 +201,7 @@ jobs:
         run: ./scripts/category-trees.sh import --if-changed --database-url-env ANTEROOM_MIGRATION_DATABASE_URL
 
       - name: Deploy to Fly.io
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           IMAGE: ${{ steps.image.outputs.ref }}
@@ -207,7 +216,7 @@ jobs:
           done
 
       - name: Confirm the live version
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           VERSION: ${{ steps.gate.outputs.version }}
         run: |
@@ -227,7 +236,7 @@ jobs:
       # The public URL reaches only the web Machines; this also covers process
       # groups without a public service, such as a background worker.
       - name: Confirm every Machine runs the new image
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           LABEL: ${{ steps.image.outputs.label }}
@@ -246,7 +255,7 @@ jobs:
           exit 1
 
       - name: Verify seller inventory and draft save
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         timeout-minutes: 2
         env:
           HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
@@ -256,7 +265,7 @@ jobs:
       # The next deploy reads this notice to find the commit production runs
       # (.github/scripts/wait-for-tested-code.py).
       - name: Record the deployed commit
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         run: echo "::notice title=Deployed commit::$(git rev-parse HEAD)"
 
   notify:
