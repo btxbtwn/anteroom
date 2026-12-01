@@ -1,0 +1,1 @@
+- Post-sale delist retries pause while a marketplace is signed out or unreachable from Chrome. Sold items stay visible in Needs Attention, and eligible retries resume when the connection returns.

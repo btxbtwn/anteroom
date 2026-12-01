@@ -249,8 +249,8 @@ async def run(*, session_factory=None) -> None:
 
     At most once a minute per seller, one item after another. The seller's setting
     is read again before each item, and each delist names the exact listing the
-    sale left up. A delist that fails is recorded on the item and tried again
-    later; nothing here raises.
+    sale left up. Failed delists retry when due and the marketplace can
+    be reached. A signed-out marketplace stays in Needs Attention.
     """
     key = _seller_key()
     now = time.monotonic()
@@ -275,10 +275,21 @@ async def run(*, session_factory=None) -> None:
             with session_factory() as db:
                 return _sweep(db, act=enabled)
 
-        for conv_id, sale_id, targets in await asyncio.to_thread(sweep):
+        due = await asyncio.to_thread(sweep)
+        if not due:
+            return
+        markets = {name for _, _, targets in due for name in targets}
+        server_side, chrome_only = await asyncio.to_thread(_follow_transports, markets, session_factory)
+        reachable = server_side | chrome_only
+        for conv_id, sale_id, targets in due:
+            if not reachable.intersection(targets):
+                continue
             if not await asyncio.to_thread(_enabled):
                 return
-            await _follow(conv_id, sale_id, targets)
+            for connected in (server_side, chrome_only):
+                group = {name: item for name, item in targets.items() if name in connected}
+                if group:
+                    await _follow_group(conv_id, sale_id, group)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - the next sweep tries again
@@ -287,29 +298,26 @@ async def run(*, session_factory=None) -> None:
         _running.discard(key)
 
 
-async def _follow(conv_id: str, sale_id: str, targets: dict[str, str]) -> None:
-    """Delist server-side marketplaces (eBay, Etsy, and cloud-connected) apart from Chrome-only ones."""
-    from anteroom.services import cloud_sessions
+def _follow_transports(markets: set[str], session_factory) -> tuple[set[str], set[str]]:
+    """Read connection state once per sweep, with no marketplace or Chrome request."""
+    from anteroom.services import cloud_sessions, keychain
+    from anteroom.services.extension_connection import current_extension
     from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
 
-    def _cloud_ready() -> set[str]:
-        return {
-            name for name in targets
-            if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name)
-        }
-
-    cloud_ready = await asyncio.to_thread(_cloud_ready)
+    api_markets = markets - BROWSER_MARKETPLACES
+    accounts = keychain.get_marketplace_accounts() if api_markets else {}
     server_side = {
-        name: item for name, item in targets.items()
-        if name not in BROWSER_MARKETPLACES or name in cloud_ready
+        name for name in api_markets
+        if (account := accounts.get(name)) and account.get("accessToken") and not account.get("authError")
     }
-    chrome_only = {
-        name: item for name, item in targets.items()
-        if name in BROWSER_MARKETPLACES and name not in cloud_ready
-    }
-    for group in (server_side, chrome_only):
-        if group:
-            await _follow_group(conv_id, sale_id, group)
+    browser_markets = markets & BROWSER_MARKETPLACES
+    if browser_markets:
+        with session_factory() as db:
+            server_side.update(name for name in browser_markets if cloud_sessions.has_active_session(name, db))
+    chrome_only = browser_markets - server_side
+    if chrome_only and not current_extension().connected:
+        chrome_only.clear()
+    return server_side, chrome_only
 
 
 async def _follow_group(conv_id: str, sale_id: str, targets: dict[str, str]) -> None:
