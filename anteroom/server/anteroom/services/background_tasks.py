@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import and_, delete, func, insert, or_, select, text, update
+from sqlalchemy import and_, delete, event, func, insert, or_, select, text, update
 from sqlalchemy.orm import aliased
 from fastapi import HTTPException
 
@@ -16,8 +16,8 @@ ASSISTANT = 'assistant'
 ACTIVE = ('queued', 'running')
 # How often a running task stores its progress. Each store is a short
 # transaction on a shared pooled connection, and wakes every open stream on the
-# task (services/task_signals.py), which then reads it. Streams also read this
-# often while that notice listener is down.
+# task (services/task_signals.py), which then reads it. Streams and the idle
+# draft worker also read this often while that notice listener is down.
 EVENT_INTERVAL = .5
 # After this long, a task with no sign of worker progress can release its draft.
 UNCLAIMED_LIMIT_S = 300
@@ -71,6 +71,16 @@ def draft_payload(db, conversation_id, text='', attachments=()):
             'text': text, 'attachments': list(attachments)}
 
 
+def _wake_worker_on_commit(db):
+    """Start this process's idle worker when the new task commits.
+
+    Another process's worker hears it from Postgres (services/task_signals.py).
+    """
+    from anteroom.services import task_signals
+
+    event.listen(db, 'after_commit', lambda _session: task_signals.queued(), once=True)
+
+
 def enqueue(db, conversation_id, kind, payload):
     if kind not in DRAFT_KINDS:
         raise ValueError('Only draft generation and chat may enter the background queue')
@@ -88,6 +98,7 @@ def enqueue(db, conversation_id, kind, payload):
 
         subscriptions.charge_ai_listing(db, conversation_id, reference_id=task.id)
     db.add(task)
+    _wake_worker_on_commit(db)
     db.commit()
     return task
 
@@ -231,6 +242,7 @@ def add_answer(db, thread_id, payload):
     """
     task = BackgroundTask(kind=ASSISTANT, assistant_thread_id=thread_id, payload=payload)
     db.add(task)
+    _wake_worker_on_commit(db)
     return task
 
 

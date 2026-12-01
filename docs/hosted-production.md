@@ -373,7 +373,7 @@ Open streams now read only when Postgres says there is something new
 `background_tasks` (status change) call `pg_notify('anteroom_task_events',
 <task id>)`, which Postgres delivers when the writing transaction commits,
 through the transaction pooler as well. The notice carries only the task id.
-Each web process (role `web` or `all`) keeps one connection that runs `LISTEN`
+Each hosted process keeps one connection that runs `LISTEN`
 on a thread and wakes the streams in that process that follow the task. The
 stream then reads through its own seller session as before, so row security
 still decides what it sees, and the durable journal still serves a resume. The
@@ -381,7 +381,8 @@ transaction pooler cannot `LISTEN`, so the listener uses the session pooler on
 the same host: `ANTEROOM_DATABASE_URL` with port 6543 changed to 5432 (any
 other URL is used as it is), with the same login. `LISTEN` touches no table, so
 the restricted `anteroom_api` login can run it; it costs one session-mode
-connection per web process (two while a blue-green deploy overlaps). The
+connection per process, so one for `app` and one for `worker` (twice that while
+a blue-green deploy overlaps). The
 listener connects with a 10 s deadline and TCP keepalives, checks an idle
 connection every 30 s, and reconnects with backoff from 1 to 30 s. A stream
 that hears nothing reads again after 10 s anyway, so a lost notice only delays
@@ -407,6 +408,19 @@ At about 24 ms a round trip from the Machine, an idle stream went from about
 after deploy: whether Supabase's session pooler accepts the listener (until it
 does, `/api/health` shows `listening: false` and streams poll as before), and
 pool use with several sellers following drafts.
+
+The draft worker waits on the same listener instead of polling the queue
+(#2511). From 2026-11-25 to 2026-12-01 `pg_stat_statements` counted 1.48
+million claim queries for 266 tasks: the idle worker asked every 0.25 s, about
+65% of all idle transactions. A trigger on inserting a queued task (revision
+`b7d40e2a95c1`) now calls `pg_notify('anteroom_task_queued', '')`, delivered at
+commit, so the `worker` process claims a task the `app` process queued at once;
+the process that commits a task also wakes its own worker. An idle worker reads
+the queue again after 10 s anyway, which bounds a lost notice and the sweep that
+settles expired leases, and every 0.5 s while its listener is down. Idle claims
+therefore drop from about 3 to 0.1 a second per worker. Not yet measured after
+deploy: the claim count in `pg_stat_statements`, and `progress_listener` in the
+`worker` Machine's `/api/health`.
 
 The same incident had a CPU cost as well. Samples a few minutes after the
 error found all 12 connections `idle in transaction` for 1 to 7 s between
