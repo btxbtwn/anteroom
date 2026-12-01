@@ -126,7 +126,7 @@ test("hosted Chrome imports, saved-off rules and sale switches are available", a
       await page.getByRole("heading", { name: `Import from ${name}`, exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: `e2e/results/hosted/session-import-${info.project.name}.png` });
     }
-    await page.getByRole("button", { name: "Back to Connections", exact: true }).click();
+    await page.getByRole("main").getByRole("button", { name: "Back to Connections", exact: true }).click();
   }
   await navigate(page, "Automations", phone);
   await expect(page.getByRole("heading", { name: "Your automations", exact: true })).toBeVisible();
