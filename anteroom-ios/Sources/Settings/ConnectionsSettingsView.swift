@@ -46,7 +46,7 @@ struct ConnectionsSettingsView: View {
                     }
                 }
                 if let cloudSessions {
-                    ForEach(["poshmark", "mercari", "depop"].filter { cloudSessions.enabled.contains($0) }, id: \.self) { marketplace in
+                    ForEach(["poshmark"].filter { cloudSessions.enabled.contains($0) }, id: \.self) { marketplace in
                         cloudSection(marketplace, status: cloudSessions.sessions[marketplace])
                     }
                 }

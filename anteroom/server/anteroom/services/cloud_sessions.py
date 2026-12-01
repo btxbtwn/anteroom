@@ -34,11 +34,9 @@ from anteroom.services.service_context import current
 
 log = logging.getLogger("anteroom.cloud_sessions")
 
-# Not Mercari: its edge answers server requests with a Cloudflare challenge, so it runs only in Chrome (#2029).
-SUPPORTED_CLOUD_MARKETPLACES = frozenset({"poshmark", "depop"})
-# Depop Cloud supports reads and standalone delists. Listing and promotion jobs use Chrome.
-CLOUD_WRITE_MARKETPLACES = frozenset({"poshmark"})
-_COOKIE_NAMES = {"poshmark": "jwt", "depop": "access_token"}
+SUPPORTED_CLOUD_MARKETPLACES = frozenset({"poshmark"})
+CLOUD_WRITE_MARKETPLACES = SUPPORTED_CLOUD_MARKETPLACES
+_COOKIE_NAMES = {"poshmark": "jwt"}
 UPLOAD_TOKEN_TTL_S = 180
 SESSION_EXPIRING_S = 24 * 60 * 60
 MAX_COOKIES = 100
@@ -118,10 +116,9 @@ def _seller_id() -> str:
     return ctx.seller_id
 
 
-def _marketplace_domain(marketplace: str, domain: str) -> bool:
+def _poshmark_domain(domain: str) -> bool:
     clean = domain.strip().lower().removeprefix(".")
-    roots = ("poshmark.com", "poshmark.ca") if marketplace == "poshmark" else (f"{marketplace}.com",)
-    return any(clean == root or clean.endswith(f".{root}") for root in roots)
+    return any(clean == root or clean.endswith(f".{root}") for root in ("poshmark.com", "poshmark.ca"))
 
 
 def _jwt_claims(token: str) -> dict[str, Any] | None:
@@ -193,7 +190,7 @@ def validate_and_normalize_cookies(
             continue
         if _CONTROL_CHARS.search(name) or _CONTROL_CHARS.search(value):
             continue
-        if not _marketplace_domain(market, domain):
+        if not _poshmark_domain(domain):
             continue
         path = str(entry.get("path") or "/").strip() or "/"
         if len(path) > 512 or _CONTROL_CHARS.search(path):
@@ -232,7 +229,7 @@ def validate_and_normalize_cookies(
         decoded_jwt = raw_jwt
 
     claims = _jwt_claims(decoded_jwt)
-    if market == "poshmark" and (not claims or not _HEX24.match(str(claims.get("user_id") or ""))):
+    if not claims or not _HEX24.match(str(claims.get("user_id") or "")):
         raise CloudSessionError("Poshmark session cookie is missing a valid account token.")
 
     exp_candidates: list[int] = []

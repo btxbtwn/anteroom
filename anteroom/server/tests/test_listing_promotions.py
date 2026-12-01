@@ -389,7 +389,7 @@ class ListingPromotionsTest(unittest.TestCase):
                 self.bridge.reset_mock()
                 ids = self._mercari_batch(3)
                 self.check = {"ok": False, "safe_to_retry": True, "error_code": code,
-                              "error": "Mercari blocked Anteroom's cloud request for listing details. The offer check stopped."}
+                              "error": "Mercari asked for a browser check. Open Mercari in Chrome, finish the check, then try again."}
                 response = self.client.post("/api/promotions/preview", json={
                     "conversation_ids": ids, "marketplace": "mercari", "action": "offer", "discount_percent": 12,
                     "floors": {conv_id: "1" for conv_id in ids}})

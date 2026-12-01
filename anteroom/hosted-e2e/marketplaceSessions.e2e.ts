@@ -22,14 +22,13 @@ async function openConnections(page: Page, phone: boolean) {
 test("cloud connections can be checked with Chrome closed", async ({ page }, info) => {
   test.setTimeout(90_000);
   if (info.project.name === "desktop") await page.setViewportSize({ width: 1440, height: 900 });
-  const cloud = (marketplace: string, state: "signed_in" | "expired", label: string | null = null) => ({
-    marketplace, state, mode: "cloud", cloud_connected: state === "signed_in",
+  const cloud = (state: "signed_in" | "expired", label: string | null = null) => ({
+    marketplace: "poshmark", state, mode: "cloud", cloud_connected: state === "signed_in",
     expiring: false, expires_at: null, label, connected_at: "2026-11-24T20:00:00Z",
   });
-  const poshmarkCloud = cloud("poshmark", "signed_in", "poshmark-cloud");
-  const depopCloud = cloud("depop", "signed_in", "depop-cloud");
+  const poshmarkCloud = cloud("signed_in", "poshmark-cloud");
   await page.route("**/api/cloud-sessions", route => route.fulfill({
-    json: { enabled: ["poshmark", "depop"], sessions: { poshmark: poshmarkCloud, depop: depopCloud } },
+    json: { enabled: ["poshmark"], sessions: { poshmark: poshmarkCloud } },
   }));
   let finishChromeCheck!: () => void;
   const chromeCheck = new Promise<void>(resolve => { finishChromeCheck = resolve; });
@@ -40,18 +39,6 @@ test("cloud connections can be checked with Chrome closed", async ({ page }, inf
   await page.route("**/api/cloud-sessions/poshmark/verify", route => route.fulfill({
     json: { ok: true, session: poshmarkCloud },
   }));
-  let rejectDepopTest!: () => void;
-  const depopTest = new Promise<void>(resolve => { rejectDepopTest = resolve; });
-  let depopBlocked = true;
-  await page.route("**/api/cloud-sessions/depop/verify", async route => {
-    if (depopBlocked) return route.fulfill({ json: {
-      ok: false, session: depopCloud, error: "Depop blocked the Cloud connection test. Try again later.",
-    } });
-    await depopTest;
-    await route.fulfill({ json: {
-      ok: false, session: cloud("depop", "expired"), error: "Depop asked to sign in again.",
-    } });
-  });
   await page.goto("/?sign-in");
   await page.getByLabel("Email address").fill("alice@sandbox.test");
   await page.getByLabel("Password").fill("sandbox");
@@ -75,42 +62,47 @@ test("cloud connections can be checked with Chrome closed", async ({ page }, inf
   await poshmarkHosted.getByRole("button", { name: "Test Poshmark cloud connection" }).click();
   await expect(poshmarkHosted.getByText("Cloud sign-in verified.", { exact: true })).toBeVisible();
   await expect(poshmarkHosted.getByRole("button", { name: "Disconnect Poshmark from Cloud" })).toBeVisible();
-  const depop = page.locator("#chrome-depop");
-  const depopHosted = depop.getByRole("group", { name: "Cloud", exact: true });
-  await expect(depopHosted).toContainText("Signed in as depop-cloud");
-  await expect(depopHosted.getByRole("button", { name: "Sign in to Depop in Cloud" }))
-    .toHaveAccessibleDescription("Anteroom saves an encrypted sign-in for sales checks, imports, and standalone delists. Keep Chrome connected for drafts, publishing, edits, relists, and offers.");
-  await depopHosted.getByRole("button", { name: "Test Depop cloud connection" }).click();
-  await expect(depopHosted.getByText("Depop blocked the Cloud connection test. Try again later.", { exact: true })).toBeVisible();
-  await expect(depopHosted.getByRole("button", { name: "Disconnect Depop from Cloud" })).toBeVisible();
-  depopBlocked = false;
-  await depopHosted.getByRole("button", { name: "Test Depop cloud connection" }).click();
-  await expect(depopHosted.getByText("Testing connection…", { exact: true })).toBeVisible();
-  // Keep the follow-up status request in flight. The test reply itself must update the badge.
-  let resumeStatus!: () => void;
-  const pendingStatus = new Promise<void>(resolve => { resumeStatus = resolve; });
-  await page.route("**/api/cloud-sessions", async route => {
-    await pendingStatus;
-    await route.fulfill({ json: { enabled: ["poshmark", "depop"], sessions: { poshmark: poshmarkCloud, depop: cloud("depop", "expired") } } });
-  });
-  rejectDepopTest();
-  try {
-    await expect(depopHosted.getByText("Sign-in expired", { exact: true })).toBeVisible();
-    await expect(depopHosted.getByText("Depop asked to sign in again.", { exact: true })).toBeVisible();
-  } finally {
-    resumeStatus();
+  for (const [market, name, help] of [
+    ["depop", "Depop", "Lists on Depop with the account signed in to Chrome."],
+    ["mercari", "Mercari", "Keep desktop Chrome open for Mercari listing actions and sales checks. Anteroom Bridge remembers your sign-in after Chrome restarts."],
+  ]) {
+    const row = page.locator(`#chrome-${market}`);
+    const signIn = row.getByRole("button", { name: `Sign in to ${name} in Chrome` });
+    await expect(signIn).toBeDisabled();
+    await expect(signIn).toHaveAccessibleDescription(help);
+    await expect(row.getByText("Connect Chrome first", { exact: true })).toBeVisible();
+    await expect(row.getByRole("group", { name: /^(Cloud|Chrome)$/ })).toHaveCount(0);
   }
-  const mercari = page.locator("#chrome-mercari");
-  await expect(mercari).toBeVisible();
-  const mercariBrowser = mercari.getByRole("group", { name: "Chrome", exact: true });
-  await expect(mercariBrowser.getByRole("button", { name: "Sign in to Mercari in Chrome" }))
-    .toHaveAccessibleDescription("Keep desktop Chrome open for Mercari listing actions and sales checks. Anteroom Bridge remembers your sign-in after Chrome restarts.");
-  await expect(mercari.getByRole("group", { name: "Cloud", exact: true })).toHaveCount(0);
-  await depop.scrollIntoViewIfNeeded();
+  await page.locator("#chrome-depop").scrollIntoViewIfNeeded();
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(colorScheme === "dark");
     await page.screenshot({ path: `e2e/results/hosted/session-cloud-connections-${info.project.name}-${colorScheme}.png` });
+  }
+
+  // The verification reply updates the badge while the follow-up status read is pending.
+  let finishVerification!: () => void;
+  const verification = new Promise<void>(resolve => { finishVerification = resolve; });
+  const expired = cloud("expired");
+  await page.route("**/api/cloud-sessions/poshmark/verify", async route => {
+    await verification;
+    await route.fulfill({ json: { ok: false, session: expired, error: "Poshmark asked to sign in again." } });
+  });
+  await poshmarkHosted.getByRole("button", { name: "Test Poshmark cloud connection" }).click();
+  let resumeStatus!: () => void;
+  const pendingStatus = new Promise<void>(resolve => { resumeStatus = resolve; });
+  await page.route("**/api/cloud-sessions", async route => {
+    await pendingStatus;
+    await route.fulfill({ json: { enabled: ["poshmark"], sessions: { poshmark: expired } } });
+  });
+  try {
+    await expect(poshmarkHosted.getByText("Testing connection…", { exact: true })).toBeVisible();
+    finishVerification();
+    await expect(poshmarkHosted.getByText("Sign-in expired", { exact: true })).toBeVisible();
+    await expect(poshmarkHosted.getByText("Poshmark asked to sign in again.", { exact: true })).toBeVisible();
+  } finally {
+    finishVerification();
+    resumeStatus();
   }
 });
 

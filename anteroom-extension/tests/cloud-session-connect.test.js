@@ -59,8 +59,8 @@ const popupSender = {
   url: 'chrome-extension://ext-id/cloud-session-connect.html#req',
 };
 
-for (const marketplace of ['poshmark', 'depop']) {
-test(`cloud_session_connect opens trusted ${marketplace} popup and uploads directly on approve`, async () => {
+test('cloud_session_connect opens the Poshmark popup and uploads directly on approval', async () => {
+  const marketplace = 'poshmark';
   const api = fakeChrome();
   const uploads = [];
   let notify;
@@ -113,7 +113,6 @@ test(`cloud_session_connect opens trusted ${marketplace} popup and uploads direc
   finish();
   assert.deepEqual(await approved, { ok: true });
 });
-}
 
 test('cloud_session_connect rejects mismatched account/token prefix and unsupported marketplaces', async () => {
   const api = fakeChrome();
@@ -129,15 +128,18 @@ test('cloud_session_connect rejects mismatched account/token prefix and unsuppor
   }, pageSender);
   assert.equal(badAccount.ok, false);
 
-  const badMarket = await bridge.handle({
-    type: 'cloud.connection',
-    action: 'cloud_session_connect',
-    accountId: ACCOUNT,
-    email: 'seller@example.com',
-    marketplace: 'ebay',
-    uploadToken: TOKEN,
-  }, pageSender);
-  assert.equal(badMarket.ok, false);
+  for (const marketplace of ['depop', 'mercari', 'ebay']) {
+    const badMarket = await bridge.handle({
+      type: 'cloud.connection',
+      action: 'cloud_session_connect',
+      accountId: ACCOUNT,
+      email: 'seller@example.com',
+      marketplace,
+      uploadToken: TOKEN,
+    }, pageSender);
+    assert.equal(badMarket.ok, false);
+  }
+  assert.equal(api._windows.size, 0);
 });
 
 test('defaultUploadCloudSession strips non-poshmark cookies and sends X-Cloud-Upload-Token without credentials', async () => {
@@ -173,16 +175,17 @@ test('defaultUploadCloudSession strips non-poshmark cookies and sends X-Cloud-Up
   }
 });
 
-test('Mercari is not a cloud marketplace: its cookies are never read or uploaded', async () => {
-  // Mercari answers server requests with a Cloudflare challenge, so it runs only in Chrome.
+test('Chrome-only marketplace cookies are never read or uploaded', async () => {
   const calls = [];
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
   try {
-    const result = await defaultUploadCloudSession({
-      cookies: { getAll: async () => assert.fail('Mercari cookies must not be read') },
-    }, { marketplace: 'mercari', uploadToken: TOKEN });
-    assert.deepEqual(result, { ok: false, error: 'Unsupported cloud marketplace.' });
+    for (const marketplace of ['depop', 'mercari']) {
+      const result = await defaultUploadCloudSession({
+        cookies: { getAll: async () => assert.fail(`${marketplace} cookies must not be read`) },
+      }, { marketplace, uploadToken: TOKEN });
+      assert.deepEqual(result, { ok: false, error: 'Unsupported cloud marketplace.' });
+    }
     assert.deepEqual(calls, []);
   } finally {
     global.fetch = originalFetch;
