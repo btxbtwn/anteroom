@@ -24,6 +24,9 @@ MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
 ANCHORS = ("general", *MARKETPLACES)
 ROUNDINGS = ("none", "99", "whole")
 UNDER_TARGETS = ("price", "anchor")
+# Stored rules saved since the under-threshold fee tiers carry this marker. Rules
+# saved before it that still equal the old flat default get the tiered default.
+TIERS_KEY = "fee_tiers"
 # Poshmark only takes whole-dollar prices.
 WHOLE_DOLLAR_ONLY = frozenset({"poshmark"})
 MAX_PERCENT = 500.0
@@ -154,19 +157,33 @@ def clean_rule(raw: Any, market: str) -> dict:
     return cleaned
 
 
+def _untiered_default(market: str, anchor: str) -> dict:
+    """The default rule as it was before under-threshold fee tiers."""
+    rule = default_rule(market, anchor)
+    rule.pop("under", None)
+    return rule
+
+
 def normalize(raw: Any) -> dict:
-    """The stored rules, every marketplace filled in. Unknown or broken values fall back to defaults."""
+    """The stored rules, every marketplace filled in. Unknown or broken values fall back to defaults.
+
+    Rules saved before the fee tiers existed that still equal the old flat default
+    take the current default, so sellers who never changed them get the tier too.
+    """
     stored = raw if isinstance(raw, dict) else {}
     anchor = str(stored.get("anchor") or "general")
     if anchor not in ANCHORS:
         anchor = "general"
     raw_rules = stored.get("rules")
     rules: dict = raw_rules if isinstance(raw_rules, dict) else {}
+    before_tiers = stored.get(TIERS_KEY) != 1
     filled = {}
     for market in MARKETPLACES:
         try:
             filled[market] = clean_rule(rules[market], market) if market in rules else default_rule(market, anchor)
         except ValueError:
+            filled[market] = default_rule(market, anchor)
+        if before_tiers and filled[market] == _untiered_default(market, anchor):
             filled[market] = default_rule(market, anchor)
     return {"enabled": stored.get("enabled") is True, "anchor": anchor, "rules": filled}
 
@@ -199,7 +216,7 @@ def set_pricing_rules(*, enabled: Any = None, anchor: Any = None, rules: Any = N
             current["anchor"] = anchor
         if cleaned is not None:
             current["rules"] = {**current["rules"], **cleaned}
-        payload[PRICING_RULES_KEY] = current
+        payload[PRICING_RULES_KEY] = {**current, TIERS_KEY: 1}
 
     return normalize(update_settings(mutate).get(PRICING_RULES_KEY))
 

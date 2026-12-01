@@ -116,6 +116,27 @@ def test_default_poshmark_rule_uses_flat_fee_under_15_and_20_percent_from_15():
     assert apply_rule(Decimal("20"), ebay_from_posh, "ebay") == Decimal("18.98")
 
 
+def test_rules_saved_before_fee_tiers_take_the_tiered_default_but_custom_rules_stay():
+    old_posh = {"percent": 25.0, "fixed": 0.0, "rounding": "whole"}
+    old_ebay_from_posh = {key: value for key, value in default_rule("ebay", "poshmark").items() if key != "under"}
+    update_settings(lambda payload: payload.update({PRICING_RULES_KEY: {
+        "enabled": True, "anchor": "general",
+        "rules": {"poshmark": old_posh, "mercari": {"percent": 5.0, "fixed": 0.0, "rounding": "none"}},
+    }}))
+    config = pricing_rules.get_pricing_rules()
+    assert config["rules"]["poshmark"] == default_rule("poshmark")
+    assert config["rules"]["mercari"] == {"percent": 5.0, "fixed": 0.0, "rounding": "none"}
+    assert rule_price({"price": 8}, "poshmark", config) == Decimal("11")
+    old_anchor = pricing_rules.normalize({"enabled": True, "anchor": "poshmark", "rules": {"ebay": old_ebay_from_posh}})
+    assert old_anchor["rules"]["ebay"] == default_rule("ebay", "poshmark")
+
+    # Once saved, a rule the seller sets without the tier stays without it.
+    saved = pricing_rules.set_pricing_rules(rules={"poshmark": old_posh})
+    assert saved["rules"]["poshmark"] == old_posh
+    assert pricing_rules.get_pricing_rules()["rules"]["poshmark"] == old_posh
+    assert pricing_rules.get_pricing_rules()["rules"]["mercari"]["percent"] == 5.0
+
+
 def test_default_rules_from_a_marketplace_anchor_are_relative_to_its_fees():
     # Priced from Poshmark (20%), Depop's lower fee means a lower price.
     assert default_rule("depop", "poshmark")["percent"] < 0
