@@ -943,15 +943,17 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
         def size_errors(general_size):
             candidate = {**listing, "size": general_size}
             result = validate_listing(candidate, require_photos=False, selected_marketplaces=["ebay"])
-            return [error["message"] for error in result.errors if error["field"] in {"ebay_specifics.size", "size"}]
+            return [error["message"] for error in result.errors if error["field"] in {"size", "ebay_specifics.size"}]
 
         self.assertEqual(size_errors("12"), [])
-        for wrong_size in ("L", "XS", "4"):
+        for wrong_size in ("L", "XS", "4", "10"):
             self.assertIn("General size must match the confirmed jeans tag size 12.", size_errors(wrong_size))
         listing["ebay_specifics"] = {"size": "12P", "sizeType": "Petites"}
         self.assertEqual(size_errors("12"), [])
         listing.pop("_generation_size")
         self.assertEqual(size_errors("L"), [])  # Without tag evidence, don't convert letters to numbers.
+        listing["ebay_specifics"] = {"size": "12", "sizeType": "Regular", "waistSize": "30", "inseam": "28"}
+        self.assertEqual(size_errors("10"), ["Sizes do not match across marketplaces: General is 10, eBay is 12."])
 
     def test_seller_size_correction_clears_a_misread_jeans_tag(self):
         from anteroom.services.listing_editor import prepared_listing

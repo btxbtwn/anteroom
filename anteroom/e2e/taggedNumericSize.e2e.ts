@@ -19,7 +19,10 @@ test("a tagged women's jeans size survives saving and reloading General", async 
       expect(response.ok()).toBe(true);
       return (await response.json()).errors;
     };
-    const mismatch = { field: "size", message: "General size must match the confirmed jeans tag size 12." };
+    const mismatch = expect.objectContaining({
+      field: "size",
+      message: "General size must match the confirmed jeans tag size 12.",
+    });
     expect(await validate()).toContainEqual(mismatch);
 
     await openListing(page, phone, title);
@@ -33,7 +36,7 @@ test("a tagged women's jeans size survives saving and reloading General", async 
     await page.reload();
     await openListing(page, phone, title);
     await expect(size).toHaveValue("12");
-    expect(await validate()).not.toContainEqual(mismatch);
+    expect((await validate()).filter((error: { field: string }) => error.field === "size")).toEqual([]);
     await page.screenshot({ path: info.outputPath("tagged-size-12.png") });
   } finally {
     await request.delete(`/api/conversations/${id}`);
