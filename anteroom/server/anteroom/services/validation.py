@@ -809,7 +809,6 @@ def validate_listing(
 
     title = text_value(payload.get("title"))
     description = text_value(payload.get("description"))
-    size = text_value(payload.get("size") or payload.get("size_us"))
     if title and len(title) > 80 and not any(err["field"] == "title" for err in result.errors):
         add_issue(result, "title", "Title must be 80 characters or less")
     if digital_listing and description and "instant download" not in description.lower() and "no physical item" not in description.lower():
