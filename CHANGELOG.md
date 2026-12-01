@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1381 — 2026-12-01
+
+- Keep the account-settings tests aligned with Depop and Mercari connecting through Chrome and Poshmark supporting Cloud.
+
 ## 0.1.1380 — 2026-12-01
 
 - Replace deleted or already-published Depop drafts automatically when Depop answers HTTP 404 instead of failing on every retry.
