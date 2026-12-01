@@ -201,6 +201,60 @@
     flex-shrink: 0;
   }
 
+  /* Paired previous/next glass pill in the phone editor header: two full 44px touch targets (Apple HIG). */
+  .mobile-item-pager {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 44px;
+    border-radius: 22px;
+    border: 1px solid var(--color-chrome-glass-border);
+    background: var(--color-chrome-glass);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+  }
+
+  .mobile-item-pager-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: -1px 0;
+    padding: 0;
+    color: var(--color-text);
+    background: transparent;
+    border: none;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .mobile-item-pager-btn:first-child {
+    margin-left: -1px;
+    border-radius: 22px 0 0 22px;
+  }
+
+  .mobile-item-pager-btn:last-child {
+    margin-right: -1px;
+    border-radius: 0 22px 22px 0;
+  }
+
+  .mobile-item-pager-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .mobile-item-pager-btn:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+
+  .mobile-item-pager-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--color-chrome-glass-border);
+    flex-shrink: 0;
+  }
+
   .mobile-workspace-panes {
     display: flex;
     flex: 1 0 100%;

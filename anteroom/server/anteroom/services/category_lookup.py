@@ -175,7 +175,7 @@ def condense_category_search_query(*texts: str, override: str = "") -> str:
     override = str(override or "").strip()
     joined = "\n".join(str(text or "").strip() for text in (*texts, override) if str(text or "").strip())
     leaf = _path_leaf(override)
-    stated = _analysis_category(joined) if not override else ""
+    stated = analysis_category(joined) if not override else ""
     # What the analysis called the item outranks a garment word in its style
     # notes or measurements.
     garment = _first_garment(override, stated, joined)
@@ -259,7 +259,7 @@ def category_department(text: str) -> str | None:
     return None
 
 
-def _analysis_category(text: str) -> str:
+def analysis_category(text: str) -> str:
     """What the photo analysis called the item, e.g. "Girls' Graphic T-Shirt"."""
     match = _ANALYSIS_CATEGORY_RE.search(text or "")
     if not match:

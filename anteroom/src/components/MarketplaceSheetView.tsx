@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CheckIcon, ExternalLinkIcon, SquareArrowOutUpRightIcon } from "lucide-react";
@@ -104,6 +104,7 @@ export function MarketplaceSheetView({
   allCount,
   needle,
   emptyLabel,
+  emptyAction,
   loading,
   loadFailed,
   loadError,
@@ -117,6 +118,7 @@ export function MarketplaceSheetView({
   allCount: number;
   needle: string;
   emptyLabel: string;
+  emptyAction?: ReactNode;
   loading: boolean;
   loadFailed: boolean;
   loadError?: string | null;
@@ -221,6 +223,15 @@ export function MarketplaceSheetView({
   const gridStyle = { gridTemplateColumns: gridTemplate } as CSSProperties;
   const tableWidth = { minWidth: gridMinWidth } as CSSProperties;
 
+  const resolvedEmptyLabel = !allCount
+    ? "No listings yet"
+    : emptyAction
+      ? emptyLabel
+      : needle
+        ? "No matching listings"
+        : emptyLabel;
+  const resolvedEmptyAction = allCount > 0 ? emptyAction : undefined;
+
   const openBulkList = () => {
     if (!activeSelectedIds.length) return;
     setBulkDialogIds(activeSelectedIds);
@@ -295,7 +306,9 @@ export function MarketplaceSheetView({
             {loading ? (
               <PhoneScanSkeleton />
             ) : rows.length === 0 ? (
-              <EmptyRow>{!allCount ? "No listings yet" : needle ? "No matching listings" : emptyLabel}</EmptyRow>
+              <div className="p-4">
+                <EmptyRow action={resolvedEmptyAction}>{resolvedEmptyLabel}</EmptyRow>
+              </div>
             ) : (
               <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                 {visible.map((item) => {
@@ -447,7 +460,9 @@ export function MarketplaceSheetView({
               {loading ? (
                 <DesktopSheetSkeleton gridStyle={gridStyle} columnCount={columns.length} />
               ) : rows.length === 0 ? (
-                <EmptyRow>{!allCount ? "No listings yet" : needle ? "No matching listings" : emptyLabel}</EmptyRow>
+                <div className="p-4">
+                  <EmptyRow action={resolvedEmptyAction}>{resolvedEmptyLabel}</EmptyRow>
+                </div>
               ) : (
                 <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                   {visible.map((item) => {

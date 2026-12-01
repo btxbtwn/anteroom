@@ -47,13 +47,94 @@ def test_default_rules_offset_typical_fees_from_the_item_price():
     ebay = default_rule("ebay")
     assert ebay["percent"] == pytest.approx(15.7, abs=0.05)
     assert ebay["fixed"] == pytest.approx(0.46, abs=0.01)
-    # Poshmark only takes whole dollars, whatever its rule says.
-    assert default_rule("poshmark") == {"percent": 25.0, "fixed": 0.0, "rounding": "whole"}
+    # Poshmark takes whole dollars only, with $2.95 under $15 and 20% from $15.
+    assert default_rule("poshmark") == {
+        "percent": 25.0,
+        "fixed": 0.0,
+        "rounding": "whole",
+        "under": {"below": 15.0, "percent": 0.0, "fixed": 2.95, "on": "price"},
+    }
+    assert "$2.95 under $15" in pricing_rules.FEE_NOTES["poshmark"]
+    assert "20% from $15" in pricing_rules.FEE_NOTES["poshmark"]
     # Seller keeps about the same after fees: 25 on General, Mercari priced to net 25.
     mercari = apply_rule(Decimal(25), default_rule("mercari"), "mercari")
     assert mercari is not None
     net = mercari * Decimal("0.9") - Decimal("0.50")
     assert abs(net - 25) < Decimal("0.02")
+
+
+def test_default_poshmark_rule_uses_flat_fee_under_15_and_20_percent_from_15():
+    from anteroom.services.chrome_listing import poshmark_fee_cents
+
+    rule = default_rule("poshmark")
+    # $8 and $10 land under $15 on Poshmark ($2.95 flat fee); $20 lands at $25 (20% fee).
+    assert apply_rule(Decimal("8"), rule, "poshmark") == Decimal("11")
+    assert apply_rule(Decimal("10"), rule, "poshmark") == Decimal("13")
+    assert apply_rule(Decimal("10.06"), rule, "poshmark") == Decimal("14")
+    assert apply_rule(Decimal("11.05"), rule, "poshmark") == Decimal("14")
+    assert apply_rule(Decimal("11.06"), rule, "poshmark") == Decimal("15")
+    assert apply_rule(Decimal("12"), rule, "poshmark") == Decimal("15")
+    assert apply_rule(Decimal("12.01"), rule, "poshmark") == Decimal("16")
+    assert apply_rule(Decimal("14"), rule, "poshmark") == Decimal("18")
+    assert apply_rule(Decimal("15"), rule, "poshmark") == Decimal("19")
+    assert apply_rule(Decimal("20"), rule, "poshmark") == Decimal("25")
+
+    # Every price from $1 to $30 (plus boundary cents) is the exact minimum whole-dollar
+    # Poshmark price whose net after chrome_listing.poshmark_fee_cents covers the anchor.
+    samples = [Decimal(n) for n in range(1, 31)] + [
+        Decimal("10.05"), Decimal("10.06"), Decimal("11.05"), Decimal("11.06"),
+        Decimal("11.80"), Decimal("12.00"), Decimal("12.01"), Decimal("14.99"),
+    ]
+    for target in samples:
+        priced = apply_rule(target, rule, "poshmark")
+        assert priced is not None
+        cents = int(priced) * 100
+        net = Decimal(cents - poshmark_fee_cents(cents)) / 100
+        assert net >= target, f"target={target} priced={priced} net={net}"
+        if int(priced) > 1:
+            lower_cents = (int(priced) - 1) * 100
+            lower_net = Decimal(lower_cents - poshmark_fee_cents(lower_cents)) / 100
+            assert lower_net < target, f"target={target} priced={priced} could be lower"
+
+    # Anchored to eBay: a $10 eBay item nets $8.24, needing $12 on Poshmark ($11 only nets $8.05).
+    from_ebay = default_rule("poshmark", "ebay")
+    assert apply_rule(Decimal("10"), from_ebay, "poshmark") == Decimal("12")
+    assert apply_rule(Decimal("20"), from_ebay, "poshmark") == Decimal("22")
+
+    # Anchored to Poshmark: a $10 Poshmark sale pays $2.95 (net $7.05), $14 pays $2.95 (net $11.05),
+    # $15 pays 20% ($3.00, net $12.00), and $20 pays 20% ($4.00, net $16.00).
+    ebay_from_posh = default_rule("ebay", "poshmark")
+    for posh_price in (Decimal("10"), Decimal("14"), Decimal("15"), Decimal("20")):
+        ebay_price = apply_rule(posh_price, ebay_from_posh, "ebay")
+        assert ebay_price is not None
+        posh_net = posh_price - Decimal(poshmark_fee_cents(int(posh_price) * 100)) / 100
+        ebay_net = ebay_price * Decimal("0.864") - Decimal("0.40")
+        assert abs(ebay_net - posh_net) < Decimal("0.02"), f"posh={posh_price} ebay={ebay_price}"
+    assert apply_rule(Decimal("10"), ebay_from_posh, "ebay") == Decimal("8.62")
+    assert apply_rule(Decimal("14"), ebay_from_posh, "ebay") == Decimal("13.25")
+    assert apply_rule(Decimal("15"), ebay_from_posh, "ebay") == Decimal("14.35")
+    assert apply_rule(Decimal("20"), ebay_from_posh, "ebay") == Decimal("18.98")
+
+
+def test_rules_saved_before_fee_tiers_take_the_tiered_default_but_custom_rules_stay():
+    old_posh = {"percent": 25.0, "fixed": 0.0, "rounding": "whole"}
+    old_ebay_from_posh = {key: value for key, value in default_rule("ebay", "poshmark").items() if key != "under"}
+    update_settings(lambda payload: payload.update({PRICING_RULES_KEY: {
+        "enabled": True, "anchor": "general",
+        "rules": {"poshmark": old_posh, "mercari": {"percent": 5.0, "fixed": 0.0, "rounding": "none"}},
+    }}))
+    config = pricing_rules.get_pricing_rules()
+    assert config["rules"]["poshmark"] == default_rule("poshmark")
+    assert config["rules"]["mercari"] == {"percent": 5.0, "fixed": 0.0, "rounding": "none"}
+    assert rule_price({"price": 8}, "poshmark", config) == Decimal("11")
+    old_anchor = pricing_rules.normalize({"enabled": True, "anchor": "poshmark", "rules": {"ebay": old_ebay_from_posh}})
+    assert old_anchor["rules"]["ebay"] == default_rule("ebay", "poshmark")
+
+    # Once saved, a rule the seller sets without the tier stays without it.
+    saved = pricing_rules.set_pricing_rules(rules={"poshmark": old_posh})
+    assert saved["rules"]["poshmark"] == old_posh
+    assert pricing_rules.get_pricing_rules()["rules"]["poshmark"] == old_posh
+    assert pricing_rules.get_pricing_rules()["rules"]["mercari"]["percent"] == 5.0
 
 
 def test_default_rules_from_a_marketplace_anchor_are_relative_to_its_fees():
@@ -94,14 +175,19 @@ def test_settings_round_trip_validate_and_reset():
     body = saved.json()
     assert body["enabled"] is True
     assert body["rules"]["ebay"] == {"percent": 10.0, "fixed": 1.0, "rounding": "99"}
-    # Poshmark's whole-dollar rule is enforced on save.
-    assert body["rules"]["poshmark"]["rounding"] == "whole"
+    # Poshmark's whole-dollar rule is enforced on save, and a custom rule replaces the default under-$15 tier.
+    assert body["rules"]["poshmark"] == {"percent": 20.0, "fixed": 0.0, "rounding": "whole"}
     assert client.get("/api/settings/pricing-rules").json()["rules"]["ebay"]["percent"] == 10.0
     assert client.put("/api/settings/pricing-rules", json={"rules": {"ebay": {"percent": 900, "fixed": 0}}}).status_code == 422
+    assert client.put(
+        "/api/settings/pricing-rules",
+        json={"rules": {"poshmark": {"percent": 25, "fixed": 0, "under": {"below": 0, "percent": 0, "fixed": 2.95}}}},
+    ).status_code == 422
     assert client.put("/api/settings/pricing-rules", json={"anchor": "vinted"}).status_code == 422
     reset = client.put("/api/settings/pricing-rules", json={"anchor": "poshmark", "reset": True}).json()
     assert reset["anchor"] == "poshmark"
     assert reset["rules"] == pricing_rules.default_rules("poshmark") == reset["defaults"]
+    assert reset["fees"]["poshmark"] == "$2.95 under $15, 20% from $15 (whole dollars only)"
 
 
 def test_rules_off_keeps_every_price_on_the_item_price():

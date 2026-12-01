@@ -448,7 +448,7 @@ async def _fill_etsy(listing: dict, path: str) -> bool:
     try:
         from anteroom.services.direct_categories import _etsy_leaf
 
-        hit = await _etsy_leaf(path)
+        hit = await _etsy_leaf(path, hint=_text(listing.get("title")))
     except Exception as exc:  # noqa: BLE001 - the seller picks the Etsy category instead
         log.info("No Etsy category: %s", exc)
         hit = None
@@ -540,7 +540,7 @@ def match_general_category(db, previous: dict | None, listing: dict) -> None:
         markets, explicit = markets_for_choice(previous, listing, requested)
         apply_agent_categories(listing, _catalogs(db), requested=requested, markets=markets, explicit=explicit)
         if not is_locked(listing, _FIELD["etsy"]):
-            hit = pick_etsy_leaf(tree_leaves(db, "etsy"), path)
+            hit = pick_etsy_leaf(tree_leaves(db, "etsy"), path, hint=_text(listing.get("title")))
             _set_direct(listing, "etsy", _text((hit or {}).get("id")))
             _set_direct(listing, "etsy_path", _text((hit or {}).get("path")))
     except Exception:

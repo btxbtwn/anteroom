@@ -1266,6 +1266,7 @@ async function depopApiAction(action, payload) {
         return data;
       } catch (error) {
         if (method !== 'GET' && !retry && error.rejected !== true) wrote = true;
+        if (draftPath && error?.status === 404) error.draft_gone = true;
         const detail = error?.response_data !== undefined ? depopSanitizedBody(error.response_data) : String(error?.response_body || '');
         // The field names a refused write carried, never their values, so the
         // next refusal can be compared with what Depop's own site sends.
@@ -1572,7 +1573,8 @@ async function depopApiAction(action, payload) {
     }
     throw marketplaceError('Unsupported Depop action.');
   } catch (error) {
-    return marketplaceFailure(error, !wrote);
+    const extra = error?.draft_gone === true ? { draft_gone: true } : error?.status === 404 ? { draft_gone: false } : {};
+    return marketplaceFailure(error, !wrote, extra);
   }
 }
 
@@ -1646,7 +1648,8 @@ function depopSkuTaken(message) {
 }
 
 function depopDraftGone(error) {
-  return /could not find draft/i.test(`${error?.message || ''} ${error?.marketplace_message || ''}`);
+  return error?.draft_gone === true
+    || /could not find draft/i.test(`${error?.message || ''} ${error?.marketplace_message || ''}`);
 }
 
 function depopListingUrl(value) {
@@ -1817,6 +1820,7 @@ async function depopAction(action, payload) {
   if (!result || result.error) {
     const error = marketplaceError(result?.error || 'Depop did not confirm the result.', { code: result?.error_code || 'uncertain',
       rejected: result?.safe_to_retry === true, marketplace_message: result?.marketplace_message, retry_after_s: result?.retry_after_s, fields: result?.fields });
+    if (typeof result?.draft_gone === 'boolean') error.draft_gone = result.draft_gone;
     throw error;
   }
   return result;
@@ -2014,14 +2018,16 @@ async function runDepopNative(msg, recovery = false) {
         }
       } catch (readError) {
         if (payload.action === 'save_draft') {
-          if (depopDraftGone(readError)) return marketplaceFailure(readError, true);
+          if (depopDraftGone(readError)) return marketplaceFailure(readError, true, { draft_gone: true });
           return marketplaceFailure(readError, true, {
             draft_url: payload.draft_url, ...(replacedDraft ? { draft_replaced: true } : {}),
           });
         }
       }
     }
+    const gone = depopDraftGone(error);
     return marketplaceFailure(error, !committed, {
+      ...(gone && !payload.draft_url ? { draft_gone: true } : error?.draft_gone === false ? { draft_gone: false } : {}),
       ...(payload.draft_url ? { draft_url: payload.draft_url } : {}),
       ...(replacedDraft && payload.draft_url ? { draft_replaced: true } : {}),
     });

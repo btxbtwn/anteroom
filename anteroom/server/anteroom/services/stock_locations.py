@@ -118,8 +118,13 @@ def apply(db: Session, conv, snapshot: dict) -> dict:
     """
     location_id = getattr(conv, "stock_location_id", None)
     location = get_location(db, location_id) if location_id else None
+    required = location is None and db.query(func.count(StockLocation.id)).scalar() >= 2
+    return apply_location(snapshot, location, required=required)
+
+
+def apply_location(snapshot: dict, location: StockLocation | None, *, required: bool) -> dict:
     if location is None:
-        if db.query(func.count(StockLocation.id)).scalar() >= 2:
+        if required:
             snapshot["stock_location_required"] = True
         return snapshot
     postal = location.postal_code

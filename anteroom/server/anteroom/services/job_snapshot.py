@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from anteroom.models.conversation import Conversation
 from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
+from anteroom.models.sourcing import SourceBox
+
+if TYPE_CHECKING:
+    from anteroom.services.depop_category import DepopLeaves
+    from anteroom.services.registry import RegistryService
 
 
 def prepare_listing_snapshot(
@@ -16,8 +25,59 @@ def prepare_listing_snapshot(
     *,
     prefer_listing_category: bool = False,
 ) -> dict:
+    from anteroom.services import stock_locations
+    from anteroom.services.boxes import cost_share, get_box
     from anteroom.services.marketplaces import selected_fillable_platforms
-    from anteroom.services.registry import RegistryService, align_listing_gender
+    from anteroom.services.registry import RegistryService
+
+    snapshot, notes = _prepare_fields(
+        conv, listing_json, lambda box_id: cost_share(get_box(db, box_id)),
+        prefer_listing_category=prefer_listing_category,
+    )
+    _apply_registry(snapshot, listing_json, notes, RegistryService(db), selected_fillable_platforms())
+    return stock_locations.apply(db, conv, snapshot)
+
+
+def prepare_listing_snapshots(db: Session, items: list[tuple[Conversation, dict]]) -> dict[str, dict]:
+    """Prepare saved listings together with one seller's learned fields and defaults."""
+    if not items:
+        return {}
+    from anteroom.services import depop_category, stock_locations
+    from anteroom.services.boxes import cost_share
+    from anteroom.services.marketplaces import selected_fillable_platforms
+    from anteroom.services.registry import RegistryService
+
+    box_ids = {conv.box_id for conv, _ in items if conv.box_id}
+    box_costs = {box.id: cost_share(box) for box in db.scalars(
+        select(SourceBox).where(SourceBox.id.in_(box_ids))
+    )} if box_ids else {}
+    locations = {location.id: location for location in stock_locations.list_locations(db)}
+    depop_leaves = depop_category.preload_leaves(db, [listing for _, listing in items])
+    prepared = [
+        _prepare_fields(conv, listing, box_costs.get, depop_leaves=depop_leaves)
+        for conv, listing in items
+    ]
+    registry = RegistryService(db)
+    registry.preload({snapshot["category_path"] for snapshot, _ in prepared if snapshot.get("category_path")})
+    marketplaces = selected_fillable_platforms()
+    snapshots = {}
+    for (conv, listing), (snapshot, notes) in zip(items, prepared, strict=True):
+        _apply_registry(snapshot, listing, notes, registry, marketplaces)
+        snapshots[conv.id] = stock_locations.apply_location(
+            snapshot, locations.get(conv.stock_location_id or ""), required=len(locations) >= 2,
+        )
+    return snapshots
+
+
+def _prepare_fields(
+    conv,
+    listing_json: dict,
+    box_cost: Callable[[str], float | None],
+    *,
+    prefer_listing_category: bool = False,
+    depop_leaves: DepopLeaves | None = None,
+) -> tuple[dict, dict]:
+    from anteroom.services.registry import align_listing_gender
     from anteroom.services.vendoo_import import parse_notes, split_vendoo_labels
 
     from anteroom.services.native_contract import copy_listing
@@ -42,8 +102,7 @@ def prepare_listing_snapshot(
     except ValueError:
         cog = None
     if cog is None and getattr(conv, "box_id", None):
-        from anteroom.services.boxes import cost_share, get_box
-        cog = cost_share(get_box(db, conv.box_id))
+        cog = box_cost(conv.box_id)
     if cog is not None:
         listing_snapshot["cost"] = cog
     seller_notes = str(conv_notes.get("sellerNotes") or "").strip()
@@ -58,8 +117,6 @@ def prepare_listing_snapshot(
     poshmark = listing_snapshot.get("poshmark_specifics") or {}
     if not isinstance(poshmark, dict):
         poshmark = {}
-    from anteroom.services.seller_overrides import is_locked
-
     if not is_locked(listing_snapshot, "poshmark_specifics.originalPrice"):
         poshmark["originalPrice"] = 0
     listing_snapshot["poshmark_specifics"] = poshmark
@@ -68,12 +125,18 @@ def prepare_listing_snapshot(
 
     # A revision saved before the Depop keys moved together can still name the
     # old leaf in direct_category_ids. The category the seller set wins.
-    align_depop_category(listing_snapshot)
+    align_depop_category(listing_snapshot, leaves=depop_leaves)
     ensure_listing_defaults(listing_snapshot)
     materialize_prices(listing_snapshot)
-    registry = RegistryService(db)
+    return listing_snapshot, conv_notes
+
+
+def _apply_registry(
+    listing_snapshot: dict, listing_json: dict, conv_notes: dict,
+    registry: RegistryService, marketplaces: list[str],
+) -> None:
     registry.merge_learned_fields(listing_snapshot)
-    for marketplace in selected_fillable_platforms():
+    for marketplace in marketplaces:
         registry.validate_dropdown_fields(
             listing_snapshot, marketplace, listing_snapshot.get("category_path"),
         )
@@ -87,11 +150,6 @@ def prepare_listing_snapshot(
     from anteroom.services.depop_measurements import sync_depop_measurements
 
     sync_depop_measurements(listing_snapshot, conv_notes, clear_empty="measurements" in conv_notes)
-    from anteroom.services import stock_locations
-
-    # Readiness, the listing sheet and List all read this snapshot, so they agree on where the item ships from.
-    stock_locations.apply(db, conv, listing_snapshot)
-    return listing_snapshot
 
 
 def ensure_listing_defaults(listing_snapshot: dict) -> None:

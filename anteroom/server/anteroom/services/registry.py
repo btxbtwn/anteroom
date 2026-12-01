@@ -5,6 +5,7 @@ import re
 from sqlalchemy.orm import Session
 
 from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
+from anteroom.models.registry import FieldRegistry
 from anteroom.repositories.queries import RegistryRepo, _normalize_label
 from anteroom.services.garment_categories import (
     FAMILY_OF_GARMENT,
@@ -719,11 +720,32 @@ class RegistryService:
     def __init__(self, db: Session):
         self._repo = RegistryRepo(db)
         self._options: dict[str | None, dict[tuple[str, str], list[str]]] = {}
+        self._preloaded: dict[str | None, list[FieldRegistry]] | None = None
+
+    def preload(self, category_paths: set[str]) -> None:
+        """Reuse learned fields and choice validation across listing snapshots."""
+        self._preloaded = {}
+        for entry in self._repo.fields_for_categories(category_paths):
+            self._preloaded.setdefault(entry.category_path, []).append(entry)
+        self._options.clear()
+
+    def _fields(self, category_path: str | None) -> list[FieldRegistry]:
+        if self._preloaded is None:
+            return self._repo.list_fields(None, category_path)
+        general = self._preloaded.get(None, [])
+        return general + self._preloaded.get(category_path, []) if category_path else general
 
     def _valid(self, marketplace: str, field_label: str, category_path: str | None) -> list[str]:
         # One query per category for every marketplace and field, not one per field.
+        category_path = category_path or None
         if category_path not in self._options:
-            self._options[category_path] = self._repo.valid_options(category_path)
+            if self._preloaded is None:
+                self._options[category_path] = self._repo.valid_options(category_path)
+            else:
+                self._options[category_path] = {
+                    (entry.marketplace, entry.normalized_label): sorted(entry.known_options or [])
+                    for entry in self._fields(category_path)
+                }
         return self._options[category_path].get((marketplace, _normalize_label(field_label)), [])
 
     def normalize_value(
@@ -848,7 +870,7 @@ class RegistryService:
         category_path = listing.get("category_path") or None
         added: list[str] = []
         learned: dict[str, list] = {}
-        for entry in self._repo.list_fields(None, category_path):
+        for entry in self._fields(category_path):
             learned.setdefault(entry.marketplace, []).append(entry)
         for marketplace in LEARNED_MARKETPLACES:
             entries = learned.get(marketplace)

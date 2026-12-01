@@ -253,10 +253,10 @@ Poshmark sale checks and promotions on the worker while Chrome is closed.
 
 ## Marketplace Cloud session connect
 
-Bridge 0.2.84 introduced `marketplace.cloud_connect` for Poshmark. Bridge 0.2.85
-adds Mercari and Depop. On `https://myanteroom.com`, open Settings → Connections
-in desktop Chrome and choose **Connect in Cloud** for the marketplace.
-Bridge has permission for the marketplace's root domain because Chrome checks
+Bridge supports `marketplace.cloud_connect` for Poshmark. On
+`https://myanteroom.com`, open Settings → Connections in desktop Chrome and
+choose Poshmark's Cloud sign-in. Depop and Mercari use Chrome through Bridge.
+Bridge has permission for Poshmark's root domains because Chrome checks
 `cookies.getAll` access against the cookie's domain, including cookies shared
 with the `www` host.
 
@@ -275,9 +275,9 @@ with the `www` host.
    `X-Cloud-Upload-Token` and `credentials: "omit"`.
 4. Cookies never enter page JavaScript, never cross `window.postMessage`, and
    Supabase JWTs never enter the extension. The server consumes the token atomically
-   (preventing replay) and filters cookies to the selected marketplace. For Mercari
-   and Depop, the worker verifies the account before the hosted API writes the
-   encrypted payload to Supabase Vault.
+   (preventing replay), filters cookies to Poshmark, and stores them encrypted
+   in Supabase Vault. A reconnect verifies the Poshmark account before resuming
+   any automation paused by a Cloud disconnect.
 
 
 ## Listing videos

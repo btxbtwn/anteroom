@@ -101,6 +101,9 @@ test('host allowlist and cookie hygiene', async () => {
   assert.throws(() => assertAllowedUrl('https://evil.example.com/steal'));
   assert.throws(() => assertAllowedUrl('https://poshmark.com:8443/vm-rest/posts'));
 
+  const fallbackJar = buildCookieJar([{ name: 'jwt', value: 'fallback-jwt' }]);
+  assert.equal(fallbackJar.getCookieStringSync('https://poshmark.com/'), 'jwt=fallback-jwt');
+
   const jar = buildCookieJar(makePoshmarkCookies('aaaaaaaaaaaaaaaaaaaaaaaa'));
   const seen = [];
   const fetchFn = createMarketplaceFetch({

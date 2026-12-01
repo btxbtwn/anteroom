@@ -1,5 +1,5 @@
 import { useWorkspaceRuntime } from "../app/runtime";
-import { useCallback, useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { SettingsSearchItem, SettingsSectionId } from "./settingsNav";
@@ -10,17 +10,17 @@ import { MobileNavButton } from "./MobileNav";
 import type { WorkspaceView } from "./workspaceCrumbs";
 import {
   DEFAULT_LISTING_FILTERS,
-  activeFilterCount,
+  activeFilterChips,
   emptyTabLabel,
   labelCounts,
   labelOptions,
   inStatusTab,
-  listingTab,
   matchesSearch,
   marketplaceCounts,
   marketplaceOptions,
   favoriteCount,
   needsActionCount,
+  noMatchingListingsMessage,
   notListedCount,
   notListedOnCounts,
   unsentCount,
@@ -31,10 +31,10 @@ import {
   staleCounts,
   statusCounts,
   type ListingFilters as Filters,
-  type ListingStatusFilter,
 } from "./inventoryFilters";
 import { ArrowLeftIcon, PlusIcon, SearchIcon, Table2Icon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
 import { SIDEBAR_ICON_BUTTON, SIDEBAR_ROW } from "./sidebar/sidebarStyles";
 import { ListingRow } from "./sidebar/ListingRow";
@@ -43,6 +43,7 @@ import { VirtualListingList } from "./sidebar/VirtualListingList";
 import type { Listing } from "./sidebar/listingShelves";
 import { shelveListings } from "./sidebar/shelveListings";
 import { setListingSearch, useListingSearch } from "./sidebar/listingSearch";
+import { keptOpenListingId, setSidebarFilters, syncFollowedListing, useSidebarFilters } from "./sidebar/sidebarFilters";
 import { BulkActionBar, BulkSelectionDialogs } from "./sidebar/BulkSelection";
 import { SettingsSidebarNav } from "./sidebar/SettingsSidebarNav";
 import { useListingSelection } from "./sidebar/useListingSelection";
@@ -108,7 +109,7 @@ export function ListingSidebar({
   bulk,
 }: Props) {
   const runtime = useWorkspaceRuntime();
-  const [filters, setFilters] = useState<Filters>(DEFAULT_LISTING_FILTERS);
+  const { filters, followed } = useSidebarFilters();
   const settingsMode = activeView === "settings";
 
   const { data: uiPrefs } = useQuery({
@@ -127,20 +128,13 @@ export function ListingSidebar({
     () => new Map((conversations || []).map((listing) => [listing.id, listing])),
     [conversations],
   );
-  // Opening a listing shows its own tab, so a draft just started appears under
-  // Draft and a listing opened from a link sits among its kind. The tab moves
-  // once per listing opened; the seller can pick another tab while it is open.
-  const [followed, setFollowed] = useState<{ id: string; tab: ListingStatusFilter } | null>(null);
   const openListing = openListingId ? listingsById.get(openListingId) : undefined;
-  if (!openListingId && followed) setFollowed(null);
-  if (openListingId && openListing && openListingId !== followed?.id) {
-    const tab = listingTab(openListing);
-    setFollowed({ id: openListingId, tab });
-    if (tab !== filters.status) setFilters({ ...filters, status: tab });
-  }
+  useLayoutEffect(() => {
+    syncFollowedListing(openListingId, openListing);
+  }, [openListingId, openListing]);
   // The open listing keeps its row on the tab it was opened from, even after
   // it sells or goes live there; another tab shows only its own listings.
-  const keptOpenId = followed && followed.id === openListingId && followed.tab === filters.status ? openListingId : null;
+  const keptOpenId = keptOpenListingId(openListingId, followed, filters.status);
   // Finished listings stay out of the working list. Search and the Sold tab still find them.
   const { shown: shownListings } = useMemo(
     () => shelveListings(conversations || [], needle, filters, keptOpenId),
@@ -240,7 +234,14 @@ export function ListingSidebar({
   };
 
   const handleFiltersChange = (next: Filters) => {
-    setFilters(next);
+    setSidebarFilters(next);
+  };
+
+  const activeChips = useMemo(() => activeFilterChips(filters), [filters]);
+  const isFiltered = Boolean(needle) || activeChips.length > 0;
+  const clearFiltersAndSearch = () => {
+    setSidebarFilters({ ...DEFAULT_LISTING_FILTERS, status: filters.status, sort: filters.sort });
+    if (listingQuery) setListingSearch("");
   };
 
   return (
@@ -412,7 +413,7 @@ export function ListingSidebar({
             onChange={handleFiltersChange}
           />
 
-          <VirtualListingList rows={shownListings} renderRow={(listing) => (
+          <VirtualListingList rows={shownListings} selectedId={openListingId} renderRow={(listing) => (
               <ListingRow
                 key={listing.id}
                 listing={listing}
@@ -439,9 +440,20 @@ export function ListingSidebar({
               emptyState ?? <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">No listings yet</p>
             )}
             {conversations && conversations.length > 0 && shownListings.length === 0 && (
-              <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">
-                {needle || activeFilterCount(filters) ? "No matching listings" : emptyTabLabel(filters.status)}
-              </p>
+              isFiltered ? (
+                <div className="flex flex-col items-center gap-2.5 px-2.5 py-6 text-center">
+                  <p className="text-xs text-sidebar-muted-foreground">
+                    {noMatchingListingsMessage(activeChips, deferredQuery)}
+                  </p>
+                  <Button variant="outline" size="xs" onClick={clearFiltersAndSearch}>
+                    Clear filters
+                  </Button>
+                </div>
+              ) : (
+                <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">
+                  {emptyTabLabel(filters.status)}
+                </p>
+              )
             )}
           </VirtualListingList>
         </>

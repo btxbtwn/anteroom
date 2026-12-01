@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, UTC
 import json
 from types import SimpleNamespace
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -368,125 +369,48 @@ def test_verify_persists_live_sign_out(cloud, signing_keys, monkeypatch):  # noq
     assert client.get("/api/cloud-sessions", headers=alice).json()["sessions"]["poshmark"]["state"] == "expired"
 
 
-@pytest.mark.parametrize(("market", "cookie_name"), [("depop", "access_token")])
-def test_marketplace_cloud_verification_and_resume(cloud, signing_keys, monkeypatch, market, cookie_name):  # noqa: F811
-    from anteroom.models.promotion_automation import PromotionAutomation
-    from anteroom.services import promotion_automations
+@pytest.mark.parametrize(("market", "cookie_name"), [("depop", "access_token"), ("mercari", "_mwus")])
+def test_chrome_only_marketplaces_are_rejected_in_cloud(cloud, signing_keys, monkeypatch, market, cookie_name):  # noqa: F811
+    from anteroom.services import hosted_browser_relay
 
     client, engine = cloud
-    vault = _patch_vault(monkeypatch)
-    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "depop")
-    monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
-    alice = headers(signing_keys)
-    cookies = [
-        {"name": cookie_name, "value": "session-secret", "domain": f"www.{market}.com"},
-        {"name": cookie_name, "value": "foreign-secret", "domain": f"evil-{market}.com"},
-    ]
-    verified_state = "signed_in"
-    verification_error = None
-    expected_cookie = "session-secret"
-
-    async def verify_market(marketplace, seller_id, job_id, run_payload, timeout):
-        assert marketplace == market
-        assert seller_id == USER_ID
-        assert run_payload["command"]["type"] == "marketplace.verify_session"
-        assert [cookie["value"] for cookie in run_payload["cookies"]] == [expected_cookie]
-        if verification_error:
-            return {"result": {"ok": False, "error_code": "challenge", "error": verification_error}}
-        return {"result": {"ok": True, "session": {"state": verified_state, "label": "Seller"}}}
-
-    monkeypatch.setattr(cloud_marketplace, "_run_subprocess", verify_market)
-
-    def connect(value="session-secret"):
-        token = client.post(f"/api/cloud-sessions/{market}/connect-token", headers=alice).json()["token"]
-        submitted = [{**cookies[0], "value": value}, cookies[1]]
-        return client.post(f"/api/cloud-sessions/{market}/upload", headers={"X-Cloud-Upload-Token": token},
-                           json={"cookies": submitted})
-
-    first = connect()
-    assert first.status_code == 200, first.text
-    assert first.json()["session"]["label"] == "Seller"
-    assert "session-secret" not in first.text
-    assert "foreign-secret" not in vault.data[(USER_ID, f"cloud-session-{market}")]
-    saved = vault.data[(USER_ID, f"cloud-session-{market}")]
-    verified_state = "expired"
-    expected_cookie = "expired-candidate"
-    assert connect(expected_cookie).status_code == 409
-    assert vault.data[(USER_ID, f"cloud-session-{market}")] == saved
-    assert client.get("/api/cloud-sessions", headers=alice).json()["sessions"][market]["state"] == "signed_in"
-    verification_error = f"{market.title()} requires a browser check."
-    rejected = connect(expected_cookie)
-    assert rejected.status_code == 409
-    assert rejected.json() == {"detail": verification_error}
-    assert vault.data[(USER_ID, f"cloud-session-{market}")] == saved
-    expected_cookie = "session-secret"
-    challenged = client.post(f"/api/cloud-sessions/{market}/verify", headers=alice).json()
-    assert challenged["ok"] is False
-    assert challenged["error"] == verification_error
-    assert challenged["session"]["state"] == "signed_in"
-    verification_error = None
-    with Session(engine) as db:
-        for name, enabled, reason in (
-            ("enabled", True, None),
-            ("previously paused", False, promotion_automations.CLOUD_DISCONNECTED),
-            ("manual", False, None),
-            ("unknown", False, "Unconfirmed send"),
-        ):
-            db.add(PromotionAutomation(user_id=USER_ID, name=name, marketplace=market, action="offer",
-                                       enabled=enabled, paused_reason=reason))
-        db.commit()
-
-    verified_state = "expired"
-    failed = client.post(f"/api/cloud-sessions/{market}/verify", headers=alice)
-    assert failed.json()["ok"] is False
-    assert failed.json()["session"]["state"] == "expired"
-    with Session(engine) as db:
-        enabled = db.scalar(select(PromotionAutomation).where(PromotionAutomation.name == "enabled"))
-        assert enabled is not None and enabled.enabled and enabled.paused_reason is None
-
-    verified_state = "signed_in"
-    assert connect().status_code == 200
-    with Session(engine) as db:
-        rows = {row.name: row for row in db.scalars(select(PromotionAutomation))}
-        assert rows["enabled"].enabled and rows["enabled"].paused_reason is None
-        assert not rows["previously paused"].enabled
-        assert rows["previously paused"].next_run_at is None
-        assert promotion_automations.out(db, rows["previously paused"])["paused_reason"] == (
-            "Paused: Connect Chrome and turn this offer rule on to resume."
-        )
-        assert not rows["manual"].enabled and not rows["unknown"].enabled
-        assert rows["unknown"].paused_reason == "Unconfirmed send"
-        assert db.scalar(select(CloudSessionAudit).where(CloudSessionAudit.event == "automations_resumed")) is None
-
-    assert client.delete(f"/api/cloud-sessions/{market}", headers=alice).json()["ok"]
-    assert (USER_ID, f"cloud-session-{market}") not in vault.data
-
-
-def test_mercari_is_not_a_cloud_marketplace(cloud, signing_keys, monkeypatch):  # noqa: F811
-    """Mercari answers server requests with a Cloudflare challenge, so it runs only in Chrome,
-    even when the deploy still lists it in ANTEROOM_CLOUD_MARKETPLACES."""
-    client, _engine = cloud
     _patch_vault(monkeypatch)
     monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark,mercari,depop")
     monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
     alice = headers(signing_keys)
+    cookies = [{"name": cookie_name, "value": "secret", "domain": f"www.{market}.com"}]
 
     async def runner(*_args, **_kwargs):
-        raise AssertionError("Mercari must never reach the cloud runner")
+        pytest.fail(f"{market} must never reach the cloud runner")
 
     monkeypatch.setattr(cloud_marketplace, "_run_subprocess", runner)
-    listed = client.get("/api/cloud-sessions", headers=alice).json()
-    assert "mercari" not in listed["enabled"] and {"poshmark", "depop"} <= set(listed["enabled"])
-    assert client.post("/api/cloud-sessions/mercari/connect-token", headers=alice).status_code == 404
-    with use(for_seller(USER_ID)):
-        assert cloud_sessions.enabled_marketplaces() == frozenset({"poshmark", "depop"})
-        from anteroom.database import SessionLocal
+    with Session(engine) as db:
+        db.add(CloudMarketplaceSession(user_id=USER_ID, marketplace=market, state="connected"))
+        db.commit()
 
-        with SessionLocal() as db:
-            assert cloud_sessions.has_active_session("mercari", db) is False
-            with pytest.raises(cloud_sessions.CloudSessionError):
-                cloud_sessions.save_uploaded_session(
-                    db, "mercari", [{"name": "_mwus", "value": "secret", "domain": "www.mercari.com"}], verified=True)
+    listed = client.get("/api/cloud-sessions", headers=alice).json()
+    assert listed["enabled"] == ["poshmark"]
+    assert set(listed["sessions"]) == {"poshmark"}
+    for action in ("connect-token", "verify"):
+        assert client.post(f"/api/cloud-sessions/{market}/{action}", headers=alice).status_code == 404
+    assert client.post(f"/api/cloud-sessions/{market}/upload", json={"cookies": cookies}).status_code == 404
+    assert client.delete(f"/api/cloud-sessions/{market}", headers=alice).status_code == 404
+    assert cloud_sessions.active_owners(engine, market) == []
+    with use(for_seller(USER_ID)), SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        assert not cloud_sessions.has_active_session(market, db)
+        with pytest.raises(cloud_sessions.CloudSessionError, match="Cloud sessions are not enabled"):
+            cloud_sessions.save_uploaded_session(db, market, cookies, verified=True)
+
+    relay_read = AsyncMock(return_value={"ok": False, "error_code": "signed_out"})
+    monkeypatch.setattr(hosted_browser_relay, "relay_for", lambda seller: SimpleNamespace(read=relay_read))
+    monkeypatch.setattr(order_history, "bridge_can_read", lambda: True)
+    context = for_seller(USER_ID)
+    with use(context):
+        result = asyncio.run(order_history.sync(market, session_factory=context.session_factory))
+    assert result == {"ok": False, "error": "Sign in to this marketplace in Chrome."}
+    relay_read.assert_awaited_once_with(
+        "marketplace.sales_history", {"marketplace": market, "settled": []}, order_history.READ_TIMEOUT_S,
+    )
 
 
 @pytest.mark.parametrize("pause_all", [False, True])
@@ -659,84 +583,6 @@ def test_execute_local_uses_fresh_vault_rotates_cookies_and_marks_expired_on_sig
             summary = cloud_sessions.public_session("poshmark", db)
             assert summary is not None and summary["state"] == "expired"
             assert cloud_sessions.has_active_session("poshmark", db) is False
-
-
-_DEPOP_BLOCK_RUNNER = r"""
-const { executeMarketplaceOperation } = require(process.argv[1]);
-const run = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const requests = [];
-const block = process.argv[2];
-executeMarketplaceOperation({
-  marketplace: 'depop', command: run.command, cookies: run.cookies, userAgent: run.user_agent,
-  httpFetch: async url => {
-    requests.push(new URL(url).pathname);
-    const body = block === 'edge' ? 'Sorry, not authorized. 403 Forbidden' : '';
-    return new Response(`<!doctype html><html><body>${body} private-response</body></html>`,
-      { status: 403, headers: { 'content-type': 'text/html', ...(block === 'header' ? { 'cf-mitigated': 'challenge' } : {}) } });
-  },
-}).then(outcome => process.stdout.write(JSON.stringify({ ...outcome, requests })));
-"""
-
-
-@pytest.mark.parametrize("command_type", ["marketplace.sales_history", "marketplace.verify_session"])
-@pytest.mark.parametrize("block", ["header", "edge"])
-def test_depop_access_block_keeps_the_cloud_session(cloud, monkeypatch, command_type, block):  # noqa: F811
-    """Run the real classifier through the hosted executor on a disposable saved session."""
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    from anteroom.database import SessionLocal
-    from anteroom.models.promotion_automation import PromotionAutomation
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    _, engine = cloud
-    vault = _patch_vault(monkeypatch)
-    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "depop")
-    monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
-    runner = Path(cloud_marketplace.__file__).resolve().parent.parent / "cloud_runner" / "marketplace-runner.cjs"
-    requests: list[str] = []
-
-    async def real_runner(marketplace, seller_id, job_id, run_payload, timeout):
-        done = subprocess.run([node, "-e", _DEPOP_BLOCK_RUNNER, str(runner), block], input=json.dumps(run_payload),
-                              capture_output=True, text=True, timeout=30, check=True)
-        assert f"command={command_type}" in done.stderr
-        assert "status=403 format=html" in done.stderr
-        assert "outcome=challenge" in done.stderr
-        for private in ("session-secret", "private-response", "https://"):
-            assert private not in done.stderr
-        outcome = json.loads(done.stdout)
-        requests.extend(outcome.pop("requests"))
-        return outcome
-
-    monkeypatch.setattr(cloud_marketplace, "_run_subprocess", real_runner)
-    with use(for_seller(USER_ID)):
-        with SessionLocal() as db:
-            cloud_sessions.save_uploaded_session(
-                db, "depop", [{"name": "access_token", "value": "session-secret", "domain": "www.depop.com"}],
-                "UA/1.0", verified=True)
-        with Session(engine) as db:
-            db.add(PromotionAutomation(user_id=USER_ID, name="offers", marketplace="depop", action="offer", enabled=True))
-            db.commit()
-        saved = vault.data[(USER_ID, "cloud-session-depop")]
-        result = asyncio.run(cloud_marketplace.execute_local(
-            "depop", {"type": command_type, "job_id": "check-1", "payload": {"marketplace": "depop"}}))
-
-        assert result["ok"] is False
-        assert (result.get("error_code") or result.get("error")) == "challenge"
-        if command_type == "marketplace.verify_session":
-            assert result["error"] == "Depop blocked the Cloud connection test. Try again later."
-        assert len(requests) == 1, requests
-        assert vault.data[(USER_ID, "cloud-session-depop")] == saved
-        assert vault.delete_calls == []
-        with SessionLocal() as db:
-            assert cloud_sessions.public_session("depop", db)["state"] == "signed_in"
-            assert cloud_sessions.has_active_session("depop", db) is True
-        with Session(engine) as db:
-            rule = db.scalar(select(PromotionAutomation).where(PromotionAutomation.name == "offers"))
-            assert rule is not None and rule.enabled and rule.paused_reason is None
 
 
 def test_real_node_runner_enforces_confirm_true_for_writes(cloud, monkeypatch):  # noqa: F811
@@ -1091,7 +937,7 @@ def test_upload_check_gives_up_on_a_busy_runner_before_the_web_side_does(monkeyp
     async def run():
         with pytest.raises(cloud_marketplace.CloudExecutionUnavailable):
             await asyncio.wait_for(cloud_marketplace.verify_upload_local(
-                "depop", [{"name": "access_token", "value": "x"}], "UA", "proxy-1"), timeout=5)
+                "poshmark", [{"name": "jwt", "value": "x"}], "UA", "proxy-1"), timeout=5)
 
     asyncio.run(run())
     assert started == []

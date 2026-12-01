@@ -59,7 +59,7 @@ export function MarketplaceSessionNotice() {
   }, []);
   const connect = useMutation({
     mutationFn: async ({ marketplace, cloud }: { marketplace: ExtensionSessionMarket; cloud: boolean }) => {
-      if (cloud && hosted && account) {
+      if (marketplace === "poshmark" && cloud && hosted && account) {
         const { token, seller_region } = await api.cloudSessions.connectToken(marketplace);
         const { cloudExtension } = await import("../../api/cloudExtension");
         const res = await cloudExtension(account).connectCloudSession(marketplace, token, seller_region);
@@ -103,9 +103,9 @@ export function MarketplaceSessionNotice() {
     if (!data) return;
     const chromeConnected = sessions.data?.chrome_connected !== false;
     for (const id of EXTENSION_SESSION_MARKETS) {
-      const session = data[id];
-      if (!session) continue;
       const chromeSession = sessions.data?.chrome_sessions?.[id];
+      const session = id === "poshmark" ? data[id] : chromeSession ?? data[id];
+      if (!session) continue;
       const chromeSignedIn = chromeSession
         ? chromeSession.state === "signed_in"
         : session.state === "signed_in" && session.mode !== "cloud";
@@ -132,7 +132,7 @@ export function MarketplaceSessionNotice() {
       if (seen.current.has(alert.key)) continue;
       seen.current.add(alert.key);
       closeToast(id);
-      const isCloud = session.mode === "cloud";
+      const isCloud = id === "poshmark" && session.mode === "cloud";
       const toastId = toastManager.add(stackedThreadToast({
         type: "warning",
         title: alert.title,

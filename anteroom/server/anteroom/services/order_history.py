@@ -349,8 +349,6 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
         return {"ok": False, "skipped": True}
     if raw.get("ok") is not True:
         code = raw.get("error_code") or raw.get("error")
-        if marketplace == "depop" and use_cloud and code == "challenge":
-            return {"ok": False, "error": "Depop blocked the cloud sales check. Try again later."}
         messages = {
             "signed_out": (
                 "Your cloud session expired. Reconnect it in Settings."

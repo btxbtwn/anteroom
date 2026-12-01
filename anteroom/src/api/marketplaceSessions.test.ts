@@ -82,8 +82,8 @@ describe("chrome marketplace sign-in", () => {
 
   it("does not claim Chrome lost a sign-in when Chrome is disconnected or the row is an unconnected Cloud session", () => {
     const cloudSignedOut = session({ state: "signed_out", mode: "cloud", cloud_connected: false });
-    expect(sessionNotification("depop", "Depop", cloudSignedOut, "signed_in", true, true)).toBeNull();
-    expect(sessionNotification("depop", "Depop", cloudSignedOut, undefined, true, false)).toBeNull();
+    expect(sessionNotification("poshmark", "Poshmark", cloudSignedOut, "signed_in", true, true)).toBeNull();
+    expect(sessionNotification("poshmark", "Poshmark", cloudSignedOut, undefined, true, false)).toBeNull();
 
     const chromeSignedOut = session({ state: "signed_out", mode: "chrome" });
     expect(sessionNotification("depop", "Depop", chromeSignedOut, "signed_in", true, false)).toBeNull();

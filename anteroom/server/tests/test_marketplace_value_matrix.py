@@ -19,18 +19,20 @@ name. A refreshed form sweep updates the captured lists this test reads.
 """
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from anteroom.config import skills_dir
 from anteroom.models.schema import VALID_CONDITIONS
 from anteroom.services import depop_form, ebay_listings, etsy_listings, listing_generate, mercari_form, poshmark_form
-from anteroom.services.direct_categories import pick_etsy_leaf
+from anteroom.services.direct_categories import attach_direct_categories, pick_etsy_leaf
 from anteroom.services.native_category_match import department, match_row, native_rows
 from anteroom.services.native_contract import shared_answer, value_error
 from anteroom.services.registry import map_vendoo_category_path
@@ -193,12 +195,80 @@ def test_every_adult_apparel_category_stays_in_its_etsy_department():
     ("Men > Men's Clothing > Pants", "Clothing > Men's Clothing > Pants"),
     ("Women > Women's Clothing > Pants", "Clothing > Women's Clothing > Pants & Capris > Pants"),
     ("Men > Men's Clothing > Shirts > T-Shirts", "Clothing > Men's Clothing > Shirts & Tees > T-shirts"),
-    ("Women > Women's Clothing > Tops", "Clothing > Women's Clothing > Tops & Tees > "),
 ])
 def test_etsy_adult_shirts_sweatshirts_pants_and_tees(general, etsy):
-    # #2302: button-downs went to Kids', sweatshirts to Baby, chinos to Pajamas, a tee to Swimwear.
+    # #2302: button-downs went to Kids', sweatshirts to Baby and chinos to Pajamas.
     hit = pick_etsy_leaf(list(etsy_leaves()), f"{APPAREL} > {general}")
     assert hit["path"] == etsy or (etsy.endswith("> ") and hit["path"].startswith(etsy)), hit["path"]
+
+
+WOMEN = f"{APPAREL} > Women > Women's Clothing"
+MEN = f"{APPAREL} > Men > Men's Clothing"
+SWIM_TOPS = "Clothing > Women's Clothing > Swimwear > Tops"
+SLEEP_BOTTOMS = "Clothing > Women's Clothing > Pajamas & Robes > Sleep Shorts & Bottoms"
+KIDS_SHIRTS = "Clothing > Gender-Neutral Kids' Clothing > Tops & Tees > Dress Shirts & Button Downs"
+
+
+@pytest.fixture
+def etsy_generation(monkeypatch):
+    leaves = etsy_leaves()
+    monkeypatch.setattr("anteroom.services.marketplace_schemas.etsy_taxonomy", AsyncMock(return_value=leaves))
+    monkeypatch.setattr("anteroom.services.marketplace_schemas.etsy_properties", AsyncMock(return_value=[]))
+    monkeypatch.setattr("anteroom.services.direct_categories._ebay_leaf", AsyncMock(return_value=None))
+    monkeypatch.setattr("anteroom.services.agent_categories.tree_leaves", lambda *_: [])
+    monkeypatch.setattr("anteroom.services.native_category_match.native_rows", lambda: {})
+
+
+@pytest.mark.parametrize(("general", "title", "saved_path", "expected"), [
+    (f"{WOMEN} > Tops", "iZ Byer California M Y2K Crop Tank Top Teal Blue Ring Back", SWIM_TOPS, "1839"),
+    (f"{WOMEN} > Tops", "Los Angeles Apparel XS Casual Cami Crop Top", "", "1839"),
+    (f"{WOMEN} > Tops", "Marled Essentials M Casual Tank Top", "", "558"),
+    (f"{WOMEN} > Tops", "Reed 14 Casual Striped Button-Down Shirt", "", "554"),
+    (f"{WOMEN} > Tops", "Women's Graphic Tee", "", "559"),
+    (f"{WOMEN} > Pants", "Uniqlo XS Casual Wide Leg Trousers Gray Polyester Blend", f"{SLEEP_BOTTOMS} > Pants", "1835"),
+    (f"{WOMEN} > Pants", "Brandy Melville One Size Lounge Pants", f"{SLEEP_BOTTOMS} > Pants", "1835"),
+    (f"{WOMEN} > Shorts", "Rebel Canyon XS Y2K Lounge Shorts", f"{SLEEP_BOTTOMS} > Shorts", "1837"),
+    (f"{MEN} > Shirts > Casual Button-Down Shirts", "American Rag XL Western Denim Chambray Shirt", KIDS_SHIRTS, "446"),
+])
+def test_etsy_generation_uses_the_general_path_and_item_type(etsy_generation, general, title, saved_path, expected):
+    listing = {"category_path": general, "title": title, "marketplace_categories": {"etsy": saved_path}}
+    chosen = asyncio.run(attach_direct_categories(listing))
+    assert (chosen["etsy"], chosen["etsy_path"]) == (
+        expected, next(row["path"] for row in etsy_leaves() if row["id"] == expected),
+    )
+
+
+def test_etsy_generation_uses_photo_item_type_before_a_title_exists(etsy_generation):
+    listing = {"category_path": f"{WOMEN} > Tops", "title": "Draft listing"}
+    first = asyncio.run(attach_direct_categories(listing, "Category: Women's Tank Top"))
+    second = asyncio.run(attach_direct_categories(listing, "Category: Women's Graphic Tee"))
+    assert (first["etsy"], second["etsy"]) == ("558", "559")
+
+
+def test_etsy_generation_keeps_seller_chosen_categories(etsy_generation):
+    listing = {
+        "category_path": f"{WOMEN} > Tops",
+        "title": "Tank Top",
+        "direct_category_ids": {"etsy": "11119", "etsy_path": SWIM_TOPS, "ebay": "53159"},
+        "seller_fields": ["direct_category_ids.etsy", "direct_category_ids.ebay"],
+    }
+    chosen = asyncio.run(attach_direct_categories(listing))
+    assert (chosen["etsy"], chosen["etsy_path"], chosen["ebay"]) == ("11119", SWIM_TOPS, "53159")
+
+
+def test_etsy_generation_clears_a_stale_match_when_the_subtype_is_unknown(etsy_generation):
+    listing = {
+        "category_path": f"{WOMEN} > Tops",
+        "title": "Forever 21 M Casual Long Sleeve Top",
+        "direct_category_ids": {"etsy": "11119", "etsy_path": SWIM_TOPS},
+    }
+    asyncio.run(attach_direct_categories(listing))
+    assert "etsy" not in listing.get("direct_category_ids", {})
+
+
+def test_etsy_generic_tops_leave_the_subtype_open():
+    # An Etsy parent such as Tops & Tees cannot be saved as a seller-taxonomy leaf.
+    assert pick_etsy_leaf(list(etsy_leaves()), f"{WOMEN} > Tops") is None
 
 
 def test_etsy_narrow_branches_still_match_when_asked_for():
