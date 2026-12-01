@@ -6,7 +6,8 @@ export type RuleMarketplace = (typeof RULE_MARKETPLACES)[number];
 export type PriceAnchor = "general" | RuleMarketplace;
 export type PriceRounding = "none" | "99" | "whole";
 
-export interface PricingRule { percent: number; fixed: number; rounding: PriceRounding }
+interface PricingRuleTier { below: number; percent: number; fixed: number; on: "price" | "anchor" }
+export interface PricingRule { percent: number; fixed: number; rounding: PriceRounding; under?: PricingRuleTier }
 
 export interface PricingRules {
   ok: boolean;
