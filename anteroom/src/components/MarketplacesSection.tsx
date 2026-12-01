@@ -44,13 +44,12 @@ import { ebayPromotionMessage, ebayPromotionRate } from "../listingPaths";
 
 type Marketplace = DelistMarketplace;
 const ORDER: Marketplace[] = ["ebay", "etsy", "poshmark", "mercari", "depop"];
-const REMOTE_DRAFT = new Set<Marketplace>(["ebay", "mercari", "depop", "etsy", "poshmark"]);
 
 type Tone = "live" | "sold" | "neutral" | "busy" | "waiting" | "attention" | "failed" | "idle";
 type Status = { tone: Tone; label: string; href?: string; hrefLabel?: string; detail?: string | null; said?: string | null; hasError?: boolean };
 
 const BUSY = new Set(["saving", "publishing", "updating"]);
-type ActionKind = "check" | "list" | "save_draft" | "update" | "cancel" | "reset" | "reconnect";
+type ActionKind = "check" | "list" | "update" | "cancel" | "reset" | "reconnect";
 
 /** A record whose job is running now. A busy state with no job running is unconfirmed until checked. */
 export function isRunning(draft: NativeDraft | undefined): boolean {
@@ -303,7 +302,7 @@ function waitingStatus(action: WaitingAction, ahead: number): Status {
   const name = marketplaceName(action.marketplace);
   if (action.error) return { tone: "failed", label: "Didn't start", detail: action.error };
   if (action.starting) return { tone: "busy", label: "Starting…" };
-  const verb = action.kind === "delist" ? "Delist" : action.kind === "update" ? "Update" : action.kind === "save_draft" ? "Save draft" : "List";
+  const verb = action.kind === "delist" ? "Delist" : action.kind === "update" ? "Update" : "List";
   return { tone: "waiting", label: `Waiting for ${name}`,
     detail: `${verb} starts when ${name} finishes its current action${ahead > 1 ? ` (${ahead} ahead)` : ""}. Keep Anteroom open.` };
 }
@@ -512,7 +511,6 @@ export function MarketplacesLayout({
         return undefined;
       }
       if (!revisionId) throw new Error("Fill in the listing first.");
-      if (kind === "save_draft") return api.nativeMarketplaces.saveDraft(convId, marketplace, revisionId);
       if (kind === "update") return api.nativeMarketplaces.update(convId, marketplace, revisionId, confirmedEbayAdRate);
       return api.nativeMarketplaces.list(convId, marketplace, revisionId, confirmedEbayAdRate);
     },
@@ -527,7 +525,7 @@ export function MarketplacesLayout({
     },
     onError: (error, { marketplace, kind, confirmedEbayAdRate }, context) => {
       // The marketplace is busy with another action: this one waits its turn.
-      if (isBusyRefusal(error) && context?.revision && (kind === "list" || kind === "update" || kind === "save_draft")) {
+      if (isBusyRefusal(error) && context?.revision && (kind === "list" || kind === "update")) {
         waitlist.add({ convId, title, marketplace, kind, revisionId: context.revision, confirmedEbayAdRate });
         return;
       }
@@ -680,7 +678,7 @@ export function MarketplacesLayout({
   function preflightGaps(marketplace: Marketplace): PreflightGap[] {
     return preflightCheck(marketplace)?.gaps ?? [];
   }
-  // List, Save draft and Update send the saved revision. While the listing is
+  // List and Update send the saved revision. While the listing is
   // still loading there is none yet, so they wait for it rather than fail.
   const noRevision = !revisionId;
   function listBlocked(marketplace: Marketplace): boolean {
@@ -715,12 +713,11 @@ export function MarketplacesLayout({
     if (!listable(marketplace, status)) return null;
     const pending = startingOn(m);
     const wait = retryIn(marketplace);
-    return <>
-      {REMOTE_DRAFT.has(marketplace) && <Button size="xs" variant="ghost" disabled={busy || pending || listBlocked(marketplace)}
-        onClick={() => action.mutate({ marketplace: m, kind: "save_draft" })}>Save draft</Button>}
+    return (
       <Button size="xs" variant="outline" disabled={busy || pending || listBlocked(marketplace)} onClick={() => void listNow(m)}>
-        {pending ? "Working…" : wait > 0 ? `Retry in ${wait}s` : "List…"}</Button>
-    </>;
+        {pending ? "Working…" : wait > 0 ? `Retry in ${wait}s` : "List…"}
+      </Button>
+    );
   }
 
   function rowMenu(marketplace: Marketplace, status: Status): ReactNode {
@@ -745,8 +742,6 @@ export function MarketplacesLayout({
             <MenuSeparator />
           </>}
           {canList && <MenuItem disabled={listBlocked(marketplace)} onClick={() => void listNow(m)}>List…</MenuItem>}
-          {canList && REMOTE_DRAFT.has(marketplace) && <MenuItem disabled={listBlocked(marketplace)}
-            onClick={() => action.mutate({ marketplace: m, kind: "save_draft" })}>Save draft</MenuItem>}
           {canUpdate && <MenuItem disabled={noRevision} onClick={() => void updateNow(m)}>Update…</MenuItem>}
           {canDelist && <MenuItem variant="destructive" onClick={() => void runDelist([marketplace])}>Delist…</MenuItem>}
           {(canList || canUpdate || canDelist) && <MenuSeparator />}
@@ -1074,14 +1069,13 @@ export function MarketplacesLayout({
     } else if (updatable(marketplace, status)) {
       buttons.push(<Button key="retry-update" size="xs" variant="outline" className="max-[900px]:min-h-11"
         disabled={busy || startingOn(m) || noRevision} onClick={() => void updateNow(m)}>Try update again…</Button>);
-    } else if (listable(marketplace, status) && retryIn(marketplace) === 0
+    } else if (draft.action !== "save_draft" && listable(marketplace, status) && retryIn(marketplace) === 0
       && (code === "network" || code === "challenge" || code === "schema_drift" || isDepopAccountAddressError(marketplace, draft)
         || (buttons.length === 0 && (!chatCanFix(draft, marketplace) || !onAskChat)))) {
-      const isDraftSave = draft.action === "save_draft" && REMOTE_DRAFT.has(marketplace);
       buttons.push(<Button key="retry" size="xs" variant="outline" className="max-[900px]:min-h-11"
         disabled={busy || startingOn(m) || listBlocked(marketplace)}
-        onClick={() => isDraftSave ? action.mutate({ marketplace: m, kind: "save_draft" }) : void listNow(m)}>
-        {isDraftSave ? "Try saving draft again" : "Try again…"}
+        onClick={() => void listNow(m)}>
+        Try again…
       </Button>);
     }
     if (chatCanFix(draft, marketplace) && onAskChat) {

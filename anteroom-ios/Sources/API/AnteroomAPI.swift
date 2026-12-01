@@ -260,13 +260,6 @@ final class AnteroomAPI: Sendable {
                                                      confirmedEbayAdRate: marketplace == "ebay" ? confirmation.ebayAdRate : nil)))
     }
 
-    /// Saves the revision as an unpublished draft on the marketplace; buyers cannot see it.
-    func saveMarketplaceDraft(_ id: String, marketplace: String, revisionID: String) async throws {
-        struct Body: Encodable { let revision_id: String }
-        _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/draft",
-                                   json: Body(revision_id: revisionID)))
-    }
-
     /// Asks the marketplace what an unconfirmed List or Update did. It never acts again.
     func checkMarketplaceResult(_ id: String, marketplace: String) async throws {
         _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/check",
