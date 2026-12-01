@@ -479,6 +479,55 @@ def test_poshmark_uk_size_compares_through_its_us_equivalent(size_set_id):
     assert "Poshmark is 8 UK" in errs[0]["message"]
 
 
+def test_poshmark_uk_size_without_size_set_uses_the_drafts_category():
+    """UK 8 is US 4 in this category's groups, not the US 2 another category maps it to."""
+    def listing(general: str) -> dict:
+        return _make_listing(
+            size=general,
+            direct_category_ids={"poshmark": "000e8975d97b4e80ef00a955/001a8975d97b4e80ef00a955"},
+            poshmark_specifics={
+                "sizeSystem": "uk",
+                "inventoryRows": [{"sizeSetId": "", "sizeId": "8UK", "quantity": 1}],
+            },
+            **{native_contract.KEY: {"poshmark": {"fields": []}}},
+        )
+
+    assert not _size_mismatch_errors(validate_listing(listing("4"), 1, selected_marketplaces=["poshmark"]))
+    assert len(_size_mismatch_errors(validate_listing(listing("2"), 1, selected_marketplaces=["poshmark"]))) == 1
+
+
+def test_poshmark_uk_size_without_category_is_skipped_when_groups_disagree():
+    from anteroom.services import poshmark_form
+
+    assert poshmark_form.size_us_label("8UK", size_system="uk") == ("8 UK", "")
+
+
+def test_unselected_multisize_marketplaces_do_not_hide_a_selected_mismatch():
+    listing = _make_listing(
+        size="M",
+        ebay_specifics={
+            "variations": {
+                "aspects": ["Size"],
+                "rows": [
+                    {"values": {"Size": "S"}, "quantity": 1, "sku": "A-S", "price": "32"},
+                    {"values": {"Size": "L"}, "quantity": 1, "sku": "A-L", "price": "32"},
+                ],
+            },
+        },
+        poshmark_specifics={
+            "inventoryRows": [
+                {"sizeSetId": "", "sizeId": "S", "quantity": 1, "sku": ""},
+                {"sizeSetId": "", "sizeId": "M", "quantity": 2, "sku": ""},
+            ],
+        },
+        mercari_specifics={"nativeSizeId": "5"},  # L (12-14)
+        depop_specifics={"size": "S"},
+        **{native_contract.KEY: {"mercari": {"fields": []}, "depop": {"fields": []}}},
+    )
+    errs = _size_mismatch_errors(validate_listing(listing, 1, selected_marketplaces=["mercari", "depop"]))
+    assert len(errs) == 1, errs
+
+
 def test_listing_with_no_size_anywhere_does_not_produce_mismatch_error():
     listing = _make_listing(
         size="",

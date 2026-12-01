@@ -679,11 +679,11 @@ def _check_cross_marketplace_sizes(
     from anteroom.services.depop_fields import depop_is_kids, depop_size_for
 
     raw_ebay = raw_specifics.get("ebay")
-    if raw_ebay and _ebay_is_multisize(raw_ebay):
+    if "ebay" in selected_set and raw_ebay and _ebay_is_multisize(raw_ebay):
         return
     raw_poshmark = raw_specifics.get("poshmark")
     poshmark_display = poshmark_us = ""
-    if raw_poshmark:
+    if "poshmark" in selected_set and raw_poshmark:
         poshmark_display, poshmark_us, posh_multisize = _poshmark_size_info(payload, raw_poshmark)
         if posh_multisize:
             return
