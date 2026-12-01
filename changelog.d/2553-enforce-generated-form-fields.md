@@ -1,1 +1,0 @@
-- Fill more marketplace fields after generating a listing: eBay's required item specifics such as Format, Book Title and Unit Quantity are now filled from your photos, quotes that differ only in capitals or spacing count, and one marketplace failing no longer stops the others from being filled.
