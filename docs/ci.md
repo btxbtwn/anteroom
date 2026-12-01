@@ -396,27 +396,33 @@ failing tests are in each commit's own tree.
   passed on any commit**; the corrected test asserts 10 against 12
   ([#2609](https://github.com/btxbtwn/anteroom/issues/2609)).
 
-**No receipt is pinned.** `HISTORICAL_RECOVERY_CHECKPOINT` in
-`.github/scripts/wait-for-tested-code.py` is `None`, so every one of the
-sixteen failures still fails the deploy ("No recovery checkpoint is
-configured."). Recovery needs these steps, each a separate, owner-approved
-action:
+**Pinned receipt.** `HISTORICAL_RECOVERY_CHECKPOINT` in
+`.github/scripts/wait-for-tested-code.py` pins the schema-3 receipt of
+[Descendant verification run 46705397635](https://github.com/btxbtwn/anteroom/actions/runs/46705397635),
+attempt 1, on `3cd0f188aa6d0511f08fc3aedc86b4885a71183d` (the merge of the
+evidence change, #2621; tree `c93efcfca5e95377c4ecd5a29b613e1f59237690`):
 
-1. Dispatch **Descendant verification** on a `main` commit at or after the
-   merge of this change (the manifest and these scripts are read from the
-   target itself), with `production_base` set to the full SHA of `3804f48e`.
-   `prepare` refuses a target where the manifest does not match Git: a failed
-   commit off the span or out of order, or a declared **test** file (or the
-   supplemental spec) that is no longer the reviewed blob. Any later merge that
-   edits one of those four tests or that spec makes the manifest stale, so
-   dispatch soon after the merge. The one declared product file,
-   `services/validation.py`, is bound only at the failed commit and at the
-   correction; it may change afterwards.
-2. The run's `evidence` job reads each failed commit's push CI from GitHub and
-   refuses unless it is still the one recorded run and attempt with the same
-   non-passing jobs, then writes a schema-3 receipt.
-3. Pin that receipt (`incident_blob`, run, attempt, artifact ID and digest,
-   target, tree, workflow and CI blobs) in its own reviewed change.
+- 21 of 21 jobs passed; receipt artifact `15519472549`, archive digest
+  `sha256:3f30949c5fd9d7e8bbcf354682ca7d25ecb7f74d40b98ec475033e353c1ab3e4`;
+  incident manifest blob `f0c9c4369f3c34754b2045ccac0df4104b009780`;
+- SQLite and Postgres each collected 6,863 tests with both shard unions
+  complete, and the five corrected backend tests passed;
+- 417 browser cases across `desktop`, `phone` and `phone-webkit` with none
+  retried; the six named cases each passed on the first attempt (jeans size on
+  all three projects, the phone accessibility case on `phone` and
+  `phone-webkit`, the supplemental reload case on `phone-webkit`);
+- the sixteen failed push CI runs were read again and matched the manifest.
+
+`recovery_evidence.py` verified every binding from GitHub and Git before the
+pin was written. `3cd0f188`'s own push CI (run 46696519358) failed its first
+attempt on a Postgres test unrelated to the incident
+(`test_hosted_account_import_photo_slots_do_not_starve_other_sellers`,
+`429 == 200`) and passed on one re-run of the failed job; the first attempt
+stays on the run as evidence, and the cause is suspected timing, not proven.
+
+**Merging the pin is the release decision.** Once it is on `main` and its push
+CI passes, the next `Deploy hosted` run can ship. The artifacts expire on 31
+December 2026; after that the pin fails closed.
 
 With a pin, `Deploy hosted` supersedes those sixteen failures only when all of
 the following hold inside its serialized `deploy-hosted` group:
@@ -449,6 +455,20 @@ Once a deploy migrates the database past `d2a6c81f3e57`, moves either Machine
 off that image, or records a newer `Deployed commit`, the pin fails closed on
 every later run. Remove it in a cleanup PR once production is verified past
 `3804f48e`.
+
+**If the recovery deploy fails after "Apply pending migrations".** The
+database is then at `5d83c1a9f4e2` while no `Deployed commit` was recorded, so
+every later run fails `Reconcile live production base for recovery` and the
+sixteen failures block again. Do not re-run the deploy and do not edit
+production by hand to get past it. Check what sellers see first: the migration
+changes no table or column, so the old image keeps serving, with saved Depop
+Cloud sign-ins gone. Then the release owner chooses one reviewed step: a small
+PR that sets `HISTORICAL_BASE_DB_REVISION` to `5d83c1a9f4e2` after confirming
+the live revision and that both Machines are still on `v0.1.1371-3804f48e`,
+so the next deploy passes through this same gate; or the manual release in
+[deploy/fly/README.md](../deploy/fly/README.md#hosted-release-owner). A
+failure before that step changes nothing and the next deploy run starts
+clean.
 
 The span's one migration, `5d83c1a9f4e2`, deletes saved Depop Cloud sign-ins
 and their operation records and has a no-op downgrade: rolling the image back
