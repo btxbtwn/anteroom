@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1386 — 2026-12-01
+
+- Make custom title and description formulas opt-in in Settings, using the general formulas automatically when off and never blocking listing edits on formula validation.
+
 ## 0.1.1385 — 2026-12-01
 
 - Speed up loading wholesale boxes by reading only items assigned to a box instead of every item in the shop.
