@@ -153,6 +153,134 @@ def _initial_inventory(listing: dict, groups: list) -> list:
     return [{"sizeSetId": selected[0], "sizeId": selected[1], "quantity": listing.get("quantity", 1), "sku": ""}]
 
 
+@lru_cache(maxsize=1)
+def _size_label_tables() -> tuple[dict[tuple[str, str], str], dict[str, tuple[str, ...]]]:
+    """Index Poshmark's catalog size ids by ``(sizeSetId, sizeId)`` and by ``sizeId``."""
+    by_group_id: dict[tuple[str, str], str] = {}
+    by_id_sets: dict[str, set[str]] = {}
+    for groups in catalog().get("inventory_groups", {}).values():
+        for group in groups:
+            group_id = str(group.get("id") or "")
+            lists = [group.get("sizes") or [], *(group.get("systems") or {}).values()]
+            for entries in lists:
+                for entry in entries:
+                    sid = str(entry.get("id") or "").strip()
+                    label = str(entry.get("label") or "").strip()
+                    if not sid or not label:
+                        continue
+                    if group_id:
+                        by_group_id.setdefault((group_id, sid), label)
+                    by_id_sets.setdefault(sid, set()).add(label)
+    by_id = {sid: tuple(sorted(labels, key=lambda item: (len(item), item))) for sid, labels in by_id_sets.items()}
+    return by_group_id, by_id
+
+
+def size_label(
+    size_id: object,
+    *,
+    size_set_id: object = "",
+    category_id: object = "",
+    size_system: object = "us",
+) -> str:
+    """Resolve a Poshmark ``sizeId`` to its catalog label, falling back to the raw id."""
+    sid = str(size_id or "").strip()
+    if not sid:
+        return ""
+    group_id = str(size_set_id or "").strip()
+    if group_id.casefold() == "custom":
+        return sid
+    by_group_id, by_id = _size_label_tables()
+    if group_id and (group_id, sid) in by_group_id:
+        return by_group_id[(group_id, sid)]
+    cat = str(category_id or "").strip()
+    if cat:
+        system = str(size_system or "us").strip().lower()
+        for group in catalog().get("inventory_groups", {}).get("/".join(cat.split("/")[:2]), []):
+            entries = (group.get("systems") or {}).get(system, group.get("sizes") or [])
+            for entry in entries:
+                if str(entry.get("id") or "").strip() == sid:
+                    return str(entry.get("label") or sid).strip()
+    labels = by_id.get(sid)
+    if labels:
+        return labels[0]
+    return sid
+
+
+@lru_cache(maxsize=1)
+def _us_equivalent_tables() -> tuple[
+    dict[tuple[str, str], tuple[str, str]],
+    dict[str, list[tuple[str, str, str, str]]],
+]:
+    """Index UK, EU and AU size ids to ``(US size id, system)`` by ``(sizeSetId, sizeId)``,
+    and to every ``(category, sizeSetId, US size id, system)`` that has them by ``sizeId``."""
+    by_group_id: dict[tuple[str, str], tuple[str, str]] = {}
+    by_id: dict[str, list[tuple[str, str, str, str]]] = {}
+    for category, groups in catalog().get("inventory_groups", {}).items():
+        for group in groups:
+            group_id = str(group.get("id") or "")
+            systems = group.get("systems") or {}
+            us_ids = {str(entry.get("id") or "").strip()
+                      for entry in [*(group.get("sizes") or []), *(systems.get("us") or [])]}
+            for system, entries in systems.items():
+                if str(system).lower() == "us":
+                    continue
+                for entry in entries:
+                    sid = str(entry.get("id") or "").strip()
+                    us_id = str((entry.get("equivalents") or {}).get("us") or "").strip()
+                    if not sid or not us_id or sid in us_ids:
+                        continue
+                    if group_id:
+                        by_group_id.setdefault((group_id, sid), (us_id, str(system).lower()))
+                    by_id.setdefault(sid, []).append((str(category), group_id, us_id, str(system).lower()))
+    return by_group_id, by_id
+
+
+def size_us_label(
+    size_id: object,
+    *,
+    size_set_id: object = "",
+    category_id: object = "",
+    size_system: object = "us",
+) -> tuple[str, str]:
+    """Return ``(display, us_label)`` for a Poshmark size.
+
+    A UK, EU or AU size keeps its own label with the system named for display
+    (``8 UK``) and resolves to the catalog's US equivalent (``2``) for
+    comparison with General's US size. Without a known size set, the size is
+    looked up in the category's groups (every group when there is no category);
+    when those disagree on the US equivalent, ``us_label`` is empty.
+    """
+    label = size_label(size_id, size_set_id=size_set_id, category_id=category_id, size_system=size_system)
+    sid = str(size_id or "").strip()
+    group_id = str(size_set_id or "").strip()
+    if not sid or group_id.casefold() == "custom":
+        return label, label
+    by_group_id, by_id = _us_equivalent_tables()
+    if group_id and (group_id, sid) in _size_label_tables()[0]:
+        found = by_group_id.get((group_id, sid))
+        if not found:
+            return label, label
+        us_id, system = found
+        us_label = size_label(us_id, size_set_id=group_id, category_id=category_id, size_system="us")
+        return f"{label} {system.upper()}", us_label
+    candidates = by_id.get(sid)
+    if not candidates:
+        return label, label
+    cat = "/".join(str(category_id or "").strip().split("/")[:2])
+    if cat:
+        candidates = [candidate for candidate in candidates if candidate[0] == cat]
+    if not candidates:
+        return label, ""
+    us_labels = {
+        size_label(us_id, size_set_id=candidate_group, category_id=candidate_cat, size_system="us")
+        for candidate_cat, candidate_group, us_id, _system in candidates
+    }
+    display = f"{label} {candidates[0][3].upper()}"
+    if len(us_labels) != 1:
+        return display, ""
+    return display, us_labels.pop()
+
+
 def _key(value) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
 

@@ -122,6 +122,22 @@ def _size_tables() -> tuple[dict[int, dict], dict[int, dict], dict[int, str]]:
     return groups, sizes, subgroups
 
 
+def size_label(size_id: object) -> str:
+    """Resolve a Mercari ``nativeSizeId`` to its catalog label, or ``""`` when unknown."""
+    text = str(size_id or "").strip()
+    if not text:
+        return ""
+    try:
+        numeric_id = int(text)
+    except ValueError:
+        return ""
+    _, sizes, _ = _size_tables()
+    row = sizes.get(numeric_id)
+    if not row:
+        return ""
+    return str(row.get("name") or "").strip()
+
+
 def _number(value) -> float:
     try:
         result = float(value or 0)
