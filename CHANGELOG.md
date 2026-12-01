@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1384 — 2026-12-01
+
+- General now offers numeric apparel sizes such as 12. When eBay cannot represent a women's jeans tag size, the Size field explains what to check.
+
 ## 0.1.1383 — 2026-12-01
 
 - Skip redundant background post-sale delist follow-up reads on hosted accounts when no listings, sales, or settings changed and no retry is due.
