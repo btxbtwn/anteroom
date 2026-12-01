@@ -1,1 +1,0 @@
-- Show marketplace review issues only in the upper review header instead of repeating them below, with **Fix with Ant** placed next to each **Fix** field button.

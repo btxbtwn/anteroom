@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1389 — 2026-12-01
+
+- Show marketplace review issues only in the upper review header instead of repeating them below, with **Fix with Ant** placed next to each **Fix** field button.
+
 ## 0.1.1388 — 2026-12-01
 
 - Catch conflicting sizes across General, eBay, Poshmark, Mercari, and Depop during draft validation before scheduling or listing.
