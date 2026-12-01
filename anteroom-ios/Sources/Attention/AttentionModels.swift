@@ -18,6 +18,7 @@ enum AttentionText {
         case "unsent_edits": "Unsent edits"
         case "pending_approval": "Approval"
         case "relist_gap": "Relist gap"
+        case "sale_cancelled": "Cancelled or refunded"
         case "duplicate_listing": "Possible duplicate"
         default: "Alert"
         }

@@ -22,7 +22,7 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_sale import MarketplaceSale, SaleSyncEvent
 from anteroom.models.promotion_automation import PromotionAutomation
 from anteroom.routes.api_contract import GoalChangeResult, HomeSummary
 from anteroom.services import home_dashboard, marketplace_accounts, sales_ledger
@@ -52,6 +52,7 @@ def _clean_home_tables():
             ListingPromotion,
             PromotionAutomation,
             Job,
+            SaleSyncEvent,
             MarketplaceSale,
             MarketplaceListing,
             ListingCorrection,
@@ -694,6 +695,67 @@ def _attention(client: TestClient) -> dict:
     response = client.get("/api/home/attention")
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.mark.parametrize("order_status", ["cancelled", "refunded"])
+def test_cancelled_sale_alert_tracks_only_confirmed_delists_still_down(order_status):
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    item_id, sale_id = "returned-jacket", "returned-order"
+    with SessionLocal() as db:
+        db.add_all([
+            Conversation(id=item_id, title="Vintage jacket", status="sold"),
+            Conversation(id="no-delist", title="Canvas bag", status="active"),
+        ])
+        db.flush()
+        for conv_id, line_id in ((item_id, sale_id), ("no-delist", "no-delist-sale")):
+            db.add(MarketplaceSale(
+                id=line_id, marketplace="ebay", conversation_id=conv_id,
+                order_id=f"order-{line_id}", line_id=line_id, order_status=order_status,
+                sold_at=now - timedelta(hours=6), order_updated_at=now - timedelta(hours=2),
+            ))
+        for market, status in (("poshmark", "succeeded"), ("depop", "succeeded"), ("mercari", "failed")):
+            db.add(SaleSyncEvent(
+                sale_id=sale_id, conversation_id=item_id, sold_marketplace="ebay", target_marketplace=market,
+                target_listing_id=f"original-{market}", action="delist", status=status,
+                created_at=now - timedelta(hours=5), updated_at=now - timedelta(hours=5),
+            ))
+        db.commit()
+
+    def alerts():
+        return [item for item in _attention(client)["needs_attention"] if item["kind"] == "sale_cancelled"]
+
+    [alert] = alerts()
+    assert alert["title"] == "Vintage jacket"
+    assert alert["target"]["view"] == "listings"
+    assert alert["target"]["conversation_id"] == item_id
+    assert order_status in alert["detail"]
+    assert all(name in alert["detail"] for name in ("eBay", "Poshmark", "Depop"))
+    assert "Mercari" not in alert["detail"]
+
+    with SessionLocal() as db:
+        db.add(MarketplaceListing(
+            conversation_id=item_id, marketplace="poshmark", state="published",
+            listing_id="new-poshmark", listed_at=now - timedelta(minutes=10),
+        ))
+        db.commit()
+    [alert] = alerts()
+    assert "Depop" in alert["detail"]
+    assert "Poshmark" not in alert["detail"]
+
+    with SessionLocal() as db:
+        if order_status == "cancelled":
+            db.add(MarketplaceListing(
+                conversation_id=item_id, marketplace="depop", state="published",
+                listing_id="new-depop", listed_at=now - timedelta(minutes=5),
+            ))
+        else:
+            db.add(MarketplaceSale(
+                conversation_id=item_id, marketplace="poshmark", order_id="second-order",
+                line_id="second-line", order_status="paid", sold_at=now - timedelta(minutes=5),
+            ))
+        db.commit()
+    assert not alerts()
 
 
 def test_resolved_sold_elsewhere_alert_returns_with_a_new_sale():

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from anteroom.models.automation import AutomationApproval, AutomationRelistGap
 from anteroom.models.cloud_session import CloudMarketplaceSession
@@ -25,6 +25,7 @@ from anteroom.models.job import Job
 from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
@@ -386,6 +387,74 @@ def _fingerprint(*parts: object) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:32]
 
 
+def _collect_cancelled_sale_alerts(
+    db: Session, conv_by_id: dict[str, Any], *, now_utc: datetime,
+) -> list[dict[str, Any]]:
+    from anteroom.services.sale_quantity_sync import TRACKER_WINDOW
+
+    cutoff = _naive_utc(now_utc) - TRACKER_WINDOW
+    sale_time = func.coalesce(MarketplaceSale.sold_at, MarketplaceSale.received_at)
+    cancelled_at = func.coalesce(MarketplaceSale.order_updated_at, MarketplaceSale.order_observed_at, sale_time)
+    later_sale = aliased(MarketplaceSale)
+    sold_again = select(later_sale.id).where(
+        later_sale.user_id == MarketplaceSale.user_id,
+        later_sale.conversation_id == MarketplaceSale.conversation_id,
+        later_sale.order_status.in_(PAID_STATUSES),
+        func.coalesce(later_sale.sold_at, later_sale.received_at) > sale_time,
+    ).exists()
+    live_again = select(MarketplaceListing.id).where(
+        MarketplaceListing.user_id == SaleSyncEvent.user_id,
+        MarketplaceListing.conversation_id == SaleSyncEvent.conversation_id,
+        MarketplaceListing.marketplace == SaleSyncEvent.target_marketplace,
+        MarketplaceListing.state.in_(LIVE_STATES),
+    ).exists()
+    rows = db.execute(
+        select(
+            MarketplaceSale.id.label("sale_id"), MarketplaceSale.conversation_id,
+            MarketplaceSale.marketplace, MarketplaceSale.order_status,
+            cancelled_at.label("cancelled_at"), SaleSyncEvent.target_marketplace,
+        )
+        .select_from(SaleSyncEvent)
+        .join(MarketplaceSale, (MarketplaceSale.id == SaleSyncEvent.sale_id)
+              & (MarketplaceSale.user_id == SaleSyncEvent.user_id)
+              & (MarketplaceSale.conversation_id == SaleSyncEvent.conversation_id))
+        .where(
+            SaleSyncEvent.user_id == getattr(db, "user_id", LOCAL_USER_ID),
+            SaleSyncEvent.created_at >= cutoff,
+            SaleSyncEvent.action == "delist",
+            SaleSyncEvent.status == "succeeded",
+            MarketplaceSale.order_status.in_(("cancelled", "refunded")),
+            cancelled_at >= cutoff,
+            ~sold_again,
+            ~live_again,
+        )
+    ).all()
+    by_sale: dict[str, list[Any]] = {}
+    for row in rows:
+        by_sale.setdefault(row.sale_id, []).append(row)
+
+    items: list[dict[str, Any]] = []
+    for sale_id, targets in by_sale.items():
+        sale = targets[0]
+        conv = conv_by_id.get(sale.conversation_id)
+        if conv is None:
+            continue
+        markets = ", ".join(sorted({_market_name(target.target_marketplace) for target in targets}))
+        sold_on = _market_name(sale.marketplace)
+        items.append({
+            "key": f"sale-cancelled:{sale_id}",
+            "kind": "sale_cancelled",
+            "priority": "medium",
+            "title": conv.title or "Untitled listing",
+            "detail": f"Order {sale.order_status} on {sold_on}. Review the listings still down on {markets}.",
+            "action_label": "Open listing",
+            "target": {"view": "listings", "conversation_id": sale.conversation_id},
+            "occurred_at": _iso(sale.cancelled_at),
+            "fingerprint": _fingerprint(sale.order_status, markets),
+        })
+    return items
+
+
 def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: set[str]) -> list[dict[str, Any]]:
     from anteroom.services import marketplace_accounts, sale_delist_followup, similar_items
     from anteroom.services.unsent_edits import unsent_edits
@@ -647,6 +716,12 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             "occurred_at": _iso(gap.created_at),
             "fingerprint": _fingerprint(gap.state, gap.error),
         })
+
+    try:
+        with db.begin_nested():
+            items.extend(_collect_cancelled_sale_alerts(db, conv_by_id, now_utc=now_utc))
+    except Exception:
+        pass
 
     # 6. Potential duplicate / similar listings (read-only, no Storage fetches)
     try:

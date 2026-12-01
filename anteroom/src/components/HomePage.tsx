@@ -78,6 +78,7 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   unsent_edits: "Unsent edits",
   pending_approval: "Approval",
   relist_gap: "Relist gap",
+  sale_cancelled: "Cancelled or refunded",
   duplicate_listing: "Duplicate",
 };
 

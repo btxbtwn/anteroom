@@ -230,7 +230,8 @@
               "unsent_edits",
               "pending_approval",
               "relist_gap",
-              "duplicate_listing"
+              "duplicate_listing",
+              "sale_cancelled"
             ],
             "title": "Kind",
             "type": "string"
