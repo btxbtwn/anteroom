@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1399 — 2026-12-01
+
+- Test mobile accessibility for custom listing formulas with the feature explicitly enabled.
+
 ## 0.1.1398 — 2026-12-01
 
 - Updates reach myanteroom.com sooner on busy days: a release no longer fails just because its final checks were still waiting in line.

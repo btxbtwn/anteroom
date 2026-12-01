@@ -1,1 +1,0 @@
-- Test mobile accessibility for custom listing formulas with the feature explicitly enabled.
