@@ -771,13 +771,14 @@ def preflight_for_marketplace(
     marketplace: str,
     *,
     attached: dict | None = None,
+    context: direct_preflight.Context | None = None,
 ) -> dict:
     """Compute cached readiness, gaps, missing, and rejected keys for one marketplace."""
     from anteroom.services.native_contract import copy_listing
     from anteroom.services.native_form import attach_form
 
     snapshot = attached if attached is not None else attach_form(copy_listing(prepared), marketplace, db=db)
-    found = direct_preflight.gaps(snapshot, marketplace, direct_preflight.Context(db=db))
+    found = direct_preflight.gaps(snapshot, marketplace, context or direct_preflight.Context(db=db))
     left_off = marketplace_media.photos_for(prepared, photos, marketplace)[1]
     if left_off:
         found.append(direct_preflight.gap(f"marketplace_photos.{marketplace}", left_off, blocking=False))

@@ -8,10 +8,16 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
 from anteroom.config import DATA_DIR
+from anteroom.models.catalog import CategoryTreeNode
 from anteroom.services.vendoo_specifics import MERCARI_STATIC_URL, FieldSpec, mercari_specifics
 
 log = logging.getLogger("anteroom.leaf_schemas")
@@ -48,85 +54,72 @@ def load_schema() -> dict[str, Any] | None:
 
 
 def tree_leaf(marketplace: str, path: str, *, db=None) -> dict[str, Any] | None:
-    """Exact leaf from the seeded ``category_tree_nodes`` table, when present.
-
-    Vendoo's Mercari tree marks some parents as leaves ("Kids > Boys coats &
-    jackets" has Boys 0-24 mos, 2T-5T and 4+ under it). Mercari lists such a
-    parent with no size, so for Mercari a node with children is never a leaf.
-    """
-    from sqlalchemy.exc import SQLAlchemyError
-
+    """Exact leaf from the seeded tree, when present."""
     from anteroom.database import SessionLocal
-    from anteroom.models.catalog import CategoryTreeNode
     from anteroom.services.vendoo_categories import path_parts
 
-    parts = path_parts(path)
-    wanted = " > ".join(parts)
+    wanted = " > ".join(path_parts(path))
     if not wanted:
         return None
-
-    def read(session):
-        query = session.query(CategoryTreeNode).filter(
-            CategoryTreeNode.marketplace == marketplace,
-            CategoryTreeNode.path == wanted,
-            CategoryTreeNode.is_leaf.is_(True),
-        )
-        if marketplace == "mercari":
-            query = query.filter(CategoryTreeNode.has_children.is_(False))
-        node = query.first()
-        if node is None:
-            return None
-        cat_id, node_path, label, has_children = node.category_id, node.path, node.label, node.has_children
-        ancestors = _tree_ancestors(session, marketplace, str(cat_id))
-        return cat_id, node_path, label, has_children, ancestors
-
+    key = (marketplace, wanted)
     try:
         if db is not None:
             with db.begin_nested():
-                found = read(db)
-        else:
-            with SessionLocal() as session:
-                found = read(session)
+                return tree_leaves(db, {key}).get(key)
+        with SessionLocal() as session:
+            return tree_leaves(session, {key}).get(key)
     except SQLAlchemyError:
         return None
-    if found is None:
-        return None
-    cat_id, node_path, label, has_children, ancestors = found
-    # Shaped like a ``category_search`` hit so one mapper handles both. The
-    # tree has no ``payload_text``, so ``extras`` only comes from a live hit.
-    return {
-        "id": str(cat_id),
-        "is_leaf": True,
-        "has_children": bool(has_children),
-        "last_subcategory_label": label,
-        "all_category_label": path_parts(node_path),
-        "parent_category_id_path": ancestors,
-    }
 
 
-def _tree_ancestors(db, marketplace: str, category_id: str) -> list[str]:
-    """Ancestor ids root-first, which ``categoryV2.path`` lists before the leaf."""
-    from anteroom.models.catalog import CategoryTreeNode
+def tree_leaves(db: Session, keys: set[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read requested leaves and their ancestors together, using exact normalized paths."""
+    from anteroom.services.vendoo_categories import path_parts
 
-    chain: list[str] = []
-    seen: set[str] = set()
-    current = category_id
-    while current and current not in seen:
-        seen.add(current)
-        parent = db.query(CategoryTreeNode.parent_id).filter(
-            CategoryTreeNode.marketplace == marketplace,
-            CategoryTreeNode.category_id == current,
-        ).scalar()
-        if not parent:
-            break
-        parent = str(parent)
-        # The seeded tree hangs every root off a ``__root`` sentinel Vendoo
-        # does not store.
-        if parent.startswith("__") or parent in ("", "root", "0"):
-            break
-        chain.append(parent)
-        current = parent
-    return list(reversed(chain))
+    if not keys:
+        return {}
+    paths: dict[str, set[str]] = defaultdict(set)
+    for marketplace, path in keys:
+        paths[marketplace].add(path)
+    node = CategoryTreeNode.__table__
+    # Some Mercari nodes marked as leaves have children, so the sell form
+    # treats them as parents.
+    leaves = select(node).where(
+        or_(*(and_(node.c.marketplace == market, node.c.path.in_(wanted)) for market, wanted in paths.items())),
+        node.c.is_leaf.is_(True),
+        or_(node.c.marketplace != "mercari", node.c.has_children.is_(False)),
+    ).cte("requested_leaves")
+    tree = select(leaves).cte("leaf_ancestors", recursive=True)
+    # UNION also terminates if a stored parent chain has a cycle.
+    tree = tree.union(select(node).join(tree, and_(
+        node.c.marketplace == tree.c.marketplace, node.c.category_id == tree.c.parent_id,
+    )))
+    rows = db.execute(select(tree).order_by(tree.c.category_id)).all()
+    parents = {(row.marketplace, row.category_id): row.parent_id for row in rows}
+    hits: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (row.marketplace, row.path)
+        if key not in keys or key in hits or not row.is_leaf or (row.marketplace == "mercari" and row.has_children):
+            continue
+        chain: list[str] = []
+        seen = {row.category_id}
+        parent = row.parent_id
+        while parent and not parent.startswith("__") and parent not in {"root", "0"}:
+            chain.append(parent)
+            if parent in seen:
+                break
+            seen.add(parent)
+            parent = parents.get((row.marketplace, parent))
+        # The same shape as a category_search hit.
+        hits[key] = {
+            "id": row.category_id,
+            "is_leaf": True,
+            "has_children": bool(row.has_children),
+            "last_subcategory_label": row.label,
+            "all_category_label": path_parts(row.path),
+            "parent_category_id_path": list(reversed(chain)),
+        }
+    return hits
 
 
 async def mercari_fields(category_id: str) -> dict[str, FieldSpec]:

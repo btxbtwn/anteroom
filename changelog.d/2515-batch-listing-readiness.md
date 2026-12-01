@@ -1,0 +1,1 @@
+- Show which listings need marketplace fields faster when you browse inventory.
