@@ -29,8 +29,12 @@ Then, in order, it:
    runs, since CI on `main` checks only what each merge changed
    (`.github/scripts/wait-for-tested-code.py`). Production's commit is the
    last successful run's `Deployed commit` notice, looked for in the newest 300
-   successful runs (skipped and deferred runs succeed too); without one it
-   checks the nearest merge only. A failed merge stops every deploy until its CI passes
+   successful runs (skipped and deferred runs succeed too). When the notice
+   is older than that, the run reads the version production reports and
+   counts merges from the oldest commit on `main` at that version, which can
+   only check more merges; if it cannot read or place that version it fails
+   and deploys nothing. Only a repository whose deploys never recorded a
+   commit checks the nearest merge alone. A failed merge stops every deploy until its CI passes
    on a re-run or the failure is fixed. When CI is still queued or running on
    one of those merges, the run ends there as **deferred** (a "Deploy
    deferred" notice naming the commits, nothing built, migrated or rolled

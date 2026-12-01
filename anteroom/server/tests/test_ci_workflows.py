@@ -471,6 +471,111 @@ def test_production_commit_is_the_last_recorded_deploy(monkeypatch: pytest.Monke
     assert gate.production_commit("o/r") is None
 
 
+def test_a_deploy_record_older_than_the_runs_read_is_unknown_not_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _load_gate()
+    runs = "repos/o/r/actions/workflows/deploy-hosted.yml/runs?status=success&per_page=2"
+    responses: dict[str, object] = {
+        runs: {"workflow_runs": [{"id": 1}, {"id": 2}]},
+        runs + "&page=2": {"workflow_runs": [{"id": 3}, {"id": 4}]},
+    }
+    for number in range(1, 5):
+        responses[f"repos/o/r/actions/runs/{number}/jobs"] = {"jobs": [{"id": number * 10}]}
+        responses[f"repos/o/r/check-runs/{number * 10}/annotations"] = [{"title": "Deploy deferred", "message": "x"}]
+    monkeypatch.setattr(gate, "gh_api", responses.__getitem__)
+    # Both pages were full and neither held a record: older runs exist unread.
+    with pytest.raises(gate.ProductionCommitUnknown):
+        gate.production_commit("o/r", limit=2, pages=2)
+    # A short last page is the whole history: no deploy ever recorded a commit.
+    responses[runs + "&page=2"] = {"workflow_runs": [{"id": 3}]}
+    assert gate.production_commit("o/r", limit=2, pages=2) is None
+
+
+@pytest.fixture
+def versioned_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """main with VERSION files: 0.1.1 is live; m1 and m2 merged after it; 0.1.2 releases them."""
+
+    def commit(message: str, version: str) -> str:
+        (tmp_path / "anteroom").mkdir(exist_ok=True)
+        (tmp_path / "anteroom" / "VERSION").write_text(version + "\n")
+        subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=tmp_path, check=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
+    shas = {"older": commit("Release Anteroom 0.1.0", "0.1.0")}
+    shas["live_release"] = commit("Release Anteroom 0.1.1", "0.1.1")
+    shas["docs"] = commit("Merge pull request #1 from x/docs-only", "0.1.1")
+    shas["m1"] = commit("Merge pull request #2 from x/app-change", "0.1.1")
+    shas["m2"] = commit("Merge pull request #3 from x/another", "0.1.1")
+    shas["release"] = commit("Release Anteroom 0.1.2", "0.1.2")
+    monkeypatch.chdir(tmp_path)
+    return shas
+
+
+def _unknown_history(gate, monkeypatch: pytest.MonkeyPatch, shas: dict[str, str], ci: dict[str, str], live) -> None:
+    def unknown(repo):
+        raise gate.ProductionCommitUnknown("No deploy among the newest 300 successful Deploy hosted runs recorded the commit it shipped.")
+
+    monkeypatch.setattr(gate, "production_commit", unknown)
+    monkeypatch.setattr(gate, "live_health_version", live)
+    monkeypatch.setattr(gate, "ci_state", lambda repo, sha: ("completed", {shas[name]: result for name, result in ci.items()}[sha]))
+    monkeypatch.setattr(
+        sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "0", "--defer-pending", "--health-url", "https://example.test/api/health"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("ci", "code"),
+    [
+        # The regression: with the record out of reach, an unshipped merge that
+        # failed CI must still stop the deploy. Checking only the nearest merge
+        # (m2) would have shipped m1.
+        ({"docs": "success", "m1": "failure", "m2": "success"}, 1),
+        ({"docs": "failure", "m1": "success", "m2": "success"}, 1),
+        ({"docs": "success", "m1": "success", "m2": "success"}, 0),
+    ],
+)
+def test_an_unknown_deploy_record_still_checks_every_merge_production_lacks(
+    versioned_main: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys, ci, code
+) -> None:
+    shas = versioned_main
+    gate = _load_gate()
+    _unknown_history(gate, monkeypatch, shas, ci, lambda url: "0.1.1")
+    # Production reports 0.1.1: it runs live_release, docs, m1 or m2. Counting
+    # from the oldest of them can only check more merges, never fewer.
+    assert gate.oldest_commit_at_version(shas["release"], "0.1.1") == shas["live_release"]
+    assert gate.main() == code
+    out = capsys.readouterr().out
+    assert "::warning title=Production baseline from live version::" in out
+    assert f"checking CI on every merge since: {shas['docs'][:8]}, {shas['m1'][:8]}, {shas['m2'][:8]}." in out
+    assert "nearest merge" not in out
+
+
+@pytest.mark.parametrize("live", ["unreachable", "9.9.9"])
+def test_an_unknown_deploy_record_deploys_nothing_when_production_cannot_place_it(
+    versioned_main: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys, live
+) -> None:
+    shas = versioned_main
+    gate = _load_gate()
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    def health(url):
+        if live == "unreachable":
+            raise ValueError("Live health endpoint could not be read.")
+        return live
+
+    # Every merge passed CI: it still must not deploy on a guess.
+    _unknown_history(gate, monkeypatch, shas, {"docs": "success", "m1": "success", "m2": "success"}, health)
+    assert gate.main() == 1
+    out = capsys.readouterr().out
+    assert "::error::Cannot tell which commit production runs, so nothing is deployed" in out
+    assert "nearest merge" not in out
+    assert not output.exists()
+
+
 def test_runs_that_deferred_or_skipped_do_not_hide_the_last_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fifty successful runs that shipped nothing must not make production's commit unknown."""
     gate = _load_gate()

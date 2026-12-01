@@ -164,14 +164,22 @@ def code_commit(head: str) -> str:
     return sha
 
 
+class ProductionCommitUnknown(RuntimeError):
+    """Deploys have run, but the last one that shipped is older than the runs read."""
+
+
 def production_commit(repo: str, limit: int = 50, pages: int = 6) -> str | None:
-    """The commit the newest successful deploy recorded, or None.
+    """The commit the newest successful deploy recorded, or None when no deploy ever recorded one.
 
     A run's head_sha is main's tip when it was queued, not what it shipped, and
     runs that skip at the gate or defer on pending CI succeed too, so the
     deploy records its commit. Those runs can outnumber deploys while a slow
-    merge holds the span open, so this reads back several pages of them.
+    merge or a hold keeps production where it is, so this reads back several
+    pages. When even those hold no record and older runs remain unread, the
+    commit is unknown, which is not the same as "never deployed": it raises
+    rather than let the caller check less than the whole span.
     """
+    runs: list[dict] = []
     for page in range(1, pages + 1):
         suffix = f"&page={page}" if page > 1 else ""
         runs = gh_api(
@@ -183,8 +191,49 @@ def production_commit(repo: str, limit: int = 50, pages: int = 6) -> str | None:
                     if note.get("title") == DEPLOYED_TITLE:
                         return note["message"].strip()
         if len(runs) < limit:
-            break
+            return None
+    raise ProductionCommitUnknown(
+        f"No deploy among the newest {limit * pages} successful Deploy hosted runs recorded the commit it shipped."
+    )
+
+
+def oldest_commit_at_version(head: str, version: str, limit: int = 5000) -> str | None:
+    """The oldest first-parent commit at or below head whose VERSION is version, or None.
+
+    Production was built from a commit carrying the version it reports, so it
+    runs this commit or a later one: every merge production does not have yet
+    comes after it. Using it as the baseline can only check more merges than
+    the recorded commit would, never fewer.
+    """
+    found: str | None = None
+    for sha in git("rev-list", "--first-parent", f"--max-count={limit}", head).splitlines():
+        at = _version_at(_read_git, sha)
+        if at == version:
+            found = sha
+        elif found:
+            return found
     return None
+
+
+def production_baseline(repo: str, head: str, health_url: str) -> tuple[str | None, str]:
+    """(the commit to count merges from, a note for the log); raises when it cannot be known.
+
+    Normally the last deploy's recorded commit. When that record is older than
+    the runs read, the baseline comes from what production itself reports.
+    """
+    try:
+        return production_commit(repo), ""
+    except ProductionCommitUnknown as unknown:
+        version = live_health_version(health_url)
+        base = oldest_commit_at_version(head, version)
+        if base is None:
+            raise ValueError(
+                f"{unknown} Production reports version {version}, which no commit below {head[:8]} on main carries."
+            ) from unknown
+        return base, (
+            f"{unknown} Production reports version {version}; counting merges from {base[:8]}, "
+            "the oldest commit on main at that version."
+        )
 
 
 def commits_to_check(head: str, production: str | None) -> tuple[list[str], str]:
@@ -1035,7 +1084,18 @@ def main() -> int:
         return 0
 
     head_sha = git("rev-parse", args.head)
-    production = production_commit(args.repo)
+    try:
+        production, baseline_note = production_baseline(args.repo, head_sha, args.health_url)
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        # Never the nearest-merge fallback here: that is for a repository that
+        # has not deployed yet, and would skip CI on merges production lacks.
+        print(
+            f"::error::Cannot tell which commit production runs, so nothing is deployed: {error} "
+            "Check that the health URL answers, then run Deploy hosted again; see deploy/fly/README.md."
+        )
+        return 1
+    if baseline_note:
+        print(f"::warning title=Production baseline from live version::{baseline_note}")
     all_checked, why = commits_to_check(head_sha, production)
     pending = list(all_checked)
     print(why)
