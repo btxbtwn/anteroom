@@ -402,6 +402,36 @@ class VerificationEvidence(unittest.TestCase):
         rejected(lambda m: m.update(required_browser=[c for c in m['required_browser'] if c['project'] == 'phone-webkit']))
         with self.assertRaises(ValueError):
             evidence._strict_json('{"schema": 1, "schema": 1}')
+        # Wrong JSON types are refused as ValueError, never a TypeError traceback.
+        rejected(lambda m: m['failures'][0].update(causes=[['A']]))
+        rejected(lambda m: m['corrections'][0].update(cause=['A']))
+        rejected(lambda m: m['changed_files'][0].update(cause={'A': 1}))
+        rejected(lambda m: m['changed_files'][0].update(kind=['test']))
+        rejected(lambda m: m['required_pytest'][0].update(database=['postgres']))
+        rejected(lambda m: m['required_browser'][0].update(project=['desktop']))
+        rejected(lambda m: m['failures'][0].update(attempt=True))
+        rejected(lambda m: m['failures'][0].update(run_id=501.0))
+
+    @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
+                            'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
+                            'GITHUB_EVENT_NAME': 'workflow_dispatch'})
+    def test_a_declared_product_file_may_change_after_the_correction_but_a_test_may_not(self):
+        self.incident['changed_files'].append({
+            'path': 'anteroom/server/anteroom/services/product.py', 'kind': 'product', 'cause': 'A',
+            'red_sha': evidence.HISTORICAL, 'red_blob': 'a' * 40, 'corrected_blob': 'b' * 40,
+            'statement': 'One unused line deleted.'})
+        def git_with(target_blob, corrected_blob='b' * 40):
+            def read(*args):
+                if args[0] == 'rev-parse' and args[1].endswith(':anteroom/server/anteroom/services/product.py'):
+                    ref = args[1].split(':')[0]
+                    return {evidence.HISTORICAL: 'a' * 40, evidence.CORRECTED: corrected_blob}.get(ref, target_blob)
+                return self.fake_git(*args)
+            return read
+        with patch.object(evidence, 'git', git_with('e' * 40)):
+            self.assertEqual(len(evidence.prepare(TARGET, BASE)['changed_files']), 2)
+        # Its recorded change is still bound at the failed commit and the correction.
+        with patch.object(evidence, 'git', git_with('b' * 40, corrected_blob='e' * 40)), self.assertRaises(ValueError):
+            evidence.prepare(TARGET, BASE)
 
     def test_committed_incident_manifest_states_what_is_not_evidenced(self):
         manifest = evidence.validate_incident(json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text()))
@@ -491,6 +521,9 @@ class VerificationEvidence(unittest.TestCase):
         rejected(lambda c: c['observed'].update(run_id=501))            # another commit's run
         rejected(lambda c: c['observed'].update(first_attempt='passed'))
         rejected(lambda c: c['observed'].update(retry='failed'))
+        rejected(lambda c: c['observed'].update(attempt=True))
+        rejected(lambda c: c['observed'].update(job_id=[5021]))
+        rejected(lambda c: c.update(project=['phone-webkit']))
         rejected(lambda c: c.update(statement=''))
         rejected(lambda c: c.update(project='desktop', file='anteroom/e2e/fixed.e2e.ts', title='fixed case'))
         # The spec must be byte-identical between the observed retry and the target.

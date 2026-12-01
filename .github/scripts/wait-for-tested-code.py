@@ -1216,7 +1216,8 @@ def main() -> int:
                 )
                 if not set(superseded_historical) <= set(report.get("incident_failures") or ()):
                     raise ValueError("A failed commit in this span is outside the verified incident.")
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+            except (ValueError, TypeError, KeyError, RuntimeError, OSError, subprocess.SubprocessError,
+                    json.JSONDecodeError) as error:
                 print(f"::error::Recovery checkpoint rejected: {error}")
                 return 1
             _write_github_output("recovery_checkpoint", "true")

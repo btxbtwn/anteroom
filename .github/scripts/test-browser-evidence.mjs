@@ -72,6 +72,11 @@ test("three independent private namespaces preserve exact union and verification
   // Both engines: Chromium (desktop, phone) and WebKit (phone-webkit) each prove their own cases.
   assert.deepEqual(receipt.regressions.map(({ project }) => project).sort(),
     ["desktop", "phone", "phone", "phone-webkit", "phone-webkit", "phone-webkit"]);
+  // A runner's metadata cannot carry another project's case, even with a matching hash.
+  const tampered = projectEvidence();
+  tampered[1].metadata.regressions.push(tampered[2].metadata.regressions[0]);
+  tampered[2].metadata.regressions.shift();
+  assert.throws(() => verifyProjectEvidence(tampered, expected, "success"), /another project/);
   // One project cannot vouch for another project's case.
   const borrowed = records.flatMap(({ metadata }) => metadata.regressions)
     .map((regression) => regression.project === "phone-webkit" ? { ...regression, project: "phone" } : regression);

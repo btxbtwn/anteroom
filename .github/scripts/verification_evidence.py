@@ -91,7 +91,8 @@ def validate_incident(manifest) -> dict:
     require_sha(manifest['production_base'])
     require_sha(manifest['final_correction'])
     causes = manifest['causes']
-    if (not isinstance(causes, dict) or tuple(sorted(causes)) != INCIDENT_CAUSES or any(
+    if (not isinstance(causes, dict) or any(not isinstance(name, str) for name in causes)
+            or tuple(sorted(causes)) != INCIDENT_CAUSES or any(
             not isinstance(c, dict) or set(c) != {'summary', 'fingerprints', 'correction'}
             or not _text(c['summary']) or not _text(c['correction'])
             or not isinstance(c['fingerprints'], list) or not c['fingerprints']
@@ -109,6 +110,7 @@ def validate_incident(manifest) -> dict:
         if (any(type(failure[k]) is not int or failure[k] < 1 for k in ('pull_request', 'run_id', 'attempt'))
                 or failure['conclusion'] != 'failure' or failure['run_id'] in seen_runs
                 or not isinstance(failure['causes'], list) or not failure['causes']
+                or any(not isinstance(c, str) for c in failure['causes'])
                 or len(set(failure['causes'])) != len(failure['causes'])
                 or any(c not in causes for c in failure['causes'])
                 or not isinstance(failure['jobs'], list) or not failure['jobs']):
@@ -117,7 +119,8 @@ def validate_incident(manifest) -> dict:
         for job in failure['jobs']:
             if (not isinstance(job, dict) or set(job) != {'id', 'name', 'conclusion'}
                     or type(job['id']) is not int or job['id'] < 1 or job['id'] in seen_jobs
-                    or not _text(job['name'], 120) or job['conclusion'] not in ('failure', 'cancelled', 'timed_out')):
+                    or not _text(job['name'], 120) or not isinstance(job['conclusion'], str)
+                    or job['conclusion'] not in ('failure', 'cancelled', 'timed_out')):
                 raise ValueError('Malformed or repeated non-passing job record.')
             seen_jobs.add(job['id'])
         if [j['name'] for j in failure['jobs']].count('CI') != 1:
@@ -127,7 +130,8 @@ def validate_incident(manifest) -> dict:
         raise ValueError('Failed commits must be unique and every cause must occur.')
     corrections = manifest['corrections']
     if (not isinstance(corrections, list) or not corrections or any(
-            not isinstance(c, dict) or set(c) != {'cause', 'sha', 'pull_request'} or c['cause'] not in causes
+            not isinstance(c, dict) or set(c) != {'cause', 'sha', 'pull_request'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
             or type(c['pull_request']) is not int or c['pull_request'] < 1 for c in corrections)):
         raise ValueError('Malformed correction record.')
     for correction in corrections:
@@ -137,7 +141,8 @@ def validate_incident(manifest) -> dict:
             not isinstance(c, dict)
             or set(c) != {'path', 'kind', 'cause', 'red_sha', 'red_blob', 'corrected_blob', 'statement'}
             or not _text(c['path'], 300) or c['path'].startswith('/') or '..' in c['path'].split('/')
-            or c['kind'] not in ('test', 'product') or c['cause'] not in causes or not _text(c['statement'])
+            or not isinstance(c['kind'], str) or c['kind'] not in ('test', 'product')
+            or not isinstance(c['cause'], str) or c['cause'] not in causes or not _text(c['statement'])
             for c in changed) or len({c['path'] for c in changed}) != len(changed)):
         raise ValueError('Every edited expectation must be declared once, with a statement of what changed.')
     for item in changed:
@@ -147,14 +152,18 @@ def validate_incident(manifest) -> dict:
             raise ValueError('A declared change must differ from a failed commit in this incident.')
     pytest_cases = manifest['required_pytest']
     if (not isinstance(pytest_cases, list) or not pytest_cases or any(
-            not isinstance(c, dict) or set(c) != {'cause', 'database', 'nodeid'} or c['cause'] not in causes
-            or c['database'] not in ('sqlite', 'postgres') or not _text(c['nodeid']) for c in pytest_cases)
+            not isinstance(c, dict) or set(c) != {'cause', 'database', 'nodeid'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
+            or not isinstance(c['database'], str) or c['database'] not in ('sqlite', 'postgres')
+            or not _text(c['nodeid']) for c in pytest_cases)
             or len({(c['database'], c['nodeid']) for c in pytest_cases}) != len(pytest_cases)):
         raise ValueError('Malformed or repeated required backend test.')
     browser_cases = manifest['required_browser']
     if (not isinstance(browser_cases, list) or not browser_cases or any(
-            not isinstance(c, dict) or set(c) != {'cause', 'project', 'file', 'title'} or c['cause'] not in causes
-            or c['project'] not in BROWSER_PROJECTS or not _text(c['file'], 300) or not _text(c['title'])
+            not isinstance(c, dict) or set(c) != {'cause', 'project', 'file', 'title'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
+            or not isinstance(c['project'], str) or c['project'] not in BROWSER_PROJECTS
+            or not _text(c['file'], 300) or not _text(c['title'])
             for c in browser_cases)
             or len({browser_key(c) for c in browser_cases}) != len(browser_cases)
             or 'phone-webkit' not in {c['project'] for c in browser_cases}
@@ -165,9 +174,11 @@ def validate_incident(manifest) -> dict:
     if not isinstance(supplemental, list) or any(
             not isinstance(c, dict)
             or set(c) != {'project', 'file', 'title', 'unchanged_blob', 'observed', 'statement'}
-            or c['project'] not in BROWSER_PROJECTS or not _text(c['file'], 300) or not _text(c['title'])
+            or not isinstance(c['project'], str) or c['project'] not in BROWSER_PROJECTS
+            or not _text(c['file'], 300) or not _text(c['title'])
             or not _text(c['statement'], 900) or not isinstance(c['observed'], dict)
             or set(c['observed']) != {'sha', 'run_id', 'attempt', 'job_id', 'first_attempt', 'retry'}
+            or any(type(c['observed'][k]) is not int or c['observed'][k] < 1 for k in ('run_id', 'attempt', 'job_id'))
             or c['observed']['first_attempt'] != 'failed' or c['observed']['retry'] != 'passed'
             for c in supplemental):
         raise ValueError('Malformed supplemental browser case.')
@@ -209,9 +220,13 @@ def incident_source(read_git, target: str, production: str) -> dict:
         if correction['sha'] not in span[:final + 1]:
             raise ValueError('Every correction must be on main at or before the final correction.')
     for item in manifest['changed_files']:
+        # An edited test defines what the green result asserts, so the target must
+        # still hold exactly the reviewed one. A product file may move on: the
+        # whole suite runs at the target, and only its recorded change is bound.
         if (read_git('rev-parse', f"{item['red_sha']}:{item['path']}") != item['red_blob']
                 or read_git('rev-parse', f"{CORRECTED}:{item['path']}") != item['corrected_blob']
-                or read_git('rev-parse', f"{target}:{item['path']}") != item['corrected_blob']):
+                or (item['kind'] == 'test'
+                    and read_git('rev-parse', f"{target}:{item['path']}") != item['corrected_blob'])):
             raise ValueError(
                 f"{item['path']} is not the reviewed corrected file at the target, or not the recorded failing one.")
     for case in manifest['supplemental_browser']:

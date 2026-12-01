@@ -49,6 +49,11 @@ export function verifyProjectEvidence(records, expected, dependencyResult) {
       throw new Error("Browser source, workflow, locks, runtime or attempt mismatch");
     }
   }
+  // A runner vouches only for its own project's corrected cases.
+  if (records.some(({ metadata }) => metadata.regressions !== undefined && (!Array.isArray(metadata.regressions)
+    || metadata.regressions.some((regression) => regression?.project !== metadata.project)))) {
+    throw new Error("A project's evidence names another project's regression case");
+  }
   return verifyProjectCollections(records.map(({ metadata, full, cases }) => ({ project: metadata.project, full, cases })));
 }
 

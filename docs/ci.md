@@ -402,12 +402,16 @@ sixteen failures still fails the deploy ("No recovery checkpoint is
 configured."). Recovery needs these steps, each a separate, owner-approved
 action:
 
-1. Dispatch **Descendant verification** on a `main` commit at or after
-   `82e9e90f`, with `production_base` `3804f48e04…` (the full SHA). `prepare`
-   refuses a target where the manifest does not match Git: a failed commit off
-   the span or out of order, or a declared file that is no longer the reviewed
-   corrected blob (any later merge that edits one of those tests makes the
-   manifest stale).
+1. Dispatch **Descendant verification** on a `main` commit at or after the
+   merge of this change (the manifest and these scripts are read from the
+   target itself), with `production_base` set to the full SHA of `3804f48e`.
+   `prepare` refuses a target where the manifest does not match Git: a failed
+   commit off the span or out of order, or a declared **test** file (or the
+   supplemental spec) that is no longer the reviewed blob. Any later merge that
+   edits one of those four tests or that spec makes the manifest stale, so
+   dispatch soon after the merge. The one declared product file,
+   `services/validation.py`, is bound only at the failed commit and at the
+   correction; it may change afterwards.
 2. The run's `evidence` job reads each failed commit's push CI from GitHub and
    refuses unless it is still the one recorded run and attempt with the same
    non-passing jobs, then writes a schema-3 receipt.
