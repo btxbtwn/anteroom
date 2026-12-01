@@ -24,7 +24,7 @@ import time
 from typing import Any
 
 from anteroom.services.photo_store import photo_store
-from anteroom.services.ebay_fields import EBAY_CONDITION_DESCRIPTION
+from anteroom.services.ebay_fields import EBAY_CONDITION_DESCRIPTION, is_tagged_jeans_size
 from anteroom.services.seller_region import seller_region
 from anteroom.services.ebay_api import dollars, money_cents
 import httpx
@@ -849,7 +849,7 @@ async def _complete_aspects(client: EbayClient, category_id: str, aspects: dict[
     chat) can fill.
     """
     schema = await marketplace_schemas.ebay_aspects(client, category_id)
-    return _match_aspects(schema, aspects)[0]
+    return _match_aspects(schema, aspects, category_id=category_id)[0]
 
 
 def apply_custom_aspect(aspects: dict, fields: dict) -> dict:
@@ -860,7 +860,16 @@ def apply_custom_aspect(aspects: dict, fields: dict) -> dict:
     return aspects
 
 
-def _match_aspects(schema: list[dict], aspects: dict[str, list[str]]) -> tuple[dict[str, list[str]], list[dict]]:
+def tagged_jeans_size_issue(category_id: str, size: str, allowed: list[str]) -> str | None:
+    if is_tagged_jeans_size(category_id, size) and size not in allowed:
+        return (f"eBay doesn’t offer tagged size {size} for these category choices. "
+                "Keep the tag size in General and check the eBay category and Size Type.")
+    return None
+
+
+def _match_aspects(
+    schema: list[dict], aspects: dict[str, list[str]], *, category_id: str = "",
+) -> tuple[dict[str, list[str]], list[dict]]:
     """Prepare aspect names and advisory issues; eBay decides whether to accept values."""
     given = {_aspect_key(name): values for name, values in aspects.items()}
     completed: dict[str, list[str]] = {}
@@ -871,6 +880,13 @@ def _match_aspects(schema: list[dict], aspects: dict[str, list[str]]) -> tuple[d
         allowed = [value["label"] for value in marketplace_schemas.aspect_options(field, parent_answers)]
         values = list(given.get(_aspect_key(name)) or [])
         values = _split_values(values, allowed)[:MAX_ASPECT_VALUES] if field["multi"] else values[:1]
+        if name == "Size" and values and is_tagged_jeans_size(category_id, values[0]):
+            issue = tagged_jeans_size_issue(category_id, values[0], allowed)
+            if issue:
+                problems.append((name, issue))
+                continue
+            completed[name] = values
+            continue
         constrained = {value["label"] for value in field["values"] if value.get("constraints")}
         if any(value in constrained and value not in allowed for value in values):
             problems.append((name, f"Choose {name} for the selected parent aspects."))
@@ -1256,7 +1272,7 @@ def _cached_aspect_gaps(snapshot: dict, form: dict, context: Context | None = No
             aspects = ebay_variations.with_first_values(aspects, ebay_variations.plan(snapshot, "1.00"))
         except ListingProblem:
             pass
-    _values, problems = _match_aspects(rows, aspects)
+    _values, problems = _match_aspects(rows, aspects, category_id=category)
     return [gap(item["field"], item["message"]) for item in problems]
 
 

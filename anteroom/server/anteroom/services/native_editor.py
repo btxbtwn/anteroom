@@ -334,7 +334,8 @@ async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_prom
     from anteroom.services.ebay_fields import ebay_optional_raw
     from anteroom.services.ebay_listings import (CHARITY_PERCENTS, CONDITION_IDS, best_offer_terms, card_condition,
                                                       coin_condition, collectible_condition_options, condition_description,
-                                                      ebay_aspects, ebay_category_id, ebay_condition, seller_sku)
+                                                      ebay_aspects, ebay_category_id, ebay_condition, seller_sku,
+                                                      tagged_jeans_size_issue)
     from anteroom.services.seller_overrides import price_for
 
     from anteroom.services.listing_result import ListingProblem
@@ -402,7 +403,11 @@ async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_prom
         # eBay's page offers only its listed sizes, though its API takes others.
         selection = row["mode"] == "selection" or (name == "Size" and bool(values))
         extra = {}
-        if name == "Personalization Instructions":
+        if name == "Size" and isinstance(value, str) and value:
+            allowed = [choice["label"] for choice in marketplace_schemas.aspect_options(row, aspects)]
+            if issue := tagged_jeans_size_issue(category, value, allowed):
+                extra = {"help": issue}
+        elif name == "Personalization Instructions":
             extra = {"help": "Personalize is required before providing Personalization Instructions"}
         elif name == "Country of Origin":
             extra = {"help": "The country or territory where the finished item was manufactured, produced, or grown—not "
