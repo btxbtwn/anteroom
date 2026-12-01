@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1373 — 2026-12-01
+
+- Show active inventory filters as removable chips under the status tabs with a Clear all action, and name active filters and search queries in empty lists with a Clear filters button in both the sidebar and inventory table.
+
 ## 0.1.1372 — 2026-12-01
 
 - Show renamed listing titles in the sidebar right away without reloading the whole inventory list, and restore the previous title if saving fails.
