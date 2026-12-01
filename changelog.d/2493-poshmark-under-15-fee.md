@@ -1,1 +1,0 @@
-- Default Poshmark pricing rules now use the $2.95 flat fee on sales under $15 and 20% from $15 up, with the fee note updated to match.
