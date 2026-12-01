@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1396 — 2026-12-01
+
+- Sales on your online account no longer write item titles into the server logs.
+
 ## 0.1.1395 — 2026-12-01
 
 - The separate Marketplaces page is gone. Each marketplace's **Import** button now sits on its row in Settings → Connections and opens a full-screen importer for that marketplace, with a Back button to return. Settings search finds "Import from eBay" (and Etsy, Poshmark, Mercari, Depop) too.
