@@ -66,7 +66,11 @@ describe("Settings import screen", () => {
     expect(html).toContain("Connect Anteroom Bridge in desktop Chrome, signed in to Depop");
     expect(html).toContain("Connect Chrome</button>");
     expect(html).toContain("Depop listing link or ID");
-    expect(screen("depop")).not.toContain("Connect Chrome</button>");
+    expect(screen("depop")).not.toContain("Connect Chrome, signed in");
+    const base = useQuery.getMockImplementation()!;
+    useQuery.mockImplementation((options: { queryKey: string[] }) => options.queryKey[0] === "extension-status"
+      ? { data: { connected: false } } : base(options));
+    expect(screen("mercari")).toContain("Connect Chrome, signed in to Mercari, to read your Mercari listings.");
   });
 
   it("says on the marketplace's row while Import all runs", () => {

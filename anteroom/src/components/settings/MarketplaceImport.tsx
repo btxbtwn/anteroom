@@ -4,15 +4,16 @@ import { ChevronLeftIcon, DownloadIcon } from "lucide-react";
 import { api } from "../../api/client";
 import { directAccountKey } from "../../api/directConnections";
 import type { ImportMarketplace } from "../../api/inventoryImport";
-import { EXTENSION_STATUS_POLL_MS, pollMs } from "../../api/polling";
+import { BUSY_POLL_MS, EXTENSION_STATUS_POLL_MS, pollMs } from "../../api/polling";
 import { useChromeBridge } from "../../app/chromeBridge";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { useRunningImportAll } from "../../importAll";
+import { ConnectChromeButton } from "../ConnectChromeButton";
 import { InventoryImport } from "../InventoryImport";
 import { MarketplaceLogo } from "../MarketplaceLogo";
 import { marketplaceName } from "../marketplaceNames";
 import { PageError, PageNote, PageSection } from "../WorkspacePage";
-import { Button } from "../ui/button";
+import { Button, buttonVariants } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SettingsNote } from "./SettingsLayout";
 
@@ -87,7 +88,12 @@ function DirectImport({ marketplace, onOpenListing }: { marketplace: "ebay" | "e
   const queryClient = useQueryClient();
   const { hosted } = useWorkspaceRuntime();
   const name = marketplaceName(marketplace);
-  const connections = useQuery({ queryKey: ["direct-connections"], queryFn: api.directConnections.status });
+  const connections = useQuery({
+    queryKey: ["direct-connections"],
+    queryFn: api.directConnections.status,
+    // While a sign-in tab is open, notice the moment it finishes.
+    refetchInterval: (query) => pollMs(query.state.data?.accounts[marketplace]?.pending ? BUSY_POLL_MS : 15_000),
+  });
   const account = connections.data?.accounts[marketplace];
   const connect = useMutation({
     mutationFn: () => api.directConnections.connect(marketplace),
@@ -143,8 +149,9 @@ function ChromeImport({ marketplace, onOpenListing }: { marketplace: "poshmark" 
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-3 py-2.5 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">
             {hosted ? `Connect Anteroom Bridge in desktop Chrome, signed in to ${name}, to read your ${name} listings.`
-              : `Connect Chrome in Settings → Connections, signed in to ${name}, to read your ${name} listings.`}
+              : `Connect Chrome, signed in to ${name}, to read your ${name} listings.`}
           </span>
+          {hosted ? null : <ConnectChromeButton className={buttonVariants({ size: "xs", variant: "outline", className: "pointer-coarse:h-11" })} />}
           {hosted && bridge ? (
             <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={bridge.busy || bridge.pending} onClick={() => void bridge.connect()}>
               {bridge.busy ? <Spinner /> : null}
