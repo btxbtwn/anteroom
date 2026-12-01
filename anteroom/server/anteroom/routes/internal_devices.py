@@ -1,4 +1,5 @@
 """Process-to-process Mac and Chrome calls. Browsers do not call these routes."""
+from math import ceil
 from uuid import UUID
 from typing import Literal
 
@@ -9,6 +10,7 @@ from anteroom.services.device_routes import token_matches
 from anteroom.services.hosted_browser_relay import LONGEST_WAIT_S, ChromeReadError, relay_for as chrome_for
 from anteroom.services.mac_inference import NO_REPLY, NOT_TAKEN, OPERATIONS, MacCallFailed, MacUnavailable, relay_for as mac_for
 from anteroom.services.provider_deadlines import ProviderStalled
+from anteroom.services.request_timing import note
 
 router = APIRouter(prefix='/internal')
 
@@ -74,6 +76,7 @@ class ChromeRequest(BaseModel):
 @router.post('/browser-relay/request')
 async def request_chrome(body: ChromeRequest, authorization: str | None = Header(default=None)):
     _authorized(authorization)
+    note(deadline_s=ceil(body.timeout))
     try:
         reply = await chrome_for(_owner(body.user_id)).request_local(body.message, body.timeout)
     except ChromeReadError as exc:
@@ -93,6 +96,7 @@ class ChromeRead(BaseModel):
 @router.post('/browser-relay/read')
 async def read_chrome(body: ChromeRead, authorization: str | None = Header(default=None)):
     _authorized(authorization)
+    note(deadline_s=ceil(body.timeout))
     try:
         reply = await chrome_for(_owner(body.user_id)).read_local(body.command, body.payload, body.timeout)
     except (ChromeReadError, ValueError) as exc:
@@ -115,6 +119,7 @@ class CloudMarketplaceExecute(BaseModel):
 @router.post('/cloud-marketplace/execute')
 async def execute_cloud_marketplace(body: CloudMarketplaceExecute, authorization: str | None = Header(default=None)):
     _authorized(authorization)
+    note(deadline_s=ceil(body.timeout))
     from anteroom.services import cloud_marketplace
     from anteroom.services.cloud_sessions import CloudSessionDecryptForbidden
     from anteroom.services.hosted_context import for_seller

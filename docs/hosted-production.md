@@ -878,6 +878,14 @@ without logging outside the shared request, query, mutation and job paths.
 Device failures returned to a hosted job are covered by the failed-job report;
 standalone device crashes still need device-side reporting.
 
+A response is slow after 5 seconds, except on routes that wait on something outside
+Anteroom by design. `services/request_timing.py` names each by method and route
+template: 60 seconds for one Chrome, cloud runner or AI provider check, 300 seconds
+for marketplace commands, imports and AI model or photo work. Long polls add their own
+wait. A relayed command or cloud execution is also allowed its caller's deadline plus
+5 seconds; its slow line carries `deadline_s`. A new route that waits on an outside
+service belongs in that table, or its normal waits reach the operator's warning email.
+
 Slow response lines and failed request diagnostics use cumulative milliseconds across
 this request's worker threads. `db_pool_wait_ms` times queue retrieval;
 `db_acquire_ms` also includes opening a new DB connection when necessary.
