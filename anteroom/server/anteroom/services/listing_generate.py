@@ -1059,10 +1059,13 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None) -> bool:
 
 def ebay_size(listing: dict, block: dict, size: str) -> str:
     """The general size as eBay's form spells it: one of the category's own Size choices when they are known."""
-    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type
+    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type, is_tagged_jeans_size
+    from anteroom.services.direct_categories import direct_category_id
     from anteroom.models.sizes import size_choice
 
     spelled = ebay_size_for_type(size, ebay_optional_raw(block, "sizeType") or listing.get("sizeType"))
+    if is_tagged_jeans_size(direct_category_id(listing, "ebay") or ebay_category_id(listing, block), size):
+        return spelled
     choices = ebay_size_choices(listing, block)
     return size_choice(spelled, choices) or size_choice(size, choices) or spelled
 

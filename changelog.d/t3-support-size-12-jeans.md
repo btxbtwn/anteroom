@@ -1,0 +1,1 @@
+- General now offers numeric apparel sizes such as 12. When eBay cannot represent a women's jeans tag size, the Size field explains what to check.
