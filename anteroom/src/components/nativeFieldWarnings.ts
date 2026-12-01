@@ -68,6 +68,24 @@ export function gapsByField(
 }
 
 /**
+ * Normalize marketplace field aliases (e.g. marketplace_category_ids vs direct_category_ids,
+ * Depop parcel_size vs parcelSize, eBay category_specifics.* vs direct aspect key)
+ * so preflight gaps and marketplace refusal fields match even before the form mounts.
+ */
+export function canonicalFieldKey(marketplace: string, field: string): string {
+  const trimmed = field.trim();
+  if (!trimmed) return "";
+  const aliased = ROW_ALIASES[marketplace]?.[trimmed] ?? trimmed;
+  if (marketplace === "ebay" && aliased.startsWith("ebay_specifics.category_specifics.")) {
+    return `ebay_specifics.${aliased.slice("ebay_specifics.category_specifics.".length).toLowerCase()}`;
+  }
+  if (marketplace === "ebay" && aliased.startsWith("ebay_specifics.")) {
+    return `ebay_specifics.${aliased.slice("ebay_specifics.".length).toLowerCase()}`;
+  }
+  return aliased;
+}
+
+/**
  * The row a marketplace's answer is about: the field's own key, the form's
  * namespaced key for it, or a row matching an unqualified marketplace name.
  * Qualified paths identify distinct fields even when their last names match.
