@@ -33,8 +33,8 @@ with their runs, jobs and causes in .github/recovery/incident-2617.json and
 corrected by #2571 and #2614 / 82e9e90f) may be superseded only after every
 other commit in the span passes push CI and a pinned schema-3 Descendant
 verification receipt for a later commit on main is live-verified against
-GitHub and local Git. No receipt is pinned yet, so those failures still stop
-every deploy. Once Deploy hosted succeeds and records a newer Deployed commit,
+GitHub and local Git: run 46705397635, attempt 1, on 3cd0f188 (receipt
+artifact 15519472549). Once Deploy hosted succeeds and records a newer Deployed commit,
 the checkpoint never matches again and ordinary gating applies unchanged.
 """
 
@@ -112,11 +112,31 @@ HISTORICAL_RECOVERY_FAILURES = frozenset({
 })
 HISTORICAL_RECOVERY_CORRECTION = "82e9e90fe094a9686b028e2a98d1e44fa62dd22d"
 
-# No receipt is pinned: with None every failure above still stops the deploy
-# ("No recovery checkpoint is configured."). Pin a schema-3 Descendant
-# verification receipt (incident_blob set) in its own reviewed change, and
-# remove it in a cleanup PR once production is verified past 3804f48e.
-HISTORICAL_RECOVERY_CHECKPOINT: recovery_evidence.EvidencePin | None = None
+# Schema-3 receipt of Descendant verification run 46705397635 (attempt 1) on
+# 3cd0f188, the merge of the evidence change (#2621): 21 of 21 jobs passed, the
+# corrected backend tests passed on SQLite and Postgres, and all six named
+# browser cases passed on their first attempt on Chromium and WebKit. It was
+# inspected with recovery_evidence.py before pinning (see docs/ci.md). It is
+# inert once Deploy hosted records a commit after 3804f48e, and its artifacts
+# expire on 2026-12-31; remove this pin in a cleanup PR once production is
+# verified past 3804f48e.
+HISTORICAL_RECOVERY_CHECKPOINT: recovery_evidence.EvidencePin | None = recovery_evidence.EvidencePin(
+    repository="btxbtwn/anteroom",
+    repository_id=1183824317,
+    workflow_id=422931456,
+    target="3cd0f188aa6d0511f08fc3aedc86b4885a71183d",
+    tree="c93efcfca5e95377c4ecd5a29b613e1f59237690",
+    production_base="3804f48e9da24fbcb6c5473b257a5287285359db",
+    historical_failure="0818154ea8329f0ab3569de1db5cb4f9b40f0e41",
+    correcting_merge="82e9e90fe094a9686b028e2a98d1e44fa62dd22d",
+    workflow_blob="cc4a53b95a23bc4f02e3e1cb1c50ea672679ae94",
+    ci_blob="c8069b6d59d93c78ad7a6e1bbcf695ae4be7fb4a",
+    run_id=46705397635,
+    attempt=1,
+    receipt_artifact_id=15519472549,
+    receipt_digest="sha256:3f30949c5fd9d7e8bbcf354682ca7d25ecb7f74d40b98ec475033e353c1ab3e4",
+    incident_blob="f0c9c4369f3c34754b2045ccac0df4104b009780",
+)
 HISTORICAL_BASE_FLY_APP = "peaceful-meadowstone-6944"
 # Read from the Fly Machines API on 2026-12-01: app and worker both on v0.1.1371-3804f48e.
 HISTORICAL_BASE_IMAGE_DIGEST = "sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381"

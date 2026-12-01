@@ -305,9 +305,50 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 return {"total_count": len(jobs), "jobs": copy.deepcopy(jobs)}
         raise AssertionError(f"Unexpected API path: {path}")
 
-    def test_committed_incident_matches_its_manifest_and_pins_no_receipt(self):
-        # Until a receipt is pinned in its own reviewed change, nothing is superseded.
-        self.assertIsNone(self.gate.HISTORICAL_RECOVERY_CHECKPOINT)
+    def test_committed_pin_matches_exact_documented_receipt(self):
+        pin = self.gate.HISTORICAL_RECOVERY_CHECKPOINT
+        self.assertIsNotNone(pin)
+        assert pin is not None
+        self.assertEqual(pin.repository, "btxbtwn/anteroom")
+        self.assertEqual(pin.repository_id, 1183824317)
+        self.assertEqual(pin.workflow_id, 422931456)
+        self.assertEqual(pin.target, "3cd0f188aa6d0511f08fc3aedc86b4885a71183d")
+        self.assertEqual(pin.tree, "c93efcfca5e95377c4ecd5a29b613e1f59237690")
+        self.assertEqual(pin.production_base, "3804f48e9da24fbcb6c5473b257a5287285359db")
+        self.assertEqual(pin.historical_failure, verification.HISTORICAL)
+        self.assertEqual(pin.correcting_merge, verification.CORRECTED)
+        self.assertEqual(pin.workflow_blob, "cc4a53b95a23bc4f02e3e1cb1c50ea672679ae94")
+        self.assertEqual(pin.ci_blob, "c8069b6d59d93c78ad7a6e1bbcf695ae4be7fb4a")
+        self.assertEqual(pin.run_id, 46705397635)
+        self.assertEqual(pin.attempt, 1)
+        self.assertEqual(pin.receipt_artifact_id, 15519472549)
+        self.assertEqual(
+            pin.receipt_digest,
+            "sha256:3f30949c5fd9d7e8bbcf354682ca7d25ecb7f74d40b98ec475033e353c1ab3e4",
+        )
+        # An incident pin: bound to the reviewed manifest, never to a single browser test.
+        self.assertEqual(pin.incident_blob, "f0c9c4369f3c34754b2045ccac0df4104b009780")
+        self.assertIsNone(pin.browser_regression_blob)
+        manifest_raw = (SCRIPTS_DIR.parent / "recovery" / "incident-2617.json").read_bytes()
+        self.assertEqual(
+            hashlib.sha1(b"blob " + str(len(manifest_raw)).encode() + b"\0" + manifest_raw).hexdigest(),
+            pin.incident_blob,
+        )
+        self.assertEqual(json.loads(manifest_raw)["production_base"], pin.production_base)
+        # The pin alone supersedes nothing: wrong repository, wrong recorded
+        # production commit or a commit outside the sixteen is refused before
+        # any receipt is read.
+        for repo, production, failed in (
+            ("other/project", pin.production_base, verification.HISTORICAL),
+            (pin.repository, None, verification.HISTORICAL),
+            (pin.repository, pin.target, verification.HISTORICAL),
+            (pin.repository, pin.production_base, pin.target),
+            (pin.repository, pin.production_base, pin.correcting_merge),
+        ):
+            eligible, _ = self.gate.checkpoint_eligible(repo, pin.target, production, failed, pin=pin)
+            self.assertFalse(eligible)
+
+    def test_committed_incident_matches_its_manifest(self):
         manifest = verification.validate_incident(
             json.loads((SCRIPTS_DIR.parent / "recovery" / "incident-2617.json").read_text(encoding="utf-8"))
         )
