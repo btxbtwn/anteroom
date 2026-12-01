@@ -953,6 +953,24 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
         listing.pop("_generation_size")
         self.assertEqual(size_errors("L"), [])  # Without tag evidence, don't convert letters to numbers.
 
+    def test_seller_size_correction_clears_a_misread_jeans_tag(self):
+        from anteroom.services.listing_editor import prepared_listing
+        from anteroom.services.validation import validate_listing
+
+        stored = {**LISTING, "title": "Women's Jeans", "size": "12", "sizeType": "Regular",
+                  "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
+                  "_generation_size": {"value": "12", "source": "tag"},
+                  "direct_category_ids": {"ebay": "11554"},
+                  "ebay_specifics": {"size": "12", "sizeType": "Regular", "waistSize": "30", "inseam": "28"}}
+        unchanged = prepared_listing(stored, {**stored, "title": "Women's Jeans Blue"})
+        self.assertEqual(unchanged["_generation_size"], {"value": "12", "source": "tag"})
+
+        corrected = prepared_listing(stored, {**stored, "size": "14"})
+        self.assertNotIn("_generation_size", corrected)
+        result = validate_listing(corrected, require_photos=False, selected_marketplaces=["ebay"])
+        self.assertNotIn("General size must match the confirmed jeans tag size 12.",
+                         [error["message"] for error in result.errors])
+
     def test_store_categories_are_sent_only_when_the_seller_chose_one(self):
         fields = ebay_listings._listing_fields(LISTING, {})
         self.assertNotIn("storeCategoryNames", ebay_listings._offer_body("s", fields, "home", {}))
