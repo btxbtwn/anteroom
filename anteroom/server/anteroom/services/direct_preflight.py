@@ -36,6 +36,26 @@ class Context:
     db: Session | None = None
     # Choices made beside List rather than in the listing.
     choices: dict[str, Any] = field(default_factory=dict)
+    category_leaves: dict[tuple[str, str], bool] | None = None
+    schemas: dict[tuple[str, str], list[dict] | None] | None = None
+
+    def is_leaf(self, marketplace: str, category_id: str) -> bool | None:
+        """None when the seeded category tree does not know the id."""
+        if self.category_leaves is not None:
+            return self.category_leaves.get((marketplace, category_id))
+        if self.db is None or not category_id:
+            return None
+        from anteroom.models.catalog import CategoryTreeNode
+
+        node = self.db.query(CategoryTreeNode).filter_by(marketplace=marketplace, category_id=str(category_id)).one_or_none()
+        return None if node is None else bool(node.is_leaf)
+
+    def schema_rows(self, marketplace: str, category_id: str) -> list[dict] | None:
+        if self.schemas is not None:
+            return self.schemas.get((marketplace, category_id))
+        from anteroom.services.category_fields import load_rows
+
+        return load_rows(marketplace, category_id)
 
 
 Requirement = Callable[[dict, Context], list[dict]]
@@ -287,13 +307,3 @@ def refusal(marketplace: str, found: list[dict]) -> dict:
     lead = needed[0]["message"] if len(needed) == 1 else f"{name} needs {len(needed)} more details before listing."
     return failure(lead, "missing_fields", safe=True,
                    fields=[{"field": item["field"], "message": item["message"]} for item in needed])
-
-
-def seeded_leaf(db: Session | None, marketplace: str, category_id: str) -> bool | None:
-    """Whether the stored category tree has this id as a leaf; None when the tree does not know it."""
-    if db is None or not category_id:
-        return None
-    from anteroom.models.catalog import CategoryTreeNode
-
-    node = db.query(CategoryTreeNode).filter_by(marketplace=marketplace, category_id=str(category_id)).one_or_none()
-    return None if node is None else bool(node.is_leaf)

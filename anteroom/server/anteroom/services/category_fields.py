@@ -123,7 +123,11 @@ def _fresh_entry(row: CategoryFieldSchema | None) -> tuple[datetime | None, list
     fetched_at = row.fetched_at.replace(tzinfo=UTC) if row.fetched_at.tzinfo is None else row.fetched_at
     if datetime.now(UTC) - fetched_at > SCHEMA_MAX_AGE:
         return None, None
-    return fetched_at, list(row.fields or [])
+    try:
+        return fetched_at, list(row.fields or [])
+    except TypeError:
+        # One unusable cached payload should not hide the other categories in a batch.
+        return None, None
 
 
 def _load_one_from_session(session: Session, marketplace: str, category_id: str) -> list[dict[str, Any]] | None:
