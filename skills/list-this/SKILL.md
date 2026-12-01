@@ -85,7 +85,7 @@ When made: {when_made}
 |-------|-------|------------|
 | Brand unclear | Tag unreadable in photos | Infer from logos, hardware, and seller notes when supportable; otherwise leave brand empty — never ask |
 | Size conflict | Extractor and Verifier disagree | Prefer the clearer tag reading; if still ambiguous use measurement fallback — never ask |
-| Size tag missing | No readable size tag in photos | Fall back to a clean measurement-derived marketplace size; do not mention the missing tag in the description |
+| Size tag missing | No readable size tag in photos | Follow the Measurement-Derived Size Fallback below |
 | No comps found | Search returned no sold listings | Use estimated baseline; never mention it in the description |
 | Missing required photos | No tag/label photo | Infer from the photos provided — never ask for more photos |
 | Invalid local path | Provided path does not resolve to an item photo folder | Tell user the path could not be used and return JSON or copy-paste text in chat only |
@@ -160,12 +160,12 @@ Apply the PRICING Formula below.
 - When the exact petite mapping is unclear from the live platform options, stop and verify the options instead of flattening the size to plain `S`/`Small`.
 
 **Measurement-Derived Size Fallback (MANDATORY when no size tag is visible):**
-- When no readable size tag exists in the photos, derive size from measurements instead of blocking the listing.
+- A readable size tag or a size confirmed by the seller takes precedence over measurements.
+- When no readable size tag exists, use the seller's measurements, or measurements read from the photos if the seller did not supply them. Choose one defensible size for the garment's department and category. Use waist for bottoms and pit-to-pit or chest for tops when available.
 - Use the most defensible size expression for the item type. For men's pants, use the waist alone (`34`). Do not write waist x inseam in `size`.
-- Put that clean value in `size` / marketplace size fields — never `approx 10` or similar; note any measurement-derived estimate only in your reply to the seller, never in the buyer-facing description.
+- Put that clean value in General `size` and in the title's size slot. Every marketplace size must represent that same size using the category's equivalent dropdown label or ID. Leave a field blank if the marketplace has no equivalent.
 - Use `sizeType = Regular` unless the measurements or garment styling clearly indicate Petite, Tall, Plus, or Maternity.
-- Include the verified flat measurements on the `Measurements:` line (without hedging or mentioning a missing tag).
-- If later browser automation requires a forced dropdown choice that does not support the exact measurement expression, choose the closest reasonable marketplace value and preserve the measurement truth in the `Measurements:` line and seller reply.
+- Include the verified flat measurements on the `Measurements:` line.
 
 **Valid Depop Values (MUST use only these):**
 - **Style:** Casual, Streetwear, Vintage, Y2K, Minimalist, Sporty, Bohemian, Grunge, Preppy, Athleisure, Retro
@@ -263,6 +263,7 @@ See photos for details.
 Measurements: {See photos OR specific measurements}
 ```
 - Include the Flaws block only when the item has flaws. When there are none, leave the block out entirely — never write "none noted" or any other no-flaws filler.
+- When using a measurement-derived size, add this paragraph after the opening line, substituting the General size for `{SIZE}`: `No readable size tag. Size {SIZE} is estimated from measurements.`
 - Put each flaw on its own line, starting with "- ". Do not run several flaws together on one line with semicolons or commas.
 - Disclose every flaw the photo analysis lists, including those on the back, inside, or by a tag or the placket. Name each flaw's location and keep its count: write "3 small blue ink marks near the lower front placket", never "one faint spot". Do not drop, merge, or soften a listed flaw.
 - Keep the first line short and keyword-driven (vibe, decade/trend, fit, fabric) — not two separate sentences.
@@ -344,7 +345,7 @@ Anteroom fills Auto-accept and Minimum into eBay's Best Offer (auto-accept / dec
 5. **📌 TITLE MUST MATCH FORMULA EXACTLY** — Brand Size Vibe Item Color Fit order
 6. **📌 DESCRIPTION MUST MATCH THE APPLICABLE FORMULA EXACTLY** — use the physical-item template by default, or the Etsy Digital Download Description Formula for Etsy digital products
 7. **Pricing MUST follow formula** (comp × 1.35, whole dollars only)
-8. **NEVER put uncertainties in the description** — the description is buyer-facing. No hedges about what you couldn't verify or read, no "approximate", "estimated", "photo estimates", "uncertain" or "unclear" notes, no missing-tag or color doubts. Leave unsupported fields empty and mention open questions only in your reply to the seller
+8. **Put open questions in your reply to the seller.** The buyer-facing description includes the measurement-derived size disclosure from the description template when applicable. Leave unsupported details empty.
 9. **Reference anteroom_listing_template.md BEFORE generating** — structure/order priority
 10. **For Etsy digital downloads, use the Etsy Digital Download Description Formula** — do not use the physical-item description template
 11. **For Etsy digital downloads, return the Etsy Digital Download Output Format** — do not output JSON

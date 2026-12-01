@@ -131,7 +131,7 @@ def general_condition(listing: dict) -> str:
     return code if code in CONDITIONS else _condition_from_text(listing.get("condition"))
 
 
-def _initial_inventory(listing: dict, groups: list) -> list:
+def initial_inventory(listing: dict, groups: list) -> list:
     details = listing.get("poshmark_specifics") or {}
     def key(value):
         return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
@@ -352,7 +352,7 @@ def form(listing: dict) -> dict:
             row["inventory_groups"] = groups
             row["inventory_system"] = str(specifics.get("sizeSystem") or "us").lower()
             if value is None:
-                value = _initial_inventory(listing, groups)
+                value = initial_inventory(listing, groups)
         elif path == "poshmark_specifics.condition" and value is None:
             # Follows General until the seller picks one here, as List does.
             value = general_condition(listing)

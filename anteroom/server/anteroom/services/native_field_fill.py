@@ -59,6 +59,8 @@ def _path(row: dict) -> str:
 
 def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "") -> list[dict]:
     """Empty or unverified item fields the agent may choose values for."""
+    from anteroom.services.listing_generate import generation_owns_size_field
+
     prefix = f"{market}_specifics."
     strict = native_contract.KEY in listing
     etsy_attributes_locked = market == "etsy" and is_locked(listing, ETSY_ATTRIBUTES.rstrip("."))
@@ -78,7 +80,8 @@ def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "")
             continue
         if row.get("input_type") in {"note", "badge", "photos", "inventory", "variations"}:
             continue
-        if is_locked(listing, path) or field_locked(listing, market, path.rsplit(".", 1)[-1]):
+        if (is_locked(listing, path) or field_locked(listing, market, path.rsplit(".", 1)[-1])
+                or generation_owns_size_field(listing, path)):
             continue
         if strict:
             value = get_path(listing, path)

@@ -419,6 +419,14 @@ def size_rules() -> str:
 
 
 @lru_cache(maxsize=1)
+def estimated_size_disclosure_template() -> str:
+    """Buyer-facing wording from the canonical description formula."""
+    text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
+    return next(line.rsplit("`", 2)[1] for line in text.splitlines()
+                if line.startswith("- When using a measurement-derived size,"))
+
+
+@lru_cache(maxsize=1)
 def outer_shell_rules() -> str:
     """The eBay jackets and coats Outer Shell Material rule, read from the canonical skill."""
     text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
@@ -430,7 +438,9 @@ def outer_shell_rules() -> str:
 
 def with_pinned_formulas(skill_rules: str, *, max_chars: int = 20000) -> str:
     """Keep mandatory formulas and evidence policy ahead of complete retrieved sections."""
-    pinned = f"{listing_formula_rules()}\n\n{etsy_when_made_rules()}\n\n{core_listing_rules()}"
+    sizing = size_rules()
+    measurement_rules = sizing[sizing.index("**Measurement-Derived Size Fallback"):]
+    pinned = f"{listing_formula_rules()}\n\n{etsy_when_made_rules()}\n\n{core_listing_rules()}\n\n{measurement_rules}"
     rest = str(skill_rules or "").strip()
     if rest.startswith(pinned):
         return rest[:max_chars]

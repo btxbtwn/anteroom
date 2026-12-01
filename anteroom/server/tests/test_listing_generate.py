@@ -480,6 +480,105 @@ class PersistListingTest(unittest.TestCase):
         self.assertEqual(parsed["size"], "S")
         self.assertNotIn("Size:", seller_item_details(json.dumps({"size": " ", "sku": "A1"})))
 
+    def test_cardigan_uses_one_measurement_estimate_across_native_forms(self):
+        self._check_cardigan_size(tag_size="", expected="M", mercari_id="4")
+
+    def test_cardigan_photo_tag_wins_over_the_measurement_estimate(self):
+        self._check_cardigan_size(tag_size="S", expected="S", mercari_id="3")
+
+    def test_cardigan_can_use_the_estimate_from_photo_measurements(self):
+        self._check_cardigan_size(tag_size="", expected="M", mercari_id="4", photo_measurements=True)
+
+    def test_tagless_one_size_accessory_is_not_estimated_from_its_length(self):
+        from anteroom.services.listing_generate import photo_fingerprint
+
+        evidence = {
+            "brand": {"value": "Example"},
+            "measurements": [{"label": "Length", "value": "60 in", "source": "ruler"}],
+            "uncertainties": [{"field": "size", "issue": "No size tag"}],
+        }
+        ConversationRepo(self.db).add_message(self.conv.id, "system", format_photo_analysis(evidence),
+                                              photo_fingerprint=photo_fingerprint([]))
+        for size in ("One Size", "OS", "osfa", "O/S"):
+            with self.subTest(size=size):
+                saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+                    **LISTING_JSON, "size": size, "description": "Soft knit scarf.",
+                })
+                assert saved is not None
+                self.assertNotIn("estimated from measurements", saved["description"])
+                self.assertNotIn("_generation_size", saved)
+
+    def _check_cardigan_size(self, *, tag_size, expected, mercari_id, photo_measurements=False):
+        from anteroom.services import mercari_form, native_contract, native_field_fill, poshmark_form
+        from anteroom.services.listing_generate import photo_fingerprint
+        from anteroom.services.validation import _title_follows_formula
+
+        repo = ConversationRepo(self.db)
+        measurements = 'Measurements: Pit to pit: 20"; Length: 24.5"; Sleeve: 19"'
+        evidence = {"brand": {"value": "Example"}, "department": {"value": "Women"}}
+        if photo_measurements:
+            evidence["size"] = {"value": "M", "source": "measurement-derived"}
+            evidence["measurements"] = [{"label": label, "value": value, "source": "ruler"} for label, value in (
+                ("Pit to pit", '20"'), ("Length", '24.5"'), ("Sleeve", '19"'),
+            )]
+        else:
+            repo.write_notes(self.conv.id, json.dumps({"garment": "top", "measurements": {"top": {
+                "pitToPit": "20", "length": "24.5", "sleeve": "19",
+            }}}))
+        if tag_size:
+            evidence["size"] = {"value": tag_size, "source": "tag"}
+        else:
+            evidence["uncertainties"] = [{"field": "size", "issue": "No size tag"}]
+        repo.add_message(self.conv.id, "system", format_photo_analysis(evidence),
+                         photo_fingerprint=photo_fingerprint([]))
+
+        category = poshmark_form.category_choices()["option_values"]["Women > Sweaters > Cardigans"]
+        listing = {
+            "brand": "Example", "department": "Women", "size": "" if photo_measurements else "M", "price": 20,
+            "title": "Example Classic Silk Cotton Cardigan Purple Knit Lightweight Button Front Layer",
+            "description": f"Classic silk cotton knit.\n\n{measurements}" if photo_measurements else "Classic silk cotton knit.",
+            "direct_category_ids": {"poshmark": category, "mercari": "275"},
+        }
+        posh = poshmark_form.form({**listing, "size": "L"})
+        inventory = next(row for row in posh["fields"] if row["path"] == "poshmark_specifics.inventoryRows")
+        mercari = mercari_form.form(listing)
+        forms = {"poshmark": posh, "mercari": mercari, **{
+            market: {"fields": [{"path": f"{market}_specifics.{key}", "label": "Size",
+                                  "options": ["S", "M", "L"], "selection_only": True, "required": True}]}
+            for market, key in (("ebay", "Size"), ("depop", "size"))
+        }}
+        listing_persistence.save_revision(self.db, self.conv.id, {
+            **listing, "_native_forms": native_contract.capture(listing, forms, forms),
+        }, source="generate")
+        model_listing = {key: value for key, value in listing.items() if key != "direct_category_ids"}
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+            **model_listing, "ebay_specifics": {"Size": ""}, "depop_specifics": {"size": "L"},
+            "mercari_specifics": {"nativeSizeId": "5"},
+            "poshmark_specifics": {"inventoryRows": inventory["value"]},
+        })
+        assert saved is not None
+        self.assertEqual(saved["size"], expected)
+        self.assertEqual(saved["ebay_specifics"].get("Size"), expected)
+        self.assertEqual(saved["depop_specifics"]["size"], expected)
+        self.assertEqual(saved["mercari_specifics"]["nativeSizeId"], mercari_id)
+        expected_posh = poshmark_form.form({**listing, "size": expected})
+        expected_row = next(row for row in expected_posh["fields"] if row["path"] == inventory["path"])
+        self.assertEqual(saved["poshmark_specifics"]["inventoryRows"], expected_row["value"])
+        self.assertTrue(saved["title"].startswith(f"Example {expected} Classic"))
+        self.assertLessEqual(len(saved["title"]), 80)
+        self.assertTrue(_title_follows_formula(saved["title"], saved["brand"], expected))
+        self.assertIn(measurements, saved["description"])
+        if tag_size:
+            self.assertNotIn("estimated from measurements", saved["description"])
+        else:
+            self.assertIn("No readable size tag. Size M is estimated from measurements.", saved["description"])
+        for market, key in (("ebay", "Size"), ("depop", "size"), ("mercari", "nativeSizeId")):
+            path = f"{market}_specifics.{key}"
+            rows = native_field_fill.fillable_rows(forms[market], market, saved)
+            unpinned = {name: value for name, value in saved.items() if name != "_generation_size"}
+            self.assertIn(path, {row["path"] for row in native_field_fill.fillable_rows(forms[market], market, unpinned)})
+            self.assertNotIn(path, {row["path"] for row in rows})
+
     def test_model_sku_is_dropped_without_a_seller_sku(self):
         parsed = persist_generated_listing(
             self.db, self.conv.id, "", parsed={**LISTING_JSON, "sku": "NIKE-M"},
