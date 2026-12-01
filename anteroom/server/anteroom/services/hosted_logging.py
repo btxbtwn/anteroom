@@ -37,6 +37,11 @@ class HostedFormatter(logging.Formatter):
         return _UUID.sub('[id removed]', _SELLER_PAIR.sub(r'\1[removed]', text))
 
 
+# Uvicorn's lifecycle lines (startup, shutdown, drain) are INFO on uvicorn.error;
+# keep them in Fly logs while holding application and asyncio stderr at WARNING.
+_LEVEL_BY_LOGGER = {'uvicorn.error': logging.INFO}
+
+
 def install() -> None:
     """Own each hosted output path once, even when email alerts are disabled."""
     for name in LOGGERS:
@@ -53,6 +58,6 @@ def install() -> None:
         if installed:
             continue
         handler = RedactingStreamHandler()
-        handler.setLevel(logging.WARNING)
+        handler.setLevel(_LEVEL_BY_LOGGER.get(name, logging.WARNING))
         handler.setFormatter(HostedFormatter('%(asctime)s %(levelname)s %(name)s: %(message)s'))
         logger.addHandler(handler)

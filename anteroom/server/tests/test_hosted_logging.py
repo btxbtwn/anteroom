@@ -8,6 +8,8 @@ import pytest
 from anteroom.hosted import create_app
 from anteroom.services import error_alerts
 
+pytestmark = pytest.mark.hosted_logging
+
 
 @pytest.mark.parametrize('name', ['anteroom.hosted', 'uvicorn.error', 'asyncio'])
 def test_hosted_stderr_is_redacted_and_installed_once(monkeypatch, capsys, name):
@@ -79,3 +81,24 @@ def test_hosted_formatter_preserves_alert_record_and_swallows_format_failures(ca
     record.msg, record.args = 'token=%s %s', ('private-format-token',)
     handler.handle(record)
     assert capsys.readouterr().err == ''
+
+
+def test_hosted_stderr_keeps_uvicorn_lifecycle_info(capsys):
+    from anteroom.services import hosted_logging
+
+    uvicorn_error = logging.getLogger('uvicorn.error')
+    uvicorn_error.setLevel(logging.INFO)
+    uvicorn_error.handlers[:] = [logging.StreamHandler()]
+    uvicorn_error.propagate = True
+    anteroom_log = logging.getLogger('anteroom')
+    anteroom_log.setLevel(logging.INFO)
+    anteroom_log.handlers[:] = []
+    anteroom_log.propagate = True
+
+    hosted_logging.install()
+    uvicorn_error.info('Application startup complete.')
+    anteroom_log.info('routine app info stays off stderr')
+
+    output = capsys.readouterr().err
+    assert 'Application startup complete.' in output
+    assert 'routine app info stays off stderr' not in output
