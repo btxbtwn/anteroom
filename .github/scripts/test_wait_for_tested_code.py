@@ -1320,8 +1320,25 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", job)
         self.assertIn("group: deploy-hosted\n      cancel-in-progress: false", job)
         self.assertIn("environment: production", job)
-        # A manual run in this mode never starts the ordinary deploy job as well.
-        self.assertIn("(github.event_name == 'workflow_dispatch' && !inputs.reconcile_live_release) ||", deploy_job)
+        # The ordinary deploy job keeps its trigger condition exactly, and in this
+        # mode its gate step chooses nothing, so every later step of it skips.
+        self.assertIn(
+            "    if: >-\n      github.event_name == 'workflow_dispatch' ||\n"
+            "      (github.event.workflow_run.conclusion == 'success' &&\n"
+            "       github.event.workflow_run.event == 'push' &&\n"
+            "       github.event.workflow_run.head_branch == 'main' &&\n"
+            "       github.event.workflow_run.head_repository.full_name == github.repository)\n",
+            deploy_job,
+        )
+        gate_step = deploy_job[deploy_job.index("- name: Choose the newest tested commit on main"):
+                               deploy_job.index("- name: Wait for CI on the code being shipped")]
+        self.assertIn("RECONCILE_ONLY: ${{ inputs.reconcile_live_release }}", gate_step)
+        guard, gate = gate_step.index('if [ "$RECONCILE_ONLY" = "true" ]; then'), gate_step.index("deploy-gate.py --repo")
+        self.assertLess(guard, gate)
+        self.assertIn('echo "skip=true" >> "$GITHUB_OUTPUT"\n            exit 0\n          fi', gate_step)
+        # Every step after the gate still waits on that skip output, as before.
+        self.assertEqual(deploy_job.count("if: steps.gate.outputs.skip != 'true'"), 15)
+        self.assertEqual(deploy_job.count("steps.wait.outputs.deferred != 'true'"), 14)
         # Nothing that builds, migrates, imports or rolls out.
         for forbidden in ("flyctl deploy", "alembic", "category-trees", "deploy-gate.py", "--build-only", "--image"):
             self.assertNotIn(forbidden, job.replace("--alembic-cwd anteroom", ""))
@@ -1334,6 +1351,14 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         # The seller check is the release's own copy, and every later step needs the first check's go-ahead.
         self.assertIn('git archive "$COMMIT" deploy/fly/release_smoke.py deploy/fly/fly.toml', job)
+        # Exactly two files leave the release commit, each checked against Git's own object for it.
+        self.assertIn('test "$(git hash-object "$RUNNER_TEMP/release/$file")" = "$(git rev-parse "$COMMIT:$file")"', job)
+        self.assertNotIn("git checkout", job)
+        smoke_step = job[job.index("- name: Verify seller inventory and draft save"):
+                         job.index("- name: Prove production still runs the pinned release")]
+        # The seller check gets the seller's own credential and the public key, nothing else.
+        self.assertEqual(sorted(line.split(":")[0].strip() for line in smoke_step.splitlines() if "${{" in line),
+                         ["COMMIT", "HOSTED_SMOKE_ACCOUNT", "SUPABASE_PUBLISHABLE_KEY"])
         self.assertEqual(job.count("if: steps.identity.outputs.record == 'true'"), 3)
         self.assertEqual(job.count("${{ steps.identity.outputs.commit }}"), 2)
         # Workflow permissions are unchanged and read-only.

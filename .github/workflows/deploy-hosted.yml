@@ -43,7 +43,7 @@ jobs:
     # the gate below reads main and GitHub's results for ci.yml itself to
     # choose and check what ships.
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.reconcile_live_release) ||
+      github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -77,11 +77,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGER: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Set only on a manual run that asked to record an already-live
+          # release: this job then chooses nothing and every later step skips.
+          RECONCILE_ONLY: ${{ inputs.reconcile_live_release }}
         # Checks out the newest first-parent commit from the trigger to main's
         # tip that passed CI and has no pending changelog.d/ notes (their
         # "Release Anteroom" commit ships that code). Skips when there is none,
         # and while an open issue carries the production-hold label.
         run: |
+          if [ "$RECONCILE_ONLY" = "true" ]; then
+            echo "::notice::Reconcile run: this job deploys nothing; see the reconcile job."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER"
           echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -352,9 +360,15 @@ jobs:
           HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
           COMMIT: ${{ steps.identity.outputs.commit }}
+        # Only two files leave that commit, and each must be byte-for-byte the
+        # one Git holds there. Nothing else from the release is run, and this
+        # step sees no Fly or database secret.
         run: |
           mkdir "$RUNNER_TEMP/release"
           git archive "$COMMIT" deploy/fly/release_smoke.py deploy/fly/fly.toml | tar -x -C "$RUNNER_TEMP/release"
+          for file in deploy/fly/release_smoke.py deploy/fly/fly.toml; do
+            test "$(git hash-object "$RUNNER_TEMP/release/$file")" = "$(git rev-parse "$COMMIT:$file")"
+          done
           python "$RUNNER_TEMP/release/deploy/fly/release_smoke.py"
 
       # Production must still be exactly that release once the seller check is done.
