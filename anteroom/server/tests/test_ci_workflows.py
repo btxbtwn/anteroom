@@ -666,6 +666,13 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     assert job["environment"] == "merge-lane"
     assert set(job["permissions"].values()) == {"read"}
     assert job["concurrency"] == {"group": "queue-ready-prs", "cancel-in-progress": "false"}
+    # A run on main, a failed run and a cancelled run cannot make a pull request
+    # ready, so they take no runner. The schedule and a manual run always pass.
+    assert " ".join(job["if"].split()) == (
+        "github.event_name != 'workflow_run' || "
+        "(github.event.workflow_run.conclusion == 'success' && "
+        "github.event.workflow_run.event == 'pull_request')"
+    )
     checkout, queue = job["steps"]
     assert checkout["with"] == {"ref": "main", "persist-credentials": "false"}
     assert queue["env"] == {"GH_TOKEN": "${{ github.token }}", "MERGE_LANE_TOKEN": "${{ secrets.MERGE_LANE_TOKEN }}"}
