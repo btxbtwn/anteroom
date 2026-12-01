@@ -77,6 +77,32 @@ WAIT_S = 20.0
 LONGEST_WAIT_S = 20 * 60
 # Commands whose timing is kept until their reply; older ones are dropped.
 SENT_KEPT = 200
+# Commands that run under a ``jobs`` row and record relay timing on it.
+# Promotion previews (``marketplace.promotion_check``) and like-feed polls
+# (``marketplace.like_events``) carry synthetic IDs for the Bridge protocol,
+# never a ``jobs`` row.
+TIMED_COMMANDS = frozenset({
+    "job.vendoo_api",
+    "marketplace.execute",
+    "marketplace.result",
+    "marketplace.delete",
+    "marketplace.promote",
+    "marketplace.promotion_result",
+})
+NON_JOB_ID_PREFIXES = ("promotion-", "likes-", "chrome-account:", "cloud-account:")
+
+
+def _tracks_job_timing(command: dict) -> bool:
+    command_type = command.get("type")
+    job_id = command.get("job_id")
+    if not isinstance(job_id, str) or not job_id or not command.get("message_id"):
+        return False
+    if command_type not in TIMED_COMMANDS or job_id.startswith(NON_JOB_ID_PREFIXES):
+        return False
+    payload = command.get("payload")
+    if command_type == "marketplace.promote" and isinstance(payload, dict) and payload.get("listing_id") == "__account__":
+        return False
+    return True
 
 
 class BrowserRelay(ReplyWaits):
@@ -154,11 +180,12 @@ class BrowserRelay(ReplyWaits):
             request_id = uuid.uuid4().hex
             command.update(message_id=request_id, payload={**(command["payload"] or {}), "request_id": request_id})
         self._outbox.append(command)
-        if command["job_id"] and command["message_id"]:
+        message_id = command.get("message_id")
+        if _tracks_job_timing(command) and isinstance(message_id, str):
             while len(self._sent) >= SENT_KEPT:
                 self._sent.pop(next(iter(self._sent)))
-            self._sent[command["message_id"]] = {"job_id": command["job_id"], "type": command["type"],
-                                                  "queued": time.monotonic()}
+            self._sent[message_id] = {"job_id": command["job_id"], "type": command["type"],
+                                      "queued": time.monotonic()}
         self._ready.set()
         return True
 

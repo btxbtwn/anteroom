@@ -92,14 +92,19 @@ class Reply(BaseModel):
 
 def _record_timing(timing: dict) -> None:
     """Keep where a marketplace command's time went on its job, so a slow listing can be read later."""
+    from sqlalchemy import select
+
     from anteroom.database import SessionLocal
+    from anteroom.models.job import Job
     from anteroom.repositories.queries import JobRepo
 
-    db = SessionLocal()
-    try:
-        JobRepo(db).add_event(timing.pop('job_id'), 'relay_timing', timing['type'], timing)
-    finally:
-        db.close()
+    job_id = timing.pop('job_id', None)
+    if not job_id:
+        return
+    with SessionLocal() as db:
+        if db.scalar(select(Job.id).where(Job.id == job_id)) is None:
+            return
+        JobRepo(db).add_event(job_id, 'relay_timing', timing['type'], timing)
 
 
 @router.post('/replies')
