@@ -59,11 +59,11 @@ test("Review duplicates opens a side-by-side comparison popup instead of navigat
   const titleA = `Vintage Carhartt Jacket (${info.project.name} A)`;
   const titleB = `Carhartt Detroit Jacket (${info.project.name} B)`;
 
-  const resA = await createConversation({ title: titleA, notes: `SKU: ${sku}` });
+  const resA = await createConversation({ title: titleA, notes: JSON.stringify({ sku }) });
   expect(resA.ok()).toBe(true);
   const convA = await resA.json();
 
-  const resB = await createConversation({ title: titleB, notes: `SKU: ${sku}` });
+  const resB = await createConversation({ title: titleB, notes: JSON.stringify({ sku }) });
   expect(resB.ok()).toBe(true);
   const convB = await resB.json();
 
@@ -77,6 +77,7 @@ test("Review duplicates opens a side-by-side comparison popup instead of navigat
         size: "L",
         condition: "Good",
         color: "Brown",
+        sku,
         price: 95,
         description: "Heavyweight duck canvas jacket with blanket lining.",
       },
@@ -93,6 +94,7 @@ test("Review duplicates opens a side-by-side comparison popup instead of navigat
         size: "XL",
         condition: "Very Good",
         color: "Tan",
+        sku,
         price: 110,
         description: "Classic Detroit workwear jacket with soft faded sleeves.",
       },
