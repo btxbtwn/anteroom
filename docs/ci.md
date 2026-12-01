@@ -96,6 +96,54 @@ cancelled by a newer push after a median of nine minutes, and a PR got about
 `server/tests/conftest.py` imports the whole app, so every test file depends on
 every backend module.
 
+## Deploy-sensitive pull requests
+
+Most PRs change what the app does and merge independently. A PR is
+**deploy-sensitive** when merging it changes how production is tested, built,
+migrated or rolled out:
+
+- an Alembic revision (`anteroom/server/anteroom/migrations/`);
+- `deploy/fly/` (the Dockerfile, `fly.toml`, the release smoke check) or
+  `.dockerignore`;
+- `.github/workflows/deploy-hosted.yml`, `ci.yml`, `version.yml` or
+  `queue-ready-prs.yml`, and the `.github/scripts/` those workflows run;
+- hosted capacity, connections, workers or storage
+  ([docs/hosted-production.md](hosted-production.md)).
+
+These go **one active, one next**:
+
+- **Active:** at most one deploy-sensitive PR is queued at a time. Its owner
+  stays with it until all of these are true, then says so in a comment on the
+  next PR: it merged; `CI` passed on its merge commit on `main`; `Deploy
+  hosted` shipped it (the run's `Deployed commit` notice, and
+  `https://myanteroom.com/api/health` reports that version); and
+  `/api/ready` answers 200.
+- **Next:** at most one more is prepared: Quick checks green, review findings
+  answered, and labelled `hold-merge` so the lane does not queue it. Its
+  description says what it waits for. After the hand-off its owner merges
+  `origin/main` only if the two overlap (a revision is re-parented on `main`'s
+  new head), removes the label, and becomes the active owner.
+- **Everything else deploy-sensitive** waits as an issue, or as a PR labelled
+  `hold-merge` that nobody is running full suites for.
+
+Put `hold-merge` on a deploy-sensitive PR when you open it, and take it off
+only when it becomes the active one. The **Queue ready pull requests** workflow
+enforces one case by itself (one queued Alembic revision); the label is what
+keeps the rest in order. Ordinary PRs are not limited by this rule and keep
+merging around the active one.
+
+Each deploy-sensitive PR's description names its **owner** (the thread, agent
+or person who will stay with it), its issue, what it must merge after, the
+checks run on its current head, and the next step or blocker. One owner per
+PR: when its checks fail, go back to the owning thread rather than starting
+another agent on the same failure.
+
+When a gate goes red (`CI` on `main` fails on the active PR's merge, or
+`Deploy hosted` fails), the active owner handles it and the next PR keeps its
+label. To stop production from changing meanwhile, open a `production-hold`
+issue; do not disable auto-merge on unrelated PRs. If the next PR was already
+queued, disable its auto-merge and say why in a comment.
+
 ## Job selection
 
 `.github/scripts/changed-components.py` selects jobs from the actual merge's
