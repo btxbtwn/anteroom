@@ -23,6 +23,10 @@ _reviewed_rules: ContextVar[dict | None | Literal[True]] = ContextVar("reviewed_
 MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
 ANCHORS = ("general", *MARKETPLACES)
 ROUNDINGS = ("none", "99", "whole")
+UNDER_TARGETS = ("price", "anchor")
+# Stored rules saved since the under-threshold fee tiers carry this marker. Rules
+# saved before it that still equal the old flat default get the tiered default.
+TIERS_KEY = "fee_tiers"
 # Poshmark only takes whole-dollar prices.
 WHOLE_DOLLAR_ONLY = frozenset({"poshmark"})
 MAX_PERCENT = 500.0
@@ -39,9 +43,15 @@ TYPICAL_FEES: dict[str, tuple[float, float]] = {
     "depop": (3.3, 0.45),
     "etsy": (9.5, 0.45),
 }
+# Marketplaces whose fee switches to a flat schedule below a sale-price threshold:
+# (threshold_dollars, percent_under, fixed_under).
+# Poshmark charges $2.95 under $15 and 20% from $15 (matching chrome_listing.poshmark_fee_cents).
+UNDER_THRESHOLD_FEES: dict[str, tuple[float, float, float]] = {
+    "poshmark": (15.0, 0.0, 2.95),
+}
 FEE_NOTES = {
     "ebay": "About 13.6% + $0.40 per order",
-    "poshmark": "20% (whole dollars only)",
+    "poshmark": "$2.95 under $15, 20% from $15 (whole dollars only)",
     "mercari": "About 10% + $0.50 per order",
     "depop": "About 3.3% + $0.45 processing",
     "etsy": "About 9.5% + $0.45 with listing fee",
@@ -57,22 +67,46 @@ def _fees(market: str) -> tuple[Decimal, Decimal]:
     return Decimal(str(percent)) / 100, Decimal(str(fixed))
 
 
+def _rule_terms(fee_m: Decimal, fixed_m: Decimal, fee_a: Decimal, fixed_a: Decimal) -> tuple[float, float]:
+    keep = 1 - fee_m
+    percent = ((1 - fee_a) / keep - 1) * 100
+    fixed = (fixed_m - fixed_a) / keep
+    return (
+        float(percent.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
+        float(fixed.quantize(_CENT, rounding=ROUND_HALF_UP)),
+    )
+
+
 def default_rule(market: str, anchor: str = "general") -> dict:
     """The rule that keeps the seller's take near the anchor's, after typical fees.
 
     Selling at ``p`` on a marketplace keeps ``p * (1 - fee) - fixed``. Keeping the
     same as the anchor gives ``p = anchor * (1 - fee_a) / (1 - fee_m) + (fixed_m - fixed_a) / (1 - fee_m)``.
+    Marketplaces with an under-threshold flat fee (such as Poshmark's $2.95 under $15)
+    carry a matching ``under`` tier so low-priced sales keep the same net take too.
     """
     fee_m, fixed_m = _fees(market)
     fee_a, fixed_a = _fees(anchor)
-    keep = 1 - fee_m
-    percent = ((1 - fee_a) / keep - 1) * 100
-    fixed = (fixed_m - fixed_a) / keep
-    return {
-        "percent": float(percent.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
-        "fixed": float(fixed.quantize(_CENT, rounding=ROUND_HALF_UP)),
+    percent, fixed = _rule_terms(fee_m, fixed_m, fee_a, fixed_a)
+    rule: dict[str, Any] = {
+        "percent": percent,
+        "fixed": fixed,
         "rounding": "whole" if market in WHOLE_DOLLAR_ONLY else "none",
     }
+    if market != anchor:
+        if market in UNDER_THRESHOLD_FEES:
+            below, under_pct, under_fixed = UNDER_THRESHOLD_FEES[market]
+            u_pct, u_fixed = _rule_terms(
+                Decimal(str(under_pct)) / 100, Decimal(str(under_fixed)), fee_a, fixed_a,
+            )
+            rule["under"] = {"below": below, "percent": u_pct, "fixed": u_fixed, "on": "price"}
+        elif anchor in UNDER_THRESHOLD_FEES:
+            below, under_pct, under_fixed = UNDER_THRESHOLD_FEES[anchor]
+            u_pct, u_fixed = _rule_terms(
+                fee_m, fixed_m, Decimal(str(under_pct)) / 100, Decimal(str(under_fixed)),
+            )
+            rule["under"] = {"below": below, "percent": u_pct, "fixed": u_fixed, "on": "anchor"}
+    return rule
 
 
 def default_rules(anchor: str = "general") -> dict[str, dict]:
@@ -91,6 +125,20 @@ def _number(value: Any, low: float, high: float, name: str) -> float:
     return round(number, 2)
 
 
+def _clean_under(raw: Any) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("A lower-price tier needs a threshold price, percent and dollar offset.")
+    on = str(raw.get("on") or "price")
+    if on not in UNDER_TARGETS:
+        raise ValueError("Choose price or anchor for the lower-price tier.")
+    return {
+        "below": _number(raw.get("below"), 0.01, MAX_FIXED, "threshold price"),
+        "percent": _number(raw.get("percent", 0), MIN_PERCENT, MAX_PERCENT, "percent adjustment"),
+        "fixed": _number(raw.get("fixed", 0), -MAX_FIXED, MAX_FIXED, "dollar offset"),
+        "on": on,
+    }
+
+
 def clean_rule(raw: Any, market: str) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("Each pricing rule needs a percent, a dollar offset and an ending.")
@@ -99,26 +147,43 @@ def clean_rule(raw: Any, market: str) -> dict:
         raise ValueError("Choose cents, .99 or whole dollars for the price ending.")
     if market in WHOLE_DOLLAR_ONLY:
         rounding = "whole"
-    return {
+    cleaned: dict[str, Any] = {
         "percent": _number(raw.get("percent", 0), MIN_PERCENT, MAX_PERCENT, "percent adjustment"),
         "fixed": _number(raw.get("fixed", 0), -MAX_FIXED, MAX_FIXED, "dollar offset"),
         "rounding": rounding,
     }
+    if raw.get("under") is not None:
+        cleaned["under"] = _clean_under(raw["under"])
+    return cleaned
+
+
+def _untiered_default(market: str, anchor: str) -> dict:
+    """The default rule as it was before under-threshold fee tiers."""
+    rule = default_rule(market, anchor)
+    rule.pop("under", None)
+    return rule
 
 
 def normalize(raw: Any) -> dict:
-    """The stored rules, every marketplace filled in. Unknown or broken values fall back to defaults."""
+    """The stored rules, every marketplace filled in. Unknown or broken values fall back to defaults.
+
+    Rules saved before the fee tiers existed that still equal the old flat default
+    take the current default, so sellers who never changed them get the tier too.
+    """
     stored = raw if isinstance(raw, dict) else {}
     anchor = str(stored.get("anchor") or "general")
     if anchor not in ANCHORS:
         anchor = "general"
     raw_rules = stored.get("rules")
     rules: dict = raw_rules if isinstance(raw_rules, dict) else {}
+    before_tiers = stored.get(TIERS_KEY) != 1
     filled = {}
     for market in MARKETPLACES:
         try:
             filled[market] = clean_rule(rules[market], market) if market in rules else default_rule(market, anchor)
         except ValueError:
+            filled[market] = default_rule(market, anchor)
+        if before_tiers and filled[market] == _untiered_default(market, anchor):
             filled[market] = default_rule(market, anchor)
     return {"enabled": stored.get("enabled") is True, "anchor": anchor, "rules": filled}
 
@@ -151,7 +216,7 @@ def set_pricing_rules(*, enabled: Any = None, anchor: Any = None, rules: Any = N
             current["anchor"] = anchor
         if cleaned is not None:
             current["rules"] = {**current["rules"], **cleaned}
-        payload[PRICING_RULES_KEY] = current
+        payload[PRICING_RULES_KEY] = {**current, TIERS_KEY: 1}
 
     return normalize(update_settings(mutate).get(PRICING_RULES_KEY))
 
@@ -167,11 +232,39 @@ def round_price(amount: Decimal, rounding: str, market: str) -> Decimal:
     return amount
 
 
+def _linear(anchor_price: Decimal, percent: Any, fixed: Any) -> Decimal:
+    return anchor_price * (1 + Decimal(str(percent)) / 100) + Decimal(str(fixed))
+
+
 def apply_rule(anchor_price: Decimal, rule: dict, market: str) -> Decimal | None:
-    raw = anchor_price * (1 + Decimal(str(rule.get("percent", 0))) / 100) + Decimal(str(rule.get("fixed", 0)))
+    rounding = str(rule.get("rounding") or "none")
+    under = rule.get("under")
+    if isinstance(under, dict) and under.get("below") is not None:
+        below = Decimal(str(under["below"]))
+        if under.get("on") == "anchor":
+            active = under if anchor_price < below else rule
+            raw = _linear(anchor_price, active.get("percent", 0), active.get("fixed", 0))
+            if raw <= 0:
+                return None
+            priced = round_price(raw, rounding, market)
+            return priced if priced > 0 else None
+        low_raw = _linear(anchor_price, under.get("percent", 0), under.get("fixed", 0))
+        if low_raw <= 0:
+            return None
+        low_priced = round_price(low_raw, rounding, market)
+        if low_priced < below:
+            return low_priced if low_priced > 0 else None
+        high_raw = _linear(anchor_price, rule.get("percent", 0), rule.get("fixed", 0))
+        if high_raw <= 0:
+            return None
+        high_priced = round_price(high_raw, rounding, market)
+        if high_priced < below:
+            return round_price(below, rounding, market)
+        return high_priced if high_priced > 0 else None
+    raw = _linear(anchor_price, rule.get("percent", 0), rule.get("fixed", 0))
     if raw <= 0:
         return None
-    priced = round_price(raw, str(rule.get("rounding") or "none"), market)
+    priced = round_price(raw, rounding, market)
     return priced if priced > 0 else None
 
 
