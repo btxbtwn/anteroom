@@ -194,11 +194,24 @@ auto-fix follows that rule: it runs only when GitHub reports a real conflict
 (`mergeable_state=dirty`), merging `origin/main` into the PR — it does not
 refresh merely-behind branches. A passing PR can still interact badly with
 another change; the checks on `main` verify the merged result. Pushes to
-`main` never cancel each other's CI, and the hosted deploy waits for CI to
-pass on every merge since the commit production runs
+`main` never cancel each other's CI, and the hosted deploy ships only once CI
+passed on every merge since the commit production runs
 (`.github/scripts/wait-for-tested-code.py`), so a broken combination stops
 before production even when a later merge's narrower checks pass. The
 automatic branch-update workflow stays disabled.
+
+`Deploy hosted` starts only for a passed CI run of a push to this repository's
+`main`; the event starts the run and nothing more. The run reads `main` and
+GitHub's CI results itself to choose the commit and check the span. It does
+not hold a runner while CI is queued or running on a merge it would ship: it
+ends as **deferred** with a notice naming those commits, having built,
+migrated and rolled out nothing, and the CI run that passes last starts the
+deploy that ships. A failed or cancelled CI run in the span still fails the
+deploy and opens the alert issue. That alert comes from the next deploy run a
+passing CI starts (normally the failed merge's own release commit); a failed
+run starts no deploy itself, so **Claude release auto-fix** is the first
+signal for it. A merge with no CI run at all still fails after ten minutes.
+A manual run waits up to 40 minutes, as before.
 
 ## Corrected-descendant verification (evidence only)
 
