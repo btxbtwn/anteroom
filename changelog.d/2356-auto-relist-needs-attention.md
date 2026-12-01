@@ -1,1 +1,0 @@
-- Unresolved Auto-Relist failures, unconfirmed marketplace relist outcomes, and failed scheduled automation runs now appear in Home's Needs Attention list and clear automatically once resolved.

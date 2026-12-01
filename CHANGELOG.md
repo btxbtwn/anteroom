@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1391 — 2026-12-01
+
+- Unresolved Auto-Relist failures, unconfirmed marketplace relist outcomes, and failed scheduled automation runs now appear in Home's Needs Attention list and clear automatically once resolved.
+
 ## 0.1.1390 — 2026-12-01
 
 - Stop expected waits on marketplaces, Chrome and AI photo work from being reported as slow, so those warnings no longer crowd the error emails. Slow screens and saves are still reported after 5 seconds.
