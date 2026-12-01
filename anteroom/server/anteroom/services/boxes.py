@@ -127,22 +127,38 @@ def _check_counts(box: SourceBox) -> None:
 
 
 def results(
-    db: Session, now: datetime | None = None, rows: list[AnalyticsItem] | None = None, *, release: bool = False,
+    db: Session,
+    now: datetime | None = None,
+    rows: list[AnalyticsItem] | None = None,
+    *,
+    release: bool = False,
+    box_id: str | None = None,
 ) -> dict[str, Any]:
     """Every box with what it has returned so far, and the same per store.
 
     ``rows`` lets a caller that already loaded the listings' analytics rows
     reuse them; with them and ``release``, the read transaction ends before
-    the boxes are calculated (``end_read``).
+    the boxes are calculated (``end_read``). ``box_id`` limits the read to
+    one box and its items.
     """
     now = now or datetime.now(UTC)
-    boxes = list_boxes(db)
+    if box_id is not None:
+        box = get_box(db, box_id)
+        boxes = [box] if box is not None else []
+    else:
+        boxes = list_boxes(db)
     if release and rows is not None:
         from anteroom.database import end_read
 
         end_read(db, keep=boxes)
+    if not boxes:
+        return {"boxes": [], "stores": []}
+    if rows is None:
+        loaded = load_rows(db, box_id=box_id) if box_id is not None else load_rows(db, boxed_only=True)
+    else:
+        loaded = rows
     items_by_box: dict[str, list[AnalyticsItem]] = {}
-    for item in load_rows(db) if rows is None else rows:
+    for item in loaded:
         if item.box_id:
             items_by_box.setdefault(item.box_id, []).append(item)
     box_rows = [_box_row(box, items_by_box.get(box.id, []), now) for box in boxes]

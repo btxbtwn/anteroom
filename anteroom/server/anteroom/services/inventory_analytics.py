@@ -235,7 +235,13 @@ class AnalyticsInputs:
     paid: list[Any] = field(default_factory=list)
 
 
-def load_rows(db, conversation_id: str | None = None) -> list[AnalyticsItem]:
+def load_rows(
+    db,
+    conversation_id: str | None = None,
+    *,
+    boxed_only: bool = False,
+    box_id: str | None = None,
+) -> list[AnalyticsItem]:
     """Every listing as analytics rows. Current revision only.
 
     An item that is not sold is one row. Each sale is a row of its own with
@@ -244,15 +250,21 @@ def load_rows(db, conversation_id: str | None = None) -> list[AnalyticsItem]:
     ledger once (``vendoo_sales_archive``) and are not read from the notes. An
     item with some units sold and some left is an active row plus a row per sale.
     """
-    return rows_from_inputs(read_analytics_inputs(db, conversation_id))
+    return rows_from_inputs(read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id))
 
 
-def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsInputs:
+def read_analytics_inputs(
+    db,
+    conversation_id: str | None = None,
+    *,
+    boxed_only: bool = False,
+    box_id: str | None = None,
+) -> AnalyticsInputs:
     """Materialize the inputs so read-only callers can close before calculations.
 
     For a hosted seller the whole-shop read is kept and read again only when
     the change feed says one of its topics changed (``_inputs_version``).
-    Sales, Analytics, the calendar, boxes and the assistant all read it,
+    Sales, Analytics, the calendar and the assistant all read it,
     several of them on a timer, and each full read sends every item and every
     sale over the network. The Mac's own database is read each time.
     Each caller gets its own wrapper; the values inside are shared: never change them.
@@ -260,9 +272,10 @@ def read_analytics_inputs(db, conversation_id: str | None = None) -> AnalyticsIn
     from anteroom.services.vendoo_sales_archive import ensure_archived
 
     ensure_archived(db)
-    version = _inputs_version(db) if conversation_id is None else None
+    scoped = bool(conversation_id or boxed_only or box_id)
+    version = None if scoped else _inputs_version(db)
     if version is None:
-        return _read_analytics_inputs(db, conversation_id)
+        return _read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id)
     shared, version = version
     if not shared or _holds_loaded_inputs(db):
         # This session wrote rows it has not committed, which may roll back, or
@@ -336,7 +349,20 @@ def _unbound(row):
     return mapper.class_(**{attr.key: copy.deepcopy(getattr(row, attr.key)) for attr in mapper.column_attrs})
 
 
-def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
+_SCOPED_BATCH_SIZE = 500
+
+
+def _id_batches(ids: list[str]) -> list[list[str]]:
+    return [ids[start:start + _SCOPED_BATCH_SIZE] for start in range(0, len(ids), _SCOPED_BATCH_SIZE)]
+
+
+def _read_analytics_inputs(
+    db,
+    conversation_id: str | None = None,
+    *,
+    boxed_only: bool = False,
+    box_id: str | None = None,
+) -> AnalyticsInputs:
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.models.marketplace_listing import MarketplaceListing
@@ -345,9 +371,32 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
     from anteroom.services.item_status import group_paid_lines, read_paid_lines, statuses
     from anteroom.services.vendoo_import import parse_notes
 
-    facets = {}
+    scoped = bool(conversation_id or boxed_only or box_id)
+    conv_query = db.query(
+        Conversation.id,
+        Conversation.title,
+        Conversation.status,
+        # Only the keys these inputs' readers use; whole notes average over a kilobyte.
+        note_fields(Conversation.notes, db.get_bind()),
+        Conversation.box_id,
+    )
+    if conversation_id:
+        conv_query = conv_query.filter(Conversation.id == conversation_id)
+    if box_id:
+        conv_query = conv_query.filter(Conversation.box_id == box_id)
+    elif boxed_only:
+        conv_query = conv_query.filter(Conversation.box_id.is_not(None))
+    conversations = [
+        (conv_id, title, status, parse_notes(notes_raw), conv_box_id)
+        for conv_id, title, status, notes_raw, conv_box_id in conv_query.all()
+    ]
+    if scoped and not conversations:
+        return AnalyticsInputs({}, {}, [], {}, {}, {}, [])
+
+    conv_ids = sorted({conv_id for conv_id, *_ in conversations}) if scoped else None
+    facets: dict[str, tuple[Any, Any, Any, Any]] = {}
     fields = ListingRevision.inventory_fields
-    for conv_id, *values in (
+    facet_base = (
         # Each key on its own: the rest of the stored inventory fields are never read here.
         db.query(Listing.conversation_id, *(fields[key] for key in ("price", "cost", "brand", "category_path")))
         .join(
@@ -356,35 +405,51 @@ def _read_analytics_inputs(db, conversation_id: str | None) -> AnalyticsInputs:
             & (ListingRevision.conversation_id == Listing.conversation_id)
             & (ListingRevision.user_id == Listing.user_id),
         )
-        .filter(Listing.conversation_id == conversation_id if conversation_id else True)
-        .all()
-    ):
-        facets[conv_id] = tuple(values)
+    )
+    if conv_ids is None:
+        for conv_id, price, cost, brand, category_path in facet_base.all():
+            facets[conv_id] = (price, cost, brand, category_path)
+    else:
+        for batch in _id_batches(conv_ids):
+            for conv_id, price, cost, brand, category_path in (
+                facet_base.filter(Listing.conversation_id.in_(batch)).all()
+            ):
+                facets[conv_id] = (price, cost, brand, category_path)
+
     # An item with no cost of its own carries its share of the box it came from.
     # Pieces that were not worth listing add their cost to the ones that were.
-    box_share = {box.id: _money(box.landed / box.sellable) for box in db.query(SourceBox).all() if box.sellable}
-    conversations = [
-        (conv_id, title, status, parse_notes(notes_raw), box_id)
-        for conv_id, title, status, notes_raw, box_id in db.query(
-            Conversation.id,
-            Conversation.title,
-            Conversation.status,
-            # Only the keys these inputs' readers use; whole notes average over a kilobyte.
-            note_fields(Conversation.notes, db.get_bind()),
-            Conversation.box_id,
-        ).filter(Conversation.id == conversation_id if conversation_id else True).all()
-    ]
-    paid = read_paid_lines(db, {conversation_id} if conversation_id else None)
+    if conv_ids is None:
+        box_rows = db.query(SourceBox).all()
+    else:
+        box_ids = sorted({conv_box_id for *_, conv_box_id in conversations if conv_box_id})
+        box_rows = [
+            box
+            for batch in _id_batches(box_ids)
+            for box in db.query(SourceBox).filter(SourceBox.id.in_(batch)).all()
+        ]
+    box_share = {box.id: _money(box.landed / box.sellable) for box in box_rows if box.sellable}
+
+    if conv_ids is None:
+        paid = read_paid_lines(db, None)
+    else:
+        paid = [line for batch in _id_batches(conv_ids) for line in read_paid_lines(db, set(batch))]
     lines = group_paid_lines(paid)
     own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes, _box in conversations],
                    preloaded_lines=lines)
-    listed_at = dict(
+    listed_at_base = (
         db.query(MarketplaceListing.conversation_id, func.min(MarketplaceListing.listed_at))
         .filter(MarketplaceListing.listed_at.is_not(None))
-        .filter(MarketplaceListing.conversation_id == conversation_id if conversation_id else True)
-        .group_by(MarketplaceListing.conversation_id)
-        .all()
     )
+    if conv_ids is None:
+        listed_at = dict(listed_at_base.group_by(MarketplaceListing.conversation_id).all())
+    else:
+        listed_at = {}
+        for batch in _id_batches(conv_ids):
+            listed_at.update(
+                listed_at_base.filter(MarketplaceListing.conversation_id.in_(batch))
+                .group_by(MarketplaceListing.conversation_id)
+                .all()
+            )
     return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at, paid)
 
 
