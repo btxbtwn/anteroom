@@ -80,7 +80,7 @@ function buildCookieJar(cookies) {
   if (!Array.isArray(cookies)) return jar;
   for (const raw of cookies) {
     if (!raw || typeof raw !== 'object' || !raw.name) continue;
-    const rawDomain = String(raw.domain || `${marketplace}.com`).toLowerCase();
+    const rawDomain = String(raw.domain || 'poshmark.com').toLowerCase();
     const cleanDomain = rawDomain.replace(/^\./, '');
     if (!isPoshmarkCookieHost(cleanDomain)) continue;
     const hostOnly = !rawDomain.startsWith('.');
