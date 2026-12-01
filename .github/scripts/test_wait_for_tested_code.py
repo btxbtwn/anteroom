@@ -1079,6 +1079,268 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         self.assertIn("--require-group worker", workflow_text)
 
 
+class LiveReleaseReconcileTests(unittest.TestCase):
+    """A disposable release: nothing here reads GitHub, Fly, the database or a real seller."""
+
+    def setUp(self):
+        self.gate = _load_wait_gate()
+        self.base, self.commit, self.later = "1" * 40, "2" * 40, "3" * 40
+        self.release = self.gate.LiveRelease(
+            repository="example/project", commit=self.commit, version="0.1.7",
+            image_digest="sha256:" + "a" * 64, db_revision="abcdef012345", recorded_base=self.base,
+            rollout_run_id=900, rollout_attempt=1, rollout_job_id=901,
+        )
+        self.recorded = self.base
+        self.live_version = "0.1.7"
+        self.db_revision = "abcdef012345"
+        self.label = f"v0.1.7-{self.commit[:8]}"
+        self.machines = [
+            {"id": "web-1", "state": "started", "image_ref": {"tag": self.label, "digest": self.release.image_digest},
+             "config": {"metadata": {"fly_process_group": "app"}}},
+            {"id": "worker-1", "state": "started", "image_ref": {"tag": self.label, "digest": self.release.image_digest},
+             "config": {"metadata": {"fly_process_group": "worker"}}},
+        ]
+        self.run = {
+            "id": 900, "run_attempt": 1, "path": self.gate.DEPLOY_WORKFLOW_PATH, "event": "workflow_run",
+            "head_branch": "main", "head_sha": self.commit, "status": "completed", "conclusion": "failure",
+            "repository": {"full_name": "example/project"},
+        }
+        steps = [{"name": name, "conclusion": "success"} for name in (
+            "Set up job", *self.gate.ROLLOUT_STEPS_PASSED[:2], "Check deploy secrets",
+            "Reconcile live production base for recovery", *self.gate.ROLLOUT_STEPS_PASSED[2:])]
+        steps += [{"name": self.gate.ROLLOUT_STEP_FAILED, "conclusion": "failure"},
+                  {"name": self.gate.ROLLOUT_STEP_SKIPPED, "conclusion": "skipped"}]
+        self.jobs = [
+            {"id": 901, "name": self.gate.DEPLOY_JOB_NAME, "status": "completed", "conclusion": "failure", "steps": steps},
+            {"id": 902, "name": "Alert the hosted release owner", "status": "completed", "conclusion": "success", "steps": []},
+        ]
+        self.notes = [{"title": self.gate.DEPLOY_TARGET_TITLE, "message": self.commit},
+                      {"title": None, "message": "Process completed with exit code 1."}]
+        self.main = [self.later, self.commit, "4" * 40, self.base]
+        self.versions = {self.commit: "0.1.7"}
+        self.calls: list[str] = []
+
+    def fetch(self, path):
+        self.calls.append(path)
+        if path == "actions/runs/900":
+            return copy.deepcopy(self.run)
+        if path.startswith("actions/runs/900/attempts/1/jobs?"):
+            return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
+        if path == "check-runs/901/annotations":
+            return copy.deepcopy(self.notes)
+        raise AssertionError(f"Unexpected API path: {path}")
+
+    def git(self, *args):
+        if args == ("rev-list", "--first-parent", "origin/main"):
+            return "\n".join(self.main)
+        if args[0] == "show" and args[1].endswith(":anteroom/VERSION"):
+            sha = args[1].split(":")[0]
+            if sha in self.versions:
+                return self.versions[sha]
+            raise KeyError(args)
+        raise KeyError(args)
+
+    def reconcile(self, **overrides):
+        options = dict(
+            fly_app="peaceful-meadowstone-6944", health_url="https://example.test/api/health", release=self.release,
+            production_fn=lambda repo: self.recorded, fetch=self.fetch, git_fn=self.git,
+            live_version_fn=lambda url: self.live_version, fly_machines_fn=lambda app: copy.deepcopy(self.machines),
+            db_revision_fn=lambda cwd: self.db_revision,
+        )
+        options.update(overrides)
+        return self.gate.reconcile_live_release(options.pop("repo", "example/project"), **options)
+
+    def refused(self, message, **overrides):
+        with self.assertRaisesRegex(ValueError, message):
+            self.reconcile(**overrides)
+
+    def test_exact_live_release_is_verified_without_any_write(self):
+        summary = self.reconcile()
+        self.assertEqual(summary["state"], "verified")
+        self.assertEqual(summary["commit"], self.commit)
+        self.assertEqual(summary["fly_groups"], {"app": 1, "worker": 1})
+        self.assertEqual(summary["fly_label"], self.label)
+        self.assertEqual(summary["db_revision"], "abcdef012345")
+        # GET-shaped reads only: the run, its original attempt's jobs, and its notices.
+        self.assertEqual([call.split("?")[0] for call in self.calls],
+                         ["actions/runs/900", "actions/runs/900/attempts/1/jobs", "check-runs/901/annotations"])
+
+    def test_an_already_recorded_release_is_a_no_op(self):
+        self.recorded = self.commit
+        self.assertEqual(self.reconcile(), {"state": "recorded", "commit": self.commit})
+        # Nothing else is even read once the commit is recorded.
+        self.assertEqual(self.calls, [])
+
+    def test_identity_mismatches_are_refused(self):
+        self.refused("No live release reconciliation is configured", release=None)
+        self.refused("does not match the pinned repository", repo="other/project")
+        self.refused("does not match pinned app", fly_app="another-app")
+        for recorded in (None, self.later, "5" * 40):
+            self.recorded = recorded
+            self.refused("neither the pinned base")
+        self.recorded = self.base
+        self.live_version = "0.1.6"
+        self.refused("is not the pinned release")
+        self.live_version = "0.1.7"
+        self.db_revision = "000000000000"
+        self.refused("Alembic revision")
+        self.db_revision = "abcdef012345"
+        self.versions[self.commit] = "0.1.8"
+        self.refused("VERSION at the release commit")
+        self.versions[self.commit] = "0.1.7"
+        for main in ([self.later, self.base, self.commit], [self.later, self.base], [self.commit]):
+            saved, self.main = self.main, main
+            self.refused("must follow the recorded base")
+            self.main = saved
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def test_both_roles_must_run_the_exact_image_and_digest(self):
+        def with_machines(change, message="Live Fly Machines do not run the pinned release"):
+            saved = copy.deepcopy(self.machines)
+            change(self.machines)
+            self.refused(message)
+            self.machines = saved
+        with_machines(lambda m: m[1]["image_ref"].update(tag="v0.1.6-" + self.base[:8]))   # worker left behind
+        with_machines(lambda m: m[0]["image_ref"].update(digest="sha256:" + "b" * 64))     # same tag, other bytes
+        with_machines(lambda m: m[1].update(state="stopped"))
+        with_machines(lambda m: m.pop())                                                    # no worker at all
+        with_machines(lambda m: m.pop(0))                                                   # no web Machine
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def test_the_rollout_evidence_must_be_the_original_unchanged_attempt(self):
+        def with_run(message="not the recorded original attempt", **change):
+            saved = copy.deepcopy(self.run)
+            self.run.update(change)
+            self.refused(message)
+            self.run = saved
+        with_run(run_attempt=2)                      # someone re-ran the deploy
+        with_run(run_attempt=True)
+        with_run(conclusion="success")
+        with_run(status="in_progress")
+        with_run(head_sha=self.later)
+        with_run(head_branch="feature")
+        with_run(event="workflow_dispatch")
+        with_run(path=".github/workflows/other.yml")
+        with_run(repository={"full_name": "other/project"})
+
+        def with_steps(change, message="Rollout step"):
+            saved = copy.deepcopy(self.jobs)
+            change(self.jobs[0]["steps"])
+            self.refused(message)
+            self.jobs = saved
+        def conclude(name, conclusion):
+            return lambda steps: next(step for step in steps if step["name"] == name).update(conclusion=conclusion)
+        for name in self.gate.ROLLOUT_STEPS_PASSED:
+            with self.subTest(step=name):
+                with_steps(conclude(name, "failure"))
+                with_steps(conclude(name, "skipped"))
+                with_steps(lambda steps, name=name: steps.remove(next(s for s in steps if s["name"] == name)))
+        with_steps(conclude(self.gate.ROLLOUT_STEP_FAILED, "success"))   # the seller check did not fail
+        with_steps(conclude(self.gate.ROLLOUT_STEP_SKIPPED, "success"))  # a commit was already recorded
+        with_steps(lambda steps: steps.append({"name": "Apply pending migrations", "conclusion": "success"}))
+
+        saved = copy.deepcopy(self.jobs)
+        self.jobs[0]["id"] = 999
+        self.refused("recorded failed deploy job")
+        self.jobs = copy.deepcopy(saved)
+        self.jobs[0]["conclusion"] = "success"
+        self.refused("recorded failed deploy job")
+        self.jobs = saved
+
+        for notes in ([], [{"title": "Deploy target", "message": self.later}],
+                      [*self.notes, {"title": "Deploy target", "message": self.commit}],
+                      [*self.notes, {"title": "Deployed commit", "message": self.commit}]):
+            saved_notes, self.notes = self.notes, notes
+            self.refused("did not target exactly this commit")
+            self.notes = saved_notes
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def _cli(self, phase, summary=None, error=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "github-output"
+            patches = [
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                patch.object(sys, "argv", ["gate", "--repo", "example/project", "--reconcile-live-release", phase,
+                                           "--fly-app", "peaceful-meadowstone-6944"]),
+                patch.object(self.gate, "reconcile_live_release",
+                             side_effect=error) if error else
+                patch.object(self.gate, "reconcile_live_release", return_value=summary),
+                patch("builtins.print"),
+            ]
+            for item in patches:
+                item.start()
+            try:
+                code = self.gate.main()
+            finally:
+                for item in reversed(patches):
+                    item.stop()
+            return code, output.read_text() if output.exists() else ""
+
+    def test_cli_records_only_after_both_checks_and_never_twice(self):
+        verified = {"state": "verified", "commit": self.commit, "version": "0.1.7", "fly_label": self.label,
+                    "fly_groups": {"app": 1, "worker": 1}, "fly_digest": self.release.image_digest,
+                    "db_revision": "abcdef012345"}
+        recorded = {"state": "recorded", "commit": self.commit}
+        self.assertEqual(self._cli("before-check", verified), (0, f"record=true\ncommit={self.commit}\n"))
+        # The re-check after the seller check writes nothing itself; the workflow step records.
+        self.assertEqual(self._cli("after-check", verified), (0, ""))
+        # Already recorded before starting: succeed, and tell the workflow to skip the seller check and the record.
+        self.assertEqual(self._cli("before-check", recorded), (0, "record=false\n"))
+        # Recorded by someone else between the two checks: fail instead of recording a second time.
+        self.assertEqual(self._cli("after-check", recorded), (1, ""))
+        for phase in ("before-check", "after-check"):
+            self.assertEqual(self._cli(phase, error=ValueError("Live production version drifted")), (1, ""))
+            self.assertEqual(self._cli(phase, error=KeyError("missing")), (1, ""))
+
+    def test_committed_live_release_names_the_exact_rollout(self):
+        release = self.gate.LIVE_RELEASE_RECONCILE
+        self.assertIsNotNone(release)
+        assert release is not None
+        self.assertEqual(release.repository, "btxbtwn/anteroom")
+        self.assertEqual(release.commit, "02c66928603d478bb2635a57c192fbe17fc2467b")
+        self.assertEqual(release.version, "0.1.1399")
+        self.assertEqual(release.image_digest,
+                         "sha256:1400a3864a76b21ec2ab81168b96c587858fb02e0008563617731b5aa48178aa")
+        self.assertEqual(release.db_revision, "5d83c1a9f4e2")
+        self.assertEqual(release.recorded_base, "3804f48e9da24fbcb6c5473b257a5287285359db")
+        self.assertEqual((release.rollout_run_id, release.rollout_attempt, release.rollout_job_id),
+                         (46719796281, 1, 142901766234))
+        # The base it supersedes is the one the recovery checkpoint was pinned to.
+        pin = self.gate.HISTORICAL_RECOVERY_CHECKPOINT
+        if pin is not None:
+            self.assertEqual(release.recorded_base, pin.production_base)
+
+    def test_reconcile_job_checks_identity_then_seller_then_identity_again_and_deploys_nothing(self):
+        text = (SCRIPTS_DIR.parent / "workflows" / "deploy-hosted.yml").read_text(encoding="utf-8")
+        start = text.index("\n  reconcile:\n")
+        job = text[start:text.index("\n  notify:\n")]
+        deploy_job = text[text.index("\n  deploy:\n"):start]
+        # Manual, from main only, in the deploy slot and the protected environment.
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release &&", job)
+        self.assertIn("github.ref == 'refs/heads/main'", job)
+        self.assertIn("group: deploy-hosted\n      cancel-in-progress: false", job)
+        self.assertIn("environment: production", job)
+        # A manual run in this mode never starts the ordinary deploy job as well.
+        self.assertIn("(github.event_name == 'workflow_dispatch' && !inputs.reconcile_live_release) ||", deploy_job)
+        # Nothing that builds, migrates, imports or rolls out.
+        for forbidden in ("flyctl deploy", "alembic", "category-trees", "deploy-gate.py", "--build-only", "--image"):
+            self.assertNotIn(forbidden, job.replace("--alembic-cwd anteroom", ""))
+        order = [job.index(marker) for marker in (
+            "--reconcile-live-release before-check",
+            "release_smoke.py\"",
+            "--reconcile-live-release after-check",
+            '"::notice title=Deployed commit::$COMMIT"',
+        )]
+        self.assertEqual(order, sorted(order))
+        # The seller check is the release's own copy, and every later step needs the first check's go-ahead.
+        self.assertIn('git archive "$COMMIT" deploy/fly/release_smoke.py deploy/fly/fly.toml', job)
+        self.assertEqual(job.count("if: steps.identity.outputs.record == 'true'"), 3)
+        self.assertEqual(job.count("${{ steps.identity.outputs.commit }}"), 2)
+        # Workflow permissions are unchanged and read-only.
+        self.assertIn("permissions:\n  contents: read\n  actions: read\n  checks: read\n", text)
+        self.assertNotIn("write", text[:text.index("\njobs:\n")])
+
+
 class WaitForTestedCodePushCoverageTests(unittest.TestCase):
     def setUp(self):
         self.gate = _load_wait_gate()

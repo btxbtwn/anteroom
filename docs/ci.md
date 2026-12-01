@@ -456,6 +456,40 @@ off that image, or records a newer `Deployed commit`, the pin fails closed on
 every later run. Remove it in a cleanup PR once production is verified past
 `3804f48e`.
 
+**If the recovery deploy rolled out and then failed its seller check.** This
+happened on 1 December 2026: run 46719796281 built, migrated and rolled out
+`02c66928` (`0.1.1399`), then "Verify seller inventory and draft save" failed
+because the release seller's account had been deleted, so "Record the
+deployed commit" never ran. Production serves the new release while the
+recorded commit is still `3804f48e`, and the pin above then rejects every
+deploy (the live version is no longer `0.1.1371`). `LIVE_RELEASE_RECONCILE` in
+`wait-for-tested-code.py` pins that one release, and the **reconcile** job in
+`deploy-hosted.yml` records it. Start **Deploy hosted** by hand from `main`
+with `reconcile_live_release` ticked. In the deploy slot and the `production`
+environment it:
+
+1. proves, read-only, that the recorded commit is still `3804f48e`; that run
+   46719796281 is still its original attempt 1 and shows the gate, build,
+   migration, rollout and both rollout checks passed, the seller check
+   failed and nothing was recorded; that health reports `0.1.1399`; that
+   **both** Fly `app` and `worker` Machines are `started` on
+   `v0.1.1399-02c66928` with digest `sha256:1400a386…8178aa`; and that the
+   database is at `5d83c1a9f4e2`;
+2. runs that release's own seller check (inventory read, draft save and
+   reopen);
+3. proves all of step 1 again, so nothing moved while the seller check ran;
+4. writes the `Deployed commit` notice for `02c66928`.
+
+It has no build, migration, category-tree or rollout step. Any mismatch stops
+it before the notice. If the commit is already recorded it succeeds without
+running the seller check or writing a second notice, so running it twice is
+safe; if a re-run of 46719796281 is ever started, its evidence is gone and the
+job refuses. While the pin is unrecorded, open a `production-hold` issue
+before merging anything, so ordinary deploy runs skip instead of failing at
+the gate; the reconcile job does not read the hold. Remove
+`LIVE_RELEASE_RECONCILE` together with the checkpoint once a later deploy has
+recorded a newer commit.
+
 **If the recovery deploy fails after "Apply pending migrations".** The
 database is then at `5d83c1a9f4e2` while no `Deployed commit` was recorded, so
 every later run fails `Reconcile live production base for recovery` and the

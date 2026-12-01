@@ -46,6 +46,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import subprocess
 import sys
@@ -142,6 +143,58 @@ HISTORICAL_BASE_FLY_APP = "peaceful-meadowstone-6944"
 HISTORICAL_BASE_IMAGE_DIGEST = "sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381"
 HISTORICAL_BASE_DB_REVISION = "d2a6c81f3e57"
 HISTORICAL_BASE_FLY_GROUPS = ("app", "worker")
+class LiveRelease(NamedTuple):
+    """A release that is already serving production but whose deploy never recorded its commit."""
+
+    repository: str
+    commit: str
+    version: str
+    image_digest: str
+    db_revision: str
+    recorded_base: str
+    rollout_run_id: int
+    rollout_attempt: int
+    rollout_job_id: int
+
+
+# Deploy hosted run 46719796281 (attempt 1) built, migrated and rolled out
+# 02c66928 (0.1.1399) on 2026-12-01 and then failed its last check, "Verify
+# seller inventory and draft save", because the release seller's account had
+# been deleted; "Record the deployed commit" was skipped. Production runs that
+# release while the recorded commit is still 3804f48e, so the pinned checkpoint
+# above rejects every later deploy. The reconcile job in deploy-hosted.yml may
+# record this one commit, after proving the identity below and passing the
+# same seller check. It builds, migrates and deploys nothing. Remove this once
+# a later deploy has recorded a newer commit.
+LIVE_RELEASE_RECONCILE: LiveRelease | None = LiveRelease(
+    repository="btxbtwn/anteroom",
+    commit="02c66928603d478bb2635a57c192fbe17fc2467b",
+    version="0.1.1399",
+    image_digest="sha256:1400a3864a76b21ec2ab81168b96c587858fb02e0008563617731b5aa48178aa",
+    db_revision="5d83c1a9f4e2",
+    recorded_base="3804f48e9da24fbcb6c5473b257a5287285359db",
+    rollout_run_id=46719796281,
+    rollout_attempt=1,
+    rollout_job_id=142901766234,
+)
+DEPLOY_WORKFLOW_PATH = ".github/workflows/deploy-hosted.yml"
+DEPLOY_JOB_NAME = "Migrate and deploy"
+DEPLOY_TARGET_TITLE = "Deploy target"
+# What the original attempt must show: everything up to and including the
+# rollout checks passed, the seller check failed, and nothing was recorded.
+ROLLOUT_STEPS_PASSED = (
+    "Choose the newest tested commit on main",
+    "Wait for CI on the code being shipped",
+    "Build the image",
+    "Apply pending migrations",
+    "Refresh category trees when the seed changed",
+    "Deploy to Fly.io",
+    "Confirm the live version",
+    "Confirm every Machine runs the new image",
+)
+ROLLOUT_STEP_FAILED = "Verify seller inventory and draft save"
+ROLLOUT_STEP_SKIPPED = "Record the deployed commit"
+
 ALEMBIC_CURRENT_RE = re.compile(r"([0-9a-f]{12})(?: \(head\))?")
 FLY_APP_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
@@ -596,6 +649,135 @@ def reconcile_live_production_base(
         "fly_label": expected_label,
         "fly_groups": groups,
         "fly_digest": expected_image_digest,
+        "db_revision": live_revision,
+    }
+
+
+def verify_rollout_run(release: LiveRelease, fetch) -> None:
+    """The original attempt, unchanged, really rolled the release out and stopped at the seller check."""
+    run = fetch(f"actions/runs/{release.rollout_run_id}")
+    expected = {
+        "id": release.rollout_run_id,
+        # A re-run replaces the attempt: its steps would no longer be the ones that rolled this out.
+        "run_attempt": release.rollout_attempt,
+        "path": DEPLOY_WORKFLOW_PATH,
+        "event": "workflow_run",
+        "head_branch": "main",
+        "head_sha": release.commit,
+        "status": "completed",
+        "conclusion": "failure",
+    }
+    if (
+        not isinstance(run, dict)
+        or any(type(run.get(key)) is not type(value) or run.get(key) != value for key, value in expected.items())
+        or (run.get("repository") or {}).get("full_name") != release.repository
+    ):
+        raise ValueError("The rollout run is not the recorded original attempt of Deploy hosted on main.")
+    jobs = verification_evidence.all_jobs(fetch, str(release.rollout_run_id), str(release.rollout_attempt))
+    matches = [job for job in jobs if job.get("name") == DEPLOY_JOB_NAME]
+    if len(matches) != 1 or matches[0].get("id") != release.rollout_job_id or matches[0].get("conclusion") != "failure":
+        raise ValueError("The rollout run does not contain the recorded failed deploy job.")
+    steps = matches[0].get("steps")
+    if not isinstance(steps, list):
+        raise ValueError("The rollout job has no step record.")
+    by_name: dict[str, list] = {}
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("name"), str):
+            raise ValueError("Malformed rollout step record.")
+        by_name.setdefault(step["name"], []).append(step.get("conclusion"))
+    wanted = {name: "success" for name in ROLLOUT_STEPS_PASSED}
+    wanted[ROLLOUT_STEP_FAILED] = "failure"
+    wanted[ROLLOUT_STEP_SKIPPED] = "skipped"
+    for name, conclusion in wanted.items():
+        if by_name.get(name) != [conclusion]:
+            raise ValueError(f"Rollout step {name!r} is not recorded as {conclusion!r}.")
+    notes = fetch(f"check-runs/{release.rollout_job_id}/annotations")
+    if not isinstance(notes, list):
+        raise ValueError("The rollout job's notices could not be read.")
+    targets = [note.get("message", "").strip() for note in notes if note.get("title") == DEPLOY_TARGET_TITLE]
+    if targets != [release.commit] or any(note.get("title") == DEPLOYED_TITLE for note in notes):
+        raise ValueError("The rollout job did not target exactly this commit, or it already recorded one.")
+
+
+def reconcile_live_release(
+    repo: str,
+    *,
+    fly_app: str,
+    alembic_cwd: str | Path = "anteroom",
+    health_url: str = "",
+    release: LiveRelease | None = LIVE_RELEASE_RECONCILE,
+    expected_fly_app: str = HISTORICAL_BASE_FLY_APP,
+    required_groups: tuple[str, ...] = HISTORICAL_BASE_FLY_GROUPS,
+    production_fn=None,
+    fetch=None,
+    git_fn=None,
+    live_version_fn=None,
+    fly_machines_fn=None,
+    db_revision_fn=None,
+) -> dict:
+    """Prove production already runs the pinned release; never builds, migrates or deploys.
+
+    Returns ``{"state": "recorded"}`` when its commit is already the recorded
+    one (nothing left to do), or ``{"state": "verified", ...}`` when every
+    identity check passed and the caller may run the seller check and record
+    it. Anything else raises.
+    """
+    if release is None:
+        raise ValueError("No live release reconciliation is configured.")
+    if repo != release.repository:
+        raise ValueError(f"Repository {repo!r} does not match the pinned repository {release.repository!r}.")
+    if fly_app != expected_fly_app:
+        raise ValueError(f"Fly app {fly_app!r} does not match pinned app {expected_fly_app!r}.")
+
+    recorded = (production_fn or production_commit)(repo)
+    if recorded == release.commit:
+        return {"state": "recorded", "commit": release.commit}
+    if recorded != release.recorded_base:
+        raise ValueError(
+            f"Recorded production commit {recorded!r} is neither the pinned base {release.recorded_base[:8]} "
+            f"nor the release {release.commit[:8]}."
+        )
+
+    run_git = git_fn or _read_git
+    main_line = run_git("rev-list", "--first-parent", "origin/main").splitlines()
+    if (
+        release.commit not in main_line
+        or release.recorded_base not in main_line
+        or main_line.index(release.commit) >= main_line.index(release.recorded_base)
+    ):
+        raise ValueError("The release must follow the recorded base on origin/main first-parent history.")
+    if _version_at(run_git, release.commit) != release.version:
+        raise ValueError("VERSION at the release commit does not match the pinned version.")
+
+    def default_fetch(path: str):
+        return json.loads(
+            recovery_evidence.read_command(["gh", "api", "--method", "GET", f"repos/{release.repository}/{path}"])
+        )
+
+    verify_rollout_run(release, fetch or default_fetch)
+
+    live_version = (live_version_fn or live_health_version)(health_url)
+    if live_version != release.version:
+        raise ValueError(f"Live production version {live_version!r} is not the pinned release {release.version!r}.")
+    label = f"v{release.version}-{release.commit[:8]}"
+    machines = (fly_machines_fn or live_fly_machines)(fly_app)
+    groups, wrong = _load_fly_machine_checker().problems(
+        machines, label, required_groups=required_groups, expected_digest=release.image_digest
+    )
+    if wrong:
+        raise ValueError("Live Fly Machines do not run the pinned release: " + "; ".join(wrong))
+    live_revision = (db_revision_fn or live_alembic_revision)(alembic_cwd)
+    if live_revision != release.db_revision:
+        raise ValueError(
+            f"Live database Alembic revision {live_revision!r} is not the pinned release's {release.db_revision!r}."
+        )
+    return {
+        "state": "verified",
+        "commit": release.commit,
+        "version": live_version,
+        "fly_label": label,
+        "fly_groups": groups,
+        "fly_digest": release.image_digest,
         "db_revision": live_revision,
     }
 
@@ -1088,9 +1270,42 @@ def main() -> int:
     )
     parser.add_argument("--health-url", default=os.environ.get("HEALTH_URL", ""))
     parser.add_argument("--reconcile-live-base", action="store_true")
+    parser.add_argument(
+        "--reconcile-live-release",
+        choices=("before-check", "after-check"),
+        help="Prove production already runs the pinned release, before and again after the seller check.",
+    )
     parser.add_argument("--fly-app", default=os.environ.get("FLY_APP", ""))
     parser.add_argument("--alembic-cwd", default="anteroom")
     args = parser.parse_args()
+
+    if args.reconcile_live_release:
+        try:
+            summary = reconcile_live_release(
+                args.repo, fly_app=args.fly_app, alembic_cwd=args.alembic_cwd, health_url=args.health_url
+            )
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError, subprocess.SubprocessError,
+                json.JSONDecodeError) as error:
+            print(f"::error::Live release reconciliation refused: {error}")
+            return 1
+        if summary["state"] == "recorded":
+            if args.reconcile_live_release == "after-check":
+                # Another run recorded it while this one was checking the seller: do not record twice.
+                print(f"::error::{summary['commit'][:8]} was recorded while this run was in progress.")
+                return 1
+            _write_github_output("record", "false")
+            print(f"::notice::{summary['commit'][:8]} is already the recorded production commit; nothing to do.")
+            return 0
+        groups_text = ", ".join(f"{group}={count}" for group, count in sorted(summary["fly_groups"].items()))
+        print(
+            f"Production runs {summary['commit'][:8]} ({summary['version']}): Fly {args.fly_app} ({groups_text}) on "
+            f"{summary['fly_label']}, DB Alembic revision={summary['db_revision']}; its rollout run is the "
+            "original attempt and stopped at the seller check."
+        )
+        if args.reconcile_live_release == "before-check":
+            _write_github_output("record", "true")
+            _write_github_output("commit", summary["commit"])
+        return 0
 
     if args.reconcile_live_base:
         try:

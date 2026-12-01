@@ -1,0 +1,1 @@
+- No change to the app: a release that is already live but was never marked as finished can now be marked, after its checks are repeated, without releasing it again.

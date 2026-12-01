@@ -430,7 +430,7 @@ def test_only_passed_ci_for_a_push_to_this_repositorys_main_starts_a_deploy() ->
     assert deploy["on"]["workflow_run"] == {"workflows": ["CI"], "types": ["completed"], "branches": ["main"]}
     job = deploy["jobs"]["deploy"]
     assert " ".join(job["if"].split()) == (
-        "github.event_name == 'workflow_dispatch' || "
+        "(github.event_name == 'workflow_dispatch' && !inputs.reconcile_live_release) || "
         "(github.event.workflow_run.conclusion == 'success' && "
         "github.event.workflow_run.event == 'push' && "
         "github.event.workflow_run.head_branch == 'main' && "
@@ -605,6 +605,35 @@ def test_only_runs_that_deploy_join_the_deploy_queue() -> None:
     # A CI completion whose deploy job is skipped must not replace a queued deploy.
     assert "concurrency" not in deploy
     assert deploy["jobs"]["deploy"]["concurrency"] == {"group": "deploy-hosted", "cancel-in-progress": "false"}
+
+
+def test_recording_an_already_live_release_is_manual_and_deploys_nothing() -> None:
+    deploy = workflow("deploy-hosted.yml")
+    assert deploy["on"]["workflow_dispatch"]["inputs"]["reconcile_live_release"]["default"] == "false"
+    job = deploy["jobs"]["reconcile"]
+    assert " ".join(job["if"].split()) == (
+        "github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release && github.ref == 'refs/heads/main'"
+    )
+    # The deploy slot and the protected environment, like any release.
+    assert job["concurrency"] == deploy["jobs"]["deploy"]["concurrency"]
+    assert job["environment"] == "production"
+    names = [step.get("name", step.get("uses", "")) for step in job["steps"]]
+    assert names[-4:] == [
+        "Prove production runs the pinned release",
+        "Verify seller inventory and draft save",
+        "Prove production still runs the pinned release",
+        "Record the deployed commit",
+    ]
+    # No step of the ordinary deploy that changes production.
+    assert not {"Build the image", "Apply pending migrations", "Refresh category trees when the seed changed",
+                "Deploy to Fly.io", "Choose the newest tested commit on main"} & set(names)
+    runs = " ".join(step.get("run", "") for step in job["steps"])
+    assert "flyctl deploy" not in runs and "alembic upgrade" not in runs and "category-trees" not in runs
+    # The seller check, the re-check and the record all wait for the first identity check.
+    assert [step.get("if") for step in job["steps"][-3:]] == ["steps.identity.outputs.record == 'true'"] * 3
+    assert job["steps"][-1]["run"] == 'echo "::notice title=Deployed commit::$COMMIT"'
+    # The failure alert still belongs to the deploy job alone.
+    assert deploy["jobs"]["notify"]["needs"] == "deploy"
 
 
 def _load_script(name: str):
