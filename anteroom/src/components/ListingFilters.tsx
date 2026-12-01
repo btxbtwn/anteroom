@@ -8,6 +8,8 @@ import { FavoriteStar } from "./favorites";
 import { MarketplaceLogo } from "./MarketplaceLogo";
 import { marketplaceLabel } from "./fillLog/marketplaces";
 import { SIDEBAR_ROW } from "./sidebar/sidebarStyles";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
 import {
   Menu,
   MenuCheckboxItem,
@@ -25,14 +27,17 @@ import {
   LISTING_SORTS,
   LISTING_STATUS_LABELS,
   LISTING_STATUS_TABS,
+  activeFilterChips,
   activeFilterCount,
   compactCount,
   cycleLabelFilter,
   labelFilterState,
+  removeActiveFilter,
   statusForSort,
   toggleMarketplaceFilter,
   toggleNotListedAnywhere,
   toggleNotListedMarketplaceFilter,
+  type ActiveFilterChip,
   type ListingFilters as Filters,
   type ListingSortId,
 } from "./inventoryFilters";
@@ -108,7 +113,13 @@ export function LabelRow({ label, count, glyph, state, onSelect }: {
   );
 }
 
-export function Dot({ tone = "muted" }: { tone?: "muted" | "warning" | "info" | "destructive" }) {
+export function Dot({
+  tone = "muted",
+  className,
+}: {
+  tone?: "muted" | "warning" | "info" | "destructive";
+  className?: string;
+}) {
   return (
     <span
       aria-hidden="true"
@@ -121,8 +132,110 @@ export function Dot({ tone = "muted" }: { tone?: "muted" | "warning" | "info" | 
             : tone === "info"
               ? "bg-primary"
               : "bg-muted-foreground/40",
+        className,
       )}
     />
+  );
+}
+
+function ChipGlyph({
+  chip,
+  labelColors,
+}: {
+  chip: ActiveFilterChip;
+  labelColors?: Record<string, LabelColor>;
+}) {
+  switch (chip.kind) {
+    case "favorites":
+      return <FavoriteStar on className="size-3 shrink-0 text-muted-foreground" />;
+    case "marketplace":
+    case "notListedMarketplace":
+      return chip.value ? <MarketplaceLogo id={chip.value} label="" size={12} /> : null;
+    case "needsAction":
+      return <Dot tone="destructive" className="mx-0" />;
+    case "unsent":
+      return <Dot tone="info" className="mx-0" />;
+    case "missingSale":
+    case "priceDrift":
+    case "missingSku":
+      return <Dot tone="warning" className="mx-0" />;
+    case "label":
+    case "excludeLabel": {
+      const color = chip.value ? labelColor(labelColors, chip.value) : null;
+      return color ? (
+        <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", labelDotClass(color))} />
+      ) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Removable active-filter chips with a trailing Clear all action, shared by sidebar and table. */
+export function ActiveFilterChips({
+  chips,
+  labelColors,
+  surface = "page",
+  onRemove,
+  onClearAll,
+}: {
+  chips: readonly ActiveFilterChip[];
+  labelColors?: Record<string, LabelColor>;
+  surface?: "sidebar" | "page";
+  onRemove: (chip: ActiveFilterChip) => void;
+  onClearAll: () => void;
+}) {
+  if (!chips.length) return null;
+  return (
+    <div
+      role="group"
+      aria-label="Active filters"
+      className={cn(
+        "flex flex-wrap items-center gap-1.5",
+        surface === "sidebar" && "pt-0.5 max-[900px]:gap-2",
+      )}
+    >
+      {chips.map((chip) => (
+        <Badge
+          key={chip.key}
+          variant="outline"
+          size="control"
+          className={cn(
+            "h-7 max-w-full gap-1 ps-2 pe-0.5 text-xs sm:h-7 sm:text-xs",
+            surface === "sidebar"
+              ? "border-sidebar-border bg-sidebar-control-surface text-sidebar-foreground max-[900px]:h-8"
+              : "border-border/70 bg-card/60 text-foreground",
+          )}
+        >
+          <ChipGlyph chip={chip} labelColors={labelColors} />
+          <span className="min-w-0 truncate">{chip.label}</span>
+          <button
+            type="button"
+            className={cn(
+              "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              "pointer-coarse:after:absolute pointer-coarse:after:top-1/2 pointer-coarse:after:left-1/2 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",
+              surface === "sidebar" && "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+            )}
+            aria-label={chip.removeLabel}
+            title={chip.removeLabel}
+            onClick={() => onRemove(chip)}
+          >
+            <XIcon className="size-3" aria-hidden="true" />
+          </button>
+        </Badge>
+      ))}
+      <Button
+        variant="ghost-muted"
+        size="xs"
+        className={cn(
+          "h-7 px-1.5 text-xs sm:h-7 sm:text-xs",
+          surface === "sidebar" && "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground max-[900px]:h-8",
+        )}
+        onClick={onClearAll}
+      >
+        Clear all
+      </Button>
+    </div>
   );
 }
 
@@ -259,6 +372,7 @@ export function ListingFilters({
   onChange: (next: Filters) => void;
 }) {
   const chosen = activeFilterCount(filters);
+  const chips = activeFilterChips(filters);
   const sortLabel = LISTING_SORTS.find((option) => option.id === filters.sort)?.label ?? "Sort";
 
   return (
@@ -462,6 +576,14 @@ export function ListingFilters({
           </MenuPopup>
         </Menu>
       </div>
+
+      <ActiveFilterChips
+        chips={chips}
+        labelColors={labelColors}
+        surface="sidebar"
+        onRemove={(chip) => onChange(removeActiveFilter(filters, chip))}
+        onClearAll={() => onChange({ ...DEFAULT_LISTING_FILTERS, status: filters.status, sort: filters.sort })}
+      />
     </div>
   );
 }
