@@ -421,3 +421,105 @@ def test_missing_measurements_come_before_indented_heading(indent):
 
     assert ensure_physical_description(listing)
     assert listing["description"] == f"Item: Cotton tee.\n\nMeasurements: See photos\n\n{indent}Care: Machine wash cold."
+
+
+def test_formulas_default_opted_out_and_fall_back_to_general_generation_formulas():
+    client = TestClient(app)
+    initial = client.get("/api/settings/formulas").json()
+    assert initial["title_enabled"] is False
+    assert initial["description_enabled"] is False
+    # Opted out still supplies the general title and description formulas for AI generation.
+    rules = skill_formulas.listing_formula_rules()
+    assert skill_formulas.DEFAULT_TITLE_FORMULA in rules
+    assert "Measurements: {See photos OR specific measurements}" in rules
+
+    # Opt into custom title and description formulas.
+    enabled = client.put(
+        "/api/settings/formulas",
+        json={
+            "title_enabled": True,
+            "title": "{ITEM} by {BRAND}",
+            "description_enabled": True,
+            "description": "Custom pitch.\n\nNotes: {detail}",
+        },
+    ).json()
+    assert enabled["title_enabled"] is True
+    assert enabled["description_enabled"] is True
+    assert "{ITEM} by {BRAND}" in skill_formulas.listing_formula_rules()
+    assert "Notes: {detail}" in skill_formulas.listing_formula_rules()
+
+    # Turning them back off reverts AI generation to the general formulas while preserving saved text.
+    disabled = client.put(
+        "/api/settings/formulas",
+        json={"title_enabled": False, "description_enabled": False},
+    ).json()
+    assert disabled["title_enabled"] is False
+    assert disabled["description_enabled"] is False
+    assert disabled["title"] == "{ITEM} by {BRAND}"
+    assert disabled["description"] == "Custom pitch.\n\nNotes: {detail}"
+    fallback_rules = skill_formulas.listing_formula_rules()
+    assert skill_formulas.DEFAULT_TITLE_FORMULA in fallback_rules
+    assert "{ITEM} by {BRAND}" not in fallback_rules
+    assert "Notes: {detail}" not in fallback_rules
+
+    # Turning them back on reactivates the saved custom formulas.
+    reenabled = client.put(
+        "/api/settings/formulas",
+        json={"title_enabled": True, "description_enabled": True},
+    ).json()
+    assert reenabled["title_enabled"] is True
+    assert reenabled["description_enabled"] is True
+    assert "{ITEM} by {BRAND}" in skill_formulas.listing_formula_rules()
+    assert "Notes: {detail}" in skill_formulas.listing_formula_rules()
+
+
+def test_legacy_saved_custom_formulas_stay_opted_in():
+    from anteroom.services import user_settings
+
+    def write_legacy(payload: dict) -> None:
+        payload[user_settings.LISTING_FORMULAS_KEY] = {
+            "title": "{BRAND} {ITEM}",
+            "description": "Legacy pitch.\n\nCare: {care}",
+        }
+
+    user_settings.update_settings(write_legacy)
+    body = TestClient(app).get("/api/settings/formulas").json()
+    assert body["title_enabled"] is True
+    assert body["description_enabled"] is True
+    assert body["title"] == "{BRAND} {ITEM}"
+    assert body["description"] == "Legacy pitch.\n\nCare: {care}"
+
+
+def test_seller_edited_title_and_description_never_blocked_by_formula_validation():
+    from anteroom.services.user_settings import set_listing_formulas
+    from anteroom.services.validation import validate_listing
+
+    edited_listing = {
+        "title": "Cool Vintage Jacket",
+        "description": "Soft worn-in denim jacket, ready to ship.",
+        "price": 35,
+        "brand": "Levi's",
+        "size": "M",
+        "weight_oz": 14,
+        "package_dimensions_in": "12x10x3",
+        "category_path": "Clothing > Men > Coats & Jackets",
+    }
+
+    # Opted out: seller-edited title & description pass without formula blockers.
+    result_opt_out = validate_listing(dict(edited_listing), 3, selected_marketplaces=[])
+    assert not [e for e in result_opt_out.errors if e["field"] in {"title", "description"}], result_opt_out.errors
+
+    # Opted in with strict custom formulas: manual seller edits still never block listing.
+    set_listing_formulas(
+        title="{BRAND} {SIZE} {ITEM} {COLOR}",
+        description="Summary: {pitch}\n\nNotes: {detail}",
+        title_enabled=True,
+        description_enabled=True,
+    )
+    result_opt_in = validate_listing(dict(edited_listing), 3, selected_marketplaces=[])
+    assert not [e for e in result_opt_in.errors if e["field"] in {"title", "description"}], result_opt_in.errors
+
+    # Real marketplace constraint (80-char title limit) still applies.
+    too_long = {**edited_listing, "title": "x" * 81}
+    result_long = validate_listing(too_long, 3, selected_marketplaces=[])
+    assert any(e["field"] == "title" and "80" in e["message"] for e in result_long.errors)

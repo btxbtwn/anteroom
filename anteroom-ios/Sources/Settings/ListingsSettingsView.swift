@@ -183,24 +183,43 @@ struct ListingsSettingsView: View {
     private var listingFormulas: some View {
         Section {
             if let formulas {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Title").font(.caption).foregroundStyle(.secondary)
-                    TextField("Title formula", text: $titleFormula, axis: .vertical)
-                        .font(.system(.footnote, design: .monospaced))
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                Toggle(
+                    "Custom title formula",
+                    isOn: Binding(
+                        get: { formulas.titleEnabled },
+                        set: { enabled in toggleTitleFormula(enabled) }
+                    )
+                )
+                .disabled(saving == "formulas")
+                if formulas.titleEnabled {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Title").font(.caption).foregroundStyle(.secondary)
+                        TextField("Title formula", text: $titleFormula, axis: .vertical)
+                            .font(.system(.footnote, design: .monospaced))
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                    Button(saving == "formulas" ? "Saving…" : "Save title formula") { saveTitleFormula() }
+                        .disabled(!titleFormulaDirty || saving == "formulas")
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Description").font(.caption).foregroundStyle(.secondary)
-                    TextField("Description formula", text: $descriptionFormula, axis: .vertical)
-                        .lineLimit(4...14)
-                        .font(.system(.footnote, design: .monospaced))
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                Toggle(
+                    "Custom description formula",
+                    isOn: Binding(
+                        get: { formulas.descriptionEnabled },
+                        set: { enabled in toggleDescriptionFormula(enabled) }
+                    )
+                )
+                .disabled(saving == "formulas")
+                if formulas.descriptionEnabled {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Description").font(.caption).foregroundStyle(.secondary)
+                        TextField("Description formula", text: $descriptionFormula, axis: .vertical)
+                            .lineLimit(4...14)
+                            .font(.system(.footnote, design: .monospaced))
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                    Button(saving == "formulas" ? "Saving…" : "Save description formula") { saveDescriptionFormula() }
+                        .disabled(!descriptionFormulaDirty || saving == "formulas")
                 }
-                Button(saving == "formulas" ? "Saving…" : "Save formulas") { saveFormulas() }
-                    .disabled(!formulasDirty || saving == "formulas")
-                Text(formulas.title.isEmpty && formulas.description.isEmpty
-                     ? "Using the built-in list-this formulas." : "Custom formulas are active for new generations.")
-                    .font(.footnote).foregroundStyle(.secondary)
             } else {
                 loadingRow("formulas", "Loading formulas")
             }
@@ -208,7 +227,7 @@ struct ListingsSettingsView: View {
         } header: {
             Text("Listing formulas")
         } footer: {
-            Text("Every generated listing follows these; clear a field and save to restore the default.")
+            Text("Guides AI generation only; your edits never block listing. When off, Anteroom uses the general title and description formulas.")
         }
     }
 
@@ -234,12 +253,16 @@ struct ListingsSettingsView: View {
 
     private var zipValid: Bool { zipDraft.isEmpty || (zipDraft.count == 5 && zipDraft.allSatisfy(\.isNumber)) }
 
-    private var formulasDirty: Bool {
+    private var titleFormulaDirty: Bool {
         guard let formulas else { return false }
         let title = formulas.title.isEmpty ? formulas.defaultTitle : formulas.title
-        let description = formulas.description.isEmpty ? formulas.defaultDescription : formulas.description
         return titleFormula.trimmingCharacters(in: .whitespacesAndNewlines) != title.trimmingCharacters(in: .whitespacesAndNewlines)
-            || descriptionFormula.trimmingCharacters(in: .whitespacesAndNewlines) != description.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var descriptionFormulaDirty: Bool {
+        guard let formulas else { return false }
+        let description = formulas.description.isEmpty ? formulas.defaultDescription : formulas.description
+        return descriptionFormula.trimmingCharacters(in: .whitespacesAndNewlines) != description.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func load() async {
@@ -276,10 +299,14 @@ struct ListingsSettingsView: View {
         dimensionDraft = [loaded.length, loaded.width, loaded.height].map(String.init)
     }
 
-    private func show(_ loaded: ListingFormulas) {
+    private func show(_ loaded: ListingFormulas, updateTitle: Bool = true, updateDescription: Bool = true) {
         formulas = loaded
-        titleFormula = loaded.title.isEmpty ? loaded.defaultTitle : loaded.title
-        descriptionFormula = loaded.description.isEmpty ? loaded.defaultDescription : loaded.description
+        if updateTitle {
+            titleFormula = loaded.title.isEmpty ? loaded.defaultTitle : loaded.title
+        }
+        if updateDescription {
+            descriptionFormula = loaded.description.isEmpty ? loaded.defaultDescription : loaded.description
+        }
     }
 
     private func run(_ key: String, _ change: @escaping () async throws -> Void) {
@@ -324,12 +351,25 @@ struct ListingsSettingsView: View {
         run(field.id) { hidden = try await api.restoreHiddenField(field) }
     }
 
+    private func toggleTitleFormula(_ enabled: Bool) {
+        run("formulas") { show(try await api.setListingFormulas(titleEnabled: enabled), updateTitle: true, updateDescription: false) }
+    }
+
+    private func toggleDescriptionFormula(_ enabled: Bool) {
+        run("formulas") { show(try await api.setListingFormulas(descriptionEnabled: enabled), updateTitle: false, updateDescription: true) }
+    }
+
     /// Text equal to the built-in formula saves as empty, so it follows future defaults.
-    private func saveFormulas() {
+    private func saveTitleFormula() {
         guard let formulas else { return }
         let title = titleFormula.trimmingCharacters(in: .whitespacesAndNewlines) == formulas.defaultTitle.trimmingCharacters(in: .whitespacesAndNewlines) ? "" : titleFormula
+        run("formulas") { show(try await api.setListingFormulas(title: title, titleEnabled: true), updateTitle: true, updateDescription: false) }
+    }
+
+    private func saveDescriptionFormula() {
+        guard let formulas else { return }
         let description = descriptionFormula.trimmingCharacters(in: .whitespacesAndNewlines) == formulas.defaultDescription.trimmingCharacters(in: .whitespacesAndNewlines) ? "" : descriptionFormula
-        run("formulas") { show(try await api.setListingFormulas(title: title, description: description)) }
+        run("formulas") { show(try await api.setListingFormulas(description: description, descriptionEnabled: true), updateTitle: false, updateDescription: true) }
     }
 }
 

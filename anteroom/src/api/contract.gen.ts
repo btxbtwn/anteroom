@@ -325,6 +325,16 @@ export interface DeleteConversationResult {
   deleted_photos: number;
 }
 
+/** One section available in the description formula builder. */
+export interface DescriptionFormulaBlock {
+  id: string;
+  label: string;
+  detail: string;
+  snippet: string;
+  default: boolean;
+  enabled: boolean;
+}
+
 /** Anteroom's own listing of the item on one marketplace. */
 export interface DirectRecord {
   /**
@@ -563,6 +573,32 @@ export interface ListingDocument {
   warnings?: Record<string, string>[];
   /** False for modern resale, which Send leaves off Etsy. */
   etsy_eligible?: boolean;
+}
+
+/** Seller's optional title and description formulas used for AI generation. */
+export interface ListingFormulas {
+  ok?: boolean;
+  title: string;
+  description: string;
+  /** True when the seller opted into a custom title formula; false uses the general title formula. */
+  title_enabled?: boolean;
+  /** True when the seller opted into a custom description formula; false uses the general description formula. */
+  description_enabled?: boolean;
+  default_title: string;
+  default_description: string;
+  default_blocks?: string[];
+  empty_description?: string;
+  custom_description?: boolean;
+  blocks?: DescriptionFormulaBlock[];
+}
+
+/** Partial update for custom title/description formulas and their opt-in flags. */
+export interface ListingFormulasUpdate {
+  title?: string | null;
+  description?: string | null;
+  blocks?: string[] | null;
+  title_enabled?: boolean | null;
+  description_enabled?: boolean | null;
 }
 
 /**

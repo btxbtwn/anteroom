@@ -416,9 +416,24 @@ final class AnteroomAPI: Sendable {
         try await decode(request("GET", "api/settings/formulas"))
     }
 
-    /// Empty text restores the built-in formula.
-    func setListingFormulas(title: String, description: String) async throws -> ListingFormulas {
-        try await decode(request("PUT", "api/settings/formulas", json: ["title": title, "description": description]))
+    /// Update custom title/description formulas and whether each is opted in.
+    func setListingFormulas(
+        title: String? = nil,
+        description: String? = nil,
+        titleEnabled: Bool? = nil,
+        descriptionEnabled: Bool? = nil
+    ) async throws -> ListingFormulas {
+        try await decode(request(
+            "PUT",
+            "api/settings/formulas",
+            json: ListingFormulasUpdate(
+                title: title,
+                description: description,
+                blocks: nil,
+                titleEnabled: titleEnabled,
+                descriptionEnabled: descriptionEnabled
+            )
+        ))
     }
 
     func staleListingDays() async throws -> Int {

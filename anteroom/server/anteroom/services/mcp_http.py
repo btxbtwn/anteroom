@@ -1060,8 +1060,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     # The saved version as scheduling and publishing check it, marketplace forms
     # included, for every marketplace the seller sells on or has a form for.
     checked = _checked_marketplaces(raw_doc)
-    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked,
-                                                 include_formula_details=False)
+    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked)
     notes = parse_notes(conv.notes)
     labels = inventory_labels.item_labels(notes, editable)
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})

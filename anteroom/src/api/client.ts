@@ -2,7 +2,7 @@ import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { VendooDraft } from "./vendooDraft";
 import type { ListRequest } from "./contract.gen";
-import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
+import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
@@ -291,14 +291,7 @@ export interface PublishedVersions {
   error: string | null;
 }
 
-export type DescriptionFormulaBlock = {
-  id: string;
-  label: string;
-  detail: string;
-  snippet: string;
-  default: boolean;
-  enabled: boolean;
-};
+export type { DescriptionFormulaBlock };
 
 export type VersionPlan = {
   tag: string;
@@ -1769,30 +1762,9 @@ export const api = {
         stale_listing_days: number;
         label_colors: Record<string, LabelColor>;
       }>("/settings/ui", { method: "PUT", body: JSON.stringify(body) }),
-    formulas: () =>
-      request<{
-        ok: boolean;
-        title: string;
-        description: string;
-        default_title: string;
-        default_description: string;
-        default_blocks?: string[];
-        empty_description?: string;
-        custom_description?: boolean;
-        blocks?: DescriptionFormulaBlock[];
-      }>("/settings/formulas"),
-    setFormulas: (body: { title?: string | null; description?: string | null; blocks?: string[] | null }) =>
-      request<{
-        ok: boolean;
-        title: string;
-        description: string;
-        default_title: string;
-        default_description: string;
-        default_blocks?: string[];
-        empty_description?: string;
-        custom_description?: boolean;
-        blocks?: DescriptionFormulaBlock[];
-      }>("/settings/formulas", { method: "PUT", body: JSON.stringify(body) }),
+    formulas: () => request<ListingFormulas>("/settings/formulas"),
+    setFormulas: (body: ListingFormulasUpdate) =>
+      request<ListingFormulas>("/settings/formulas", { method: "PUT", body: JSON.stringify(body) }),
     agent: () => request<AgentConnectionStatus>("/settings/agent"),
     testAgent: () => request<AgentConnectionTest>("/settings/agent/test", { method: "POST" }),
     mcpTokens: {

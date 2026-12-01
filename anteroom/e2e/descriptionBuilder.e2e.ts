@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-async function openListingFormulas(page: Page, phone: boolean) {
+async function openListingFormulas(page: Page, phone: boolean, { expectBuilder = false } = {}) {
   await page.goto("/");
   if (phone) await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -15,9 +15,14 @@ async function openListingFormulas(page: Page, phone: boolean) {
   await sections.getByRole("button", { name: "Listings", exact: true }).click();
   const formulas = page.locator("#listing-formulas");
   await formulas.scrollIntoViewIfNeeded();
-  await expect(formulas.locator('[data-slot="description-active-zone"]')).toBeVisible({
+  await expect(formulas.getByRole("switch", { name: "Use custom description formula" })).toBeVisible({
     timeout: 15_000,
   });
+  if (expectBuilder) {
+    await expect(formulas.locator('[data-slot="description-active-zone"]')).toBeVisible({
+      timeout: 15_000,
+    });
+  }
   return formulas;
 }
 
@@ -56,6 +61,18 @@ test("description maker supports dragging, dropping, reordering, and saving attr
     ).toBe(true);
 
     const formulas = await openListingFormulas(page, phone);
+    const titleToggle = formulas.getByRole("switch", { name: "Use custom title formula" });
+    const descToggle = formulas.getByRole("switch", { name: "Use custom description formula" });
+    await expect(titleToggle).toHaveAttribute("aria-checked", "false");
+    await expect(descToggle).toHaveAttribute("aria-checked", "false");
+    await expect(formulas.locator('[data-slot="description-active-zone"]')).toHaveCount(0);
+
+    // Opt in to the custom description formula to reveal the drag-and-drop builder.
+    await descToggle.click();
+    await expect(descToggle).toHaveAttribute("aria-checked", "true");
+    await expect(formulas.locator('[data-slot="description-active-zone"]')).toBeVisible({
+      timeout: 15_000,
+    });
     await expect.poll(() => activeOrder(formulas)).toEqual(["vibe", "flaws", "measurements"]);
 
     if (phone) {
@@ -157,12 +174,12 @@ test("description maker supports dragging, dropping, reordering, and saving attr
     expect(previewText).not.toContain("Flaws:");
 
     // Persist and verify after full reload.
-    await formulas.getByRole("button", { name: "Save formulas" }).click();
-    await expect(formulas.getByRole("button", { name: "Save formulas" })).toBeDisabled({
+    await formulas.getByRole("button", { name: "Save description formula" }).click();
+    await expect(formulas.getByRole("button", { name: "Save description formula" })).toBeDisabled({
       timeout: 15_000,
     });
 
-    const reloadedFormulas = await openListingFormulas(page, phone);
+    const reloadedFormulas = await openListingFormulas(page, phone, { expectBuilder: true });
     await expect.poll(() => activeOrder(reloadedFormulas)).toEqual([
       "measurements",
       "vibe",
@@ -182,16 +199,27 @@ test("description maker supports dragging, dropping, reordering, and saving attr
       await expect.poll(() => activeOrder(reloadedFormulas)).toEqual(["care"]);
     }
 
-    // Reset restores the built-in default order.
-    await reloadedFormulas.getByRole("button", { name: "Reset to defaults" }).click();
+    // Reset restores the built-in default order while staying opted in.
+    await reloadedFormulas.getByRole("button", { name: "Reset to default" }).click();
     await expect.poll(() => activeOrder(reloadedFormulas)).toEqual([
       "vibe",
       "flaws",
       "measurements",
     ]);
+
+    // Opting back out hides the custom builder and persists across reload.
+    const reloadedToggle = reloadedFormulas.getByRole("switch", { name: "Use custom description formula" });
+    await reloadedToggle.click();
+    await expect(reloadedToggle).toHaveAttribute("aria-checked", "false");
+    await expect(reloadedFormulas.locator('[data-slot="description-active-zone"]')).toHaveCount(0);
   } finally {
     await request.put("/api/settings/formulas", {
-      data: { title: original.title || "", description: original.description || "" },
+      data: {
+        title: original.title || "",
+        description: original.description || "",
+        title_enabled: Boolean(original.title_enabled),
+        description_enabled: Boolean(original.description_enabled),
+      },
     });
   }
 });

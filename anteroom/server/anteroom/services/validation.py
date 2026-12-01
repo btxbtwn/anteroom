@@ -576,7 +576,6 @@ def validate_listing(
     *,
     require_photos: bool = True,
     selected_marketplaces: list[str] | None = None,
-    include_formula_details: bool = True,
 ) -> ValidationResult:
     result = ValidationResult(valid=True)
     payload = data if isinstance(data, dict) else {}
@@ -626,33 +625,10 @@ def validate_listing(
 
     title = text_value(payload.get("title"))
     description = text_value(payload.get("description"))
-    brand = text_value(payload.get("brand"))
     size = text_value(payload.get("size") or payload.get("size_us"))
     if title and len(title) > 80 and not any(err["field"] == "title" for err in result.errors):
         add_issue(result, "title", "Title must be 80 characters or less")
-    if not digital_listing:
-        if title and brand and not _title_follows_formula(title, brand, size):
-            message = (
-                "Title must follow Brand Size Vibe Item Color Fit" if include_formula_details
-                else "Title must follow the seller's title formula"
-            )
-            add_issue(result, "title", message)
-        if description and not _description_follows_formula(description):
-            message = "Description must follow your description formula"
-            if include_formula_details:
-                from anteroom.services.skill_formulas import (
-                    description_formula_markers,
-                    description_lists_flaws,
-                )
-
-                markers = description_formula_markers()
-                if markers == ("measurements:",) and description_lists_flaws():
-                    message = "Description must use the physical-item formula, including Flaws and Measurements"
-                elif markers:
-                    names = ", ".join(marker[:-1].title() for marker in markers)
-                    message = f"Description must follow your description formula, including {names}"
-            add_issue(result, "description", message)
-    elif description and "instant download" not in description.lower() and "no physical item" not in description.lower():
+    if digital_listing and description and "instant download" not in description.lower() and "no physical item" not in description.lower():
         add_issue(
             result,
             "description",

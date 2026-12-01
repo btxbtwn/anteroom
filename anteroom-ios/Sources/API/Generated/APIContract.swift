@@ -620,6 +620,16 @@ struct DeleteConversationResult: Codable, Hashable, Sendable {
     }
 }
 
+/// One section available in the description formula builder.
+struct DescriptionFormulaBlock: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var label: String
+    var detail: String
+    var snippet: String
+    var `default`: Bool
+    var enabled: Bool
+}
+
 /// Anteroom's own listing of the item on one marketplace.
 struct DirectRecord: Codable, Hashable, Sendable {
     /// A marketplace_listings state: not_saved, draft, saving, publishing, updating, unknown,
@@ -1130,6 +1140,66 @@ extension ListingDocument {
         errors = try values.decodeIfPresent([[String: String]].self, forKey: .errors) ?? []
         warnings = try values.decodeIfPresent([[String: String]].self, forKey: .warnings) ?? []
         etsyEligible = try values.decodeIfPresent(Bool.self, forKey: .etsyEligible) ?? true
+    }
+}
+
+/// Seller's optional title and description formulas used for AI generation.
+struct ListingFormulas: Codable, Hashable, Sendable {
+    var ok: Bool = true
+    var title: String
+    var description: String
+    /// True when the seller opted into a custom title formula; false uses the general title formula.
+    var titleEnabled: Bool = false
+    /// True when the seller opted into a custom description formula; false uses the general description formula.
+    var descriptionEnabled: Bool = false
+    var defaultTitle: String
+    var defaultDescription: String
+    var defaultBlocks: [String]?
+    var emptyDescription: String = ""
+    var customDescription: Bool = false
+    var blocks: [DescriptionFormulaBlock]?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, title, description, blocks
+        case titleEnabled = "title_enabled"
+        case descriptionEnabled = "description_enabled"
+        case defaultTitle = "default_title"
+        case defaultDescription = "default_description"
+        case defaultBlocks = "default_blocks"
+        case emptyDescription = "empty_description"
+        case customDescription = "custom_description"
+    }
+}
+
+extension ListingFormulas {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try values.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        title = try values.decode(String.self, forKey: .title)
+        description = try values.decode(String.self, forKey: .description)
+        titleEnabled = try values.decodeIfPresent(Bool.self, forKey: .titleEnabled) ?? false
+        descriptionEnabled = try values.decodeIfPresent(Bool.self, forKey: .descriptionEnabled) ?? false
+        defaultTitle = try values.decode(String.self, forKey: .defaultTitle)
+        defaultDescription = try values.decode(String.self, forKey: .defaultDescription)
+        defaultBlocks = try values.decodeIfPresent([String].self, forKey: .defaultBlocks)
+        emptyDescription = try values.decodeIfPresent(String.self, forKey: .emptyDescription) ?? ""
+        customDescription = try values.decodeIfPresent(Bool.self, forKey: .customDescription) ?? false
+        blocks = try values.decodeIfPresent([DescriptionFormulaBlock].self, forKey: .blocks)
+    }
+}
+
+/// Partial update for custom title/description formulas and their opt-in flags.
+struct ListingFormulasUpdate: Codable, Hashable, Sendable {
+    var title: String?
+    var description: String?
+    var blocks: [String]?
+    var titleEnabled: Bool?
+    var descriptionEnabled: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case title, description, blocks
+        case titleEnabled = "title_enabled"
+        case descriptionEnabled = "description_enabled"
     }
 }
 
