@@ -27,15 +27,15 @@ passes starts its own deploy run, so the run that finishes last starts the
 deploy that ships. A failed or cancelled check still exits 1, and a merge with
 no CI run still gets ten minutes to register one before it does.
 
-When recorded and live production are still on 2334fe2f (0.1.1286), the
-push CI failure on #2257 (cc22db3f, phone-webkit e2e/chatStreaming.e2e.ts;
-fixed in #2291 / 9c5df2f6) may be superseded only after all other commits in
-the span pass push CI and the exact schema-2 Descendant verification receipt
-for be0144a0 (run 46093755351, attempt 1, artifact 15243004283) proving the
-unchanged phone-webkit chatStreaming test passed is live-verified against
-GitHub and local Git. Once Deploy hosted succeeds and records a newer Deployed
-commit, this checkpoint never matches again and ordinary gating applies
-unchanged.
+When recorded and live production are still on 3804f48e (0.1.1371), the
+sixteen push CI failures of incident #2617 (0818154e through abc76913, listed
+with their runs, jobs and causes in .github/recovery/incident-2617.json and
+corrected by #2571 and #2614 / 82e9e90f) may be superseded only after every
+other commit in the span passes push CI and a pinned schema-3 Descendant
+verification receipt for a later commit on main is live-verified against
+GitHub and local Git. No receipt is pinned yet, so those failures still stop
+every deploy. Once Deploy hosted succeeds and records a newer Deployed commit,
+the checkpoint never matches again and ordinary gating applies unchanged.
 """
 
 from __future__ import annotations
@@ -88,38 +88,39 @@ PRE_RENAME_PREFIXES = (
     ("vendoo-ios/", "anteroom-ios/"),
 )
 
-# Push CI 46036588227 on #2257 failed Studio browser tests (sandbox) on
-# phone-webkit e2e/chatStreaming.e2e.ts:158. #2291 (9c5df2f6) fixed WebKit
-# streaming pacing without changing the test assertion.
+# Incident #2617: sixteen merges failed push CI between production 3804f48e
+# and the corrected 82e9e90f (#2614). Causes, jobs and the edited tests are in
+# .github/recovery/incident-2617.json; test_wait_for_tested_code.py holds this
+# list to the manifest.
 HISTORICAL_RECOVERY_FAILURES = frozenset({
-    "cc22db3fae820d52c3e1b61af209e19221fa9502",  # CI 46036588227
+    "0818154ea8329f0ab3569de1db5cb4f9b40f0e41",  # #2538, CI 46570877184, cause A
+    "c784e969437789ccb5adb130e862071a876613e2",  # #2536, CI 46572113300, cause A+D
+    "5b91648fa1b74f338f58239a93995179de6b09f2",  # #2537, CI 46572758138, cause A
+    "4020bc5ef9f3b6a50ee4455e41bab7b775469c15",  # #2533, CI 46576985229, cause A
+    "8168b254565704235c7173f970b93a0d705e2039",  # #2548, CI 46578400886, cause A
+    "fb41b15e8910a9a68f8761b53d893a114e1a90b6",  # #2560, CI 46599472749, cause B
+    "589c9a241e6408a71229efc657d8dcbe2af5a46b",  # #2544, CI 46600058229, cause B
+    "e756f61f619bd5630113388448c5a9a48edac457",  # #2572, CI 46600894268, cause B
+    "6f85b93eb98e7912023a05d632791151d81a888d",  # #2567, CI 46601525482, cause B
+    "aee444ecaef832a2b2b51c67343dbba500e82769",  # #2527, CI 46601823986, cause B
+    "ed0eba340e9f203f50815682b6c9b6eb8d3aee28",  # #2588, CI 46602652127, cause B
+    "39b096ecf0009919c844444dfe7a3b64d2cbff06",  # #2565, CI 46603095108, cause B
+    "e04aa1c06f0f1f53940c6f94716298a9f6d92e1c",  # #2559, CI 46604434891, cause B+C
+    "d15fc6a57c60dced381041172ea8469a948864f9",  # #2556, CI 46649661062, cause B+C
+    "de996d13904050bb0c3e3d83081b91bbdde25616",  # #2579, CI 46653207149, cause B+C
+    "abc769134219b922aaec9d87814cd9c74194584e",  # #2581, CI 46654027836, cause B+C
 })
-HISTORICAL_RECOVERY_CORRECTION = "9c5df2f6d655f46313ba7218036deca1a75bf0c4"
+HISTORICAL_RECOVERY_CORRECTION = "82e9e90fe094a9686b028e2a98d1e44fa62dd22d"
 
-# Single-base schema-2 recovery checkpoint for historical cc22db3f (fixed in
-# #2291). Inert once Deploy hosted records a commit after 2334fe2f (or after
-# artifact 15243004283 expires ~30 days from 2026-11-28); remove this pin in a
-# cleanup PR once production is verified past 2334fe2f.
-HISTORICAL_RECOVERY_CHECKPOINT: recovery_evidence.EvidencePin | None = recovery_evidence.EvidencePin(
-    repository="btxbtwn/anteroom",
-    repository_id=1183824317,
-    workflow_id=422931456,
-    target="be0144a0f218d359c73ed33281f7ff9e5ef32a70",
-    tree="513a02d462217033f72b262b9df47263b8cf549b",
-    production_base="2334fe2f33b97ff6a9ec8aba6e256d71c86743c9",
-    historical_failure="cc22db3fae820d52c3e1b61af209e19221fa9502",
-    correcting_merge="9c5df2f6d655f46313ba7218036deca1a75bf0c4",
-    workflow_blob="cc4a53b95a23bc4f02e3e1cb1c50ea672679ae94",
-    ci_blob="be450a74d6fdeb4d309b1156337e0d10397c4406",
-    run_id=46093755351,
-    attempt=1,
-    receipt_artifact_id=15243004283,
-    receipt_digest="sha256:2a98eb5e6a9efd67a9c1ca20a5925b134c84390f0bce1415109d4d19762a095d",
-    browser_regression_blob="0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9",
-)
+# No receipt is pinned: with None every failure above still stops the deploy
+# ("No recovery checkpoint is configured."). Pin a schema-3 Descendant
+# verification receipt (incident_blob set) in its own reviewed change, and
+# remove it in a cleanup PR once production is verified past 3804f48e.
+HISTORICAL_RECOVERY_CHECKPOINT: recovery_evidence.EvidencePin | None = None
 HISTORICAL_BASE_FLY_APP = "peaceful-meadowstone-6944"
-HISTORICAL_BASE_IMAGE_DIGEST = "sha256:169925b25de2919256f7bb23e7dec2495b727daecb6b60417929cb69de4d241c"
-HISTORICAL_BASE_DB_REVISION = "f1b4c8d2e930"
+# Read from the Fly Machines API on 2026-12-01: app and worker both on v0.1.1371-3804f48e.
+HISTORICAL_BASE_IMAGE_DIGEST = "sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381"
+HISTORICAL_BASE_DB_REVISION = "d2a6c81f3e57"
 HISTORICAL_BASE_FLY_GROUPS = ("app", "worker")
 ALEMBIC_CURRENT_RE = re.compile(r"([0-9a-f]{12})(?: \(head\))?")
 FLY_APP_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -334,8 +335,8 @@ def checkpoint_eligible(
         or pin.correcting_merge != verification_evidence.CORRECTED
     ):
         return False, "Recovery checkpoint pair does not match the active historical failure and correcting merge."
-    if pin.browser_regression_blob != verification_evidence.BROWSER_REGRESSION_BLOB:
-        return False, "Recovery checkpoint must bind the unchanged sandbox browser regression test blob."
+    if pin.incident_blob is None:
+        return False, "Recovery checkpoint must bind the reviewed incident manifest."
     run_git = git_fn or _read_git
     resolved_head = run_git("rev-parse", head)
     main_line = run_git("rev-list", "--first-parent", "origin/main").splitlines()
@@ -406,7 +407,7 @@ def verify_historical_checkpoint(
         )
 
     report = recovery_evidence.verify(pin, fetch or default_fetch, download or default_download, run_git)
-    browser_reg = report.get("browser_inventory", {}).get("regression", {})
+    proven = report.get("browser_inventory", {}).get("regressions")
     if (
         report.get("target") != pin.target
         or report.get("production_base") != pin.production_base
@@ -414,13 +415,21 @@ def verify_historical_checkpoint(
         or report.get("attempt") != pin.attempt
         or report.get("receipt_artifact_id") != pin.receipt_artifact_id
         or report.get("receipt_digest") != pin.receipt_digest
-        or browser_reg.get("passed") is not True
-        or type(browser_reg.get("attempts")) is not int
-        or browser_reg.get("attempts") != 1
-        or browser_reg.get("project") != verification_evidence.BROWSER_REGRESSION_PROJECT
-        or browser_reg.get("file") != verification_evidence.BROWSER_REGRESSION_FILE
-        or browser_reg.get("file_blob") != verification_evidence.BROWSER_REGRESSION_BLOB
-        or browser_reg.get("key_sha256") != verification_evidence.digest(verification_evidence.BROWSER_REGRESSION_KEY)
+        or report.get("incident_blob") != pin.incident_blob
+        # The receipt must be about exactly the failures this gate would supersede.
+        or not isinstance(report.get("incident_failures"), list)
+        or len(report["incident_failures"]) != len(HISTORICAL_RECOVERY_FAILURES)
+        or set(report["incident_failures"]) != HISTORICAL_RECOVERY_FAILURES
+        or not isinstance(report.get("failure_runs"), list)
+        or [run.get("sha") for run in report["failure_runs"]] != report["incident_failures"]
+        or any(run.get("conclusion") != "failure" for run in report["failure_runs"])
+        # Corrected browser cases on both engines, each passed on its first attempt.
+        or not isinstance(proven, list)
+        or not proven
+        or any(case.get("passed") is not True or type(case.get("attempts")) is not int
+               or case.get("attempts") != 1 for case in proven)
+        or "phone-webkit" not in {case.get("project") for case in proven}
+        or not {"desktop", "phone"} & {case.get("project") for case in proven}
     ):
         raise ValueError("Verified receipt report did not match the pinned checkpoint.")
     return {**report, "live_base_version": live_version}
@@ -1205,6 +1214,8 @@ def main() -> int:
                     pin=HISTORICAL_RECOVERY_CHECKPOINT,
                     health_url=args.health_url,
                 )
+                if not set(superseded_historical) <= set(report.get("incident_failures") or ()):
+                    raise ValueError("A failed commit in this span is outside the verified incident.")
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
                 print(f"::error::Recovery checkpoint rejected: {error}")
                 return 1

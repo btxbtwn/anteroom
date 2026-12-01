@@ -52,6 +52,10 @@ class EvidencePin:
     # Required for schema 2 browser-regression recovery pins so untrusted
     # receipts can never downgrade away from sandbox browser evidence.
     browser_regression_blob: str | None = None
+    # Schema 3 (incident) pins bind the reviewed incident manifest instead of a
+    # single unchanged browser test: the manifest lists every failed commit,
+    # every edited test and the corrected cases that must pass.
+    incident_blob: str | None = None
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*', self.repository):
@@ -66,6 +70,10 @@ class EvidencePin:
             evidence.require_sha(getattr(self, name))
         if self.browser_regression_blob is not None:
             evidence.require_sha(self.browser_regression_blob)
+        if self.incident_blob is not None:
+            evidence.require_sha(self.incident_blob)
+            if self.browser_regression_blob is not None:
+                raise ValueError('An incident pin binds its manifest, not a single browser test blob.')
         if not DIGEST.fullmatch(self.receipt_digest):
             raise ValueError('An explicit SHA-256 receipt archive digest is required.')
 
@@ -77,6 +85,15 @@ def canonical(value):
 
 def expected_source(pin, git):
     """Read the pinned target's Git objects, without switching checkout to main/target."""
+    if pin.incident_blob is not None:
+        if (pin.historical_failure != evidence.HISTORICAL or pin.correcting_merge != evidence.CORRECTED):
+            raise ValueError('Incident pin does not name the active incident.')
+        source = evidence.build_source(git, pin.target, pin.production_base, pin.repository,
+                                       str(pin.run_id), str(pin.attempt))
+        if (source['incident_blob'] != pin.incident_blob or source['tree'] != pin.tree
+                or source['workflow_blob'] != pin.workflow_blob or source['ci_blob'] != pin.ci_blob):
+            raise ValueError('Pinned target tree, incident manifest or reviewed workflow/CI blobs do not match Git.')
+        return source
     main = git('rev-list', '--first-parent', 'origin/main').splitlines()
     if (pin.target not in main or pin.production_base not in main
             or main.index(pin.target) >= main.index(pin.production_base)):
@@ -208,7 +225,8 @@ def verify(pin, fetch, download, git):
     for db in ('sqlite', 'postgres'):
         for group in (1, 2):
             names[f'verification-inventory-{db}-{group}-{suffix}'] = f'inventory-{db}-{group}.json'
-    if pin.browser_regression_blob is not None:
+    browser_evidence = pin.browser_regression_blob is not None or pin.incident_blob is not None
+    if browser_evidence:
         names[f'verification-browser-{suffix}'] = 'verification-browser.json'
     selected = [a for a in all_artifacts(fetch, pin.run_id) if a.get('name', '').startswith(
         ('verification-receipt-', 'verification-source-', 'verification-inventory-', 'verification-browser-'))]
@@ -224,9 +242,11 @@ def verify(pin, fetch, download, git):
     summary = evidence.validate_inventory(inventories, source)
     browser_summary = (
         evidence.validate_browser_inventory(payloads[f'verification-browser-{suffix}'], source)
-        if pin.browser_regression_blob is not None
+        if browser_evidence
         else None
     )
+    # The failed commits' push CI must still be exactly the recorded runs.
+    failure_runs = evidence.observe_failures(fetch, source['failures']) if pin.incident_blob is not None else None
     receipt = dict(payloads[f'verification-receipt-{suffix}'])
     reported_jobs = receipt.pop('jobs', [])
     if (not isinstance(reported_jobs, list)
@@ -237,6 +257,8 @@ def verify(pin, fetch, download, git):
                 'native_validation': 'not performed; separate native impact assessment and pinned receipts required'}
     if browser_summary is not None:
         expected['browser_inventory'] = browser_summary
+    if failure_runs is not None:
+        expected['failure_runs'] = failure_runs
     if canonical(receipt) != canonical(expected):
         raise ValueError('Receipt target/base, inventories or verification scope mismatch.')
     # A newer attempt started while archives were downloaded must invalidate this check.
@@ -247,6 +269,12 @@ def verify(pin, fetch, download, git):
               'native_validation': 'not performed', 'live_reconciliation': 'not performed'}
     if browser_summary is not None:
         report['browser_inventory'] = browser_summary
+    if failure_runs is not None:
+        report['incident'] = source['incident']
+        report['incident_failures'] = [failure['sha'] for failure in source['failures']]
+        report['failure_runs'] = failure_runs
+        report['changed_files'] = source['changed_files']
+        report['not_evidenced'] = source['not_evidenced']
     return report
 
 
@@ -281,7 +309,7 @@ def read_command(command, limit=MAX_ARCHIVE):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in EvidencePin.__dataclass_fields__:
-        optional = field == 'browser_regression_blob'
+        optional = field in ('browser_regression_blob', 'incident_blob')
         parser.add_argument('--'+field.replace('_', '-'), required=not optional, default=None,
                             type=int if field.endswith('_id') or field == 'attempt' else str)
     pin = EvidencePin(**vars(parser.parse_args()))

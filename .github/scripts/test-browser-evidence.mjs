@@ -8,9 +8,10 @@ import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
 import { executionNode, rerunGuidance, verifyProjectEvidence } from "./browser-project-evidence.mjs";
 import { spawnSync } from "node:child_process";
 import {
-  BROWSER_REGRESSION,
+  BROWSER_REGRESSIONS,
   buildVerificationInventory,
-  regressionIdentity,
+  regressionIdentities,
+  regressionKey,
   verifyCollections,
 } from "./verify-browser-evidence.mjs";
 
@@ -40,12 +41,14 @@ function projectEvidence() {
   return ["desktop", "phone", "phone-webkit"].map((project, index) => {
     const key = Buffer.alloc(32, index + 1);
     const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-    const full = ["desktop", "phone", "phone-webkit"].map((name) => ({
-      id: hash("case", name), file: hash("file", BROWSER_REGRESSION.relativeFile), project: name,
-      spec: hash("spec", `${name}\0${BROWSER_REGRESSION.relativeFile}\0${BROWSER_REGRESSION.title}`),
+    // Every project lists every corrected case in its own key's namespace.
+    const full = BROWSER_REGRESSIONS.map((regression) => ({
+      id: hash("case", `${regression.project}/${regression.relativeFile}`),
+      file: hash("file", regression.relativeFile), project: regression.project,
+      spec: hash("spec", `${regression.project}\0${regression.relativeFile}\0${regression.title}`),
       expected: "passed", attempts: [],
     }));
-    return { metadata: { ...metadata, project, regression: regressionIdentity(key) }, full,
+    return { metadata: { ...metadata, project, regressions: regressionIdentities(key, project) }, full,
       cases: full.filter((row) => row.project === project).map((row) => ({ ...row, attempts: [attempt("passed")] })) };
   });
 }
@@ -55,25 +58,35 @@ test("three independent private namespaces preserve exact union and verification
   assert.notEqual(records[0].full[0].id, records[1].full[0].id);
   const expected = { ...records[0].metadata };
   delete expected.project;
-  delete expected.regression;
+  delete expected.regressions;
   const { full: complete, collections, counts } = verifyProjectEvidence(records, expected, "success");
-  assert.equal(complete.length, 3);
-  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 1]);
+  assert.equal(complete.length, BROWSER_REGRESSIONS.length);
+  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 2]);
   const receipt = buildVerificationInventory(complete, collections, {
-    regression: records[2].metadata.regression, target: expected.sha, tree: expected.tree,
+    regressions: records.flatMap(({ metadata }) => metadata.regressions), target: expected.sha, tree: expected.tree,
     ciBlob: expected.workflowBlob, runId: expected.run, attempt: expected.attempt,
-    regressionFileBlob: "0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9",
   });
-  assert.equal(receipt.cases[2].shard, 3);
+  assert.equal(receipt.schema, 2);
+  assert.equal(receipt.cases.at(-1).shard, 3);
   assert.equal(receipt.target, expected.sha);
+  // Both engines: Chromium (desktop, phone) and WebKit (phone-webkit) each prove their own cases.
+  assert.deepEqual(receipt.regressions.map(({ project }) => project).sort(),
+    ["desktop", "phone", "phone", "phone-webkit", "phone-webkit"]);
+  // One project cannot vouch for another project's case.
+  const borrowed = records.flatMap(({ metadata }) => metadata.regressions)
+    .map((regression) => regression.project === "phone-webkit" ? { ...regression, project: "phone" } : regression);
+  assert.throws(() => buildVerificationInventory(complete, collections, {
+    regressions: borrowed, target: expected.sha, tree: expected.tree,
+    ciBlob: expected.workflowBlob, runId: expected.run, attempt: expected.attempt,
+  }));
 });
 
 test("aggregate runtime drift does not change the vetted execution runtime", () => {
   const records = projectEvidence();
   const expected = { ...records[0].metadata, node: "v22.23.6", imageVersion: "next-image", imageOS: "ubuntu28", arch: "arm64" };
   delete expected.project;
-  delete expected.regression;
-  assert.equal(verifyProjectEvidence(records, expected, "success").full.length, 3);
+  delete expected.regressions;
+  assert.equal(verifyProjectEvidence(records, expected, "success").full.length, BROWSER_REGRESSIONS.length);
   for (const [field, value] of [["node", "v22.23.6"], ["arch", "arm64"], ["imageOS", "ubuntu28"]]) {
     const unvetted = projectEvidence();
     for (const record of unvetted) record.metadata[field] = value;
@@ -106,7 +119,7 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
     const records = projectEvidence();
     const expected = { ...records[0].metadata };
     delete expected.project;
-    delete expected.regression;
+    delete expected.regressions;
     mutate(records);
     assert.throws(() => verifyProjectEvidence(records, expected, "success"));
   }
@@ -209,79 +222,72 @@ test("reporter includes only hashes and approved attempt metadata", (t) => {
   }
 });
 
-test("verification inventory proves phone-webkit chatStreaming regression passed and fails closed on skip/mismatch", () => {
+test("verification inventory proves every corrected incident case passed first time and fails closed otherwise", () => {
   const key = Buffer.alloc(32, 7);
   const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-  const makeCase = (project, relFile, title, idSeed) => ({
-    id: hash("case", idSeed),
+  const makeCase = ({ project, relativeFile, title }, expected = "passed") => ({
+    id: hash("case", `${project}/${relativeFile}/${title}`),
     project,
-    file: hash("file", relFile),
-    spec: hash("spec", `${project}\0${relFile}\0${title}`),
-    expected: "passed",
+    file: hash("file", relativeFile),
+    spec: hash("spec", `${project}\0${relativeFile}\0${title}`),
+    expected,
     attempts: [],
   });
-  const baseFull = [
-    makeCase("desktop", "chatStreaming.e2e.ts", BROWSER_REGRESSION.title, "d-1"),
-    makeCase("phone", "chatStreaming.e2e.ts", BROWSER_REGRESSION.title, "p-1"),
-    makeCase("phone-webkit", BROWSER_REGRESSION.relativeFile, BROWSER_REGRESSION.title, "pw-1"),
-  ];
-  const baseFirst = [
-    { ...baseFull[0], attempts: [attempt("passed")] },
-    { ...baseFull[1], expected: "skipped", attempts: [attempt("skipped")] },
-  ];
-  const baseSecond = [
-    { ...baseFull[2], attempts: [attempt("passed")] },
-  ];
+  // The phone accessibility case is collected on desktop too, where it is skipped by design.
+  const desktopSkip = makeCase({ ...BROWSER_REGRESSIONS[3], project: "desktop" }, "skipped");
+  const baseFull = [...BROWSER_REGRESSIONS.map((regression) => makeCase(regression)), desktopSkip];
+  const run = (row) => ({ ...row, attempts: [attempt(row.expected)] });
+  const shard = (project, rows = baseFull) => rows.filter((row) => row.project === project).map(run);
+  const collections = (rows = baseFull) => ["desktop", "phone", "phone-webkit"].map((project) => shard(project, rows));
   const meta = {
-    regression: regressionIdentity(key),
+    regressions: ["desktop", "phone", "phone-webkit"].flatMap((project) => regressionIdentities(key, project)),
     target: "a".repeat(40),
     tree: "b".repeat(40),
     ciBlob: "c".repeat(40),
     runId: "42",
     attempt: "1",
-    regressionFileBlob: "0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9",
   };
 
-  const payload = buildVerificationInventory(baseFull, [baseFirst, baseSecond], meta);
-  assert.equal(payload.schema, 1);
-  assert.equal(payload.regression_case_id, baseFull[2].id);
-  assert.equal(payload.regression_file, BROWSER_REGRESSION.repoFile);
-  assert.equal(payload.cases.length, 3);
-  assert.ok(!JSON.stringify(payload).includes(BROWSER_REGRESSION.title));
+  const payload = buildVerificationInventory(baseFull, collections(), meta);
+  assert.equal(payload.schema, 2);
+  assert.equal(payload.cases.length, 6);
+  assert.deepEqual(payload.regressions.map(({ key_sha256 }) => key_sha256), BROWSER_REGRESSIONS.map(regressionKey).sort());
+  assert.deepEqual(new Set(payload.regressions.map(({ case_id }) => case_id)).size, 5);
+  // Titles and file names never leave the runner.
+  for (const { title, relativeFile } of BROWSER_REGRESSIONS) {
+    assert.ok(!JSON.stringify(payload).includes(title));
+    assert.ok(!JSON.stringify(payload).includes(relativeFile));
+  }
 
-  // Retried pass (failed attempt 0 then passed retry 1) must fail closed.
-  assert.throws(() => buildVerificationInventory(
-    baseFull,
-    [baseFirst,
-    [{ ...baseFull[2], attempts: [attempt("failed"), attempt("passed", 1)] }]],
-    meta,
-  ), /first attempt/);
+  // Each of the five cases, in either engine, fails closed when retried, skipped or absent.
+  for (const [index, regression] of BROWSER_REGRESSIONS.entries()) {
+    const target = baseFull[index];
+    const withCase = (replacement) => {
+      const rows = baseFull.map((row) => row.id === target.id ? replacement : row);
+      return ["desktop", "phone", "phone-webkit"].map((project) => rows.filter((row) => row.project === project)
+        .map((row) => row.attempts.length ? row : run(row)));
+    };
+    assert.throws(() => buildVerificationInventory(baseFull,
+      withCase({ ...target, attempts: [attempt("failed"), attempt("passed", 1)] }), meta), /first attempt/, regression.project);
+    assert.throws(() => buildVerificationInventory(baseFull,
+      withCase({ ...target, expected: "skipped", attempts: [attempt("skipped")] }), meta), /first attempt/);
+    const renamed = { ...makeCase({ ...regression, title: "other test" }), id: target.id };
+    assert.throws(() => buildVerificationInventory(
+      baseFull.map((row) => row.id === target.id ? renamed : row),
+      collections(baseFull.map((row) => row.id === target.id ? renamed : row)), meta), /exactly one case/);
+  }
 
-  // Skipped regression case must be rejected even when full collection passed.
-  assert.throws(() => buildVerificationInventory(
-    baseFull,
-    [baseFirst,
-    [{ ...baseFull[2], expected: "skipped", attempts: [attempt("skipped")] }]],
-    meta,
-  ), /first attempt/);
-
-  // Missing regression case (e.g., different title on phone-webkit) must be rejected.
-  const wrongTitle = makeCase("phone-webkit", BROWSER_REGRESSION.relativeFile, "other test", "pw-1");
-  assert.throws(() => buildVerificationInventory(
-    [baseFull[0], baseFull[1], wrongTitle],
-    [baseFirst,
-    [{ ...wrongTitle, attempts: [attempt("passed")] }]],
-    meta,
-  ));
-
-  // Missing spec hash or tampered provenance must be rejected.
+  // A missing, extra or malformed identity, missing spec hashes and bad provenance are rejected.
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, regressions: meta.regressions.slice(1) }));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(),
+    { ...meta, regressions: [...meta.regressions, meta.regressions[0]] }));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, regressions: null }));
   assert.throws(() => buildVerificationInventory(
     baseFull.map(({ spec: _s, ...rest }) => rest),
-    [baseFirst.map(({ spec: _s, ...rest }) => rest),
-    baseSecond.map(({ spec: _s, ...rest }) => rest)],
+    collections().map((rows) => rows.map(({ spec: _s, ...rest }) => rest)),
     meta,
   ));
-  assert.throws(() => regressionIdentity(Buffer.alloc(16, 1)));
-  assert.throws(() => buildVerificationInventory(baseFull, [baseFirst, baseSecond], { ...meta, regression: null }));
-  assert.throws(() => buildVerificationInventory(baseFull, [baseFirst, baseSecond], { ...meta, regressionFileBlob: "short" }));
+  assert.throws(() => regressionIdentities(Buffer.alloc(16, 1), "phone"));
+  assert.throws(() => regressionIdentities(key, "tablet"));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, target: "short" }));
 });
