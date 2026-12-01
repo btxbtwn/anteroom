@@ -61,7 +61,7 @@ def yardstick(monkeypatch):
     """The measurement reader's answer, and how many times it ran."""
     calls = {"n": 0, "answer": {"photos_read": 0, "measurements": {}}, "hold": None}
 
-    async def read(_provider, paths, garment):
+    async def read(_provider, paths, garment, *, conversation_id=None):
         calls["n"] += 1
         calls["garment"] = garment
         if calls["hold"] is not None:
@@ -479,7 +479,7 @@ def test_a_hosted_stop_while_reading_saves_nothing(
     _call(client, "generate_listings", {"conversation_ids": [conv_id], "read_measurements": True}, alice)
     task_id, owner, token = queue.claim(engine)
 
-    async def stopped_while_reading(_provider, paths, garment):
+    async def stopped_while_reading(_provider, paths, garment, *, conversation_id=None):
         # The seller presses Stop while the photos are being read.
         with SellerDatabaseSession(user_id=owner, bind=engine) as db:
             queue.cancel(db, task_id)

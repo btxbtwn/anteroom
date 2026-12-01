@@ -103,8 +103,9 @@ for (const scheme of ["light", "dark"] as const) {
       const plan = page.locator("#subscription-plan");
       await expect(plan.getByText("Free", { exact: true }).first()).toBeVisible();
       await expect(plan.getByText(/Usage is tracked for preview\./)).toBeVisible();
-      await expect(plan.getByText("0 / 25", { exact: true })).toBeVisible();
-      await expect(plan.getByText("0 / 10", { exact: true })).toBeVisible();
+      // Other tests share this seller and spend its one-time starter credits.
+      await expect(plan.getByText(/^[\d,]+ \/ 25$/)).toBeVisible();
+      await expect(plan.getByText(/^[\d,]+ \/ 10$/)).toBeVisible();
       const tiers = page.locator("#subscription-tiers");
       await expect(tiers.getByText(/^Unlimited items listed/)).toHaveCount(4);
       await expect(tiers.getByText(/^10 items listed\/mo/)).toBeVisible();
