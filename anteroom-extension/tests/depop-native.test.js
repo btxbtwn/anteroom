@@ -1110,8 +1110,63 @@ test('a deleted Depop draft is replaced once and the missing link is not kept', 
   const published = await c.runDepopNative({ job_id: 'job-1', payload: { ...msg.payload, action: 'publish', confirm: true, draft_url: gone } });
   assert.equal(published.ok, false);
   assert.equal(published.draft_url, undefined);
+  assert.equal(published.draft_gone, true);
   assert.match(published.marketplace_message, /could not find draft/i);
   assert.ok(!requests.some(request => request.pathname.includes('/drafts/products/')));
+});
+
+test('a Depop draft read that answers generic HTTP 404 is treated as gone and replaced', async () => {
+  const gone = 'https://www.depop.com/sellinghub/drafts/edit/1b9234e1-d34a-4c36-b305-f51b1cbaaad7/';
+  const created = 'https://www.depop.com/sellinghub/drafts/edit/newdraft2/';
+  const { c, requests, msg } = newDraft();
+  msg.payload.draft_url = gone;
+  let kept = { id: 'newdraft2', description: 'Private draft', price_amount: '12', pictures: [{ id: 9 }] };
+  c.fetch = async (url, options = {}) => {
+    const { pathname } = new URL(url);
+    requests.push({ method: options.method, pathname });
+    if (pathname === '/presentation/api/v1/drafts/1b9234e1-d34a-4c36-b305-f51b1cbaaad7/') {
+      return reply(404, { id: 'abc', request_id: 'req', message: 'Request failed with status code 404' });
+    }
+    if (options.method === 'POST' && pathname === '/presentation/api/v1/drafts/') return reply(201, { id: 'newdraft2' });
+    if (options.method === 'PUT') {
+      const body = JSON.parse(options.body);
+      kept = { ...kept, ...body, pictures: (body.pictures || []).map(id => ({ id })) };
+    }
+    return reply(200, kept);
+  };
+  withCatalog(c);
+  const result = await c.runDepopNative(msg);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.draft_url, created);
+  assert.equal(result.draft_replaced, true);
+  assert.equal(requests.filter(request => request.method === 'POST' && request.pathname === '/presentation/api/v1/drafts/').length, 1);
+
+  requests.length = 0;
+  const published = await c.runDepopNative({ job_id: 'job-1', payload: { ...msg.payload, action: 'publish', confirm: true, draft_url: gone } });
+  assert.equal(published.ok, false);
+  assert.equal(published.safe_to_retry, true);
+  assert.equal(published.draft_url, undefined);
+  assert.equal(published.draft_gone, true);
+  assert.ok(!requests.some(request => request.pathname.includes('/drafts/products/')));
+
+  // A 404 on a non-draft endpoint (e.g. pictures) must NOT clear or replace the saved draft.
+  requests.length = 0;
+  const nonDraft404 = newDraft();
+  nonDraft404.msg.payload.draft_url = created;
+  nonDraft404.c.fetch = async (url, options = {}) => {
+    const { pathname } = new URL(url);
+    requests.push({ method: options.method, pathname });
+    if (pathname === '/presentation/api/v1/pictures/') {
+      return reply(404, { message: 'Request failed with status code 404' });
+    }
+    return reply(200, { id: 'newdraft2', description: 'Private draft', price_amount: '12', pictures: [] });
+  };
+  withCatalog(nonDraft404.c);
+  const pictureFailed = await nonDraft404.c.runDepopNative(nonDraft404.msg);
+  assert.equal(pictureFailed.ok, false);
+  assert.equal(pictureFailed.draft_url, created);
+  assert.equal(pictureFailed.draft_gone, false);
+  assert.equal(requests.filter(request => request.method === 'POST' && request.pathname === '/presentation/api/v1/drafts/').length, 0);
 });
 
 test('Depop updates and reads an existing private draft without any tab or page execution', async () => {

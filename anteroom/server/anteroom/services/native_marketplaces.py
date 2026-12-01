@@ -307,8 +307,16 @@ def _contract(result: dict) -> dict:
 
 def _draft_gone(result: dict) -> bool:
     """Depop saying the saved draft was deleted."""
-    text = f"{result.get('error') or ''} {result.get('marketplace_message') or ''}"
-    return "could not find draft" in text.lower()
+    if result.get("draft_gone") is True:
+        return True
+    if result.get("draft_gone") is False:
+        return False
+    text = f"{result.get('error') or ''} {result.get('marketplace_message') or ''}".lower()
+    if "could not find draft" in text:
+        return True
+    # Transition window (added 2026-11-30, remove after extension 0.2.110 replaces <=0.2.109):
+    # <=0.2.109 does not set draft_gone when Depop answers a deleted-draft read with its generic 404 body.
+    return "request failed with status code 404" in text
 
 
 def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
@@ -1359,7 +1367,8 @@ async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str],
                     )
             # A confirmed failure with a missing draft can create a replacement in this List.
             if (marketplace == "depop" and step == "publish" and "save_draft" not in steps
-                    and record.get("state") == "not_saved" and _draft_gone(record)):
+                    and record.get("state") == "not_saved" and not record.get("draft_url")
+                    and binding.get("draft_url")):
                 steps.extend(["save_draft", "publish"])
     except NativeMarketplaceError:
         # A newer action owns the record; leave it as that action wrote it.

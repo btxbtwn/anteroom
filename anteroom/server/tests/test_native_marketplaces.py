@@ -1388,6 +1388,59 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(self.bridge.call_args_list[0].args[2]["draft_url"], URLS["depop"])
         self.assertIsNone(self.bridge.call_args_list[1].args[2]["draft_url"])
 
+    def test_depop_generic_404_draft_gone_clears_draft_url_and_replaces_in_same_list(self):
+        old = URLS["depop"]
+        new = "https://www.depop.com/sellinghub/drafts/edit/newdraft2/"
+        record = {"state": "draft", "draft_url": old, "revision_id": "current"}
+        # New extension sets draft_gone explicitly on a /drafts/{id}/ 404.
+        gone = native._outcome("depop", "publish", record, {
+            "ok": False, "safe_to_retry": True, "draft_gone": True,
+            "error": "Depop refused the request (HTTP 404).",
+            "marketplace_message": "Request failed with status code 404",
+            "error_code": "rejected",
+        })
+        self.assertIsNone(gone["draft_url"])
+        self.assertEqual(gone["state"], "not_saved")
+        # Legacy extension (<=0.2.109) without draft_gone still sends Depop's generic 404 body.
+        legacy_gone = native._outcome("depop", "save_draft", record, {
+            "ok": False, "safe_to_retry": True,
+            "error": "Depop refused the request (HTTP 404).",
+            "marketplace_message": 'Request failed with status code 404 | {"message":"Request failed with status code 404"}',
+            "error_code": "rejected",
+            "draft_url": old,
+        })
+        self.assertIsNone(legacy_gone["draft_url"])
+        self.assertEqual(legacy_gone["state"], "not_saved")
+        # An explicit draft_gone=False (non-draft 404) never clears the saved draft link.
+        other_404 = native._outcome("depop", "save_draft", record, {
+            "ok": False, "safe_to_retry": True, "draft_gone": False,
+            "error": "Depop refused the request (HTTP 404).",
+            "marketplace_message": "Request failed with status code 404",
+            "error_code": "rejected",
+            "draft_url": old,
+        })
+        self.assertEqual(other_404["draft_url"], old)
+        self.assertEqual(other_404["state"], "draft")
+
+        # Full publish flow replaces the gone draft in the same List job when draft_gone=True.
+        self.bridge.return_value = {"ok": True, "state": "draft", "draft_url": old}
+        saved = self.client.post(f"{self.base}/depop/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.run_jobs()
+        self.bridge.reset_mock()
+        self.bridge.side_effect = [
+            {"ok": False, "safe_to_retry": True, "draft_gone": True,
+             "error": "Depop refused the request (HTTP 404).",
+             "marketplace_message": "Request failed with status code 404", "error_code": "rejected"},
+            {"ok": True, "state": "draft", "draft_url": new},
+            {"ok": True, "state": "published", "draft_url": new, "listing_url": LIVE["depop"]},
+        ]
+        listed = self.list("depop")
+        self.assertEqual(listed["state"], "published")
+        self.assertEqual(listed["draft_url"], new)
+        self.assertEqual([call.args[2]["action"] for call in self.bridge.call_args_list],
+                         ["publish", "save_draft", "publish"])
+
     def test_uncertain_depop_publish_with_missing_draft_text_is_never_replayed(self):
         draft = URLS["depop"]
         self.bridge.return_value = {"ok": True, "state": "draft", "draft_url": draft}
