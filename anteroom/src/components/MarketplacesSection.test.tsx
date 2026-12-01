@@ -746,76 +746,33 @@ describe("validation summary", () => {
     expect(html.match(/Depop needs a parcel size/g)).toHaveLength(1);
   });
 
-  it("keeps a matching refusal only in the upper review header and suppresses duplicate field buttons below on partial overlap", () => {
-    const fullOverlap = render(
+  it("keeps Edit <field> reachable when the upper review header has no mounted Fix target for a matching refusal", () => {
+    const html = render(
       {
-        ebay: {
+        depop: {
           state: "not_saved",
-          error: "eBay needs Outer Shell Material.",
+          error: "Depop needs photos.",
           error_code: "missing_fields",
-          error_fields: [{ field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material." }],
-          marketplace_message: "The item specific Outer Shell Material is missing.",
+          error_fields: [{ field: "photos", message: "Depop needs photos." }],
+          marketplace_message: "At least one photo is required.",
         },
       },
       {},
       {
-        selected: "ebay",
+        selected: "depop",
         onAskChat: vi.fn(),
         onEditField: vi.fn(),
         preflight: {
           marketplaces: {
-            ebay: {
+            depop: {
               ready: false,
-              gaps: [{ field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material.", blocking: true }],
+              gaps: [{ field: "photos", message: "Depop needs photos.", blocking: true }],
             },
           },
         },
       },
     );
-    const fullHeaderEnd = fullOverlap.indexOf("</section>");
-    const fullHeader = fullOverlap.slice(fullOverlap.indexOf('aria-label="eBay validation"'), fullHeaderEnd);
-    const fullPaneStart = fullOverlap.indexOf('data-marketplace-pane="ebay"');
-    const fullPane = fullOverlap.slice(fullPaneStart, fullOverlap.indexOf("</section>", fullPaneStart));
-    expect(fullHeader).toContain("1 issue to review");
-    expect(fullHeader).toContain("eBay needs Outer Shell Material.");
-    expect(fullHeader).toContain("eBay said: The item specific Outer Shell Material is missing.");
-    expect(fullHeader).toContain("Fix with Ant");
-    expect(fullPane).not.toContain("Outer Shell Material");
-    expect(fullPane).not.toContain("eBay said:");
-    expect(fullPane).not.toContain("Fix with Ant");
-
-    const partialOverlap = render(
-      {
-        ebay: {
-          state: "not_saved",
-          error: "eBay needs Outer Shell Material and Color.",
-          error_code: "missing_fields",
-          error_fields: [
-            { field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material." },
-            { field: "ebay_specifics.category_specifics.Color", message: "eBay needs Color." },
-          ],
-          marketplace_message: "Outer Shell Material and Color are missing.",
-        },
-      },
-      {},
-      {
-        selected: "ebay",
-        onAskChat: vi.fn(),
-        onEditField: vi.fn(),
-        preflight: {
-          marketplaces: {
-            ebay: {
-              ready: false,
-              gaps: [{ field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material.", blocking: true }],
-            },
-          },
-        },
-      },
-    );
-    const partialPaneStart = partialOverlap.indexOf('data-marketplace-pane="ebay"');
-    const partialPane = partialOverlap.slice(partialPaneStart, partialOverlap.indexOf("</section>", partialPaneStart));
-    expect(partialPane).not.toContain("Edit Outer Shell Material");
-    expect(partialPane).toContain("Edit Color");
+    expect(enabledButton(html, "Edit Photos")).toBe(true);
   });
 });
 

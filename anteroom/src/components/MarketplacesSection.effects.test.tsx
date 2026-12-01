@@ -340,4 +340,107 @@ describe("MarketplacesSection lifecycle effects", () => {
       container.remove();
     }
   });
+
+  it("scopes per-row Fix with Ant to the selected field when a multi-field refusal is absorbed", async () => {
+    mockQueries(
+      {
+        ebay: {
+          state: "not_saved",
+          error: "eBay needs Outer Shell Material and Color.",
+          error_code: "missing_fields",
+          error_fields: [
+            { field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material." },
+            { field: "ebay_specifics.category_specifics.Color", message: "eBay needs Color." },
+          ],
+          marketplace_message: "Outer Shell Material and Color are missing.",
+        },
+      },
+      [
+        { field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material.", blocking: true },
+        { field: "ebay_specifics.category_specifics.Color", message: "eBay needs Color.", blocking: true },
+      ],
+      "ebay",
+    );
+    const fields = [
+      { key: "ebay_specifics.Outer Shell Material", label: "Outer Shell Material" },
+      { key: "ebay_specifics.Color", label: "Color" },
+    ];
+    function Form() {
+      useReportFixTargets("ebay", fields);
+      return null;
+    }
+    const onAskChat = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(
+        <MarketplacesLayout convId="item" revisionId="rev" title="Jacket" disabled={false} etsyEligible selected="ebay"
+          ids={["ebay"]} onSelect={() => {}} onEditField={vi.fn()} onAskChat={onAskChat}>
+          <Form />
+        </MarketplacesLayout>,
+      ));
+      const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
+      const lowerCard = container.querySelector('section[data-marketplace-pane="ebay"]');
+      expect(lowerCard?.textContent).not.toContain("Outer Shell Material");
+      expect(lowerCard?.textContent).not.toContain("Color");
+
+      const rows = [...(reviewHeader?.querySelectorAll("li") ?? [])];
+      expect(rows).toHaveLength(2);
+      const colorAnt = [...rows[1].querySelectorAll("button")].find((button) => button.textContent === "Fix with Ant")!;
+      await act(() => colorAnt.click());
+      const prompt = onAskChat.mock.calls[0]?.[0] as string;
+      expect(prompt).toContain("Fix only Color");
+      expect(prompt).toContain("leave other fields unchanged");
+      expect(prompt).toContain("Fields: ebay_specifics.category_specifics.Color");
+      expect(prompt).not.toContain("ebay_specifics.category_specifics.Outer Shell Material");
+      expect(prompt).toContain("Context (eBay said): Outer Shell Material and Color are missing.");
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("suppresses duplicate Edit <field> below on partial overlap while keeping uncovered fields editable", async () => {
+    mockQueries(
+      {
+        ebay: {
+          state: "not_saved",
+          error: "eBay needs Outer Shell Material and Color.",
+          error_code: "missing_fields",
+          error_fields: [
+            { field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material." },
+            { field: "ebay_specifics.category_specifics.Color", message: "eBay needs Color." },
+          ],
+          marketplace_message: "Outer Shell Material and Color are missing.",
+        },
+      },
+      [{ field: "ebay_specifics.category_specifics.Outer Shell Material", message: "eBay needs Outer Shell Material.", blocking: true }],
+      "ebay",
+    );
+    const fields = [{ key: "ebay_specifics.Outer Shell Material", label: "Outer Shell Material" }];
+    function Form() {
+      useReportFixTargets("ebay", fields);
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(
+        <MarketplacesLayout convId="item" revisionId="rev" title="Jacket" disabled={false} etsyEligible selected="ebay"
+          ids={["ebay"]} onSelect={() => {}} onEditField={vi.fn()} onAskChat={vi.fn()}>
+          <Form />
+        </MarketplacesLayout>,
+      ));
+      const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
+      const lowerCard = container.querySelector('section[data-marketplace-pane="ebay"]');
+      expect(reviewHeader?.textContent).toContain("Fix Outer Shell Material");
+      expect(lowerCard?.textContent).not.toContain("Edit Outer Shell Material");
+      expect(lowerCard?.textContent).toContain("Edit Color");
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

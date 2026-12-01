@@ -776,10 +776,7 @@ export function MarketplacesLayout({
       canFixWithAnt: boolean;
       fromRefusal: boolean;
     };
-    const resolveTarget = (field: string): FixTarget | undefined =>
-      isEbayInventoryLocationEdit(field)
-        ? { key: field, label: marketplaceFieldLabel(field) }
-        : targets.find((fieldItem) => fieldItem.key === rowForField(marketplace, field, targets));
+    const resolveTarget = (field: string): FixTarget | undefined => resolveTargetFor(marketplace, field, targets);
     const issueKeyFor = (field: string, fallbackMessage: string): string =>
       reviewKeyFor(marketplace, field, targets) || `message:${fallbackMessage}`;
 
@@ -862,10 +859,24 @@ export function MarketplacesLayout({
 
     const promptForIssue = (issue: ReviewIssue): string => {
       if (issue.fromRefusal && draft?.error) {
-        const scopedDraft = issue.errorFields.length > 0 && matchedKeys.size > 1
-          ? { ...draft, error_fields: issue.errorFields }
-          : draft;
-        const refusalPrompt = askChatPrompt(marketplace, scopedDraft);
+        if (issue.errorFields.length > 0 && matchedKeys.size > 1) {
+          const fieldNames = issue.target?.label
+            ?? [...new Set(issue.errorFields.map((item) => marketplaceFieldLabel(item.field)))].join(", ");
+          const fieldSummary = issue.errorFields.map((item) => `${item.field} (${item.message})`).join("; ");
+          const primary = humanizeMarketplaceError(draft.error, marketplace);
+          const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
+          const lines = [
+            `Listing this item on ${name} failed. Fix only ${fieldNames} in this listing so ${name} accepts it; leave other fields unchanged.`,
+            `Fields: ${fieldSummary}`,
+          ];
+          if (detail) lines.push(`Context (${name} said): ${detail}`);
+          const shipping = shippingRecovery(marketplace, { ...draft, error_fields: issue.errorFields });
+          if (shipping) lines.push(`${shipping} Anteroom cannot edit that account address.`);
+          lines.push("Do not list it; I will press List again.");
+          lines.push("Then tell me in plain words what you changed, naming fields as the form labels them. No codes or field keys.");
+          return lines.join("\n");
+        }
+        const refusalPrompt = askChatPrompt(marketplace, draft);
         const extraGaps = issue.gaps.filter((gap) => !refusalPrompt.includes(gap.message));
         return extraGaps.length
           ? `${refusalPrompt}\n${extraGaps.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
@@ -1045,8 +1056,8 @@ export function MarketplacesLayout({
       const targets = fixTargets[marketplace] ?? [];
       for (const item of fields) {
         if (settingsTargetForField(item.field, marketplace)) continue;
-        const key = reviewKeyFor(marketplace, item.field, targets);
-        if (key && coveredKeys.has(key)) continue;
+        const target = resolveTargetFor(marketplace, item.field, targets);
+        if (target && coveredKeys.has(target.key)) continue;
         buttons.push(<Button key={`edit-${item.field}`} size="xs" variant="outline" className="max-[900px]:min-h-11" title={item.message}
           onClick={() => onEditField(item.field, marketplace)}>Edit {marketplaceFieldLabel(item.field)}</Button>);
       }
@@ -1129,10 +1140,13 @@ export function MarketplacesLayout({
     listable: listable(marketplace, statusById.get(marketplace)!) && !running(marketplace) && !startingOn(marketplace),
     check: preflightCheck(marketplace),
   }));
+  const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined =>
+    isEbayInventoryLocationEdit(field)
+      ? { key: field, label: marketplaceFieldLabel(field) }
+      : targets.find((fieldItem) => fieldItem.key === rowForField(marketplace, field, targets));
   const reviewKeyFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): string => {
-    if (isEbayInventoryLocationEdit(field)) return field;
-    const row = rowForField(marketplace, field, targets);
-    if (row) return row;
+    const target = resolveTargetFor(marketplace, field, targets);
+    if (target) return target.key;
     const canonical = canonicalFieldKey(marketplace, field);
     return canonical && canonical !== "listing" ? canonical : "";
   };
@@ -1142,9 +1156,13 @@ export function MarketplacesLayout({
   const selectedTargets = selectedMarketplace ? (fixTargets[selectedMarketplace] ?? []) : [];
   const selectedGaps = selectedMarketplace && !running(selectedMarketplace) && !unconfirmed(selectedMarketplace)
     ? preflightGaps(selectedMarketplace) : [];
+  // Only treat a gap field as covered by the upper header when the header row
+  // has a reachable Fix <field> target, so sellers never lose a direct field link.
   const preflightFieldKeys = new Set(
     selectedMarketplace
-      ? selectedGaps.map((gap) => reviewKeyFor(selectedMarketplace, gap.field, selectedTargets)).filter(Boolean)
+      ? selectedGaps
+          .map((gap) => resolveTargetFor(selectedMarketplace, gap.field, selectedTargets)?.key ?? "")
+          .filter(Boolean)
       : [],
   );
   const summaryMessages = selectedGaps.map((gap) => gap.message);
@@ -1164,8 +1182,8 @@ export function MarketplacesLayout({
     : [];
   const allDraftFieldsInPreflight = selectedMarketplace !== null && (
     (selectedEditableDraftFields.length > 0 && selectedEditableDraftFields.every((item) => {
-      const key = reviewKeyFor(selectedMarketplace, item.field, selectedTargets);
-      return Boolean(key && preflightFieldKeys.has(key));
+      const target = resolveTargetFor(selectedMarketplace, item.field, selectedTargets);
+      return Boolean(target && preflightFieldKeys.has(target.key));
     }))
     || (selectedDraftFields.length === 0 && !rawDetail && selectedGaps.length === 1)
   );
