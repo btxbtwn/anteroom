@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1372 — 2026-12-01
+
+- Show renamed listing titles in the sidebar right away without reloading the whole inventory list, and restore the previous title if saving fails.
+
 ## 0.1.1371 — 2026-12-01
 
 - Add previous and next item controls (and `K`/`J` or `Alt+↑`/`Alt+↓` shortcuts) to the listing editor header so you can step through the current sidebar tab, search, and filters on phone and desktop without going back to the list.
