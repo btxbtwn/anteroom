@@ -6,6 +6,15 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1388 — 2026-12-01
+
+- Catch conflicting sizes across General, eBay, Poshmark, Mercari, and Depop during draft validation before scheduling or listing.
+
+## 0.1.1387 — 2026-12-01
+
+- Clear scheduled draft publishing errors once the listing is live on every marketplace it failed on, and show plain-language failure messages instead of "down, needs relist".
+- Add an **Open listing →** button (matching Home's Needs attention) to Scheduled draft publishing rows and publish history entries.
+
 ## 0.1.1386 — 2026-12-01
 
 - Make custom title and description formulas opt-in in Settings, using the general formulas automatically when off and never blocking listing edits on formula validation.

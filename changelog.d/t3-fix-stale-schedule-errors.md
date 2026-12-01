@@ -1,2 +1,0 @@
-- Clear scheduled draft publishing errors once the listing is live on every marketplace it failed on, and show plain-language failure messages instead of "down, needs relist".
-- Add an **Open listing →** button (matching Home's Needs attention) to Scheduled draft publishing rows and publish history entries.
