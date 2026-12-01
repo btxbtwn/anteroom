@@ -409,11 +409,8 @@ def test_hosted_account_settings_distinguish_publishing_and_cloud(
     assert depop["publishing"]["connected"] is None
     assert "needs_sign_in" not in depop["publishing"]
     assert "Settings → Connections" in depop["publishing"]["note"]
-    assert depop["cloud_session"] == {
-        "state": cloud_state,
-        "needs_sign_in": cloud_state != "signed_in",
-        "used_for": ["sales_checks", "imports", "standalone_delists"],
-    }
+    # Depop has no cloud session any more (#2523): even a leftover row is not reported.
+    assert "cloud_session" not in depop
 
     poshmark = markets["poshmark"]
     assert poshmark["publishing"]["connection"] == poshmark_connection
