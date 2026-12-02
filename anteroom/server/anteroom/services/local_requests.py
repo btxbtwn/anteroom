@@ -16,7 +16,7 @@ from anteroom.config import CORS_ORIGINS, LEGACY_APP_NAME, extension_source_dir,
 logger = logging.getLogger(__name__)
 
 # Anteroom Bridge on the Chrome Web Store.
-STORE_BRIDGE_ID = "empinkdlhndpfoigoipbiiofaeepcheo"
+STORE_BRIDGE_ID = "pdpgcemeaaldpbncpaejkoebenjfdofe"
 # Further Bridge IDs, comma-separated, for a developer who loads the extension
 # unpacked from a folder Anteroom does not know about.
 EXTRA_IDS_ENV = "ANTEROOM_BRIDGE_EXTENSION_IDS"
