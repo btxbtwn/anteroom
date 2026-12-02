@@ -180,6 +180,9 @@ class ReviewedGapsTest(unittest.TestCase):
         for rows in ("none", {"a": 1}, 3):
             wrote = {"ebay_specifics": {"variations": {"aspects": ["Size"], "rows": rows}}}
             self.assertEqual(keep_trusted_skus(wrote, saved), saved)
+        plain: list[str] = []
+        keep_trusted_skus({"title": "Tee"}, {"depop_specifics": {"sku": "D"}}, kept=plain)
+        self.assertEqual(plain, [])  # only the SKU came back, no rows
         # Rows without a SKU can still go, and new ones come without a SKU.
         names = []
         kept = keep_trusted_skus(listing(("M", "B"), ("S", "A"), ("XL", "X")), saved, kept=names)
