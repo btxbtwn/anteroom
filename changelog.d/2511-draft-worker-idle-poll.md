@@ -1,0 +1,1 @@
+- Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
