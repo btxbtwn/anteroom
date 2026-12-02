@@ -34,7 +34,10 @@ def prepare_listing_snapshot(
         conv, listing_json, lambda box_id: cost_share(get_box(db, box_id)),
         prefer_listing_category=prefer_listing_category,
     )
-    _apply_registry(snapshot, listing_json, notes, RegistryService(db), selected_fillable_platforms())
+    registry = RegistryService(db)
+    category_path = snapshot.get("category_path")
+    registry.preload({category_path} if category_path else set())
+    _apply_registry(snapshot, listing_json, notes, registry, selected_fillable_platforms())
     return stock_locations.apply(db, conv, snapshot)
 
 
