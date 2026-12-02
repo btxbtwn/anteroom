@@ -42,7 +42,7 @@ MAX_GAPS_PER_ROUND = 50
 GAP_FILL_SYSTEM = (
     "You fill missing Anteroom listing fields from photo analysis and seller evidence. "
     "Return ONLY a fenced JSON block with this exact shape:\n"
-    '{"missing_fields":[{"marketplace":"general","field":"SKU","value":"..."}]}\n\n'
+    '{"missing_fields":[{"marketplace":"general","field":"Color","value":"..."}]}\n\n'
     "Rules:\n"
     "- Fill ONLY the listed fields. Do not rewrite unrelated listing values.\n"
     "- Use marketplace ids and field names exactly as listed.\n"
@@ -206,7 +206,7 @@ def build_missing_fields_request(listing: dict, gaps: list[dict[str, Any]], evid
         "Generate values for ONLY these fields from the photos and current listing. "
         "Do not rewrite the rest of the listing.\n\n"
         "Reply with JSON in this exact shape:\n\n"
-        '```json\n{"missing_fields":[{"marketplace":"general","field":"SKU","value":"..."}]}\n```\n\n'
+        '```json\n{"missing_fields":[{"marketplace":"general","field":"Color","value":"..."}]}\n```\n\n'
         "Use the marketplace ids and field names exactly as listed.\n\n"
         f"Empty fields ({len(gaps[:MAX_GAPS_PER_ROUND])} shown):\n"
         + "\n".join(lines)

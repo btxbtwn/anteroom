@@ -1,0 +1,258 @@
+"""The listing agent never invents, replaces or clears a SKU (#2630).
+
+A SKU is inventory data the seller types or an import brings in. Generation,
+regeneration, gap filling and every chat reply shape keep each SKU exactly as
+saved; only a chat message in which the seller typed the value itself lets the
+model copy that value in. Direct seller edits still set and clear SKUs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from worker_sessions import worker_sessions
+
+from anteroom.database import Base
+import anteroom.main  # noqa: F401  (registers every commit listener before the first commit)
+from anteroom.repositories.queries import ConversationRepo, ListingRepo
+from anteroom.services import chat_listing, listing_persistence
+from anteroom.services.listing_editor import save_listing_edit
+from anteroom.services.listing_generate import persist_generated_listing, persist_generated_listing_with_repair
+from anteroom.services.sku_guard import keep_trusted_skus, seller_typed_sku
+
+
+LISTING = {"title": "M&O GOLD S Graphic T-Shirt Green Tie-Dye Regular", "description": "Graphic tee.", "price": 18}
+
+
+class KeepTrustedSkusTest(unittest.TestCase):
+    def test_generated_skus_are_dropped_and_saved_ones_put_back_at_every_depth(self):
+        saved = {
+            "sku": "BIN4-001",
+            "depop_specifics": {"sku": ""},
+            "poshmark_specifics": {"poshmarkSku": "P-1", "inventoryRows": [
+                {"sizeSetId": "a", "sizeId": "S", "quantity": 1, "sku": "ROW-S"},
+                {"sizeSetId": "a", "sizeId": "M", "quantity": 1, "sku": ""},
+            ]},
+            "ebay_specifics": {"variations": {"rows": [{"values": {"Size": "M"}, "quantity": 1, "sku": "VAR-M"}]}},
+        }
+        candidate = {
+            "sku": "NIKE-M",
+            "depop_specifics": {"sku": "INVENTED", "material": ["Cotton"]},
+            # Reordered rows keep their own SKUs; a new row gets none.
+            "poshmark_specifics": {"inventoryRows": [
+                {"sizeSetId": "a", "sizeId": "M", "quantity": 2, "sku": "INVENTED-M"},
+                {"sizeSetId": "a", "sizeId": "S", "quantity": 1, "sku": "INVENTED-S"},
+                {"sizeSetId": "a", "sizeId": "L", "quantity": 1, "sku": "INVENTED-L"},
+            ]},
+            "ebay_specifics": {"variations": {"rows": [
+                {"values": {"Size": "M"}, "quantity": 3, "sku": "INVENTED"},
+                {"values": {"Size": "L"}, "quantity": 1, "sku": ""},
+            ]}},
+            "mercari_specifics": {"sku": "INVENTED"},
+        }
+        kept = keep_trusted_skus(candidate, saved)
+        self.assertEqual(kept["sku"], "BIN4-001")
+        self.assertEqual(kept["depop_specifics"], {"sku": "", "material": ["Cotton"]})
+        posh = kept["poshmark_specifics"]
+        self.assertEqual(posh["poshmarkSku"], "P-1")
+        self.assertEqual([(row["sizeId"], row.get("sku"), row["quantity"]) for row in posh["inventoryRows"]],
+                         [("M", "", 2), ("S", "ROW-S", 1), ("L", None, 1)])
+        rows = kept["ebay_specifics"]["variations"]["rows"]
+        self.assertEqual([(row["sku"], row["quantity"]) for row in rows], [("VAR-M", 3), ("", 1)])
+        self.assertEqual(kept["mercari_specifics"], {})
+
+    def test_a_replaced_or_removed_block_keeps_its_sku(self):
+        saved = {"depop_specifics": {"sku": "DEP-1", "material": ["Cotton"]}, "etsy_specifics": {"sku": "ETSY-1"}}
+        kept = keep_trusted_skus({"depop_specifics": None}, saved)
+        self.assertEqual(kept["depop_specifics"], {"sku": "DEP-1"})
+        self.assertEqual(kept["etsy_specifics"], {"sku": "ETSY-1"})
+
+    def test_a_row_is_matched_by_its_values_in_any_key_order(self):
+        saved = {"ebay_specifics": {"variations": {"rows": [
+            {"values": {"Size": "M", "Color": "Red"}, "sku": "V1"}]}}}
+        kept = keep_trusted_skus({"ebay_specifics": {"variations": {"rows": [
+            {"values": {"Color": "Red", "Size": "M"}, "sku": "V1", "id": "new"}]}}}, saved)
+        self.assertEqual(kept["ebay_specifics"]["variations"]["rows"][0]["sku"], "V1")
+
+    def test_a_dropped_parent_keeps_its_nested_skus(self):
+        saved = {"ebay_specifics": {"variations": {"sku": "BASE", "enabled": True}, "brand": "Nike"}}
+        kept = keep_trusted_skus({"ebay_specifics": {"brand": "Nike"}}, saved)
+        self.assertEqual(kept["ebay_specifics"], {"brand": "Nike", "variations": {"sku": "BASE"}})
+
+    def test_private_bookkeeping_keyed_by_path_is_not_a_sku(self):
+        evidence = {"depop_specifics.sku": {"value": "x", "quote": "y"}}
+        kept = keep_trusted_skus({"_native_field_evidence": evidence, "title": "Tee"}, {})
+        self.assertIs(kept["_native_field_evidence"], evidence)
+
+    def test_only_a_value_the_seller_typed_next_to_the_word_sku_is_allowed(self):
+        self.assertTrue(seller_typed_sku("sku: bin4-001")("bin4-001"))
+        self.assertFalse(seller_typed_sku("Size M. Add a SKU")("M"))
+        self.assertFalse(seller_typed_sku("Make it size M; also a sku")("M"))
+        typed = seller_typed_sku("Set the SKU to BIN4-001 please")
+        self.assertTrue(typed("BIN4-001"))
+        self.assertFalse(typed("BIN4-00"))
+        self.assertFalse(typed("BIN4-001-M"))
+        self.assertFalse(typed(""))
+        self.assertFalse(seller_typed_sku("Add a SKU")("NIKE-M"))
+        self.assertFalse(seller_typed_sku("Set the brand to Nike")("Nike"))
+        ask_chat = ('Fill these fields. Reply with JSON in this exact shape:\n'
+                    '{"missing_fields":[{"marketplace":"general","field":"SKU","value":"ABC-1"}]}')
+        self.assertFalse(seller_typed_sku(ask_chat)("ABC-1"))
+
+
+class ListingSkuTest(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.enterContext(worker_sessions(engine))
+        self.db = sessionmaker(bind=engine)()
+        self.addCleanup(self.db.close)
+        self.conv = ConversationRepo(self.db).create(title="New Listing")
+
+    def latest(self) -> dict:
+        return ListingRepo(self.db).get_revisions(self.conv.id)[0].listing_json
+
+    def save(self, listing: dict) -> None:
+        listing_persistence.save_revision(self.db, self.conv.id, listing, source="user_form")
+
+    def chat(self, reply: str, user_message: str) -> bool:
+        return chat_listing.apply_listing_payload(self.db, self.conv.id, reply, user_message=user_message)[1]
+
+    # Generation
+
+    def test_a_new_draft_without_a_seller_sku_stays_blank(self):
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+            **LISTING, "sku": "MO-GOLD-S", "depop_specifics": {"sku": "MO-GOLD-S"},
+            "poshmark_specifics": {"poshmarkSku": "MO-GOLD-S"}, "etsy_specifics": {"sku": "MO-1"},
+        })
+        self.assertNotIn("sku", saved)
+        self.assertNotIn("sku", saved.get("depop_specifics") or {})
+        self.assertFalse((saved.get("poshmark_specifics") or {}).get("poshmarkSku"))
+        self.assertNotIn("sku", saved.get("etsy_specifics") or {})
+
+    def test_regenerate_keeps_imported_and_seller_skus_and_marketplace_blanks(self):
+        self.save({**LISTING, "sku": "IMPORTED-7", "depop_specifics": {"sku": ""},
+                   "mercari_specifics": {"sku": "MERC-7"}})
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+            **LISTING, "sku": "MO-GOLD-S", "depop_specifics": {"sku": "MO-GOLD-S"},
+            "mercari_specifics": {"sku": "INVENTED"},
+        })
+        self.assertEqual(saved["sku"], "IMPORTED-7")
+        self.assertEqual(saved["depop_specifics"].get("sku"), "")
+        self.assertEqual(saved["mercari_specifics"].get("sku"), "MERC-7")
+
+    def test_regenerate_cannot_clear_a_saved_sku(self):
+        self.save({**LISTING, "sku": "IMPORTED-7", "depop_specifics": {"sku": "DEP-7"}})
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={**LISTING, "depop_specifics": {}})
+        self.assertEqual(saved["sku"], "IMPORTED-7")
+        self.assertEqual(saved["depop_specifics"].get("sku"), "DEP-7")
+
+    def test_a_sku_cleared_in_item_details_stays_clear_on_regenerate(self):
+        self.save({**LISTING, "sku": "OLD-1"})
+        ConversationRepo(self.db).write_notes(self.conv.id, json.dumps({"sku": ""}))
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={**LISTING, "sku": "OLD-1"})
+        self.assertNotIn("sku", saved)
+
+    def test_gap_filling_after_generation_cannot_add_a_sku(self):
+        async def fill(_provider, listing, **_kwargs):
+            return {**listing, "sku": "GAP-SKU", "depop_specifics": {**(listing.get("depop_specifics") or {}),
+                                                                       "sku": "GAP-SKU"}}
+
+        reply = f"```json\n{json.dumps(LISTING)}\n```"
+        with patch("anteroom.services.listing_generate._validation_blockers", return_value=[{"field": "x"}]), \
+                patch("anteroom.services.listing_generate.fill_validation_gaps", AsyncMock(side_effect=fill)):
+            saved = asyncio.run(persist_generated_listing_with_repair(self.conv.id, reply, object(),
+                                                                      final_announce=False))
+        self.assertNotIn("sku", saved)
+        self.assertNotIn("sku", saved.get("depop_specifics") or {})
+        self.db.expire_all()
+        self.assertNotIn("sku", self.latest())
+
+    # Chat
+
+    def test_chat_naming_sku_without_its_value_saves_no_sku_in_any_reply_shape(self):
+        replies = {
+            "patch": '```json\n[{"op":"replace","path":"/sku","value":"NIKE-M"},'
+                     '{"op":"add","path":"/depop_specifics/sku","value":"NIKE-M"}]\n```',
+            "parent block": '```json\n[{"op":"replace","path":"/depop_specifics",'
+                            '"value":{"material":["Wool"],"sku":"NIKE-M"}}]\n```',
+            "fields": json.dumps({"fields": [{"path": "sku", "value": "NIKE-M"},
+                                             {"path": "depop_specifics", "value": {"sku": "NIKE-M"}}]}),
+            "missing fields": json.dumps({"missing_fields": [
+                {"marketplace": "general", "field": "SKU", "value": "NIKE-M"},
+                {"marketplace": "depop", "field": "SKU", "value": "NIKE-M"}]}),
+            "full listing": f"```json\n{json.dumps({**LISTING, 'sku': 'NIKE-M', 'depop_specifics': {'sku': 'NIKE-M'}})}\n```",
+        }
+        for message in ("Add a SKU", "make up a sku for this", "What SKU should this have?"):
+            for shape, reply in replies.items():
+                for seller_sku in (None, "OLD-001"):
+                    with self.subTest(message=message, shape=shape, seller_sku=seller_sku):
+                        self.conv = ConversationRepo(self.db).create(title="SKU")
+                        original = {**LISTING, "depop_specifics": {"material": ["Cotton"]}}
+                        if seller_sku:
+                            original["sku"] = seller_sku
+                            original["depop_specifics"]["sku"] = seller_sku
+                        self.save(original)
+                        self.chat(reply, message)
+                        listing = self.latest()
+                        self.assertEqual(listing.get("sku"), seller_sku)
+                        self.assertEqual((listing.get("depop_specifics") or {}).get("sku"), seller_sku)
+
+    def test_chat_cannot_clear_a_saved_sku(self):
+        replies = (
+            '```json\n[{"op":"remove","path":"/sku"},{"op":"replace","path":"/depop_specifics/sku","value":""}]\n```',
+            json.dumps({"fields": [{"path": "sku", "clear": True}, {"path": "depop_specifics.sku", "value": ""}]}),
+            json.dumps({"missing_fields": [{"marketplace": "general", "field": "SKU", "value": ""}]}),
+        )
+        for reply in replies:
+            with self.subTest(reply=reply[:40]):
+                self.conv = ConversationRepo(self.db).create(title="SKU")
+                self.save({**LISTING, "sku": "OLD-001", "depop_specifics": {"sku": "DEP-1"}})
+                self.chat(reply, "clear the sku")
+                self.assertEqual(self.latest()["sku"], "OLD-001")
+                self.assertEqual(self.latest()["depop_specifics"]["sku"], "DEP-1")
+
+    def test_chat_keeps_a_deliberate_marketplace_blank(self):
+        self.save({**LISTING, "sku": "OLD-001", "depop_specifics": {"sku": "", "material": ["Cotton"]}})
+        self.chat('```json\n[{"op":"replace","path":"/depop_specifics/sku","value":"OLD-001"},'
+                  '{"op":"replace","path":"/title","value":"Tee"}]\n```', "Shorten the title")
+        listing = self.latest()
+        self.assertEqual(listing["title"], "Tee")
+        self.assertEqual(listing["depop_specifics"]["sku"], "")
+
+    def test_chat_copies_the_exact_sku_the_seller_typed(self):
+        replies = (
+            '```json\n[{"op":"replace","path":"/sku","value":"BIN4-001"}]\n```',
+            json.dumps({"fields": [{"path": "sku", "value": "BIN4-001"}]}),
+            json.dumps({"missing_fields": [{"marketplace": "general", "field": "SKU", "value": "BIN4-001"}]}),
+        )
+        for reply in replies:
+            with self.subTest(reply=reply[:40]):
+                self.conv = ConversationRepo(self.db).create(title="SKU")
+                self.save({**LISTING, "sku": "OLD-001"})
+                self.chat(reply, "Set the SKU to BIN4-001")
+                self.assertEqual(self.latest()["sku"], "BIN4-001")
+                # A value near the typed one is still the model's.
+                self.chat(reply.replace("BIN4-001", "BIN4-002"), "Set the SKU to BIN4-001")
+                self.assertEqual(self.latest()["sku"], "BIN4-001")
+
+    # Seller edits
+
+    def test_the_seller_still_sets_and_clears_skus_directly(self):
+        self.save({**LISTING, "sku": "OLD-001", "depop_specifics": {"sku": "DEP-1"}})
+        save_listing_edit(self.conv.id, {**LISTING, "sku": "NEW-002", "depop_specifics": {"sku": ""}}, self.db)
+        self.assertEqual(self.latest()["sku"], "NEW-002")
+        self.assertEqual(self.latest()["depop_specifics"].get("sku", ""), "")
+        save_listing_edit(self.conv.id, {**LISTING, "depop_specifics": {}}, self.db)
+        self.assertFalse(self.latest().get("sku"))
+
+
+if __name__ == "__main__":
+    unittest.main()
