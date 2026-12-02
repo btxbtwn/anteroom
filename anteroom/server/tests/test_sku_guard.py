@@ -173,13 +173,17 @@ class ReviewedGapsTest(unittest.TestCase):
                 wrote = listing(*rows)
                 wrote["ebay_specifics"]["variations"]["aspects"] = ["Color"]
                 wrote["ebay_specifics"]["brand"] = "Nike"
-                kept = keep_trusted_skus(wrote, saved)
+                names: list[str] = []
+                kept = keep_trusted_skus(wrote, saved, kept=names)
                 self.assertEqual(kept["ebay_specifics"], {**saved["ebay_specifics"], "brand": "Nike"})
+                self.assertEqual(names, ["eBay variations"])
         for rows in ("none", {"a": 1}, 3):
             wrote = {"ebay_specifics": {"variations": {"aspects": ["Size"], "rows": rows}}}
             self.assertEqual(keep_trusted_skus(wrote, saved), saved)
         # Rows without a SKU can still go, and new ones come without a SKU.
-        kept = keep_trusted_skus(listing(("M", "B"), ("S", "A"), ("XL", "X")), saved)
+        names = []
+        kept = keep_trusted_skus(listing(("M", "B"), ("S", "A"), ("XL", "X")), saved, kept=names)
+        self.assertEqual(names, [])
         self.assertEqual([(row["values"]["Size"], row.get("sku")) for row in kept["ebay_specifics"]["variations"]["rows"]],
                          [("M", "B"), ("S", "A"), ("XL", None)])
 
@@ -381,6 +385,23 @@ class ListingSkuTest(unittest.TestCase):
         listing = self.latest()
         self.assertEqual(listing["title"], "Tee")
         self.assertEqual(listing["depop_specifics"]["sku"], "")
+
+    def test_chat_says_when_rows_with_skus_were_kept_as_saved(self):
+        variations = {"aspects": ["Size"], "rows": [{"values": {"Size": "S"}, "quantity": 1, "sku": "A"},
+                                                     {"values": {"Size": "M"}, "quantity": 1, "sku": "B"}]}
+        replies = (
+            '```json\n[{"op":"remove","path":"/ebay_specifics/variations/rows/0"}]\n```',
+            json.dumps({"fields": [{"path": "ebay_specifics.variations",
+                                    "value": {"aspects": ["Size"], "rows": variations["rows"][1:]}}]}),
+        )
+        for reply in replies:
+            with self.subTest(reply=reply[:40]):
+                self.conv = ConversationRepo(self.db).create(title="SKU")
+                self.save({**LISTING, "ebay_specifics": {"variations": variations}})
+                self.chat(reply, "remove the size S variation")
+                self.assertEqual(self.latest()["ebay_specifics"]["variations"], variations)
+                notes = [m.text for m in ConversationRepo(self.db).get_messages(self.conv.id) if m.role == "system"]
+                self.assertTrue(any("Kept eBay variations as saved" in note and "editor" in note for note in notes), notes)
 
     def test_chat_copies_the_exact_sku_the_seller_typed(self):
         replies = (

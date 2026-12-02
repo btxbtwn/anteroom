@@ -61,7 +61,8 @@ def save_listing_revision(
     revisions = ListingRepo(db).get_revisions(conv_id)
     previous = revisions[0].listing_json if revisions else {}
     # Chat may rewrite copy, but SKUs belong to the seller.
-    stamped = keep_trusted_skus(stamped, previous, allowed=seller_typed_sku(user_message))
+    kept: list[str] = []
+    stamped = keep_trusted_skus(stamped, previous, allowed=seller_typed_sku(user_message), kept=kept)
     previous_size = None
     if revisions and isinstance(revisions[0].listing_json, dict):
         previous_size = revisions[0].listing_json.get("size")
@@ -84,6 +85,7 @@ def save_listing_revision(
         depop_notes=depop_notes,
     )
     _sync_category_override(db, conv_id, revision.listing_json)
+    _note_kept_rows(db, conv_id, kept)
     if revision.listing_json.get("sku") != previous.get("sku"):
         # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
         from anteroom.services.vendoo_import import merge_note_changes
@@ -372,7 +374,8 @@ def apply_listing_payload(
             return None, False
         updated = copy.deepcopy(latest_listing)
         apply_field_updates(updated, listing_commands)
-        updated = keep_trusted_skus(updated, latest_listing, allowed=seller_typed_sku(user_message))
+        kept: list[str] = []
+        updated = keep_trusted_skus(updated, latest_listing, allowed=seller_typed_sku(user_message), kept=kept)
         from anteroom.services.listing_editor import save_listing_edit
         from anteroom.repositories.queries import RevisionConflict
 
@@ -387,6 +390,7 @@ def apply_listing_payload(
             db.rollback()
             ConversationRepo(db).add_message(conv_id, "system", str(exc.detail), provider="system", model="")
             return commands, False
+        _note_kept_rows(db, conv_id, kept)
         ConversationRepo(db).add_message(
             conv_id, "system", "Saved those field changes to the listing.", provider="system", model="",
         )
@@ -466,6 +470,13 @@ def apply_listing_payload(
 
 def _system_note(db: Session, conv_id: str, text: str) -> None:
     ConversationRepo(db).add_message(conv_id, "system", text, provider="system", model="")
+
+
+def _note_kept_rows(db: Session, conv_id: str, kept: list[str]) -> None:
+    """Tell the seller which rows chat could not change because they hold SKUs."""
+    if kept:
+        _system_note(db, conv_id, f"Kept {', '.join(dict.fromkeys(kept))} as saved because rows with SKUs "
+                                  "were removed or renamed. Change those rows in the editor.")
 
 
 def _save_repaired_listing(db: Session, conv_id: str, repaired: dict) -> bool:

@@ -142,16 +142,26 @@ def _block_skus(saved: dict) -> dict:
     return {key: copy.deepcopy(value) for key, value in saved.items() if is_sku_key(key) or _holds_sku(value)}
 
 
+_MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
+
+
+def _note_kept(kept: list[str] | None, market: str, key: object) -> None:
+    if kept is not None:
+        kept.append(f"{_MARKET_NAMES.get(market, market)} {str(key).replace('_', ' ')}".strip())
+
+
 class _RowsChanged(Exception):
     """Rows holding saved SKUs were deleted or renamed, so it is unclear whose SKU is whose."""
 
 
-def _settle(candidate: object, trusted: object, allowed, market: str = "", *, row: bool = False, whole: bool = False) -> object:
+def _settle(candidate: object, trusted: object, allowed, market: str = "", *, row: bool = False, whole: bool = False,
+            kept: list[str] | None = None) -> object:
     """``candidate`` with every SKU inside it put back to ``trusted``'s.
 
     ``whole`` marks the listing and each marketplace block. When rows with saved
     SKUs were deleted or renamed, the saved field at that level stays as it was,
-    so eBay's variation choices and rows stay in step.
+    so eBay's variation choices and rows stay in step, and its name goes into
+    ``kept``.
     """
     if isinstance(candidate, dict):
         saved = trusted if isinstance(trusted, dict) else {}
@@ -170,11 +180,12 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
                 block = not market and str(key).endswith("_specifics")
                 inner = key.removesuffix("_specifics") if block else market
                 try:
-                    out[key] = _settle(value, saved.get(key, _MISSING), allowed, inner, whole=block)
+                    out[key] = _settle(value, saved.get(key, _MISSING), allowed, inner, whole=block, kept=kept)
                 except _RowsChanged:
                     if not whole:
                         raise
                     out[key] = copy.deepcopy(saved[key])
+                    _note_kept(kept, market, key)
             else:
                 out[key] = value
         for key, previous in saved.items():
@@ -184,12 +195,13 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
                 if not whole:
                     raise _RowsChanged
                 out[key] = copy.deepcopy(previous)
+                _note_kept(kept, market, key)
             elif not out.get(key) and _holds_sku(previous):
                 out[key] = _block_skus(previous) if not market and isinstance(previous, dict) else copy.deepcopy(previous)
             elif isinstance(previous, dict) and not isinstance(out.get(key), dict):
-                kept = _block_skus(previous)
-                if kept:
-                    out[key] = kept
+                skus = _block_skus(previous)
+                if skus:
+                    out[key] = skus
         return out
     if isinstance(candidate, list):
         saved_rows = trusted if isinstance(trusted, list) else []
@@ -204,22 +216,25 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
             matches = [left.pop()]  # The only row, changed: its SKU has nowhere else to go.
         if _holds_sku(left):
             raise _RowsChanged
-        settled = [_settle(item, match, allowed, market, row=True) for item, match in zip(candidate, matches, strict=True)]
+        settled = [_settle(item, match, allowed, market, row=True, kept=kept) for item, match in zip(candidate, matches, strict=True)]
         return settled
     return candidate
 
 
-def keep_trusted_skus(candidate: dict, trusted: dict | None, *, allowed=_never) -> dict:
+def keep_trusted_skus(candidate: dict, trusted: dict | None, *, allowed=_never,
+                      kept: list[str] | None = None) -> dict:
     """Return ``candidate`` with every SKU equal to ``trusted`` (the saved listing).
 
     ``allowed`` names the values the seller typed (see :func:`seller_typed_sku`);
     a candidate SKU equal to one of them may stand. Private keys such as
     ``_native_field_evidence`` are bookkeeping keyed by path, not listing
-    fields, and pass through unchanged.
+    fields, and pass through unchanged. When rows holding saved SKUs were
+    deleted or renamed, the field holding them stays as saved and its name
+    (``"eBay variations"``) is added to ``kept``.
     """
     def public(listing: dict) -> dict:
         return {key: value for key, value in listing.items() if not str(key).startswith("_")}
 
-    settled = _settle(public(candidate), public(trusted if isinstance(trusted, dict) else {}), allowed, whole=True)
+    settled = _settle(public(candidate), public(trusted if isinstance(trusted, dict) else {}), allowed, whole=True, kept=kept)
     assert isinstance(settled, dict)
     return {**settled, **{key: value for key, value in candidate.items() if str(key).startswith("_")}}
