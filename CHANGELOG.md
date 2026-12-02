@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1402 — 2026-12-02
+
+- Fixed Anteroom Bridge's Chrome Web Store link and automated store release ID (`pdpgcemeaaldpbncpaejkoebenjfdofe`) so Chrome Web Store releases and install links reach the published extension.
+- Stopped cancelling in-review Chrome Web Store submissions when newer changes land, and stopped prompting web sellers to update Bridge before a required capability is missing.
+
 ## 0.1.1401 — 2026-12-02
 
 - Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
