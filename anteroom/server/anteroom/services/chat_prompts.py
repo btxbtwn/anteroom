@@ -13,6 +13,7 @@ from anteroom.services.chat_citations import (
     expand_citations_for_provider,
 )
 from anteroom.services.comp_research import research_sold_comps
+from anteroom.services.user_settings import generation_comps_enabled
 from anteroom.services.photo_store import photo_store
 from anteroom.services.generation_history import seller_history_prompt
 from anteroom.services.generation_feedback import feedback_prompt
@@ -136,7 +137,8 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
                 load_skill_rules,
                 f"{user_message_text}\n{photo_analysis_text}\n{seller_item_details(notes)}",
             )
-            comps_text = await research_sold_comps(photo_analysis_text, evidence)
+            if await asyncio.to_thread(generation_comps_enabled):
+                comps_text = await research_sold_comps(photo_analysis_text, evidence)
             if comps_text:
                 await in_worker_session(lambda db: ConversationRepo(db).add_message(
                     conv_id, "system", comps_text, provider="web-search", model="web-search"))

@@ -16,6 +16,7 @@ from anteroom.services.chat_prompts import (
     listing_generation_messages,
     load_skill_rules,
 )
+from anteroom.services.user_settings import generation_comps_enabled
 from anteroom.services.comp_research import (
     comps_search_available,
     comps_setup_note,
@@ -186,7 +187,10 @@ async def run_listing_generation(
         finally:
             timings[stage] = round(time.monotonic() - started, 2)
 
-    comps_on = comps_search_available()
+    # Comps are an opt-in: with the setting off, no comps search or quick
+    # identity read starts, and no setup note is posted.
+    comps_wanted = await asyncio.to_thread(generation_comps_enabled)
+    comps_on = comps_wanted and comps_search_available()
     comps_task: asyncio.Task | None = None
     comps_brand = ""
 
@@ -297,7 +301,7 @@ async def run_listing_generation(
         if comps_on:
             if comps_task is None:
                 start_comps(research_sold_comps(prompt_analysis, evidence), "")
-        else:
+        elif comps_wanted:
             # Nothing connected can search. Surface that in chat so the SOLD
             # COMPS card does not silently disappear.
             comps_text = comps_setup_note()

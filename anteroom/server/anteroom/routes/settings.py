@@ -6,7 +6,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 if TYPE_CHECKING:
     from anteroom.providers.anthropic_api import AnthropicAPIProvider
@@ -1549,3 +1549,24 @@ def put_listing_warnings(body: ListingWarningsConfig):
         return {"ok": True, **set_listing_warnings(body.model_dump(exclude_none=True))}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+class GenerationCompsConfig(BaseModel):
+    enabled: StrictBool
+
+
+@router.get("/generation-comps")
+def get_generation_comps_route():
+    from anteroom.services.user_settings import get_generation_comps
+
+    return {"ok": True, **get_generation_comps()}
+
+
+@router.put("/generation-comps")
+def put_generation_comps(body: GenerationCompsConfig):
+    from anteroom.services.user_settings import set_generation_comps
+
+    try:
+        return {"ok": True, **set_generation_comps(body.enabled)}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
