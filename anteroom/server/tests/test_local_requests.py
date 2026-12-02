@@ -46,7 +46,7 @@ def test_untrusted_host_cannot_read_pairing_token(host):
     {},
     {"Origin": "http://127.0.0.1:4318", "Sec-Fetch-Site": "same-origin"},
     {"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-site"},
-    {"Origin": "chrome-extension://empinkdlhndpfoigoipbiiofaeepcheo"},
+    {"Origin": "chrome-extension://pdpgcemeaaldpbncpaejkoebenjfdofe"},
 ])
 def test_local_app_cli_and_extension_can_read_health(headers):
     assert TestClient(app).get("/api/health", headers=headers).status_code == 200

@@ -20,7 +20,7 @@ export interface ChromeBridge {
   notice: ChromeBridgeNotice;
   connected: boolean;
   pending: boolean;
-  /** The installed Bridge is older than this site and should be updated. */
+  /** The installed Bridge lacks required capabilities and should be updated. */
   outdated: boolean;
   /** A Connect or Disconnect is waiting for Chrome. */
   busy: boolean;

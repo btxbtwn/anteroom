@@ -15,13 +15,12 @@ describe("chromeNotice", () => {
     expect(notice.action).toBeUndefined();
   });
 
-  it("asks for an update from Chrome Web Store when Chrome runs older Bridge code than this site", () => {
-    // Fixes in the Bridge reach Chrome only when its copy is updated and reloaded.
+  it("keeps an older capable Bridge connected without prompting for unpublished manifest bumps", () => {
+    // Manifest bumps land on main before the Chrome Web Store finishes review, so capability checks gate updates.
     const notice = chromeNotice({ ...bridge("connected", ["marketplace.actions", "marketplace.promotions"]), extensionVersion: "0.2.9" }, false);
-    expect(notice.button).toBe("Update Bridge");
-    expect(notice.message.join(" ")).toContain(`Anteroom Bridge 0.2.9 is older than this site’s ${BRIDGE_VERSION}`);
-    expect(notice.message.join(" ")).toContain("Chrome Web Store");
-    expect(notice.action).toEqual({ label: "Open Chrome Web Store", href: CHROME_WEB_STORE_URL });
+    expect(notice.button).toBe("Chrome connected");
+    expect(notice.message.join(" ")).toContain("Anteroom Bridge 0.2.9");
+    expect(notice.action).toBeUndefined();
   });
 
   it("accepts a Bridge newer than this site", () => {

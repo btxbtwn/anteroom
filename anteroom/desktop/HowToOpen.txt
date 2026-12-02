@@ -11,7 +11,7 @@ Anteroom
 4. In Settings → Connections, connect eBay or Etsy directly.
 5. Optional (for Poshmark, Mercari, and Depop): install Anteroom Bridge from the
    Chrome Web Store:
-     https://chromewebstore.google.com/detail/empinkdlhndpfoigoipbiiofaeepcheo
+     https://chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe
    Then click Connect Chrome in Settings → Connections and sign in to your
    marketplaces in Chrome.
 6. Create a listing and drop in your photos.
