@@ -109,6 +109,8 @@ for path, handler, methods in (
     ('/shipping-presets/{preset_id}/apply', settings.apply_shipping_preset, ['POST']),
     ('/listing-warnings', settings.get_listing_warnings_route, ['GET']),
     ('/listing-warnings', settings.put_listing_warnings, ['PUT']),
+    ('/generation-comps', settings.get_generation_comps_route, ['GET']),
+    ('/generation-comps', settings.put_generation_comps, ['PUT']),
 ):
     router.add_api_route(path, handler, methods=methods)
 

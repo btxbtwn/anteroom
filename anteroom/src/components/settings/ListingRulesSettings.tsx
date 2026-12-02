@@ -345,3 +345,28 @@ export function ListingWarningsSection() {
     </SettingsSection>
   );
 }
+
+export function GenerationCompsSection() {
+  const queryClient = useQueryClient();
+  const { data, isPending } = useQuery({ queryKey: ["settings-generation-comps"], queryFn: api.settings.generationComps });
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api.settings.setGenerationComps(enabled),
+    onSuccess: (payload) => queryClient.setQueryData(["settings-generation-comps"], payload),
+  });
+  const unavailable = data ? !data.available : false;
+  return (
+    <SettingsSection id="generation-comps" title="Comps">
+      <SettingsRow
+        id="generation-comps-switch"
+        title="Sold and live comps during generation"
+        description="Searches recent sold and active listings while writing each listing, to set its price. Off by default: each generation makes extra AI web searches and takes longer. Search sold comps in Regenerate works either way."
+        inlineControl
+        control={<Switch aria-label="Sold and live comps during generation" checked={Boolean(data?.enabled)}
+          disabled={isPending || save.isPending || unavailable}
+          onCheckedChange={(checked) => save.mutate(checked === true)} />}
+      />
+      {data?.unavailable_reason ? <SettingsNote>{data.unavailable_reason}</SettingsNote> : null}
+      {save.isError ? <SettingsNote tone="error">{errorText(save.error)}</SettingsNote> : null}
+    </SettingsSection>
+  );
+}

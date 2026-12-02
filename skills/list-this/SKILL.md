@@ -74,7 +74,7 @@ When made: {when_made}
 
 ## Side Effects
 
-- **External network calls**: `web_search` used for comp research
+- **External network calls**: `web_search` used for comp research when the seller asked for comps
 - **Read-only operations**: Analyzes images, does not modify them
 - **Local file write when path is available**: Save the final result as `listing.json` for standard listings or `listing.md` for Etsy digital download listings in the resolved photo folder
 - **Stateless listing logic**: Each listing generation is independent apart from the optional local file save
@@ -125,6 +125,7 @@ Measurement fallback rules:
 - `size` and marketplace size fields must be a clean dropdown value only (`10`, `M`, `30`) — never waist x inseam (`30x29`), and never prefix with `approx`, `approximately`, `about`, `around`, `est`, or `~`
 
 ### Step 4: Comp Checker
+In Anteroom, comps during generation are an opt-in the seller turns on in Settings → Listings → Comps, off by default. When Anteroom supplies no sold comps, do not search: price from the seller's recorded sales or the conservative estimated baseline below. A comps search the seller starts (Regenerate → **Search sold comps**) always runs.
 Follow [Comp research](references/comp-research.md) for sold and active listing searches.
 Use `web_search` with query pattern: `"{brand} {item type} sold comps"`, and search active listings separately.
 Apply the PRICING Formula below.
@@ -360,7 +361,7 @@ Before outputting ANY listing, verify:
 - [ ] **Brand confirmed:** From visible tag/label
 - [ ] **Size confirmed:** From visible tag/label or defensibly derived from measurements when no readable size tag exists
 - [ ] **Cross-check passed:** Extractor and verifier agree, or measurement fallback applied and documented
-- [ ] **Comps checked:** web_search used or baseline estimated
+- [ ] **Comps checked:** web_search used when the seller asked for comps, otherwise baseline estimated
 - [ ] **Title formula:** `{BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}` followed EXACTLY
 - [ ] **Title size matches the size field:** the same value, character for character (men's bottoms: `34`, not `34x34`)
 - [ ] **Condition is a general value and is not blank** (`Pre-Owned - Good`, `New With Tags/Box`, and the other values in `references/anteroom-dropdown-options.md`)
@@ -472,7 +473,7 @@ Before outputting ANY listing, verify:
 
 ## Notes
 
-- Use web search for comps. Anteroom uses the web search of the model that writes the listing (ChatGPT, Cursor or MiMo), and falls back to Brave Search when that search fails, times out, or returns fewer than three sold or active listings and a key is saved.
+- Use web search for comps only when the seller asked for them (in Anteroom, the Comps setting). Anteroom uses the web search of the model that writes the listing (ChatGPT, Cursor or MiMo), and falls back to Brave Search when that search fails, times out, or returns fewer than three sold or active listings and a key is saved.
 - Standard listing JSON output must be copy/paste friendly with a `json` code block
 - Etsy digital download output must be copy-pasteable plain text or markdown, not JSON
 - When the user provides a local path, save the final standard listing as `listing.json` or the Etsy digital download listing as `listing.md` in the resolved photo folder

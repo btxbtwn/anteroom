@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
-import type { ShippingPreset, ShippingPresets } from "../../api/listingRules";
+import type { GenerationComps, ShippingPreset, ShippingPresets } from "../../api/listingRules";
 import { ToastProvider } from "../ui/toast";
-import { ShippingPresetsSection } from "./ListingRulesSettings";
+import { GenerationCompsSection, ShippingPresetsSection } from "./ListingRulesSettings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -136,6 +136,62 @@ describe("ShippingPresetsSection removal", () => {
     } finally {
       await act(async () => root.unmount());
       client.clear();
+      host.remove();
+    }
+  });
+});
+
+describe("GenerationCompsSection", () => {
+  async function renderSection(payload: GenerationComps) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
+    });
+    client.setQueryData(["settings-generation-comps"], payload);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <GenerationCompsSection />
+        </QueryClientProvider>,
+      );
+    });
+    const toggle = host.querySelector<HTMLElement>('[aria-label="Sold and live comps during generation"]');
+    return { host, root, toggle: toggle! };
+  }
+
+  it("starts off and saves the seller's choice", async () => {
+    const save = vi.spyOn(api.settings, "setGenerationComps")
+      .mockResolvedValue({ ok: true, enabled: true, available: true, unavailable_reason: null });
+    const { host, root, toggle } = await renderSection({ ok: true, enabled: false, available: true, unavailable_reason: null });
+    try {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(toggle.hasAttribute("data-disabled")).toBe(false);
+      await act(async () => {
+        toggle.click();
+      });
+      expect(save).toHaveBeenCalledWith(true);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("explains why hosted sellers cannot turn it on yet", async () => {
+    const save = vi.spyOn(api.settings, "setGenerationComps");
+    const reason = "Sold and live comps during generation are not available on hosted plans yet.";
+    const { host, root, toggle } = await renderSection({ ok: true, enabled: false, available: false, unavailable_reason: reason });
+    try {
+      expect(toggle.hasAttribute("data-disabled")).toBe(true);
+      expect(host.textContent).toContain(reason);
+      await act(async () => {
+        toggle.click();
+      });
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
       host.remove();
     }
   });
