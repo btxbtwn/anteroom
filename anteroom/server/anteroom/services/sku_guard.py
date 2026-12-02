@@ -197,6 +197,7 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
                 out[key] = copy.deepcopy(previous)
                 _note_kept(kept, market, key)
             elif not out.get(key) and _holds_sku(previous):
+                _note_kept(kept, market, key)
                 out[key] = _block_skus(previous) if not market and isinstance(previous, dict) else copy.deepcopy(previous)
             elif isinstance(previous, dict) and not isinstance(out.get(key), dict):
                 skus = _block_skus(previous)

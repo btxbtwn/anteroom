@@ -393,6 +393,7 @@ class ListingSkuTest(unittest.TestCase):
             '```json\n[{"op":"remove","path":"/ebay_specifics/variations/rows/0"}]\n```',
             json.dumps({"fields": [{"path": "ebay_specifics.variations",
                                     "value": {"aspects": ["Size"], "rows": variations["rows"][1:]}}]}),
+            '```json\n[{"op":"remove","path":"/ebay_specifics/variations"}]\n```',
         )
         for reply in replies:
             with self.subTest(reply=reply[:40]):
