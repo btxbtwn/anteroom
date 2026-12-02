@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1401 — 2026-12-02
+
+- Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
+
 ## 0.1.1400 — 2026-12-02
 
 - Listing generation no longer searches sold and live comps unless you turn on **Sold and live comps during generation** in Settings → Listings → Comps. It starts off. On the Mac it uses your own AI provider. Hosted plans can't turn it on yet because it will cost extra Smart Credits, and that rate is still being reviewed. **Search sold comps** in Regenerate still works whenever you click it.

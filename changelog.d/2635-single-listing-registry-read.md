@@ -1,1 +1,0 @@
-- Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
