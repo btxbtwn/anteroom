@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.services import sales_ledger
-from anteroom.services.inventory_analytics import AnalyticsItem, load_rows
+from anteroom.services.inventory_analytics import AnalyticsInputs, AnalyticsItem, read_analytics_inputs, rows_from_inputs
 from anteroom.services.item_status import repeated_lines
 
 # Named as Mark as sold and the item's form name them. Refunds are not asked for:
@@ -79,14 +79,44 @@ def incomplete_from(ledger: list[dict]) -> list[dict]:
     )
 
 
-def records(db: Session, conversation_id: str | None = None, analytics_rows: list[AnalyticsItem] | None = None) -> list[dict]:
+def records(db: Session, conversation_id: str | None = None, analytics_rows: list[AnalyticsItem] | None = None,
+            *, release: bool = False) -> list[dict]:
     """Every line on the sales ledger. Vendoo's sales are read from the ledger too, where they were kept once."""
     from anteroom.services.vendoo_sales_archive import ensure_archived
 
     ensure_archived(db)
     # Reuse Analytics' cost basis, including box allocations and order quantities.
-    analytics_rows = load_rows(db, conversation_id) if analytics_rows is None else analytics_rows
-    return records_from_lines(read_sale_lines(db, conversation_id), analytics_rows)
+    if release and analytics_rows is None:
+        inputs, lines = read_report_inputs(db, conversation_id)
+    else:
+        inputs = read_analytics_inputs(db, conversation_id) if analytics_rows is None else None
+        lines = read_sale_lines(db, conversation_id)
+    if release:
+        from anteroom.database import end_read
+
+        end_read(db, keep=[*(inputs.paid if inputs is not None else ()), *(line for line, _title in lines)])
+    if inputs is not None:
+        analytics_rows = rows_from_inputs(inputs)
+    assert analytics_rows is not None
+    return records_from_lines(lines, analytics_rows)
+
+
+def read_report_inputs(db: Session, conversation_id: str | None = None) -> tuple[AnalyticsInputs, list]:
+    """Reuse ledger rows for stock and costs when the report already reads every sale."""
+    lines = None
+
+    def ledger_lines():
+        nonlocal lines
+        if lines is None:
+            lines = read_sale_lines(db, conversation_id)
+        return lines
+
+    def paid_lines():
+        return [line for line, _title in ledger_lines()
+                if line.conversation_id is not None and line.order_status in PAID_STATUSES]
+
+    inputs = read_analytics_inputs(db, conversation_id, load_paid=paid_lines)
+    return inputs, ledger_lines()
 
 
 def read_sale_lines(db: Session, conversation_id: str | None = None) -> list:

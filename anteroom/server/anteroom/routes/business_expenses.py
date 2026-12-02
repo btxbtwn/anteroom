@@ -2,7 +2,7 @@
 from datetime import UTC, date, timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -15,6 +15,7 @@ from anteroom.services.business_expenses import (
 )
 
 router = APIRouter(prefix="/api/business-expenses", tags=["business-expenses"])
+hosted_router = APIRouter(prefix="/api/business-expenses", tags=["business-expenses"])
 
 
 @router.get("")
@@ -70,14 +71,32 @@ def profit_report(start: date, end: date, mode: profit_and_loss.AccountingMode =
                   db: Session = Depends(get_db, scope="function")) -> list[profit_and_loss.CurrencyReport]:
     after = after.astimezone(UTC) if after else None
     before = before.astimezone(UTC) if before else None
+    return _profit_report(db, start, end, mode, after, before)
+
+
+def _profit_report(db: Session, start: date, end: date, mode: profit_and_loss.AccountingMode,
+                   after: AwareDatetime | None, before: AwareDatetime | None, *,
+                   release: bool = False) -> list[profit_and_loss.CurrencyReport]:
     if ((after and after.date() != start)
             or (before and (before - timedelta(microseconds=1)).date() != end)
             or (after and before and after >= before)):
         raise HTTPException(422, "Choose date and time boundaries for the same reporting period.")
     try:
-        return profit_and_loss.report(db, start, end, mode, after=after, before=before)
+        return profit_and_loss.report(db, start, end, mode, after=after, before=before, release=release)
     except sales_ledger.LedgerError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+@hosted_router.get("/profit-and-loss")
+async def hosted_profit_report(request: Request, start: date, end: date,
+                               mode: profit_and_loss.AccountingMode = "accrual",
+                               after: AwareDatetime | None = None,
+                               before: AwareDatetime | None = None) -> list[profit_and_loss.CurrencyReport]:
+    after = after.astimezone(UTC) if after else None
+    before = before.astimezone(UTC) if before else None
+    return await request.app.state.seller_reads.read(
+        f"profit:{start}:{end}:{mode}:{after}:{before}",
+        lambda db: _profit_report(db, start, end, mode, after, before, release=True))
 
 
 @router.get("/profit-and-loss.csv")

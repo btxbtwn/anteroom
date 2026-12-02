@@ -14,6 +14,7 @@ import math
 import statistics
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -128,6 +129,7 @@ def inventory_analytics(
     start: date | None = None,
     end: date | None = None,
     tz_name: str | None = None,
+    release: bool = False,
 ) -> dict[str, Any]:
     """Totals for ``range_id`` (``wtd``, ``mtd``, ``ytd``, ``7d``, ``30d``, ``90d``, ``12m``, ``all``, or ``custom``).
 
@@ -142,8 +144,17 @@ def inventory_analytics(
     clock = now or datetime.now(UTC)
     if clock.tzinfo is None:
         clock = clock.replace(tzinfo=UTC)
-    rows = load_rows(db) if rows is None else rows
-    return _range_payload(rows, _RangeInputs.read(db, rows), range_id, clock, start, end, tz_name=tz_name)
+    from anteroom.services.sales_records import incomplete_from, read_report_inputs
+
+    item_inputs, lines = read_report_inputs(db) if release and rows is None else (None, None)
+    if rows is None and item_inputs is None:
+        item_inputs = read_analytics_inputs(db)
+    inputs = _RangeInputs.read(db, release=release, lines=lines,
+                               keep=item_inputs.paid if item_inputs is not None else ())
+    if item_inputs is not None:
+        rows = rows_from_inputs(item_inputs)
+    assert rows is not None
+    return _range_payload(rows, inputs, incomplete_from(inputs.sale_records(rows)), range_id, clock, start, end, tz_name=tz_name)
 
 
 def analytics_ranges(
@@ -158,12 +169,16 @@ def analytics_ranges(
     for range_id in range_ids:
         if range_id not in ANALYTICS_RANGES:
             raise ValueError(range_id)
-    inputs = _RangeInputs.read(db, rows, release=True)
+    from anteroom.services.sales_records import incomplete_from
+
+    inputs = _RangeInputs.read(db, release=True)
+    sale_records = inputs.sale_records(rows)
+    incomplete = incomplete_from(sale_records)
     if out_ad_entries is not None:
         out_ad_entries.extend(inputs.ad_entries)
     if out_sale_records is not None:
-        out_sale_records.extend(inputs.sale_records)
-    return {range_id: _range_payload(rows, inputs, range_id, now) for range_id in range_ids}
+        out_sale_records.extend(sale_records)
+    return {range_id: _range_payload(rows, inputs, incomplete, range_id, now) for range_id in range_ids}
 
 
 @dataclass
@@ -171,12 +186,11 @@ class _RangeInputs:
     """What every range's totals read besides the listings; none of it depends on the range."""
 
     events: list[Any]
-    incomplete: list[dict[str, Any]]
     ad_entries: list[Any]
-    sale_records: list[dict[str, Any]]
+    lines: list[Any]
 
     @classmethod
-    def read(cls, db, rows: list[AnalyticsItem], *, release: bool = False) -> _RangeInputs:
+    def read(cls, db, *, release: bool = False, lines: list | None = None, keep=()) -> _RangeInputs:
         """Read the shared inputs; with ``release``, end the read transaction before calculating.
 
         The imported-sales archive check comes first: it can wait on a
@@ -185,21 +199,26 @@ class _RangeInputs:
         from anteroom.database import end_read
         from anteroom.services.ad_spend import list_entries
         from anteroom.services.sale_events import windows
-        from anteroom.services.sales_records import incomplete_from, read_sale_lines, records_from_lines
+        from anteroom.services.sales_records import read_sale_lines
         from anteroom.services.vendoo_sales_archive import ensure_archived
 
-        ensure_archived(db)
-        lines = read_sale_lines(db)
+        if lines is None:
+            ensure_archived(db)
+            lines = read_sale_lines(db)
         events = windows(db)
         ad_entries = list_entries(db)
         if release:
-            end_read(db, keep=[*(line for line, _title in lines), *ad_entries])
-        sale_records = records_from_lines(lines, rows)
-        return cls(events=events, incomplete=incomplete_from(sale_records), ad_entries=ad_entries, sale_records=sale_records)
+            end_read(db, keep=[*keep, *(line for line, _title in lines), *ad_entries])
+        return cls(events=events, ad_entries=ad_entries, lines=lines)
+
+    def sale_records(self, rows: list[AnalyticsItem]) -> list[dict[str, Any]]:
+        from anteroom.services.sales_records import records_from_lines
+
+        return records_from_lines(self.lines, rows)
 
 
 def _range_payload(
-    rows: list[AnalyticsItem], inputs: _RangeInputs, range_id: str, clock: datetime,
+    rows: list[AnalyticsItem], inputs: _RangeInputs, incomplete: list[dict[str, Any]], range_id: str, clock: datetime,
     start: date | None = None, end: date | None = None, *, tz_name: str | None = None,
 ) -> dict[str, Any]:
     from anteroom.services.ad_spend import summarize_ads
@@ -207,7 +226,6 @@ def _range_payload(
 
     payload = summarize(rows, range_id=range_id, now=clock, events=inputs.events, start=start, end=end, tz_name=tz_name)
     window_start, window_end = _window(range_id, clock, start, end, tz_name=tz_name)
-    incomplete = inputs.incomplete
     return {
         **payload,
         "incomplete_sales": incomplete,
@@ -259,6 +277,7 @@ def read_analytics_inputs(
     *,
     boxed_only: bool = False,
     box_id: str | None = None,
+    load_paid: Callable[[], list] | None = None,
 ) -> AnalyticsInputs:
     """Materialize the inputs so read-only callers can close before calculations.
 
@@ -275,19 +294,19 @@ def read_analytics_inputs(
     scoped = bool(conversation_id or boxed_only or box_id)
     version = None if scoped else _inputs_version(db)
     if version is None:
-        return _read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id)
+        return _read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id, load_paid=load_paid)
     shared, version = version
     if not shared or _holds_loaded_inputs(db):
         # This session wrote rows it has not committed, which may roll back, or
         # holds sales or boxes loaded earlier, which its read returns unrefreshed.
-        return _read_analytics_inputs(db, None)
+        return _read_analytics_inputs(db, None, load_paid=load_paid)
     key = db.user_id
     with _inputs_lock:
         kept = _inputs_cache.get(key)
         if kept is not None and kept[0] == version:
             _inputs_cache.move_to_end(key)
             return replace(kept[1])
-    inputs = _read_analytics_inputs(db, None)
+    inputs = _read_analytics_inputs(db, None, load_paid=load_paid)
     # Kept sales outlive this session: keep copies no session holds or expires.
     unbound = {line.id: _unbound(line) for line in inputs.paid}
     inputs = replace(inputs, paid=list(unbound.values()),
@@ -362,6 +381,7 @@ def _read_analytics_inputs(
     *,
     boxed_only: bool = False,
     box_id: str | None = None,
+    load_paid: Callable[[], list] | None = None,
 ) -> AnalyticsInputs:
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
@@ -429,7 +449,9 @@ def _read_analytics_inputs(
         ]
     box_share = {box.id: _money(box.landed / box.sellable) for box in box_rows if box.sellable}
 
-    if conv_ids is None:
+    if load_paid is not None:
+        paid = load_paid()
+    elif conv_ids is None:
         paid = read_paid_lines(db, None)
     else:
         paid = [line for batch in _id_batches(conv_ids) for line in read_paid_lines(db, set(batch))]
