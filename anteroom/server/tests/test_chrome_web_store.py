@@ -270,6 +270,8 @@ def test_missing_credentials_fail_before_any_network_request(tmp_path, monkeypat
 def test_workflow_checks_out_and_gates_the_same_commit_before_credentials():
     workflow = (ROOT / ".github/workflows/chrome-web-store.yml").read_text()
     assert "github.ref == 'refs/heads/main'" in workflow
+    assert "schedule:" in workflow
+    assert "github.event_name == 'schedule'" in workflow
     assert "github.event.workflow_run.event == 'push'" in workflow
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in workflow
     assert "ref: ${{ github.event.workflow_run.head_sha || github.sha }}" in workflow
