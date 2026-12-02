@@ -153,3 +153,13 @@ def citations_to_plain_text(prompt: str) -> str:
         return f"{citation.text}\nComment: {citation.comment}"
 
     return CITATION_LINK.sub(replace, prompt)
+
+
+def seller_words(prompt: str) -> str:
+    """Only what the seller typed: quoted messages go, the seller's comments on them stay."""
+
+    def replace(match: re.Match[str]) -> str:
+        citation = parse_citation_href(match.group(1))
+        return match.group(0) if citation is None else f"\n{citation.comment or ''}\n"
+
+    return CITATION_LINK.sub(replace, prompt)

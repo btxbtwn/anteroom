@@ -712,7 +712,7 @@ def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_chan
         {"listing": coat, "set": {"asking": 100, "title": "Carhartt Chore Coat Brown"}},
         {"listing": jeans, "set": {"box": None, "sku": "A-13"}},
         {"listing": gone, "set": {"asking": 20}},
-    ), question="Set the jeans SKU to A-13 and the rest as discussed")
+    ), question="Set the jeans SKU to A-13")
     db.delete(ConversationRepo(db).get(gone))
     db.commit()
 

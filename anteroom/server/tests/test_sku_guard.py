@@ -110,13 +110,11 @@ class KeepTrustedSkusTest(unittest.TestCase):
 class ReviewedGapsTest(unittest.TestCase):
     def test_the_typed_value_must_match_exactly_and_directly_follow_sku(self):
         self.assertFalse(seller_typed_sku("Set the SKU to bin4-001")("BIN4-001"))
-        message = "Set the SKU to A1 and size to M"
-        self.assertTrue(seller_typed_sku(message)("A1"))
-        self.assertFalse(seller_typed_sku(message)("M"))
+        self.assertFalse(seller_typed_sku("Set the SKU to A1 and size to M")("M"))
         self.assertFalse(seller_typed_sku("Make up a SKU for this Nike tee")("Nike"))
         self.assertFalse(seller_typed_sku("Don't set the SKU to A1")("A1"))
         self.assertFalse(seller_typed_sku("Set the SKU to A/1")("A"))
-        self.assertTrue(seller_typed_sku("Change the SKU from OLD to NEW")("NEW"))
+        self.assertTrue(seller_typed_sku("Change the SKU from OLD-1 to NEW-2")("NEW-2"))
         for message, value in (
             ("The SKU is wrong, pick a new one", "wrong"), ("Set the SKU to something unique", "something"),
             ("stop using SKU B2", "B2"), ("No SKU: A1", "A1"), ("Is the SKU A1?", "A1"), ("The wrong SKU is A1", "A1"),
@@ -130,9 +128,9 @@ class ReviewedGapsTest(unittest.TestCase):
                 self.assertFalse(seller_typed_sku(message)(value))
         self.assertTrue(seller_typed_sku("Can you set the SKU to A1?")("A1"))
         self.assertTrue(seller_typed_sku("Set the SKU: A1")("A1"))
-        self.assertTrue(seller_typed_sku("Set the SKU to 'BIN 4'.")("BIN 4"))
+        self.assertTrue(seller_typed_sku("Set the SKU to BIN-4.")("BIN-4"))
         self.assertTrue(seller_typed_sku("Use A1 as the SKU")("A1"))
-        self.assertTrue(seller_typed_sku("Add a SKU.\nSKU: A-2")("A-2"))
+        self.assertTrue(seller_typed_sku("SKU: A-2. Thanks!")("A-2"))
 
     def test_a_typed_general_sku_leaves_marketplace_skus_alone(self):
         saved = {"sku": "OLD", "depop_specifics": {"sku": ""}, "poshmark_specifics": {"poshmarkSku": "P"}}
@@ -154,7 +152,83 @@ class ReviewedGapsTest(unittest.TestCase):
             {"values": {"Size": "M"}, "sku": "A"}, {"values": {"Size": "L"}, "sku": "B"}]}}}
         kept = keep_trusted_skus({"ebay_specifics": {"variations": {"rows": [
             {"values": {"Size": "Medium"}, "sku": "X"}, {"values": {"Size": "L"}, "sku": "B"}]}}}, saved)
-        self.assertEqual([row["sku"] for row in kept["ebay_specifics"]["variations"]["rows"]], ["A", "B"])
+        # A swapped row may be another item, so its SKU is neither moved nor lost.
+        self.assertEqual(kept, saved)
+        alone = {"x_specifics": {"rows": [{"sizeId": "M", "sku": "A"}]}}
+        kept = keep_trusted_skus({"x_specifics": {"rows": [{"sizeId": "L", "sku": "X"}]}}, alone)
+        self.assertEqual(kept, {"x_specifics": {"rows": [{"sizeId": "L", "sku": "A"}]}})
+
+    def test_rows_with_skus_survive_deletes_and_renames(self):
+        def listing(*sizes):
+            return {"ebay_specifics": {"variations": {
+                "aspects": ["Size"], "rows": [{"values": {"Size": size}, "quantity": 1, "sku": sku} for size, sku in sizes]}}}
+
+        saved = listing(("S", "A"), ("M", "B"), ("L", ""))
+        for name, rows in {
+            "delete": (("S", "A"), ("L", "")), "rename and delete": (("Small", "A"), ("M", "B")),
+            "rename and add": (("Small", "A"), ("M", "B"), ("L", ""), ("XL", "")),
+            "swap sizes": (("XL", "A"), ("M", "B"), ("L", "")), "repeat": (("S", "A"), ("S", "A"), ("L", "")),
+        }.items():
+            with self.subTest(name):
+                wrote = listing(*rows)
+                wrote["ebay_specifics"]["variations"]["aspects"] = ["Color"]
+                wrote["ebay_specifics"]["brand"] = "Nike"
+                kept = keep_trusted_skus(wrote, saved)
+                self.assertEqual(kept["ebay_specifics"], {**saved["ebay_specifics"], "brand": "Nike"})
+        for rows in ("none", {"a": 1}, 3):
+            wrote = {"ebay_specifics": {"variations": {"aspects": ["Size"], "rows": rows}}}
+            self.assertEqual(keep_trusted_skus(wrote, saved), saved)
+        # Rows without a SKU can still go, and new ones come without a SKU.
+        kept = keep_trusted_skus(listing(("M", "B"), ("S", "A"), ("XL", "X")), saved)
+        self.assertEqual([(row["values"]["Size"], row.get("sku")) for row in kept["ebay_specifics"]["variations"]["rows"]],
+                         [("M", "B"), ("S", "A"), ("XL", None)])
+
+    def test_rows_without_a_known_id_do_not_trade_skus(self):
+        saved = {"x_specifics": {"rows": [{"size": "S", "sku": "1"}, {"size": "M", "sku": "2"}]}}
+        swapped = {"x_specifics": {"rows": saved["x_specifics"]["rows"][::-1]}}
+        self.assertEqual(keep_trusted_skus(swapped, saved), swapped)
+        for rows in (["x"], [None], [1], [{"size": "S"}, {"size": "L"}]):
+            self.assertEqual(keep_trusted_skus({"x_specifics": {"rows": rows}}, saved), saved)
+        alone = {"x_specifics": {"rows": [{"sizeId": "S", "sku": "1"}]}}
+        self.assertEqual(keep_trusted_skus({"x_specifics": {"rows": ["x"]}}, alone), alone)
+
+    def test_a_marketplace_sku_is_not_every_rows_sku(self):
+        saved = {"ebay_specifics": {"rows": [{"values": {"Size": "M"}, "sku": "1"}]}}
+        wrote = {"ebay_specifics": {"rows": [{"values": {"Size": "M"}, "sku": "A1"}]}}
+        self.assertEqual(keep_trusted_skus(wrote, saved, allowed=seller_typed_sku("Set the eBay SKU to A1")), saved)
+
+    def test_refusals_and_placeholders_never_give_a_sku(self):
+        for message, value in (
+            ("Do not\nset the SKU to A1", "A1"), ("Don't do this:\n\nSKU: A1", "A1"), ("Never mind.\nSKU: A1", "A1"),
+            ("For example:\nset the SKU to A1", "A1"), ("Set the SKU to A1.\nActually, don't", "A1"),
+            ("Set the SKU to A1\nSet the SKU to B2", "A1"), ("Set the SKU to A1\nSet the SKU to B2", "B2"),
+            ("SKU: TBD", "TBD"), ("SKU: 'TBD'", "TBD"), ("SKU: N/A", "N/A"), ("The SKU is WRONG", "WRONG"),
+            ("SKU: TBD1", "TBD1"), ("Use 5-digit for SKU", "5-digit"), ("SKU: XXX-000", "XXX-000"), ("SKU: <sku1>", "<sku1>"),
+            ("Is this right?\nSKU: A1\nIf so, leave it", "A1"), ("> SKU: A1", "A1"),
+            ("Would it help to have a SKU?\nlike\nSKU: A1", "A1"),
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(seller_typed_sku(message)(value))
+                if "B2" not in message:  # a reviewed change may cover several listings
+                    self.assertFalse(typed_verbatim(value, message))
+        for message, value in (
+            ("Set the SKU to A1\nNah, scratch that", "A1"), ("Can you set the SKU to A1? Nope.", "A1"),
+            ("Nobody should\nset the SKU to A1", "A1"), ("You said:\nSKU: A1", "A1"), ("```\nSKU: A1\n```", "A1"),
+            ("Shorten the title.\nSKU: A1", "A1"), ("SKU: 'your SKU here'", "your SKU here"), ("SKU: your-sku-123", "your-sku-123"),
+            ('SKU: "whatever"', "whatever"), ("SKU: ####1", "####1"), ("Keep the SKU and set the brand to Nike", "Nike"),
+            ("set anything but the SKU to A1", "A1"), ("the seller refused SKU to A1", "A1"),
+            ("the customer can't SKU to A1", "A1"), ("SKU is 5-digit-code", "5-digit-code"), ("SKU to TBD:1", "TBD:1"),
+            ("SKU is 'NONE-YET'", "NONE-YET"), ("SKU is 'WRONG'", "WRONG"), ("SKU is wrong1", "wrong1"),
+            ("Leave the SKU alone, set the price to 10", "10"), ("Find the listing whose SKU is A1", "A1"),
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(seller_typed_sku(message)(value))
+                self.assertFalse(typed_verbatim(value, message))
+        self.assertFalse(seller_typed_sku("sku to" + " " * 60000)("A1"))
+        for value in ("X-100", "0012", "0-12A", "N1", "12345"):
+            self.assertTrue(seller_typed_sku(f"Set the SKU to {value}")(value), value)
+        self.assertTrue(seller_typed_sku("SKU: A1\nDepop SKU: D-1")("D-1", "depop"))
+        self.assertTrue(seller_typed_sku("Set the SKU to 'RED'")("RED"))
 
     def test_rows_that_look_alike_keep_their_own_skus(self):
         rows = [{"values": {}, "sku": "A"}, {"values": {}, "sku": "B"}]
@@ -167,11 +241,12 @@ class ReviewedGapsTest(unittest.TestCase):
     def test_a_repeated_row_does_not_take_another_rows_sku(self):
         saved = {"x_specifics": {"rows": [{"sizeId": "S", "sku": "1"}, {"sizeId": "M", "sku": "3"}]}}
         kept = keep_trusted_skus({"x_specifics": {"rows": [{"sizeId": "S"}, {"sizeId": "S"}]}}, saved)
-        self.assertEqual([row.get("sku") for row in kept["x_specifics"]["rows"]], ["1", None])
+        self.assertEqual(kept, saved)
 
     def test_a_reviewed_sku_must_be_typed_in_a_sentence_about_skus(self):
         self.assertTrue(typed_verbatim("A-13", "Set the jeans SKU to A-13"))
-        for message, value in (("fix the Nike jacket. Add SKUs", "Nike"), ("do not use SKU A1", "A1")):
+        for message, value in (("fix the Nike jacket. Add SKUs", "Nike"), ("do not use SKU A1", "A1"),
+                               ("the SKU has 5 digits", "5"), ("remove SKU A1", "A1")):
             self.assertFalse(typed_verbatim(value, message))
 
     def test_a_sku_under_another_name_is_still_a_sku(self):

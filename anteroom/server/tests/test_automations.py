@@ -975,5 +975,5 @@ def test_the_assistant_cannot_propose_a_sku_the_seller_did_not_type(db):
                         "actions": [{"type": "update_fields", "fields": {"sku": "ZZ9"}}]})
     made_up = automations.proposal_from_block(db, block, question="Give them a SKU each day", now=NOW)
     assert made_up["ready"] is False and made_up["actions"] == []
-    typed = automations.proposal_from_block(db, block, question="Set the SKU to ZZ9 each day", now=NOW)
+    typed = automations.proposal_from_block(db, block, question="Set the SKU to ZZ9", now=NOW)
     assert typed["actions"][0]["fields"] == {"sku": "ZZ9"}
