@@ -21,53 +21,71 @@ import json
 import re
 
 _MISSING = object()
-_MARKET = r"(?P<{0}>ebay|etsy|poshmark|mercari|depop)"
-_SKU = r"\b(?i:skus?|custom\s+label)\b"
-_NEGATED = re.compile(r"\b(?:do\s+not|don['’]?t|never|not)\b", re.IGNORECASE)
+_MARKETS = "ebay|etsy|poshmark|mercari|depop"
+_SKU = r"(?:skus?|custom\s+label(?:\s+\(sku\))?)"
+_BEFORE = rf"(?:(?:the|my|its|this|a)\s+)?(?:(?P<before>{_MARKETS})(?:['’]s)?\s+|general\s+|listing\s+|item\s+)?"
+_INSIDE = rf"(?:\s+(?:on|for)\s+(?P<inside>{_MARKETS}))?"
+_VALUE = rf"(?P<value>.+?)(?:\s+(?:on|for)\s+(?P<after>{_MARKETS}))?(?:\s+please)?"
+_VERB = r"(?:(?:please|also|can\s+you|could\s+you)\s+)*(?:set|change|update|make|add|save|put|use)\s+"
+# The few ways of giving a SKU. Each must be the whole clause, so a question, a
+# refusal or a remark about a SKU never matches.
+_ASSIGNMENTS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"{_VERB}{_BEFORE}{_SKU}{_INSIDE}(?:\s+from\s+\S+)?(?:\s+(?:to|as)\s+|\s*[:=]\s*){_VALUE}",
+    rf"{_BEFORE}{_SKU}{_INSIDE}(?:\s+(?:is|to|should\s+be)\s+|\s*[:=]\s*){_VALUE}",
+    rf"{_VERB}(?P<value>.+?)\s+(?:as|for)\s+{_BEFORE}{_SKU}{_INSIDE}(?:\s+please)?(?P<after>)",
+))
 
 
 def is_sku_key(key: object) -> bool:
-    return isinstance(key, str) and key.casefold().endswith("sku")
+    if not isinstance(key, str):
+        return False
+    folded = re.sub(r"[^a-z]", "", key.casefold())
+    return folded.endswith("sku") or folded in {"customlabel", "skunumber"}
 
 
 def _blank(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+def _given_skus(message: str) -> set[tuple[str, str]]:
+    """Each (marketplace, SKU) the message gives; "" is the general SKU."""
+    given = set()
+    for clause in re.findall(r"(?:(?!\.(?:\s|$)|\s+and\s)[^\n;,!?])+[?]?", message):
+        clause = re.sub(r"^and\s+", "", clause.strip().lstrip(".").strip(), flags=re.IGNORECASE)
+        asks = clause.endswith("?")
+        for pattern in _ASSIGNMENTS:
+            match = pattern.fullmatch(clause.rstrip("?").strip())
+            if not match or (asks and not re.match(r"(?:please|can|could)\b", clause, re.IGNORECASE)):
+                continue
+            value = match["value"].strip()
+            quoted = len(value) > 2 and value[0] in "\"'“‘`" and value[-1] in "\"'”’`"
+            # An unquoted everyday word ("wrong", "something unique") is not a SKU.
+            if quoted or any(char.isdigit() for char in value) or (value.isupper() and " " not in value):
+                market = match["before"] or match["inside"] or match["after"] or ""
+                given.add((market.casefold(), value[1:-1] if quoted else value))
+            break
+    return given
+
+
 def seller_typed_sku(user_message: str):
-    """Whether the seller's own message assigns this exact SKU to this place.
+    """Whether the seller's own message gives this exact SKU to this place.
 
     "Set the SKU to A1" allows ``A1`` as the general SKU only; "Set the Depop
     SKU to A1" allows it on Depop only. Anything looser is the model's guess.
     """
     from anteroom.services.fill_log import is_missing_fields_request
 
-    message = "" if is_missing_fields_request(user_message or "") else user_message or ""
+    given = set() if is_missing_fields_request(user_message or "") else _given_skus(user_message or "")
 
     def allowed(value: object, market: str = "") -> bool:
-        if not isinstance(value, str) or not value.strip():
-            return False
-        literal = r"[\"'“‘`]?" + re.escape(value.strip()) + r"(?![\w-]|[./#]\w)[\"'”’`]?"
-        # A bare "SKU A1" needs a digit, or any next word would read as a SKU.
-        joiner = r"(?:(?i:to|is|as|should\s+be)\s+|[:=]\s*)"
-        if any(char.isdigit() for char in value):
-            joiner += "?"
-        before = rf"(?:\b(?i:{_MARKET.format('before')})(?:['’]s)?\s+)?"
-        after = rf"(?:\s+(?i:on|for)\s+(?i:{_MARKET.format('after')})\b)?"
-        inside = rf"(?:\s+(?i:on|for)\s+(?i:{_MARKET.format('inside')})\b)?"
-        patterns = (
-            rf"{before}{_SKU}{inside}\s*(?:(?i:from)\s+\S+\s+)?{joiner}{literal}{after}",
-            rf"(?<![\w./#-]){literal}\s+(?i:as|for)\s+(?:(?i:the|its|my)\s+)?{before}{_SKU}{inside}{after}",
-        )
-        for pattern in patterns:
-            for match in re.finditer(pattern, message):
-                sentence = re.split(r"[\n!?;]|\.\s", message[:match.start()])[-1]
-                named = match["before"] or match["inside"] or match["after"] or ""
-                if named.casefold() == market and not _NEGATED.search(sentence):
-                    return True
-        return False
+        return isinstance(value, str) and (market, value.strip()) in given
 
     return allowed
+
+
+def typed_verbatim(value: str, message: str) -> bool:
+    """Whether the message holds this whole SKU, for a change the seller reviews and applies."""
+    return bool(value) and re.search(rf"(?<![\w./#+:-]){re.escape(value)}(?![\w/#+:-]|\.\w)", message) is not None
 
 
 def _never(value: object, market: str = "") -> bool:
@@ -139,13 +157,15 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
             identity = _row_identity(saved_row)
             if identity is not _MISSING:
                 by_identity.setdefault(identity, saved_row)
+        kept_rows = {_row_identity(item) for item in candidate}
         settled = []
         for index, item in enumerate(candidate):
-            identity = _row_identity(item)
-            if identity is not _MISSING:
-                match = by_identity.get(identity, _MISSING)
-            else:
-                match = saved_rows[index] if index < len(saved_rows) else _MISSING
+            match = by_identity.get(_row_identity(item), _MISSING)
+            if match is _MISSING and index < len(saved_rows):
+                # A renamed row keeps its SKU, unless the row saved here only moved.
+                in_place = _row_identity(saved_rows[index])
+                if in_place is _MISSING or (len(candidate) == len(saved_rows) and in_place not in kept_rows):
+                    match = saved_rows[index]
             settled.append(_settle(item, match, allowed, market, row=True))
         return settled
     return candidate

@@ -696,6 +696,14 @@ def test_a_reply_with_changes_becomes_a_proposal_and_changes_nothing(workspace, 
     assert ConversationRepo(db).get(jeans).box_id == box
 
 
+def test_a_sku_the_seller_did_not_type_is_never_proposed(workspace, monkeypatch):
+    db, client = workspace
+    _box, jeans, _coat = (row.id for row in seed(db))
+    _response, saved = propose(client, monkeypatch, changes_reply({"listing": jeans, "set": {"sku": "LEVIS-34"}}),
+                               question="Give the jeans a SKU")
+    assert not saved.get("changes")
+
+
 def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_change(workspace, monkeypatch):
     db, client = workspace
     _box, jeans, coat = (row.id for row in seed(db))
@@ -704,7 +712,7 @@ def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_chan
         {"listing": coat, "set": {"asking": 100, "title": "Carhartt Chore Coat Brown"}},
         {"listing": jeans, "set": {"box": None, "sku": "A-13"}},
         {"listing": gone, "set": {"asking": 20}},
-    ))
+    ), question="Set the jeans SKU to A-13 and the rest as discussed")
     db.delete(ConversationRepo(db).get(gone))
     db.commit()
 

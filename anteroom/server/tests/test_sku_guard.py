@@ -117,6 +117,18 @@ class ReviewedGapsTest(unittest.TestCase):
         self.assertFalse(seller_typed_sku("Don't set the SKU to A1")("A1"))
         self.assertFalse(seller_typed_sku("Set the SKU to A/1")("A"))
         self.assertTrue(seller_typed_sku("Change the SKU from OLD to NEW")("NEW"))
+        for message, value in (
+            ("The SKU is wrong, pick a new one", "wrong"), ("Set the SKU to something unique", "something"),
+            ("stop using SKU B2", "B2"), ("No SKU: A1", "A1"), ("Is the SKU A1?", "A1"), ("The wrong SKU is A1", "A1"),
+            ("The SKU is A1?", "A1"), ("price 20 for my SKU", "20"), ("Set the SKU to BIN 4", "BIN"),
+            ("SKU is A1+B", "A1"), ("Set SKU to A1:B", "A1"), ("Set the Vinted SKU to A1", "A1"),
+            ("Set the SKU to A1 on Facebook", "A1"), ("On Depop set the SKU to A1", "A1"),
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(seller_typed_sku(message)(value))
+        self.assertTrue(seller_typed_sku("Can you set the SKU to A1?")("A1"))
+        self.assertTrue(seller_typed_sku("Set the SKU: A1")("A1"))
+        self.assertTrue(seller_typed_sku("Set the SKU to BIN 4.")("BIN 4"))
         self.assertTrue(seller_typed_sku("Use A1 as the SKU")("A1"))
         self.assertTrue(seller_typed_sku("Add a SKU.\nSKU: A-2")("A-2"))
 
@@ -134,6 +146,17 @@ class ReviewedGapsTest(unittest.TestCase):
         kept = keep_trusted_skus({"sku": "A1", "depop_specifics": {"sku": ""},
                                   "poshmark_specifics": {"poshmarkSku": ""}}, {"sku": "A1"})
         self.assertEqual(kept, {"sku": "A1", "depop_specifics": {}, "poshmark_specifics": {}})
+
+    def test_a_renamed_row_keeps_its_sku(self):
+        saved = {"ebay_specifics": {"variations": {"rows": [
+            {"values": {"Size": "M"}, "sku": "A"}, {"values": {"Size": "L"}, "sku": "B"}]}}}
+        kept = keep_trusted_skus({"ebay_specifics": {"variations": {"rows": [
+            {"values": {"Size": "Medium"}, "sku": "X"}, {"values": {"Size": "L"}, "sku": "B"}]}}}, saved)
+        self.assertEqual([row["sku"] for row in kept["ebay_specifics"]["variations"]["rows"]], ["A", "B"])
+
+    def test_a_sku_under_another_name_is_still_a_sku(self):
+        self.assertEqual(keep_trusted_skus({"ebay_specifics": {"customLabel": "X", "SKU Number": "X"}}, {}),
+                         {"ebay_specifics": {}})
 
     def test_dropped_rows_with_saved_skus_come_back(self):
         saved = {"ebay_specifics": {"variations": {"enabled": True, "rows": [
@@ -279,6 +302,28 @@ class ListingSkuTest(unittest.TestCase):
                 # A value near the typed one is still the model's.
                 self.chat(reply.replace("BIN4-001", "BIN4-002"), "Set the SKU to BIN4-001")
                 self.assertEqual(self.latest()["sku"], "BIN4-001")
+
+    def test_regenerate_keeps_a_sku_the_seller_gave_chat(self):
+        ConversationRepo(self.db).write_notes(self.conv.id, json.dumps({"sku": "A1"}))
+        self.save({**LISTING, "sku": "A1"})
+        self.chat('```json\n[{"op":"replace","path":"/sku","value":"B2"}]\n```', "Change the SKU from A1 to B2")
+        self.assertEqual(self.latest()["sku"], "B2")
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed=dict(LISTING))
+        self.assertEqual(saved["sku"], "B2")
+
+    def test_the_discovered_field_fill_cannot_write_a_sku(self):
+        from anteroom.services import listing_field_gaps
+
+        self.save({**LISTING, "sku": "A1"})
+        patches = [{"marketplace": "general", "field": "SKU", "value": "X"},
+                   {"marketplace": "depop", "field": "SKU", "value": "X"}]
+        with patch.object(listing_field_gaps.RegistryService, "merge_learned_fields", lambda *a: None), \
+                patch.object(listing_field_gaps, "collect_empty_discovered_fields", lambda *a: [{"field": "x"}]), \
+                patch.object(listing_field_gaps, "_request_missing_field_values", AsyncMock(return_value=patches)):
+            asyncio.run(listing_field_gaps.fill_listing_field_gaps(self.conv.id, self.latest(), object(), evidence=""))
+        self.db.expire_all()
+        self.assertEqual(self.latest()["sku"], "A1")
+        self.assertNotIn("sku", self.latest().get("depop_specifics") or {})
 
     # Seller edits
 

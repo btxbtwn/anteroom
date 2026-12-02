@@ -1,1 +1,1 @@
-- The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat can only save a SKU you typed yourself in your message.
+- The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat and the business assistant can only use a SKU you typed yourself.

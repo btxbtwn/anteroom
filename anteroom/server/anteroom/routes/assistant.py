@@ -194,10 +194,10 @@ def forget_memory(memory_id: str, db: Session = Depends(get_db, scope="function"
     return {"memories": assistant_memory.list_memories(db)}
 
 
-def _propose(block: str) -> dict | None:
+def _propose(block: str, question: str) -> dict | None:
     db = SessionLocal()
     try:
-        return assistant_changes.propose(db, block)
+        return assistant_changes.propose(db, block, question)
     finally:
         db.close()
 
@@ -270,7 +270,7 @@ async def _answer(
                     answer += note
                     run.publish(sse_data(note))
             elif kind == "changes":
-                changes = await asyncio.to_thread(_propose, text)
+                changes = await asyncio.to_thread(_propose, text, question)
                 if changes is None:
                     note = UNREADABLE_CHANGES
                 elif not answer.strip():

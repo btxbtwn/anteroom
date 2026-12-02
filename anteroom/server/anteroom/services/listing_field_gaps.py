@@ -1,6 +1,7 @@
 """Find and fill discovered marketplace fields still empty after generation."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from typing import Any
@@ -33,6 +34,7 @@ from anteroom.services.registry import (
     is_account_managed_field,
     is_learned_listing_field,
 )
+from anteroom.services.sku_guard import keep_trusted_skus
 
 log = logging.getLogger(__name__)
 
@@ -358,7 +360,8 @@ async def fill_listing_field_gaps(
             )
             break
 
-        updated = write_values_into_listing(current, patches[:MAX_PATCH_FIELDS])
+        updated = keep_trusted_skus(
+            write_values_into_listing(copy.deepcopy(current), patches[:MAX_PATCH_FIELDS]), current)
         expected_revision_id = await in_worker_session(
             _save_gap_round, conv_id, updated, patches[:MAX_PATCH_FIELDS], fingerprint, expected_revision_id)
         current = updated

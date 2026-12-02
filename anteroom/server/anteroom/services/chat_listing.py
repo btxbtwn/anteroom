@@ -73,6 +73,13 @@ def save_listing_revision(
         normalize_listing_dropdowns(candidate)
 
     preserving_locks(stamped, _normalize)
+    if stamped.get("sku") != previous.get("sku"):
+        # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
+        from anteroom.services.vendoo_import import merge_notes
+
+        conv = ConversationRepo(db).get(conv_id)
+        if conv:
+            conv.notes = merge_notes(conv.notes, {"sku": str(stamped.get("sku") or "")})
     if expected_revision_id is None:
         expected_revision_id = revisions[0].id if revisions else ""
     revision = listing_persistence.save_revision(db,
