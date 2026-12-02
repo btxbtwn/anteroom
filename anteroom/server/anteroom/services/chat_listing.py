@@ -41,6 +41,11 @@ def _is_sku_command(command: dict) -> bool:
     return is_sku_key(str(command.get("path") or "").strip(".").split(".")[-1])
 
 
+def _sku_market(name: object) -> str:
+    market = str(name or "").casefold()
+    return market if market in {"ebay", "etsy", "poshmark", "mercari", "depop"} else ""
+
+
 def save_listing_revision(
     db: Session, conv_id: str, listing: dict, *, operations: list[dict] | None = None,
     user_message: str = "",
@@ -116,7 +121,8 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
     # seller did not type.
     typed = seller_typed_sku(user_message)
     missing_fields = [field for field in missing_fields if not is_sku_key(
-        field_lookup_key(field.get("field") or "").replace(" ", "")) or typed(field.get("value"))]
+        field_lookup_key(field.get("field") or "").replace(" ", "")) or typed(
+            field.get("value"), _sku_market(field.get("marketplace")))]
 
     revisions = ListingRepo(db).get_revisions(conv_id)
     if not revisions:
@@ -321,7 +327,8 @@ def apply_listing_payload(
         # SKUs belong to the seller: chat sets one only to the value the seller typed.
         typed = seller_typed_sku(user_message)
         commands = [command for command in commands if not _is_sku_command(command)
-                    or (command.get("clear") is not True and typed(command.get("value")))]
+                    or (command.get("clear") is not True and typed(
+                        command.get("value"), _sku_market(str(command["path"]).split(".")[0].removesuffix("_specifics"))))]
         if not commands:
             ConversationRepo(db).add_message(
                 conv_id, "system", "No proposed field changes were accepted.", provider="system", model="",

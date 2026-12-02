@@ -21,7 +21,9 @@ import json
 import re
 
 _MISSING = object()
-_SKU_WORD = re.compile(r"\b(?:skus?|custom\s+label)\b", re.IGNORECASE)
+_MARKET = r"(?P<{0}>ebay|etsy|poshmark|mercari|depop)"
+_SKU = r"\b(?i:skus?|custom\s+label)\b"
+_NEGATED = re.compile(r"\b(?:do\s+not|don['’]?t|never|not)\b", re.IGNORECASE)
 
 
 def is_sku_key(key: object) -> bool:
@@ -33,25 +35,42 @@ def _blank(value: object) -> bool:
 
 
 def seller_typed_sku(user_message: str):
-    """Allow a SKU value only when the seller's own message contains it verbatim."""
+    """Whether the seller's own message assigns this exact SKU to this place.
+
+    "Set the SKU to A1" allows ``A1`` as the general SKU only; "Set the Depop
+    SKU to A1" allows it on Depop only. Anything looser is the model's guess.
+    """
     from anteroom.services.fill_log import is_missing_fields_request
 
-    message = user_message or ""
-    if not _SKU_WORD.search(message) or is_missing_fields_request(message):
-        return lambda value: False
+    message = "" if is_missing_fields_request(user_message or "") else user_message or ""
 
-    def allowed(value: object) -> bool:
+    def allowed(value: object, market: str = "") -> bool:
         if not isinstance(value, str) or not value.strip():
             return False
-        # The value follows the word SKU in the same sentence: "Set the SKU to BIN4-001".
-        literal = re.escape(value.strip())
-        pattern = rf"{_SKU_WORD.pattern}(?:(?!\.\s)[^\n!?;])*?(?<![\w-]){literal}(?![\w-])"
-        return re.search(pattern, message, re.IGNORECASE) is not None
+        literal = r"[\"'“‘`]?" + re.escape(value.strip()) + r"(?![\w-]|[./#]\w)[\"'”’`]?"
+        # A bare "SKU A1" needs a digit, or any next word would read as a SKU.
+        joiner = r"(?:(?i:to|is|as|should\s+be)\s+|[:=]\s*)"
+        if any(char.isdigit() for char in value):
+            joiner += "?"
+        before = rf"(?:\b(?i:{_MARKET.format('before')})(?:['’]s)?\s+)?"
+        after = rf"(?:\s+(?i:on|for)\s+(?i:{_MARKET.format('after')})\b)?"
+        inside = rf"(?:\s+(?i:on|for)\s+(?i:{_MARKET.format('inside')})\b)?"
+        patterns = (
+            rf"{before}{_SKU}{inside}\s*(?:(?i:from)\s+\S+\s+)?{joiner}{literal}{after}",
+            rf"(?<![\w./#-]){literal}\s+(?i:as|for)\s+(?:(?i:the|its|my)\s+)?{before}{_SKU}{inside}{after}",
+        )
+        for pattern in patterns:
+            for match in re.finditer(pattern, message):
+                sentence = re.split(r"[\n!?;]|\.\s", message[:match.start()])[-1]
+                named = match["before"] or match["inside"] or match["after"] or ""
+                if named.casefold() == market and not _NEGATED.search(sentence):
+                    return True
+        return False
 
     return allowed
 
 
-def _never(value: object) -> bool:
+def _never(value: object, market: str = "") -> bool:
     return False
 
 
@@ -72,62 +91,62 @@ def _row_identity(row: object) -> object:
     return _MISSING
 
 
-def _saved_skus(saved: dict) -> dict:
-    """Only the SKUs inside ``saved``'s nested blocks, for a block the candidate dropped."""
-    kept = {}
-    for key, value in saved.items():
-        if is_sku_key(key):
-            kept[key] = copy.deepcopy(value)
-        elif isinstance(value, dict):
-            inner = _saved_skus(value)
-            if inner:
-                kept[key] = inner
-    return kept
+def _holds_sku(saved: object) -> bool:
+    if isinstance(saved, dict):
+        return any((is_sku_key(key) and not _blank(value)) or _holds_sku(value) for key, value in saved.items())
+    return isinstance(saved, list) and any(_holds_sku(row) for row in saved)
 
 
-def _settle(candidate: object, trusted: object, allowed) -> object:
+def _block_skus(saved: dict) -> dict:
+    """What a dropped block keeps: its SKUs, and any nested block or rows holding one."""
+    return {key: copy.deepcopy(value) for key, value in saved.items() if is_sku_key(key) or _holds_sku(value)}
+
+
+def _settle(candidate: object, trusted: object, allowed, market: str = "", *, row: bool = False) -> object:
     """``candidate`` with every SKU inside it put back to ``trusted``'s."""
     if isinstance(candidate, dict):
         saved = trusted if isinstance(trusted, dict) else {}
         out = {}
         for key, value in candidate.items():
             if is_sku_key(key):
-                previous = saved.get(key, _MISSING)
-                if previous is not _MISSING and value != previous and not allowed(value):
-                    out[key] = copy.deepcopy(previous)
-                elif previous is _MISSING and not _blank(value) and not allowed(value):
-                    continue
-                else:
+                if allowed(value, market):
+                    out[key] = value
+                elif key in saved:
+                    out[key] = copy.deepcopy(saved[key])
+                elif row and _blank(value):
+                    # A form's row carries a blank SKU; a blank elsewhere would
+                    # hide the general SKU on that marketplace.
                     out[key] = value
             elif isinstance(value, (dict, list)):
-                out[key] = _settle(value, saved.get(key, _MISSING), allowed)
+                inner = key.removesuffix("_specifics") if not market and str(key).endswith("_specifics") else market
+                out[key] = _settle(value, saved.get(key, _MISSING), allowed, inner)
             else:
                 out[key] = value
-        # A SKU the candidate dropped, alone or with the block that held it.
         for key, previous in saved.items():
             if is_sku_key(key):
-                if key not in out:
-                    out[key] = copy.deepcopy(previous)
+                out.setdefault(key, copy.deepcopy(previous))
+            elif not out.get(key) and _holds_sku(previous):
+                out[key] = _block_skus(previous) if not market and isinstance(previous, dict) else copy.deepcopy(previous)
             elif isinstance(previous, dict) and not isinstance(out.get(key), dict):
-                kept = _saved_skus(previous)
+                kept = _block_skus(previous)
                 if kept:
                     out[key] = kept
         return out
     if isinstance(candidate, list):
         saved_rows = trusted if isinstance(trusted, list) else []
         by_identity = {}
-        for row in saved_rows:
-            identity = _row_identity(row)
+        for saved_row in saved_rows:
+            identity = _row_identity(saved_row)
             if identity is not _MISSING:
-                by_identity.setdefault(identity, row)
+                by_identity.setdefault(identity, saved_row)
         settled = []
-        for index, row in enumerate(candidate):
-            identity = _row_identity(row)
+        for index, item in enumerate(candidate):
+            identity = _row_identity(item)
             if identity is not _MISSING:
                 match = by_identity.get(identity, _MISSING)
             else:
                 match = saved_rows[index] if index < len(saved_rows) else _MISSING
-            settled.append(_settle(row, match, allowed))
+            settled.append(_settle(item, match, allowed, market, row=True))
         return settled
     return candidate
 

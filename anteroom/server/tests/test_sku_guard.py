@@ -84,7 +84,7 @@ class KeepTrustedSkusTest(unittest.TestCase):
     def test_a_dropped_parent_keeps_its_nested_skus(self):
         saved = {"ebay_specifics": {"variations": {"sku": "BASE", "enabled": True}, "brand": "Nike"}}
         kept = keep_trusted_skus({"ebay_specifics": {"brand": "Nike"}}, saved)
-        self.assertEqual(kept["ebay_specifics"], {"brand": "Nike", "variations": {"sku": "BASE"}})
+        self.assertEqual(kept["ebay_specifics"], {"brand": "Nike", "variations": {"sku": "BASE", "enabled": True}})
 
     def test_private_bookkeeping_keyed_by_path_is_not_a_sku(self):
         evidence = {"depop_specifics.sku": {"value": "x", "quote": "y"}}
@@ -105,6 +105,43 @@ class KeepTrustedSkusTest(unittest.TestCase):
         ask_chat = ('Fill these fields. Reply with JSON in this exact shape:\n'
                     '{"missing_fields":[{"marketplace":"general","field":"SKU","value":"ABC-1"}]}')
         self.assertFalse(seller_typed_sku(ask_chat)("ABC-1"))
+
+
+class ReviewedGapsTest(unittest.TestCase):
+    def test_the_typed_value_must_match_exactly_and_directly_follow_sku(self):
+        self.assertFalse(seller_typed_sku("Set the SKU to bin4-001")("BIN4-001"))
+        message = "Set the SKU to A1 and size to M"
+        self.assertTrue(seller_typed_sku(message)("A1"))
+        self.assertFalse(seller_typed_sku(message)("M"))
+        self.assertFalse(seller_typed_sku("Make up a SKU for this Nike tee")("Nike"))
+        self.assertFalse(seller_typed_sku("Don't set the SKU to A1")("A1"))
+        self.assertFalse(seller_typed_sku("Set the SKU to A/1")("A"))
+        self.assertTrue(seller_typed_sku("Change the SKU from OLD to NEW")("NEW"))
+        self.assertTrue(seller_typed_sku("Use A1 as the SKU")("A1"))
+        self.assertTrue(seller_typed_sku("Add a SKU.\nSKU: A-2")("A-2"))
+
+    def test_a_typed_general_sku_leaves_marketplace_skus_alone(self):
+        saved = {"sku": "OLD", "depop_specifics": {"sku": ""}, "poshmark_specifics": {"poshmarkSku": "P"}}
+        wrote = {"sku": "A1", "depop_specifics": {"sku": "A1"}, "poshmark_specifics": {"poshmarkSku": "A1"}}
+        kept = keep_trusted_skus(wrote, saved, allowed=seller_typed_sku("Set the SKU to A1"))
+        self.assertEqual(kept, {**saved, "sku": "A1"})
+        for message in ("Set the Depop SKU to A1", "Set the SKU on Depop to A1", "Set the SKU to A1 on Depop"):
+            with self.subTest(message=message):
+                kept = keep_trusted_skus(wrote, saved, allowed=seller_typed_sku(message))
+                self.assertEqual(kept, {**saved, "depop_specifics": {"sku": "A1"}})
+
+    def test_a_blank_the_model_adds_does_not_hide_the_general_sku(self):
+        kept = keep_trusted_skus({"sku": "A1", "depop_specifics": {"sku": ""},
+                                  "poshmark_specifics": {"poshmarkSku": ""}}, {"sku": "A1"})
+        self.assertEqual(kept, {"sku": "A1", "depop_specifics": {}, "poshmark_specifics": {}})
+
+    def test_dropped_rows_with_saved_skus_come_back(self):
+        saved = {"ebay_specifics": {"variations": {"enabled": True, "rows": [
+            {"values": {"Size": "M"}, "quantity": 1, "sku": "V1"}]}}}
+        for block in ({}, {"variations": None}, {"variations": {"enabled": True}},
+                      {"variations": {"enabled": True, "rows": []}}):
+            with self.subTest(block=block):
+                self.assertEqual(keep_trusted_skus({"ebay_specifics": block}, saved), saved)
 
 
 class ListingSkuTest(unittest.TestCase):
