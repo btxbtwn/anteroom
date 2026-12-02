@@ -39,6 +39,7 @@ from anteroom.services import (
     draft_scheduling,
     home_dashboard,
     inventory_labels,
+    item_status,
     listing_editor,
     mcp_catalog_tools,
     mcp_favorite_tools,
@@ -933,6 +934,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             fields_by_conv[conv_id] = doc
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
+    ledger_statuses = item_status.sold_units(db, convs)
     unsent_ids = unsent_edits(db, convs, revisions_by_conv, commit_backfill=False)
 
     photo_count_query = (
@@ -961,6 +963,9 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items()
             if when
         }
+        ledger_status = ledger_statuses.get(conv.id)
+        if ledger_status is not None:
+            sold.update(ledger_status.sold_on)
         # As the web app reads it: the import's marketplaces less the ones Anteroom
         # delisted or the seller marked not listed, plus Anteroom's own live
         # listings, less the marketplaces the item sold on.
