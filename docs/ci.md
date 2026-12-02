@@ -546,20 +546,26 @@ durations fell from 152.6 to 81.5 seconds. The baseline also needed two retries,
 and the updated run passed on its first attempts. Compare job timestamps again
 on GitHub-hosted runners to measure the effect on CI.
 
-Sandbox CI runs desktop Chromium, phone Chromium and phone WebKit as three
-independent one-worker jobs on the existing `ubuntu-latest` runner class.
-Each installs the same locked dependencies and uses a disposable sandbox,
-data folder, Vite cache and report paths. Hosted browser execution starts
+The local #2348 single-VM pilot runs desktop Chromium, phone Chromium and phone
+WebKit as three sequential one-worker steps in one `ubuntu-latest` execution
+job. Locked dependencies install once. Each project uses a fresh disposable
+sandbox, data folder, Vite cache and report paths. Hosted browser execution starts
 independently. The stable `Studio browser tests (sandbox)` and `(hosted)`
 checks gate their execution results; required `CI` still requires that matrix
 to succeed. No branch-protection or repository settings change is needed.
 
-Each sandbox runner records an unfiltered full collection and its project
+Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact
 expected cases and rejects missing, duplicate, foreign or incomplete cases,
 failed/cancelled/skipped project jobs, missing artifacts and mismatched source,
 workflow, lockfiles, execution runtime, runner image, run or attempt. Execution
-runners use vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on image identity.
+runs use vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on image identity.
+The `browser-single-vm-v2` contract also requires the same random execution
+identity, hashed runner name, job, Python version and measured Chromium/WebKit
+versions across all three records. Source and installed package identity are
+checked again after execution. `browser-projects-v1` receipts retain their
+three-job layout, selected by workflow identity; the pinned pre-split receipt
+retains its own older layout.
 The non-executing aggregate records its validator runtime separately; its Node
 patch or rolling image does not have to match execution. Expected skips and
 every retry attempt remain visible. The existing one-retry policy, 40-minute
@@ -575,20 +581,20 @@ successful project artifacts in an earlier attempt; the gate deliberately
 rejects mixed attempts. The evidence CLI prints this recovery guidance.
 
 Recovery job inventories use the trusted CI workflow blob's declared contract.
-Only the pinned historical blob retains the old job layout. Unknown contracts,
+Each supported workflow identity retains its job layout. Unknown contracts,
 missing jobs and extra jobs fail closed.
 
 `check.sh` continues to run the two local shards serially; it covers the same
 unfiltered collection and is not a substitute for exercising the CI matrix.
-The full-verification receipt also requires all four expanded execution jobs
-(three sandbox projects and hosted) and records the three project partitions.
+The candidate full-verification receipt requires both expanded execution jobs
+(one sandbox and one hosted) and records all three sandbox project partitions.
 Source/tree/workflow/run/attempt and the historical WebKit regression binding
 remain required. No result reuse is enabled by this layout.
 
 The seven-day profile records keyed hashes of Playwright case and file identities,
 project names, retry outcomes, skips, expected failures, attempt durations and
-checkout, lock and runner provenance. Each project keeps its private key on
-its own runner; its expected and executed identities match within that job.
+checkout, lock and runner provenance. Each project keeps a separate private key
+on the execution runner; expected and executed identities match per project.
 The aggregate combines the three disjoint project collections without sharing
 keys or exposing titles. Runtime-derived sensitive titles must stay
 out of public evidence even when hashed. Install steps expose Python, npm,

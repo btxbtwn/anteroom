@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
-import { executionNode, rerunGuidance, verifyProjectEvidence } from "./browser-project-evidence.mjs";
+import { executionNode, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
 import { spawnSync } from "node:child_process";
 import {
   BROWSER_REGRESSIONS,
@@ -99,6 +99,36 @@ test("aggregate runtime drift does not change the vetted execution runtime", () 
   }
 });
 
+test("single-VM provenance rejects missing, mixed, invalid execution and altered source", () => {
+  const records = projectEvidence();
+  const execution = { id: "a".repeat(64), runner: "b".repeat(64), job: singleVmJob,
+    python: "Python 3.12.12", browsers: { chromium: "142.0.1", webkit: "26.0" } };
+  for (const r of records) r.metadata.execution = structuredClone(execution);
+  const expected = { ...records[0].metadata };
+  for (const field of ["project", "regressions", "execution"]) delete expected[field];
+  assert.equal(verifySingleVmEvidence(records, expected, "success").full.length, BROWSER_REGRESSIONS.length);
+  const mutations = [
+    (r) => r.pop(),
+    (r) => { delete r[0].metadata.execution; },
+    (r) => { r[1].metadata.execution.id = "c".repeat(64); },
+    (r) => { r[1].metadata.execution.runner = "c".repeat(64); },
+    (r) => { for (const row of r) row.metadata.execution.job = "other-job"; },
+    (r) => { for (const row of r) row.metadata.execution.python = "Python 3.13.1"; },
+    (r) => { for (const row of r) row.metadata.execution.browsers.webkit = ""; },
+  ];
+  for (const key of ["sha", "tree", "workflowBlob", "run", "attempt", "npmLock", "pythonLock", "playwright", "imageVersion"]) {
+    mutations.push((r) => { r[1].metadata[key] = "changed"; });
+  }
+  for (const mutate of mutations) {
+    const altered = structuredClone(records); mutate(altered);
+    assert.throws(() => verifySingleVmEvidence(altered, expected, "success"));
+  }
+  for (const outcome of ["failure", "cancelled", "skipped", undefined]) {
+    assert.throws(() => verifySingleVmEvidence(records, expected, outcome));
+  }
+  assert.throws(() => verifySingleVmEvidence(projectEvidence(), expected, "success"));
+});
+
 test("CLI failures explain the same-attempt rerun requirement", () => {
   const result = spawnSync(process.execPath, [new URL("./browser-project-evidence.mjs", import.meta.url).pathname, "verify", "/missing-browser-artifacts"], { encoding: "utf8" });
   assert.equal(result.status, 1);
@@ -133,26 +163,30 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
   }
 });
 
-test("existing browser and required CI gates depend on the project matrix and preserve diagnostics", () => {
+test("stable gates depend on single-VM execution and preserve all project diagnostics", () => {
   const text = readFileSync(new URL("../workflows/ci.yml", import.meta.url), "utf8");
   const gate = text.split("\n  studio-browser:\n")[1].split("\n  studio-code-health:")[0];
   assert.match(gate, /name: Studio browser tests \(\$\{\{ matrix.suite.name \}\}\)/);
-  assert.match(gate, /needs: \[changes, studio-browser-projects, studio-browser-hosted\]/);
+  assert.match(gate, /needs: \[changes, studio-browser-sandbox, studio-browser-hosted\]/);
   assert.match(gate, /if: always\(\) && needs.changes.result == 'success'/);
-  assert.match(gate, /PROJECTS_RESULT: \$\{\{ needs.studio-browser-projects.result \}\}/);
+  assert.match(gate, /PROJECTS_RESULT: \$\{\{ needs.studio-browser-sandbox.result \}\}/);
   assert.match(gate, /HOSTED_RESULT: \$\{\{ needs.studio-browser-hosted.result \}\}/);
   assert.match(gate, /test "\$HOSTED_RESULT" = success/);
   assert.match(gate, /pattern: sandbox-browser-project-\*-attempt-\$\{\{ github.run_attempt \}\}/);
   assert.doesNotMatch(gate, /^\s+(token|repository|run-id):/m);
-  const matrix = text.split("\n  studio-browser-projects:\n")[1].split("\n  studio-browser-hosted:\n")[0];
-  assert.match(matrix, /project: \[desktop, phone, phone-webkit\]/);
+  const matrix = text.split("\n  studio-browser-sandbox:\n")[1].split("\n  studio-browser-hosted:\n")[0];
+  assert.doesNotMatch(matrix, /matrix:|continue-on-error:/);
   assert.ok(matrix.includes(`node-version: "${executionNode.slice(1)}"`));
-  assert.match(matrix, /fail-fast: false/);
   assert.match(matrix, /timeout-minutes: 40/);
-  assert.match(matrix, /sandbox-browser\/\*\.json/);
+  for (const project of ["desktop", "phone", "phone-webkit"]) {
+    assert.ok(matrix.includes(`run-browser-project.mjs ${project} `));
+    assert.ok(matrix.includes(`sandbox-browser-project-${project}-attempt-`));
+    assert.ok(matrix.includes(`studio-browser-report-sandbox-${project}`));
+  }
+  assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
+  assert.match(gate, /verify-single-vm/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
-  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix.project \}\}/);
   assert.match(matrix, /if: always\(\)/);
   assert.match(matrix, /retention-days: 7/);
   const hosted = text.split("\n  studio-browser-hosted:\n")[1].split("\n  studio-browser:\n")[0];

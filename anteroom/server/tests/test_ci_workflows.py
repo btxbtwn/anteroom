@@ -57,7 +57,7 @@ def test_every_selected_job_is_wired_into_the_required_gate() -> None:
     selected_jobs = {name for name, job in jobs.items() if "needs.changes.outputs." in job.get("if", "")}
     direct = set(jobs["ci"]["needs"])
     browser_gate = jobs["studio-browser"]
-    execution_jobs = {"studio-browser-projects", "studio-browser-hosted"}
+    execution_jobs = {"studio-browser-sandbox", "studio-browser-hosted"}
     assert "studio-browser" in direct
     assert execution_jobs <= set(browser_gate["needs"])
     assert browser_gate["if"].startswith("always() &&")

@@ -272,6 +272,18 @@ class VerificationEvidence(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     evidence.validate_jobs(value, 'f' * 40, lambda *args: text)
 
+    def test_single_vm_and_three_vm_contracts_are_selected_only_by_workflow_identity(self):
+        old = [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
+               for i, name in enumerate(sorted(evidence.THREE_PROJECT_CHECKS), 1)]
+        for contract, valid, invalid in [('browser-projects-v1', old, jobs()),
+                                         ('browser-single-vm-v2', jobs(), old)]:
+            read = lambda *args: '# verification-job-contract: ' + contract
+            evidence.validate_jobs(valid, 'f' * 40, read)
+            for value in (invalid, valid[:-1], valid + [valid[0]],
+                          valid + [{'id': 999, 'name': 'checks / unknown', 'status': 'completed', 'conclusion': 'success'}]):
+                with self.subTest(contract=contract), self.assertRaises(ValueError):
+                    evidence.validate_jobs(value, 'f' * 40, read)
+
     def test_pagination_uses_exact_attempt_and_keeps_all_jobs(self):
         first = [{'id': n} for n in range(100)]
         pages = [{'total_count': 101, 'jobs': first}, {'total_count': 101, 'jobs': [{'id': 100}]}]
