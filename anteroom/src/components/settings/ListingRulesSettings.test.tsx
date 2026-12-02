@@ -172,7 +172,7 @@ describe("GenerationCompsSection", () => {
         toggle.click();
       });
       expect(save).toHaveBeenCalledWith(true);
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      await vi.waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
     } finally {
       act(() => root.unmount());
       host.remove();
