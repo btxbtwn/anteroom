@@ -340,7 +340,7 @@ async def _answer(
                         await asyncio.to_thread(
                             _save_answer, provider, answer, changes, memory_block, automation_block, thread_id, settle,
                             error,
-                            on_committed=on_committed,
+                            on_committed=on_committed, question=question,
                         )
                     except asyncio.CancelledError:
                         outcome = "cancelled"
@@ -385,6 +385,7 @@ def _save_answer(
     automation_block: str | None, thread_id: str | None, settle: Callable[[Session, str | None], None] | None = None,
     error: str | None = None,
     on_committed: Callable[[], None] | None = None,
+    question: str = "",
 ) -> None:
     save_db = SessionLocal()
     try:
@@ -399,7 +400,8 @@ def _save_answer(
             from anteroom.services import automations
 
             try:
-                automation = {"status": "proposed", "proposal": automations.proposal_from_block(save_db, automation_block)}
+                automation = {"status": "proposed", "proposal": automations.proposal_from_block(
+                    save_db, automation_block, question=question)}
             except Exception:
                 log.exception("could not read the automation the assistant drafted")
                 automation = {"status": "proposed", "proposal": {"ready": False, "issues": ["That automation could not be read."], "actions": []}}

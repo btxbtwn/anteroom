@@ -1279,7 +1279,7 @@ def test_precommit_settle_does_not_confirm_answer_save(workspace, monkeypatch, c
     settled = []
     failure = RuntimeError('commit failed')
 
-    def save(_provider, _answer, _changes, _memory, _automation, _thread, settle, _error, *, on_committed):
+    def save(_provider, _answer, _changes, _memory, _automation, _thread, settle, _error, *, on_committed, question):
         settle(None, None)
         assert journal.saved_outcome is None
         if commit_failed:
@@ -2079,7 +2079,7 @@ def test_hosted_answer_settlement_waits_for_inflight_first_text(monkeypatch, app
         stored.extend(frames)
         settled.set()
 
-    def save(_provider, _answer, _changes, _memory, _automation, _thread, settle, error, *, on_committed):
+    def save(_provider, _answer, _changes, _memory, _automation, _thread, settle, error, *, on_committed, question):
         settle(None, error)
         on_committed()
 

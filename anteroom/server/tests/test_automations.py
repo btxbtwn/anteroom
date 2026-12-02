@@ -968,3 +968,12 @@ def test_failed_background_publish_is_not_reported_as_a_success(db, monkeypatch)
     result = asyncio.run(automation_actions._list_remaining(conv.id, ["ebay"], revision))
     assert result["ok"] is False and result["down"] == ["ebay"]
     assert result["errors"]["ebay"] == "Marketplace refused"
+
+
+def test_the_assistant_cannot_propose_a_sku_the_seller_did_not_type(db):
+    block = json.dumps({"name": "SKUs", "schedule": {"kind": "daily", "time": "09:00"},
+                        "actions": [{"type": "update_fields", "fields": {"sku": "ZZ9"}}]})
+    made_up = automations.proposal_from_block(db, block, question="Give them a SKU each day", now=NOW)
+    assert made_up["ready"] is False and made_up["actions"] == []
+    typed = automations.proposal_from_block(db, block, question="Set the SKU to ZZ9 each day", now=NOW)
+    assert typed["actions"][0]["fields"] == {"sku": "ZZ9"}

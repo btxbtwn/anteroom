@@ -50,17 +50,19 @@ def _blank(value: object) -> bool:
 def _given_skus(message: str) -> set[tuple[str, str]]:
     """Each (marketplace, SKU) the message gives; "" is the general SKU."""
     given = set()
-    for clause in re.findall(r"(?:(?!\.(?:\s|$)|\s+and\s)[^\n;,!?])+[?]?", message):
+    for clause in re.findall(r"(?:(?!\.(?:\s|$)|\s+and\s)[^\n;!?])+[?]?", message):
+        if len(clause) > 200:
+            continue
         clause = re.sub(r"^and\s+", "", clause.strip().lstrip(".").strip(), flags=re.IGNORECASE)
         asks = clause.endswith("?")
         for pattern in _ASSIGNMENTS:
             match = pattern.fullmatch(clause.rstrip("?").strip())
             if not match or (asks and not re.match(r"(?:please|can|could)\b", clause, re.IGNORECASE)):
                 continue
-            value = match["value"].strip()
+            value = match["value"].strip().rstrip(",")
             quoted = len(value) > 2 and value[0] in "\"'“‘`" and value[-1] in "\"'”’`"
-            # An unquoted everyday word ("wrong", "something unique") is not a SKU.
-            if quoted or any(char.isdigit() for char in value) or (value.isupper() and " " not in value):
+            # Unquoted, only one code-like word is a SKU: not "wrong", "5 digits" or "not A1".
+            if quoted or (not re.search(r"[\s,]", value) and (value.isupper() or any(map(str.isdigit, value)))):
                 market = match["before"] or match["inside"] or match["after"] or ""
                 given.add((market.casefold(), value[1:-1] if quoted else value))
             break
@@ -84,8 +86,12 @@ def seller_typed_sku(user_message: str):
 
 
 def typed_verbatim(value: str, message: str) -> bool:
-    """Whether the message holds this whole SKU, for a change the seller reviews and applies."""
-    return bool(value) and re.search(rf"(?<![\w./#+:-]){re.escape(value)}(?![\w/#+:-]|\.\w)", message) is not None
+    """Whether a sentence about SKUs holds this whole value, for a change the seller reviews and applies."""
+    token = re.compile(rf"(?<![\w./#+:-]){re.escape(value)}(?![\w/#+:-]|\.\w)")
+    return bool(value) and any(
+        re.search(_SKU, sentence, re.IGNORECASE) and token.search(sentence)
+        and not re.search(r"\b(?:not|no|never|stop|don['’]?t)\b", sentence, re.IGNORECASE)
+        for sentence in re.split(r"[\n;!?]|\.(?:\s|$)", message))
 
 
 def _never(value: object, market: str = "") -> bool:
@@ -156,11 +162,13 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
         for saved_row in saved_rows:
             identity = _row_identity(saved_row)
             if identity is not _MISSING:
-                by_identity.setdefault(identity, saved_row)
+                by_identity.setdefault(identity, []).append(saved_row)
         kept_rows = {_row_identity(item) for item in candidate}
         settled = []
         for index, item in enumerate(candidate):
-            match = by_identity.get(_row_identity(item), _MISSING)
+            # Rows that look alike pair up in order; an extra copy gets no SKU.
+            same = by_identity.get(_row_identity(item))
+            match = same.pop(0) if same else _MISSING
             if match is _MISSING and index < len(saved_rows):
                 # A renamed row keeps its SKU, unless the row saved here only moved.
                 in_place = _row_identity(saved_rows[index])

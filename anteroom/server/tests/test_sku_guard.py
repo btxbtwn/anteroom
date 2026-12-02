@@ -25,7 +25,7 @@ from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services import chat_listing, listing_persistence
 from anteroom.services.listing_editor import save_listing_edit
 from anteroom.services.listing_generate import persist_generated_listing, persist_generated_listing_with_repair
-from anteroom.services.sku_guard import keep_trusted_skus, seller_typed_sku
+from anteroom.services.sku_guard import keep_trusted_skus, seller_typed_sku, typed_verbatim
 
 
 LISTING = {"title": "M&O GOLD S Graphic T-Shirt Green Tie-Dye Regular", "description": "Graphic tee.", "price": 18}
@@ -123,12 +123,14 @@ class ReviewedGapsTest(unittest.TestCase):
             ("The SKU is A1?", "A1"), ("price 20 for my SKU", "20"), ("Set the SKU to BIN 4", "BIN"),
             ("SKU is A1+B", "A1"), ("Set SKU to A1:B", "A1"), ("Set the Vinted SKU to A1", "A1"),
             ("Set the SKU to A1 on Facebook", "A1"), ("On Depop set the SKU to A1", "A1"),
+            ("SKU is not A1", "not A1"), ("SKU: 5 digits", "5 digits"), ("use photo 2 for SKU", "photo 2"),
+            ("if it sells, set SKU to A1", "A1"), ("set the sku to A, 1", "A"),
         ):
             with self.subTest(message=message):
                 self.assertFalse(seller_typed_sku(message)(value))
         self.assertTrue(seller_typed_sku("Can you set the SKU to A1?")("A1"))
         self.assertTrue(seller_typed_sku("Set the SKU: A1")("A1"))
-        self.assertTrue(seller_typed_sku("Set the SKU to BIN 4.")("BIN 4"))
+        self.assertTrue(seller_typed_sku("Set the SKU to 'BIN 4'.")("BIN 4"))
         self.assertTrue(seller_typed_sku("Use A1 as the SKU")("A1"))
         self.assertTrue(seller_typed_sku("Add a SKU.\nSKU: A-2")("A-2"))
 
@@ -153,6 +155,19 @@ class ReviewedGapsTest(unittest.TestCase):
         kept = keep_trusted_skus({"ebay_specifics": {"variations": {"rows": [
             {"values": {"Size": "Medium"}, "sku": "X"}, {"values": {"Size": "L"}, "sku": "B"}]}}}, saved)
         self.assertEqual([row["sku"] for row in kept["ebay_specifics"]["variations"]["rows"]], ["A", "B"])
+
+    def test_rows_that_look_alike_keep_their_own_skus(self):
+        rows = [{"values": {}, "sku": "A"}, {"values": {}, "sku": "B"}]
+        saved = {"ebay_specifics": {"variations": {"rows": rows}}}
+        self.assertEqual(keep_trusted_skus(saved, saved), saved)
+        more = {"ebay_specifics": {"variations": {"rows": [*rows, {"values": {}, "sku": "A"}]}}}
+        kept = keep_trusted_skus(more, saved)["ebay_specifics"]["variations"]["rows"]
+        self.assertEqual([row.get("sku") for row in kept], ["A", "B", None])
+
+    def test_a_reviewed_sku_must_be_typed_in_a_sentence_about_skus(self):
+        self.assertTrue(typed_verbatim("A-13", "Set the jeans SKU to A-13"))
+        for message, value in (("fix the Nike jacket. Add SKUs", "Nike"), ("do not use SKU A1", "A1")):
+            self.assertFalse(typed_verbatim(value, message))
 
     def test_a_sku_under_another_name_is_still_a_sku(self):
         self.assertEqual(keep_trusted_skus({"ebay_specifics": {"customLabel": "X", "SKU Number": "X"}}, {}),

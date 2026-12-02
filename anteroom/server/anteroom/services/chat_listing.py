@@ -73,13 +73,6 @@ def save_listing_revision(
         normalize_listing_dropdowns(candidate)
 
     preserving_locks(stamped, _normalize)
-    if stamped.get("sku") != previous.get("sku"):
-        # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
-        from anteroom.services.vendoo_import import merge_notes
-
-        conv = ConversationRepo(db).get(conv_id)
-        if conv:
-            conv.notes = merge_notes(conv.notes, {"sku": str(stamped.get("sku") or "")})
     if expected_revision_id is None:
         expected_revision_id = revisions[0].id if revisions else ""
     revision = listing_persistence.save_revision(db,
@@ -91,6 +84,15 @@ def save_listing_revision(
         depop_notes=depop_notes,
     )
     _sync_category_override(db, conv_id, revision.listing_json)
+    if revision.listing_json.get("sku") != previous.get("sku"):
+        # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
+        from anteroom.services.vendoo_import import merge_notes
+
+        repo = ConversationRepo(db)
+        conv = repo.get(conv_id)
+        if conv:
+            db.refresh(conv, with_for_update=True)
+            repo.write_notes(conv_id, merge_notes(conv.notes, {"sku": str(revision.listing_json.get("sku") or "")}))
     return revision.listing_json
 
 
