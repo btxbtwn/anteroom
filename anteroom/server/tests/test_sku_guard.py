@@ -164,6 +164,11 @@ class ReviewedGapsTest(unittest.TestCase):
         kept = keep_trusted_skus(more, saved)["ebay_specifics"]["variations"]["rows"]
         self.assertEqual([row.get("sku") for row in kept], ["A", "B", None])
 
+    def test_a_repeated_row_does_not_take_another_rows_sku(self):
+        saved = {"x_specifics": {"rows": [{"sizeId": "S", "sku": "1"}, {"sizeId": "M", "sku": "3"}]}}
+        kept = keep_trusted_skus({"x_specifics": {"rows": [{"sizeId": "S"}, {"sizeId": "S"}]}}, saved)
+        self.assertEqual([row.get("sku") for row in kept["x_specifics"]["rows"]], ["1", None])
+
     def test_a_reviewed_sku_must_be_typed_in_a_sentence_about_skus(self):
         self.assertTrue(typed_verbatim("A-13", "Set the jeans SKU to A-13"))
         for message, value in (("fix the Nike jacket. Add SKUs", "Nike"), ("do not use SKU A1", "A1")):
@@ -325,6 +330,14 @@ class ListingSkuTest(unittest.TestCase):
         self.assertEqual(self.latest()["sku"], "B2")
         saved = persist_generated_listing(self.db, self.conv.id, "", parsed=dict(LISTING))
         self.assertEqual(saved["sku"], "B2")
+
+    def test_a_sku_given_in_chat_keeps_plain_text_item_notes(self):
+        ConversationRepo(self.db).write_notes(self.conv.id, "Bought at estate sale")
+        self.save({**LISTING, "sku": "A1"})
+        self.chat('```json\n[{"op":"replace","path":"/sku","value":"B2"}]\n```', "Set the SKU to B2")
+        notes = ConversationRepo(self.db).get(self.conv.id).notes
+        self.assertIn("Bought at estate sale", notes)
+        self.assertEqual(json.loads(notes)["sku"], "B2")
 
     def test_the_discovered_field_fill_cannot_write_a_sku(self):
         from anteroom.services import listing_field_gaps

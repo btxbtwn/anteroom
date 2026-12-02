@@ -172,7 +172,8 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
             if match is _MISSING and index < len(saved_rows):
                 # A renamed row keeps its SKU, unless the row saved here only moved.
                 in_place = _row_identity(saved_rows[index])
-                if in_place is _MISSING or (len(candidate) == len(saved_rows) and in_place not in kept_rows):
+                if in_place is _MISSING or (
+                        _row_identity(item) not in by_identity and len(candidate) == len(saved_rows) and in_place not in kept_rows):
                     match = saved_rows[index]
             settled.append(_settle(item, match, allowed, market, row=True))
         return settled

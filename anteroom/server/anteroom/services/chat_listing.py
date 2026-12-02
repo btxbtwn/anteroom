@@ -86,13 +86,15 @@ def save_listing_revision(
     _sync_category_override(db, conv_id, revision.listing_json)
     if revision.listing_json.get("sku") != previous.get("sku"):
         # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
-        from anteroom.services.vendoo_import import merge_notes
+        from anteroom.services.vendoo_import import merge_note_changes
 
         repo = ConversationRepo(db)
         conv = repo.get(conv_id)
         if conv:
             db.refresh(conv, with_for_update=True)
-            repo.write_notes(conv_id, merge_notes(conv.notes, {"sku": str(revision.listing_json.get("sku") or "")}))
+            if repo.current_revision_id(conv_id) != revision.id:
+                return revision.listing_json  # a newer save owns Item Details now
+            repo.write_notes(conv_id, merge_note_changes(conv.notes, {"sku": str(revision.listing_json.get("sku") or "")}))
     return revision.listing_json
 
 
