@@ -1,2 +1,0 @@
-- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
-- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.

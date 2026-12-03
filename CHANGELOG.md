@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1407 — 2026-12-03
+
+- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
+- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.
+
 ## 0.1.1406 — 2026-12-03
 
 - Hosted listing generation and scheduled automations now cache per-seller learned field options in memory and read compact listing projections instead of full listing documents, cutting repeated database transfers.
