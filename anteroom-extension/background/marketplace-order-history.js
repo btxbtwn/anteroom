@@ -175,6 +175,17 @@ async function depopOrderHistory(settled, incremental = false) {
 
 // ── Poshmark ─────────────────────────────────────────────────────────────
 
+const POSHMARK_FEE_PARSER_VERSION = 2;
+
+// Starting in September 2026, Poshmark's order page began populating both
+// pm_fee_amount and commission_amount with the same selling fee. Prefer one
+// positive fee field rather than summing them.
+function poshmarkOrderFees(order) {
+  const pmFee = historyMoney(order?.pm_fee_amount?.val);
+  const commission = historyMoney(order?.commission_amount?.val);
+  return pmFee !== null && Number(pmFee) > 0 ? pmFee : (commission ?? pmFee);
+}
+
 function poshmarkHistoryOrder(order, displayStatus, region) {
   const value = amount => historyMoney(amount?.val);
   const cancelled = order?.state === 'cancelled' || Boolean(order?.cancelled_on);
@@ -198,7 +209,7 @@ function poshmarkHistoryOrder(order, displayStatus, region) {
         // The buyer pays Poshmark's shipping label; the seller pays only a shipping discount they offered.
         shipping_credit: zero,
         refunds: zero,
-        fees: historySum(value(order?.pm_fee_amount), value(order?.commission_amount) ?? zero),
+        fees: poshmarkOrderFees(order),
         shipping_cost: value(order?.seller_shipping_discount_amount) ?? zero,
       },
     lines,
@@ -366,7 +377,10 @@ async function readMarketplaceOrderHistory(marketplace, settledIds, region) {
     const full = await historyFullWalkDue(walkKey);
     const { orders, more = false, unreadable = 0 } = await read(settled, !full, region);
     await recordHistoryWalk(walkKey, full, more);
-    return { ok: true, orders, more, unreadable };
+    return {
+      ok: true, orders, more, unreadable,
+      ...(marketplace === 'poshmark' ? { parser_version: POSHMARK_FEE_PARSER_VERSION } : {}),
+    };
   } catch (error) {
     const code = ['signed_out', 'challenge', 'rate_limited', 'network', 'schema_drift', 'rejected'].includes(error?.code)
       ? error.code : 'schema_drift';
