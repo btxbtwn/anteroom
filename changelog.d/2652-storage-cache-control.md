@@ -1,0 +1,1 @@
+- Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.

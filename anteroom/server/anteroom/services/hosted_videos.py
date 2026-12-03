@@ -55,11 +55,11 @@ def _credentials() -> tuple[str, dict[str, str]]:
         public_key = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
         if not origin or not public_key:
             raise HTTPException(503, 'Video storage is not configured')
-        return origin, {'Authorization': f'Bearer {token}', 'apikey': public_key, 'Cache-Control': 'no-store'}
+        return origin, {'Authorization': f'Bearer {token}', 'apikey': public_key}
     secret = os.environ.get('SUPABASE_SERVER_SECRET_KEY', '')
     if not origin or not secret:
         raise HTTPException(503, 'Video storage is not configured')
-    return origin, {'apikey': secret, 'Cache-Control': 'no-store'}
+    return origin, {'apikey': secret}
 
 
 def _owned(key: str) -> str:
@@ -78,7 +78,11 @@ def upload(key: str, path: Path, mime_type: str) -> None:
     try:
         with path.open('rb') as stream:
             response = _storage.post(f'{origin}/storage/v1/object/{BUCKET}/{key}', content=stream,
-                                     headers={**headers, 'Content-Type': mime_type, 'x-upsert': 'false'},
+                                     # Browsers play videos straight from signed Storage links, so the
+                                     # object stays uncached: a long max-age would let a browser replay
+                                     # it after the link expires or the video is deleted.
+                                     headers={**headers, 'Content-Type': mime_type,
+                                              'Cache-Control': 'no-store', 'x-upsert': 'false'},
                                      timeout=httpx.Timeout(UPLOAD_TIMEOUT_SEC, connect=10), follow_redirects=False)
     except httpx.HTTPError:
         raise HTTPException(503, 'Video storage did not answer in time. Try again.') from None
