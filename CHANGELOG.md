@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1413 — 2026-12-03
+
+- Inventory search no longer reports sold-out items as live on the marketplace where they sold.
+
 ## 0.1.1412 — 2026-12-03
 
 - Clicking the current page in the navigation rail now keeps that page open.

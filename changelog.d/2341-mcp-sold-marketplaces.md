@@ -1,1 +1,0 @@
-- Inventory search no longer reports sold-out items as live on the marketplace where they sold.
