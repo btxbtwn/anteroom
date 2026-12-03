@@ -29,7 +29,7 @@ from anteroom.models.mcp_token import McpAccessToken
 from anteroom.services import mcp_http, mcp_photo_tools, mcp_tokens
 from anteroom.services.photo_store import photo_store
 
-PHOTO_TOOLS = {"add_listing_photos", "create_photo_upload_url", "set_cover_photo"}
+PHOTO_TOOLS = {"add_listing_photos", "create_photo_upload_url", "set_cover_photo", "crop_listing_photos"}
 
 
 @pytest.fixture(autouse=True)
@@ -121,6 +121,7 @@ def test_photo_tools_are_listed_and_need_listings_write():
         ("add_listing_photos", {"conversation_id": conv_id, "photos": [{"data": _b64(_jpeg())}]}),
         ("create_photo_upload_url", {"conversation_id": conv_id}),
         ("set_cover_photo", {"conversation_id": conv_id, "photo_id": "x"}),
+        ("crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"}),
     ]:
         refused, error = _call(client, name, args, reader)
         assert error and f"not allowed to use {name}" in refused["error"]
@@ -500,6 +501,17 @@ def test_hosted_inline_photos_go_to_the_sellers_private_storage(cloud, signing_k
     assert error and "not found" in refused["error"].lower()
     refused, error = _call(client, "set_cover_photo", {"conversation_id": conv_id, "photo_id": rows[0].id}, bob)
     assert error and "not found" in refused["error"].lower()
+    refused, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"}, bob)
+    assert error and "not found" in refused["error"].lower()
+
+    cropped, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"}, alice)
+    assert not error, cropped
+    assert cropped["cropped_count"] == 1 and cropped["skipped_count"] == 0 and cropped["failed"] == []
+    with Session(engine) as db:
+        after = db.query(Photo).filter(Photo.conversation_id == conv_id).all()
+    assert len(after) == 1 and after[0].width == after[0].height == 1600
+    assert after[0].source_filename == key and after[0].stored_filename in objects
+    assert after[0].stored_filename.startswith(f"{USER_ID}/{conv_id}/")
 
 
 def test_hosted_upload_link_reaches_one_listing_and_nothing_else(cloud, signing_keys, storage):  # noqa: F811
@@ -626,3 +638,228 @@ def photo_pipeline_store(conv_id):
     from anteroom.services import photos as photo_pipeline
 
     return photo_pipeline.process_bytes(_jpeg(), "front.jpg", "image/jpeg", collection_id=conv_id)
+
+
+# ---------------------------------------------------------------------------
+# crop_listing_photos
+# ---------------------------------------------------------------------------
+
+
+def test_crop_listing_photos_crops_portrait_and_landscape_square_and_skips_matching():
+    client = TestClient(app)
+    conv_id = _draft(client)
+    added, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [
+            {"data": _b64(_jpeg(600, 800, "navy")), "filename": "portrait.jpg"},
+            {"data": _b64(_jpeg(800, 600, "olive")), "filename": "landscape.jpg"},
+            {"data": _b64(_jpeg(600, 600, "maroon")), "filename": "already-square.jpg"},
+        ],
+    })
+    assert not error, added
+    p_portrait, p_landscape, p_square = added["added_photo_ids"]
+
+    # Custom square crop on a fourth portrait photo should be preserved when skip_matching=True.
+    extra, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [{"data": _b64(_jpeg(600, 800, "teal")), "filename": "custom-square.jpg"}],
+    })
+    assert not error, extra
+    p_custom = extra["added_photo_ids"][0]
+    custom_crop = {"x": 0.0, "y": 0.2, "width": 1.0, "height": 0.75}
+    res = client.put(f"/api/conversations/{conv_id}/photos/{p_custom}/edits", json={"crop": custom_crop})
+    assert res.status_code == 200, res.text
+
+    got, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"})
+    assert not error, got
+    assert got["pushed_to_marketplaces"] is False
+    assert got["cropped_count"] == 2
+    assert got["skipped_count"] == 2
+    assert got["failed"] == []
+
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert (by_id[p_portrait].width, by_id[p_portrait].height) == (600, 600)
+    assert by_id[p_portrait].source_filename is not None
+    assert by_id[p_portrait].edits["crop"] == pytest.approx({"x": 0.0, "y": 0.125, "width": 1.0, "height": 0.75})
+
+    assert (by_id[p_landscape].width, by_id[p_landscape].height) == (600, 600)
+    assert by_id[p_landscape].edits["crop"] == pytest.approx({"x": 0.125, "y": 0.0, "width": 0.75, "height": 1.0})
+
+    # Already-square and custom-square photos stayed untouched.
+    assert by_id[p_square].edits is None
+    assert by_id[p_custom].edits["crop"] == pytest.approx(custom_crop)
+
+    # skip_matching=False re-centers the custom-cropped photo on its full frame.
+    recentered, error = _call(client, "crop_listing_photos", {
+        "conversation_id": conv_id, "photo_ids": [p_custom], "aspect": "1:1", "skip_matching": False,
+    })
+    assert not error, recentered
+    assert recentered["cropped_count"] == 1
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert by_id[p_custom].edits["crop"] == pytest.approx({"x": 0.0, "y": 0.125, "width": 1.0, "height": 0.75})
+
+    # get_listing_photos reports dimensions and crop state.
+    rpc_resp = _rpc(client, "tools/call", {"name": "get_listing_photos", "arguments": {"conversation_id": conv_id}})
+    assert rpc_resp.status_code == 200
+    listed_photos = json.loads(rpc_resp.json()["result"]["content"][0]["text"])["photos"]
+    listed_by_id = {row["id"]: row for row in listed_photos}
+    assert listed_by_id[p_portrait]["width"] == 600 and listed_by_id[p_portrait]["height"] == 600
+    assert listed_by_id[p_portrait]["has_crop"] is True
+    assert listed_by_id[p_square]["has_crop"] is False
+
+
+def test_crop_listing_photos_preserves_rotation_studio_and_redactions_and_can_clear_crop():
+    from anteroom.services import photo_edits
+
+    client = TestClient(app)
+    conv_id = _draft(client)
+    added, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [
+            {"data": _b64(_jpeg(800, 600, "navy")), "filename": "rotated.jpg"},
+            {"data": _b64(_jpeg(600, 800, "white")), "filename": "studio.jpg"},
+        ],
+    })
+    assert not error, added
+    p_rot, p_studio = added["added_photo_ids"]
+
+    # Rotate 90° clockwise (800x600 -> 600x800) and add a redaction.
+    r = client.put(f"/api/conversations/{conv_id}/photos/{p_rot}/edits", json={
+        "rotate": 90,
+        "redactions": [{"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.25, "style": "blur"}],
+    })
+    assert r.status_code == 200, r.text
+
+    # Give the second photo a stored AI Studio cutout base (600x800) via apply_photo_edit, just like photo_studio._save.
+    from anteroom.repositories.queries import ConversationRepo
+    from anteroom.services.photoroom import StudioOptions
+
+    with SessionLocal() as db:
+        row = db.get(Photo, p_studio)
+        assert row is not None
+        studio_key = photo_store().edited_key(row.stored_filename)
+        photo_store().put(studio_key, _jpeg(600, 800, "white"))
+        photo_edits.apply_photo_edit(
+            ConversationRepo(db),
+            conv_id,
+            p_studio,
+            lambda _cur: photo_edits.PhotoEdits(
+                studio=photo_edits.StudioEdit(key=studio_key, options=StudioOptions(remove_background=True, background="#FFFFFF"))
+            ),
+        )
+
+    got, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"})
+    assert not error, got
+    assert got["cropped_count"] == 2
+
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert (by_id[p_rot].width, by_id[p_rot].height) == (600, 600)
+    assert by_id[p_rot].edits["rotate"] == 90
+    assert len(by_id[p_rot].edits["redactions"]) == 1
+    assert by_id[p_rot].edits["redactions"][0]["y"] == pytest.approx((0.25 - 0.125) / 0.75)
+
+    assert (by_id[p_studio].width, by_id[p_studio].height) == (600, 600)
+    assert by_id[p_studio].edits["studio"]["key"] == studio_key
+    assert by_id[p_studio].edits["studio"]["options"]["remove_background"] is True
+
+    # Clear crop on the studio photo: returns to 600x800 while preserving studio.
+    cleared, error = _call(client, "crop_listing_photos", {
+        "conversation_id": conv_id, "photo_ids": [p_studio], "clear_crop": True,
+    })
+    assert not error, cleared
+    assert cleared["cropped_count"] == 1
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert (by_id[p_studio].width, by_id[p_studio].height) == (600, 800)
+    assert by_id[p_studio].edits["crop"] is None
+    assert by_id[p_studio].edits["studio"]["key"] == studio_key
+
+
+def test_crop_listing_photos_supports_explicit_crop_and_validates_inputs():
+    client = TestClient(app)
+    conv_id = _draft(client)
+    added, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [
+            {"data": _b64(_jpeg(800, 600, "navy")), "filename": "a.jpg"},
+            {"data": _b64(_jpeg(800, 600, "olive")), "filename": "b.jpg"},
+        ],
+    })
+    assert not error, added
+    p1, p2 = added["added_photo_ids"]
+
+    # Explicit crop requires a single photo_id.
+    refused, error = _call(client, "crop_listing_photos", {
+        "conversation_id": conv_id, "crop": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5},
+    })
+    assert error and "photo_ids" in refused["error"]
+
+    refused, error = _call(client, "crop_listing_photos", {
+        "conversation_id": conv_id, "photo_ids": [p1, p2],
+        "crop": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5},
+    })
+    assert error and "one photo" in refused["error"].lower()
+
+    # Valid explicit crop on one photo.
+    got, error = _call(client, "crop_listing_photos", {
+        "conversation_id": conv_id, "photo_ids": [p1],
+        "crop": {"x": 0.25, "y": 0.0, "width": 0.5, "height": 1.0},
+    })
+    assert not error, got
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert (by_id[p1].width, by_id[p1].height) == (400, 600)
+
+    # Missing or conflicting modes are refused.
+    for bad in [
+        {"conversation_id": conv_id},
+        {"conversation_id": conv_id, "aspect": "1:1", "clear_crop": True},
+        {"conversation_id": conv_id, "aspect": "16:9"},
+        {"conversation_id": conv_id, "photo_ids": ["nope"], "aspect": "1:1"},
+        {"conversation_id": "missing", "aspect": "1:1"},
+    ]:
+        _refused, error = _call(client, "crop_listing_photos", bad)
+        assert error, bad
+
+
+def test_crop_listing_photos_runs_outside_initial_session_and_honors_deadline(monkeypatch):
+    from anteroom.services import photo_edits
+
+    client = TestClient(app)
+    conv_id = _draft(client)
+    added, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [{"data": _b64(_jpeg(600, 800, "navy")), "filename": "a.jpg"}],
+    })
+    assert not error, added
+    original_key = _listing_photos(conv_id)[0].stored_filename
+
+    # Busy listing is refused before any work starts.
+    with SessionLocal() as db:
+        db.add(Job(id="busy-crop", conversation_id=conv_id, status="queued", approved_revision_id="r", listing_snapshot={}))
+        db.commit()
+    refused, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"})
+    assert error and "active listing job" in refused["error"].lower()
+    with SessionLocal() as db:
+        db.query(Job).filter(Job.id == "busy-crop").delete()
+        db.commit()
+
+    # After deadline, render aborts before commit and removes the uncommitted edited file.
+    real_write = photo_edits.write_edit
+    written_keys: list[str] = []
+
+    def slow_write(source, mime, edits):
+        meta = real_write(source, mime, edits)
+        written_keys.append(meta["stored_filename"])
+        return meta
+
+    monkeypatch.setattr(photo_edits, "write_edit", slow_write)
+    real_finish = mcp_photo_tools.finish_pending_crops
+
+    async def expired_finish(pending, *, expired, deadline):
+        await real_finish(pending, expired=lambda: True, deadline=deadline)
+
+    monkeypatch.setattr(mcp_photo_tools, "finish_pending_crops", expired_finish)
+    refused, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"})
+    assert error and "time" in refused["error"].lower()
+    row = _listing_photos(conv_id)[0]
+    assert row.stored_filename == original_key and row.edits is None
+    assert not any(photo_store().exists(k) for k in written_keys)

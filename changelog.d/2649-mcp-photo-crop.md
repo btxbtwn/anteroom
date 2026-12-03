@@ -1,0 +1,1 @@
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.

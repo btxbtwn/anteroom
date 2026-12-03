@@ -233,6 +233,12 @@ async def mcp_post(request: Request):
             if uploads:
                 # Photos sent to add_listing_photos are stored with the session closed, then saved.
                 await mcp_photo_tools.finish_pending_uploads(uploads, expired=expired, request=request)
+            crops = mcp_photo_tools.pending_crops(outcome[0])
+            if crops:
+                # Photo crops render with Storage and Pillow after the initial session is closed.
+                await mcp_photo_tools.finish_pending_crops(
+                    crops, expired=expired, deadline=deadline - _MCP_REPLY_MARGIN_SECONDS,
+                )
             forms = mcp_catalog_tools.pending_form_reads(outcome[0])
             if forms:
                 await mcp_catalog_tools.finish_form_reads(forms, deadline=deadline - _MCP_REPLY_MARGIN_SECONDS,

@@ -106,6 +106,83 @@ class CropBox(BaseModel):
 HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
 FILTERS = ("vivid", "crisp", "warm", "cool", "bw", "studio")
 MAX_MARKS = 30
+# Shapes marketplaces show best, matching src/photoEdits.ts and CropMath.swift.
+CROP_ASPECTS: dict[str, float] = {
+    "1:1": 1.0,
+    "4:5": 4.0 / 5.0,
+    "3:4": 3.0 / 4.0,
+    "4:3": 4.0 / 3.0,
+}
+
+
+def centered_crop(aspect: float, frame_aspect: float) -> CropBox:
+    """The largest centered crop of ``aspect`` (w/h) inside a frame of ``frame_aspect``."""
+    if aspect <= 0 or frame_aspect <= 0:
+        raise ValueError("Aspect ratio must be positive.")
+    if frame_aspect > aspect:
+        width = aspect / frame_aspect
+        return CropBox(x=(1.0 - width) / 2.0, y=0.0, width=width, height=1.0)
+    height = frame_aspect / aspect
+    return CropBox(x=0.0, y=(1.0 - height) / 2.0, width=1.0, height=height)
+
+
+def _clamp_unit(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def with_crop(edits: PhotoEdits, crop: CropBox | None) -> PhotoEdits:
+    """``edits`` with a new crop, preserving studio/rotation/adjustments and remapping marks."""
+    before = edits.crop or CropBox(x=0.0, y=0.0, width=1.0, height=1.0)
+    after = crop or CropBox(x=0.0, y=0.0, width=1.0, height=1.0)
+
+    def map_x(val: float) -> float:
+        return (before.x + val * before.width - after.x) / after.width
+
+    def map_y(val: float) -> float:
+        return (before.y + val * before.height - after.y) / after.height
+
+    redactions: list[Redaction] = []
+    for box in edits.redactions:
+        left = max(0.0, map_x(box.x))
+        top = max(0.0, map_y(box.y))
+        right = min(1.0, map_x(box.x + box.width))
+        bottom = min(1.0, map_y(box.y + box.height))
+        if right > left and bottom > top:
+            redactions.append(box.model_copy(update={
+                "x": left, "y": top, "width": right - left, "height": bottom - top,
+            }))
+    annotations = [
+        mark.model_copy(update={
+            "x1": _clamp_unit(map_x(mark.x1)),
+            "y1": _clamp_unit(map_y(mark.y1)),
+            "x2": _clamp_unit(map_x(mark.x2)),
+            "y2": _clamp_unit(map_y(mark.y2)),
+        })
+        for mark in edits.annotations
+    ]
+    return edits.model_copy(update={"crop": crop, "redactions": redactions, "annotations": annotations})
+
+
+def uncropped_frame_size(source_filename: str, edits: PhotoEdits) -> tuple[int, int]:
+    """Pixel (width, height) of the upright, rotated frame before cropping."""
+    if edits.studio is not None:
+        try:
+            source = photo_store().local_path(edits.studio.key)
+        except (FileNotFoundError, ValueError):
+            raise ValueError(STUDIO_MISSING) from None
+    else:
+        try:
+            source = photo_store().local_path(source_filename)
+        except (FileNotFoundError, ValueError):
+            raise FileNotFoundError(source_filename) from None
+    with Image.open(source) as img:
+        width, height = img.size
+        orientation = img.getexif().get(0x0112)
+    if orientation in (5, 6, 7, 8):
+        width, height = height, width
+    if edits.rotate in (90, 270):
+        width, height = height, width
+    return width, height
 
 
 def _turn_box(box: CropBox) -> dict:
