@@ -75,13 +75,19 @@ from anteroom.version import app_version
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 LATEST_PROTOCOL_VERSION = "2025-06-18"
 
-SERVER_INSTRUCTIONS = (
+_HOSTED_SCOPE = (
     "Anteroom MCP server for the seller's hosted Anteroom account (myanteroom.com) only — "
     "not the Mac desktop app or any local database. "
+)
+_DESKTOP_SCOPE = (
+    "Anteroom MCP server for the Anteroom app on this Mac: it reads and edits this Mac's "
+    "Anteroom database, not the seller's hosted account at myanteroom.com. "
+)
+_INSTRUCTIONS_BODY = (
     "Covers reselling inventory, analytics, sourcing ROI, Needs Attention triage, "
     "and Anteroom draft editing. "
     "create_draft_listing, edit_listing and the other listing tools change only "
-    "Anteroom's own drafts and stage unsent edits in the hosted account; they never reach a marketplace. "
+    "Anteroom's own drafts and stage unsent edits in Anteroom; they never reach a marketplace. "
     "Only when the seller has allowed it for this connection, save_marketplace_draft, "
     "publish_listing, send_unsent_edits and delist_listing act on the marketplaces you "
     "name: use them only for the item and marketplaces the seller asked for, with "
@@ -90,6 +96,11 @@ SERVER_INSTRUCTIONS = (
     "get_action_status reports it. If it reports uncertain, pass on what to check "
     "and do not try again."
 )
+
+
+def server_instructions(hosted: bool) -> str:
+    """Initialize instructions naming the database this server actually reads."""
+    return (_HOSTED_SCOPE if hosted else _DESKTOP_SCOPE) + _INSTRUCTIONS_BODY
 
 _SPECIFICS_KEYS = frozenset(f"{market}_specifics" for market in MARKETS)
 _ALLOWED_MCP_FIELDS = EDITABLE_ROOTS | {"color", "category"}
@@ -432,7 +443,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "create_draft_listing",
             "title": "Create draft listing",
             "description": (
-                "Create a new draft listing in the seller's hosted Anteroom account. Does NOT publish to any "
+                "Create a new draft listing in Anteroom. Does NOT publish to any "
                 "marketplace; publishing is publish_listing, and only when the seller allows it. "
                 "A title (or other field) passed here is locked as the seller's own value and "
                 "kept by generation; omit title when creating a draft for generate_listings so "
@@ -625,12 +636,15 @@ def handle_rpc_payload(
     deferred_deletes: list[str] | None = None,
     expired: Callable[[], bool] | None = None,
     agent: str | None = None,
+    hosted: bool = False,
 ) -> tuple[Any | None, int, dict[str, str]]:
     """Process a JSON-RPC 2.0 request object or batch.
 
     ``permissions`` are the calling token's; None means the seller's own
     session (or loopback on the Mac), which reaches every tool but marketplace
     actions. ``agent`` names the token or app, for the jobs it starts.
+    ``hosted`` says whether this is the hosted API or the Mac app, so the
+    instructions name the database the tools actually read.
 
     Returns ``(response_body_or_none, http_status, extra_headers)``.
     When ``response_body_or_none`` is None (notifications only), HTTP 202 is returned.
@@ -663,6 +677,7 @@ def handle_rpc_payload(
                 permissions=permissions,
                 deferred_deletes=deferred_deletes,
                 agent=agent,
+                hosted=hosted,
             )
             if negotiated:
                 headers["MCP-Protocol-Version"] = negotiated
@@ -685,6 +700,7 @@ def handle_rpc_payload(
         permissions=permissions,
         deferred_deletes=deferred_deletes,
         agent=agent,
+        hosted=hosted,
     )
     if negotiated:
         headers["MCP-Protocol-Version"] = negotiated
@@ -702,6 +718,7 @@ def _handle_single(
     permissions: dict[str, str] | None,
     deferred_deletes: list[str] | None = None,
     agent: str | None = None,
+    hosted: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _rpc_error(None, -32600, "Invalid Request: jsonrpc must be '2.0'"), None
@@ -739,7 +756,7 @@ def _handle_single(
                 "title": "Anteroom",
                 "version": app_version(),
             },
-            "instructions": SERVER_INSTRUCTIONS,
+            "instructions": server_instructions(hosted),
         }), negotiated
 
     if method == "ping":
@@ -1392,7 +1409,8 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
         "listing": saved["listing"],
         "validation": saved["validation"],
         "published": False,
-        "note": "Created as a draft in Anteroom only. Review and publish from Anteroom (myanteroom.com).",
+        "note": "Created as a draft in Anteroom only. Review and publish from "
+        + ("Anteroom (myanteroom.com)." if hasattr(db, "user_id") else "the Anteroom app on this Mac."),
     }
 
 
