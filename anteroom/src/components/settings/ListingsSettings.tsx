@@ -3,7 +3,7 @@ import { ListingQualitySettings } from "./ListingQualitySettings";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { InventorySettings } from "./InventorySettings";
 import { DescriptionBuilder } from "./DescriptionBuilder";
-import { ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
+import { GenerationCompsSection, ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
 import { StockLocationsRow } from "./StockLocationsRow";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -581,6 +581,7 @@ export function ListingsSettings({ onOpenListing }: { onOpenListing: (id: string
       <InventorySettings />
       <PackageDimensionsSection />
       <PricingRulesSection />
+      <GenerationCompsSection />
       <ShippingPresetsSection />
       <ListingWarningsSection />
       <HiddenFieldsSection />

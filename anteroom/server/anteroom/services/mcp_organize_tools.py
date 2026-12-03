@@ -28,10 +28,11 @@ TOOLS: list[dict[str, Any]] = [
         "name": "get_pending_edits",
         "title": "Get unsent edits",
         "description": (
-            "List items with local edits not yet sent to their live marketplaces: which live "
+            "List items with Anteroom edits not yet sent to their live marketplaces: which live "
             "marketplaces are behind, and for each changed field the value live now and the new "
-            "local value (changes is null when Anteroom does not know which version a marketplace "
-            "has). Sending these edits happens only in Anteroom."
+            "saved value (changes is null when Anteroom does not know which version a marketplace "
+            "has). These edits stay in Anteroom until sent (via send_unsent_edits when allowed, "
+            "or in Anteroom)."
         ),
         "annotations": _READ,
         "inputSchema": {
@@ -48,8 +49,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "discard_pending_edits",
         "title": "Discard unsent edits",
         "description": (
-            "Put an item back to the version last sent to its live marketplaces, dropping local "
-            "edits that were never sent. Never contacts a marketplace. Pass the item's current "
+            "Put an item back to the version last sent to its live marketplaces, dropping unsent "
+            "Anteroom edits that were never sent. Never contacts a marketplace. Pass the item's current "
             "revision_id (from get_listing or get_pending_edits). A scheduled draft is unscheduled "
             "like after any edit. When marketplaces were sent different versions, the newest is "
             "used unless marketplace names the one to match."
@@ -157,7 +158,7 @@ def _get_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         "offset": offset,
         "limit": limit,
         "items": items[offset:offset + limit],
-        "note": "Local edits only. Nothing here was sent; the seller sends edits from Anteroom.",
+        "note": "Saved in Anteroom only. Nothing here was sent to marketplaces.",
     }
 
 
@@ -177,7 +178,7 @@ def _discard_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         "marketplaces_still_behind": [row["marketplace"] for item in still for row in item["marketplaces"]],
         "pushed_to_marketplaces": False,
         "note": (
-            "The local item now matches what its marketplaces show. No marketplace was contacted."
+            "The saved Anteroom item now matches what its marketplaces show. No marketplace was contacted."
             if result["discarded"] else "Nothing to discard: the item already matches what was sent."
         ),
     }

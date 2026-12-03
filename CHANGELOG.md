@@ -6,6 +6,31 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
+## 0.1.1404 — 2026-12-03
+
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.
+
+## 0.1.1403 — 2026-12-03
+
+- Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.
+
+## 0.1.1402 — 2026-12-02
+
+- Fixed Anteroom Bridge's Chrome Web Store link and automated store release ID (`pdpgcemeaaldpbncpaejkoebenjfdofe`) so Chrome Web Store releases and install links reach the published extension.
+- Stopped cancelling in-review Chrome Web Store submissions when newer changes land, and stopped prompting web sellers to update Bridge before a required capability is missing.
+
+## 0.1.1401 — 2026-12-02
+
+- Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
+
+## 0.1.1400 — 2026-12-02
+
+- Listing generation no longer searches sold and live comps unless you turn on **Sold and live comps during generation** in Settings → Listings → Comps. It starts off. On the Mac it uses your own AI provider. Hosted plans can't turn it on yet because it will cost extra Smart Credits, and that rate is still being reviewed. **Search sold comps** in Regenerate still works whenever you click it.
+
 ## 0.1.1399 — 2026-12-01
 
 - Test mobile accessibility for custom listing formulas with the feature explicitly enabled.

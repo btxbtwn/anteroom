@@ -49,6 +49,9 @@ export interface ShippingPresets {
 
 export interface ListingWarnings { ok: boolean; missing_sku: boolean }
 
+/** Sold and live comps while generating: off unless the seller turns them on. */
+export interface GenerationComps { ok: boolean; enabled: boolean; available: boolean; unavailable_reason: string | null }
+
 export interface TransformedListing { listing: ListingData; changed?: string[]; paths?: string[] }
 
 export type TextMode = "keep" | "shorten" | "rewrite";

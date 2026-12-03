@@ -1213,11 +1213,14 @@ class RegistryRepo:
 
     def fields_for_categories(self, paths: set[str]) -> list[FieldRegistry]:
         """General fields and the requested categories' own fields."""
+        scope = FieldRegistry.category_path.is_(None)
+        if paths:
+            scope = or_(scope, FieldRegistry.category_path.in_(paths))
         return list(self.db.scalars(
             select(FieldRegistry).options(load_only(
                 FieldRegistry.marketplace, FieldRegistry.category_path,
                 FieldRegistry.normalized_label, FieldRegistry.known_options,
-            )).where(or_(FieldRegistry.category_path.is_(None), FieldRegistry.category_path.in_(paths)))
+            )).where(scope)
             .order_by(FieldRegistry.marketplace, FieldRegistry.category_path, FieldRegistry.normalized_label)
         ))
 

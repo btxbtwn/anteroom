@@ -10,7 +10,7 @@ import type { CopyPreview, CopyListingRequest, BatchCopyPreviewRow } from "./lis
 import type { ListingVideo, ListingVideoLibrary, MarketplaceMediaRules } from "./listingVideos";
 import type { BulkEdits, BulkReviewRow, BulkReviewToken, BulkEditResult } from "./bulkEdit";
 import type {
-  ListingWarnings, MarketplaceTextResult, PricingRules, PricingRulesUpdate, RuleMarketplace, ShippingPresetInput,
+  GenerationComps, ListingWarnings, MarketplaceTextResult, PricingRules, PricingRulesUpdate, RuleMarketplace, ShippingPresetInput,
   ShippingPresets, TextMode, TransformedListing,
 } from "./listingRules";
 import type { BulkDeleteResult, BulkDeleteRow } from "./bulkDelete";
@@ -1444,6 +1444,9 @@ export const api = {
     listingWarnings: () => request<ListingWarnings>("/settings/listing-warnings"),
     setListingWarnings: (body: { missing_sku?: boolean }) =>
       request<ListingWarnings>("/settings/listing-warnings", { method: "PUT", body: JSON.stringify(body) }),
+    generationComps: () => request<GenerationComps>("/settings/generation-comps"),
+    setGenerationComps: (enabled: boolean) =>
+      request<GenerationComps>("/settings/generation-comps", { method: "PUT", body: JSON.stringify({ enabled }) }),
     saleDetection: () => request<SaleDetectionStatus>("/settings/sale-detection"),
     setSaleDetection: (marketplace: string, enabled: boolean) =>
       request<SaleDetectionStatus>("/settings/sale-detection", {

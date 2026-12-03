@@ -272,6 +272,18 @@ class VerificationEvidence(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     evidence.validate_jobs(value, 'f' * 40, lambda *args: text)
 
+    def test_single_vm_and_three_vm_contracts_are_selected_only_by_workflow_identity(self):
+        old = [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
+               for i, name in enumerate(sorted(evidence.THREE_PROJECT_CHECKS), 1)]
+        for contract, valid, invalid in [('browser-projects-v1', old, jobs()),
+                                         ('browser-single-vm-v2', jobs(), old)]:
+            read = lambda *args: '# verification-job-contract: ' + contract
+            evidence.validate_jobs(valid, 'f' * 40, read)
+            for value in (invalid, valid[:-1], valid + [valid[0]],
+                          valid + [{'id': 999, 'name': 'checks / unknown', 'status': 'completed', 'conclusion': 'success'}]):
+                with self.subTest(contract=contract), self.assertRaises(ValueError):
+                    evidence.validate_jobs(value, 'f' * 40, read)
+
     def test_pagination_uses_exact_attempt_and_keeps_all_jobs(self):
         first = [{'id': n} for n in range(100)]
         pages = [{'total_count': 101, 'jobs': first}, {'total_count': 101, 'jobs': [{'id': 100}]}]
@@ -311,7 +323,7 @@ class VerificationEvidence(unittest.TestCase):
             return json.dumps(self.incident)
         if args[0] == 'rev-parse' and args[1].endswith(':' + CHANGED_PATH):
             return 'a' * 40 if args[1].startswith(evidence.HISTORICAL) else 'f' * 40
-        if args[:2] == ('diff', '--name-only'):
+        if args == ('diff', '--name-only', '--no-renames', '-z', f'{BASE}..{TARGET}'):
             return 'anteroom-ios/Sources/Foo.swift\0server/migrations/versions/new.py\0'
         if args[:2] == ('rev-list', '--first-parent'):
             return '\n'.join((evidence.HISTORICAL, SECOND_FAILURE, evidence.CORRECTED, TARGET))
@@ -344,7 +356,7 @@ class VerificationEvidence(unittest.TestCase):
         self.assertFalse(result['deployment_authorized'])
         self.assertFalse(result['production_base_is_live_verified'])
         self.assertEqual(result['native_changes'], ['anteroom-ios/Sources/Foo.swift'])
-        self.assertTrue(result['migration_changes'])
+        self.assertEqual(result['migration_changes'], ['server/migrations/versions/new.py'])
 
     @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
                             'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
@@ -561,8 +573,16 @@ class VerificationEvidence(unittest.TestCase):
         self.assertEqual(len(source['failures']), 16)
         self.assertTrue(all(f['sha'] in source['span'] for f in source['failures']))
         self.assertEqual(len(source['changed_files']), 5)
-        self.assertEqual(source['migration_changes'],
+
+        def migrations_through(target):
+            paths = read_git('diff', '--name-only', '--no-renames', '-z', f"{manifest['production_base']}..{target}")
+            return [path for path in paths.split('\0') if '/migrations/' in path]
+
+        # The incident list ends at the recorded correction. Candidate evidence
+        # still reports the full migration list through the checkout under test.
+        self.assertEqual(migrations_through(manifest['final_correction']),
                          ['anteroom/server/anteroom/migrations/versions/5d83c1a9f4e2_remove_depop_cloud_sessions.py'])
+        self.assertEqual(source['migration_changes'], migrations_through(head))
 
     def test_failed_commit_runs_must_still_be_exactly_as_recorded(self):
         failures = incident_manifest()['failures']

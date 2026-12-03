@@ -20,7 +20,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Star or unstar items",
         "description": (
             "Star (favorite) or unstar one or many items in the seller's Anteroom inventory, "
-            "so they show under the Favorites filter. Local to Anteroom only: it never "
+            "so they show under the Favorites filter. Saved in Anteroom only: it never "
             "changes a marketplace listing and does not count as an edit."
         ),
         "annotations": {
