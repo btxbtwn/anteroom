@@ -352,16 +352,7 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
             conv.title = title
 
     if commit:
-        from anteroom.services.hosted_database import quiet_changes
-
-        quiet_schema_only = False
-        if source == "native_schema" and previous is not None:
-            meta_keys = {native_contract.KEY, native_contract.EVIDENCE_KEY}
-            before_public = {k: v for k, v in before.items() if k not in meta_keys}
-            after_public = {k: v for k, v in listing_json.items() if k not in meta_keys}
-            quiet_schema_only = normalized_listing_hash(before_public) == normalized_listing_hash(after_public)
-        with quiet_changes(db, enabled=quiet_schema_only):
-            db.commit()
+        db.commit()
     else:
         db.flush()
     if revision is not previous or (commit and db.expire_on_commit):

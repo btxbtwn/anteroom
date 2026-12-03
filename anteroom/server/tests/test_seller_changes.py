@@ -315,7 +315,8 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         db.commit()
     assert changed_at("jobs") == jobs_at
 
-    # 2. Schema-only native_schema revisions and leased intermediate generation revisions stay quiet.
+    # 2. Foreground native_schema saves that advance current_revision_id announce `listings`
+    # so other open editors stay in sync; leased generation steps (including native_schema) stay quiet.
     base_listing = {"title": "Wool Coat", "price": 50, "category_path": "Women > Coats"}
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         first_rev = listing_persistence.save_revision(db, "coat", base_listing, "user_form")
@@ -329,9 +330,9 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
             db, "coat", schema_only, "native_schema", parent_revision_id=first_rev.id, expected_revision_id=first_rev.id,
         )
         assert "quiet_changes" not in db.info
-    assert changed_at("listings") == listings_at
+    assert changed_at("listings") > listings_at
 
-    # During an active background generation lease, intermediate steps stay quiet.
+    # During an active background generation lease, intermediate steps (including native_schema) stay quiet.
     lease_token = "lease-token-1"
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         db.add(BackgroundTask(
@@ -345,7 +346,7 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         db.info["background_lease"] = ("task-1", lease_token)
         from anteroom.repositories.queries import ConversationRepo
         ConversationRepo(db).add_message("coat", "assistant", "Analyzing photos...")
-        for src, next_price in (("category_analysis", 50), ("model", 51), ("native_categories", 52), ("native_fields", 53)):
+        for src, next_price in (("category_analysis", 50), ("native_schema", 50), ("model", 51), ("native_categories", 52), ("native_fields", 53)):
             rev = listing_persistence.save_revision(
                 db, "coat", {**schema_only, "price": next_price}, src,
                 parent_revision_id=rev.id, expected_revision_id=rev.id,
