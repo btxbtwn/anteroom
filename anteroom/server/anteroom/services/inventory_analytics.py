@@ -25,6 +25,7 @@ from sqlalchemy import func, inspect as sa_inspect, text
 from anteroom.models.seller_change import TOPIC_BY_TABLE
 
 if TYPE_CHECKING:
+    from anteroom.services.label_costs import LabelCostSnapshot
     from anteroom.services.sale_events import EventWindow
 
 ANALYTICS_RANGES = ("wtd", "mtd", "ytd", "7d", "30d", "90d", "12m", "all")
@@ -149,8 +150,11 @@ def inventory_analytics(
     item_inputs, lines = read_report_inputs(db) if release and rows is None else (None, None)
     if rows is None and item_inputs is None:
         item_inputs = read_analytics_inputs(db)
-    inputs = _RangeInputs.read(db, release=release, lines=lines,
-                               keep=item_inputs.paid if item_inputs is not None else ())
+    inputs = _RangeInputs.read(
+        db, release=release, lines=lines,
+        keep=item_inputs.paid if item_inputs is not None else (),
+        label_pools=item_inputs.label_pools if item_inputs is not None else None,
+    )
     if item_inputs is not None:
         rows = rows_from_inputs(item_inputs)
     assert rows is not None
@@ -188,9 +192,18 @@ class _RangeInputs:
     events: list[Any]
     ad_entries: list[Any]
     lines: list[Any]
+    label_pools: LabelCostSnapshot | None = None
 
     @classmethod
-    def read(cls, db, *, release: bool = False, lines: list | None = None, keep=()) -> _RangeInputs:
+    def read(
+        cls,
+        db,
+        *,
+        release: bool = False,
+        lines: list | None = None,
+        keep=(),
+        label_pools: LabelCostSnapshot | None = None,
+    ) -> _RangeInputs:
         """Read the shared inputs; with ``release``, end the read transaction before calculating.
 
         The imported-sales archive check comes first: it can wait on a
@@ -198,6 +211,7 @@ class _RangeInputs:
         """
         from anteroom.database import end_read
         from anteroom.services.ad_spend import list_entries
+        from anteroom.services.label_costs import load_label_cost_snapshot
         from anteroom.services.sale_events import windows
         from anteroom.services.sales_records import read_sale_lines
         from anteroom.services.vendoo_sales_archive import ensure_archived
@@ -207,9 +221,10 @@ class _RangeInputs:
             lines = read_sale_lines(db)
         events = windows(db)
         ad_entries = list_entries(db)
+        pools = label_pools if label_pools is not None else load_label_cost_snapshot(db)
         if release:
             end_read(db, keep=[*keep, *(line for line, _title in lines), *ad_entries])
-        return cls(events=events, ad_entries=ad_entries, lines=lines)
+        return cls(events=events, ad_entries=ad_entries, lines=lines, label_pools=pools)
 
     def sale_records(self, rows: list[AnalyticsItem]) -> list[dict[str, Any]]:
         from anteroom.services.sales_records import records_from_lines
@@ -224,7 +239,16 @@ def _range_payload(
     from anteroom.services.ad_spend import summarize_ads
     from anteroom.services.sales_records import missing_counts
 
-    payload = summarize(rows, range_id=range_id, now=clock, events=inputs.events, start=start, end=end, tz_name=tz_name)
+    payload = summarize(
+        rows,
+        range_id=range_id,
+        now=clock,
+        events=inputs.events,
+        start=start,
+        end=end,
+        tz_name=tz_name,
+        label_pools=inputs.label_pools,
+    )
     window_start, window_end = _window(range_id, clock, start, end, tz_name=tz_name)
     return {
         **payload,
@@ -251,6 +275,7 @@ class AnalyticsInputs:
     listed_at: dict[str, datetime] = field(default_factory=dict)
     # Every paid line ``sales`` was grouped from, repeated ones included, as read.
     paid: list[Any] = field(default_factory=list)
+    label_pools: LabelCostSnapshot | None = None
 
 
 def load_rows(
@@ -322,7 +347,8 @@ def read_analytics_inputs(
 # Every table _read_analytics_inputs reads. test_inventory_analytics pins this
 # list to the statements it runs, so a new read cannot go stale unnoticed.
 ANALYTICS_INPUT_TABLES = (
-    "conversations", "listings", "listing_revisions", "marketplace_listings", "marketplace_sales", "source_boxes",
+    "business_expenses", "conversations", "listings", "listing_revisions",
+    "marketplace_listings", "marketplace_sales", "source_boxes",
 )
 # The change-feed topics a write to any of those tables announces.
 ANALYTICS_INPUT_TOPICS = tuple(sorted({topic for table in ANALYTICS_INPUT_TABLES if (topic := TOPIC_BY_TABLE[table])}))
@@ -356,10 +382,11 @@ def _inputs_version(db) -> tuple[bool, tuple] | None:
 
 def _holds_loaded_inputs(db) -> bool:
     """Whether the read would return entities this session loaded before, with their old values."""
+    from anteroom.models.business_expense import BusinessExpense
     from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.models.sourcing import SourceBox
 
-    return any(isinstance(row, (MarketplaceSale, SourceBox)) for row in db.identity_map.values())
+    return any(isinstance(row, (BusinessExpense, MarketplaceSale, SourceBox)) for row in db.identity_map.values())
 
 
 def _unbound(row):
@@ -472,7 +499,33 @@ def _read_analytics_inputs(
                 .group_by(MarketplaceListing.conversation_id)
                 .all()
             )
-    return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at, paid)
+    from anteroom.services.label_costs import (
+        LabelCostSnapshot,
+        build_item_inputs,
+        compute_label_pools,
+        compute_label_pools_for_keys,
+        read_label_expenses,
+    )
+    from anteroom.services.vendoo_import import split_vendoo_labels
+
+    label_expenses = read_label_expenses(db)
+    if not label_expenses:
+        label_pools = LabelCostSnapshot.empty()
+    elif conv_ids is None:
+        label_pools = compute_label_pools(label_expenses, build_item_inputs(conversations, facets, own, lines))
+    else:
+        expense_keys = {row.label.casefold() for row in label_expenses}
+        matched_keys = {
+            lbl.casefold()
+            for _cid, _t, _st, notes, _box in conversations
+            for lbl in split_vendoo_labels(notes.get("vendooLabels"))
+            if lbl.casefold() in expense_keys
+        }
+        label_pools = (
+            compute_label_pools_for_keys(db, matched_keys, preloaded_expenses=label_expenses)
+            if matched_keys else LabelCostSnapshot.empty()
+        )
+    return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at, paid, label_pools)
 
 
 def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
@@ -483,6 +536,7 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
 
     facets, box_share, conversations, own, lines = (inputs.facets, inputs.box_share, inputs.conversations,
                                                   inputs.statuses, inputs.sales)
+    label_pools = inputs.label_pools
     rows: list[AnalyticsItem] = []
     for conv_id, title, status, notes, box_id in conversations:
         price, cost, brand, category = facets.get(conv_id, (None, None, None, None))
@@ -499,8 +553,22 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
         derived = own[conv_id]
         effective = str(status) if str(status or "") in _BUSY else derived.status
         sale_cost = _amount(sale.get("cost"))
-        own_cost = sale_cost if sale_cost is not None else _amount(cost)
-        unit_cost = own_cost if own_cost is not None else box_share.get(box_id)
+        facet_cost = _amount(cost)
+        note_cost = _amount(notes.get("cog"))
+        if sale_cost is not None:
+            own_cost = sale_cost
+        elif facet_cost is not None:
+            own_cost = facet_cost
+        else:
+            own_cost = note_cost
+        label_cost = label_pools.unit_cost_for_item(conv_id, "USD") if label_pools is not None else None
+        # Precedence: manual item COG -> label expense pool -> SourceBox.
+        if own_cost is not None:
+            unit_cost = own_cost
+        elif label_cost is not None:
+            unit_cost = label_cost
+        else:
+            unit_cost = box_share.get(box_id)
         base = AnalyticsItem(
             conversation_id=conv_id,
             title=(str(title or "").strip() or "Untitled listing"),
@@ -524,7 +592,7 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
             # Nothing is left to sell: reports from the other marketplaces are the
             # same sale being cleared, not more stock going out.
             own_lines = counted_sales(own_lines, derived.quantity)
-        sales = [] if effective in _BUSY else _item_sales(base, own_lines, listed_text)
+        sales = [] if effective in _BUSY else _item_sales(base, own_lines, listed_text, label_pools=label_pools, has_own_cost=own_cost is not None)
         # Unsold stock merged into another item is counted there; its sales still count here.
         merged_away = bool(notes.get("mergedInto")) and effective != "sold"
         if (effective != "sold" or not sales) and not merged_away:
@@ -535,29 +603,59 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
     return rows
 
 
-def _item_sales(base: AnalyticsItem, lines: list, listed_text: str) -> list[AnalyticsItem]:
+def _item_sales(
+    base: AnalyticsItem,
+    lines: list,
+    listed_text: str,
+    *,
+    label_pools: LabelCostSnapshot | None = None,
+    has_own_cost: bool = False,
+) -> list[AnalyticsItem]:
     """One row per line on the sales ledger, oldest first."""
     from anteroom.services.sell_through import _days_between
 
     ordered = sorted(lines, key=lambda line: (line.sold_at or line.received_at, line.id))
-    return [_ledger_row(base, line, listed_text, _days_between) for line in ordered]
+    return [
+        _ledger_row(base, line, listed_text, _days_between, label_pools=label_pools, has_own_cost=has_own_cost)
+        for line in ordered
+    ]
 
 
-def _ledger_row(base: AnalyticsItem, line, listed_text: str, days_between) -> AnalyticsItem:
+def _ledger_row(
+    base: AnalyticsItem,
+    line,
+    listed_text: str,
+    days_between,
+    *,
+    label_pools: LabelCostSnapshot | None = None,
+    has_own_cost: bool = False,
+) -> AnalyticsItem:
     """A sales-ledger line as a sold row, with the amounts the seller or marketplace recorded."""
     from anteroom.services.item_status import sale_moment
     from anteroom.services.sales_ledger import financial_values
 
     sold_at = sale_moment(line)
-    data, stale = financial_values(line)
+    raw_data, stale = financial_values(line)
+    sale_currency = str(raw_data.get("currency") or "USD").upper() if raw_data and not stale else "USD"
     # Analytics totals are in dollars; another currency is a sale with no amount here.
-    data = data if data and not stale and data.get("currency") == "USD" else {}
+    data = raw_data if raw_data and not stale and sale_currency == "USD" else {}
     units = line.quantity if type(line.quantity) is int and line.quantity > 0 else 1
     revenue, refunds = _amount(data.get("item_revenue")), _amount(data.get("refunds"))
     item_cost = _amount(data.get("item_cost"))
     if data and isinstance(line.financials, dict) and line.financials.get("source") == "vendoo":
         item_cost = (item_cost if item_cost is not None else base.cost)
         item_cost = item_cost * units if item_cost is not None else None
+    if item_cost is not None:
+        resolved_cost: float | None = item_cost
+    elif sale_currency != "USD":
+        # Match non-USD sales only to a label pool in that same currency (never apply USD costs to CAD sales).
+        cur_label_cost = (
+            label_pools.unit_cost_for_item(base.conversation_id, sale_currency)
+            if label_pools is not None and not has_own_cost else None
+        )
+        resolved_cost = _money(cur_label_cost * units) if cur_label_cost is not None else None
+    else:
+        resolved_cost = _money(base.cost * units) if base.cost is not None else None
     return replace(
         base,
         status="sold",
@@ -571,7 +669,7 @@ def _ledger_row(base: AnalyticsItem, line, listed_text: str, days_between) -> An
         shipping_credit=_amount(data.get("shipping_credit")) or 0.0,
         refunds=refunds or 0.0,
         # A sale without its own item cost uses the item's Cost of Goods.
-        cost=item_cost if item_cost is not None else (base.cost * units if base.cost is not None else None),
+        cost=resolved_cost,
         sale_id=line.id,
         sale_quantity=units,
     )
@@ -586,6 +684,7 @@ def summarize(
     start: date | None = None,
     end: date | None = None,
     tz_name: str | None = None,
+    label_pools: LabelCostSnapshot | None = None,
 ) -> dict[str, Any]:
     """Group already-loaded rows. ``now`` keeps the window testable."""
     tz = _zone(tz_name)
@@ -659,7 +758,8 @@ def summarize(
         "marketplaces": _ranked_groups(_groups(sales, _marketplace_key)),
         "categories": _ranked_groups(_groups(sales, _category_key)),
         "brands": _ranked_groups(_groups(sales, _brand_key)),
-        "labels": _label_groups(sales),
+        "labels": _label_groups(sales, label_pools),
+        "label_pools": _label_pool_rows(label_pools),
         "price_tiers": _price_tiers(sales),
         "aging": _aging(items, now),
         "stale": _stale(items, now),
@@ -832,7 +932,10 @@ def _brand_key(item: AnalyticsItem) -> tuple[str, str]:
     return label.casefold(), label
 
 
-def _label_groups(sales: list[AnalyticsItem]) -> list[dict[str, Any]]:
+def _label_groups(
+    sales: list[AnalyticsItem],
+    label_pools: LabelCostSnapshot | None = None,
+) -> list[dict[str, Any]]:
     """A sale counts once under each of its item's labels, with the color the seller gave the label."""
     from anteroom.services.user_settings import LABEL_COLORS_KEY, get_ui_prefs
 
@@ -846,7 +949,56 @@ def _label_groups(sales: list[AnalyticsItem]) -> list[dict[str, Any]]:
         key: {"id": key, "label": label, **_sales_stats(rows)}
         for key, (label, rows) in groups.items()
     })
-    return [{**row, "color": colors.get(row["id"])} for row in rows]
+    pools = label_pools.pools if label_pools is not None else {}
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        pool = pools.get(row["id"])
+        extra = {
+            "spent": pool.spent,
+            "returned": pool.returned,
+            "pool_profit": pool.profit,
+            "roi": pool.roi,
+            "cost_per_item": pool.cost_per_unit,
+            "item_count": pool.item_count,
+            "warnings": list(pool.warnings),
+        } if pool is not None else {}
+        result.append({**row, "color": colors.get(row["id"]), **extra})
+    return result
+
+
+def _label_pool_rows(label_pools: LabelCostSnapshot | None) -> list[dict[str, Any]]:
+    """Every expense-linked label with spent, returned, profit, ROI and live $/item."""
+    if label_pools is None or not label_pools.pools:
+        return []
+    from anteroom.services.user_settings import LABEL_COLORS_KEY, get_ui_prefs
+
+    colors = {label.casefold(): color for label, color in get_ui_prefs()[LABEL_COLORS_KEY].items()}
+    return [
+        {
+            "id": pool.key,
+            "label": pool.label,
+            "color": colors.get(pool.key),
+            "currency": pool.currency,
+            "currencies": list(pool.currencies),
+            "mixed_currencies": pool.mixed_currencies,
+            "expense_count": pool.expense_count,
+            "total_spent_cents": pool.total_spent_cents,
+            "spent": pool.spent,
+            "item_count": pool.item_count,
+            "total_units": pool.total_units,
+            "sold_units": pool.sold_units,
+            "pooled_units": pool.pooled_units,
+            "overridden_units": pool.overridden_units,
+            "cost_per_item": pool.cost_per_unit,
+            "pool_exceeded": pool.pool_exceeded,
+            "multi_label_item_count": pool.multi_label_item_count,
+            "returned": pool.returned,
+            "profit": pool.profit,
+            "roi": pool.roi,
+            "warnings": list(pool.warnings),
+        }
+        for pool in label_pools.ordered_pools()
+    ]
 
 
 def _ranked_groups(groups: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

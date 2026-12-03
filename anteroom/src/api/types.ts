@@ -699,6 +699,37 @@ export interface AnalyticsGroup extends AnalyticsSales {
 
 export interface AnalyticsLabelGroup extends AnalyticsGroup {
   color: LabelColor | null;
+  spent?: number | null;
+  returned?: number | null;
+  pool_profit?: number | null;
+  roi?: number | null;
+  cost_per_item?: number | null;
+  item_count?: number | null;
+  warnings?: string[];
+}
+
+export interface AnalyticsLabelPool {
+  id: string;
+  label: string;
+  color: LabelColor | null;
+  currency: string;
+  currencies: string[];
+  mixed_currencies: boolean;
+  expense_count: number;
+  total_spent_cents: number;
+  spent: number;
+  item_count: number;
+  total_units: number;
+  sold_units: number;
+  pooled_units: number;
+  overridden_units: number;
+  cost_per_item: number | null;
+  pool_exceeded: boolean;
+  multi_label_item_count: number;
+  returned: number;
+  profit: number;
+  roi: number | null;
+  warnings: string[];
 }
 
 export interface AnalyticsActiveListing {
@@ -762,6 +793,7 @@ export interface InventoryAnalytics {
   categories: AnalyticsGroup[];
   brands: AnalyticsGroup[];
   labels: AnalyticsLabelGroup[];
+  label_pools?: AnalyticsLabelPool[];
   /** Every sale-price band, low to high: budget, standard, premium, high. */
   price_tiers: AnalyticsGroup[];
   aging: AnalyticsAging[];

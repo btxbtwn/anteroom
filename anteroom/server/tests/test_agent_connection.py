@@ -138,3 +138,14 @@ def test_http_setup_prompts_use_the_served_url_and_authentication():
         assert clients["antigravity"]["command"] is None
         assert ("bearer_token_env_var" in clients["chatgpt"]["snippet"]) is require_token
         assert ("Authorization: Bearer arm_your_access_token" in clients["generic"]["snippet"]) is require_token
+
+
+def test_hosted_setup_prompts_state_hosted_app_only():
+    from anteroom.services.agent_connection import describe_hosted
+
+    body = describe_hosted("https://myanteroom.com")
+    assert body["hosted"] is True
+    assert body["remote_clients"]
+    for client in body["remote_clients"]:
+        assert "hosted Anteroom account (myanteroom.com) only" in client["prompt"]
+        assert "not the Mac desktop app" in client["prompt"]

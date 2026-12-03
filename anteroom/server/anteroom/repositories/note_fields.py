@@ -24,7 +24,7 @@ from sqlalchemy.sql.elements import ColumnElement
 SUMMARY_NOTE_KEYS = (
     "vendooStatus", "vendooDates", "vendooSale", "vendooMarketplaces", "vendooLabels",
     "vendooListingUrls", "vendooCoverUrl", "marketplaceMarks", "marketplaceDelists",
-    "mergedInto", "condition",
+    "mergedInto", "condition", "cog",
 )
 
 # Every key sale_delist_followup.still_listed and marketplace_delist.listings_for

@@ -61,6 +61,37 @@ class AnalyticsGroup(AnalyticsSales):
 
 class AnalyticsLabelGroup(AnalyticsGroup):
     color: str | None
+    spent: float | None = None
+    returned: float | None = None
+    pool_profit: float | None = None
+    roi: float | None = None
+    cost_per_item: float | None = None
+    item_count: int | None = None
+    warnings: list[str] = []
+
+
+class AnalyticsLabelPool(BaseModel):
+    id: str
+    label: str
+    color: str | None = None
+    currency: str
+    currencies: list[str]
+    mixed_currencies: bool
+    expense_count: int
+    total_spent_cents: int
+    spent: float
+    item_count: int
+    total_units: int
+    sold_units: int
+    pooled_units: int
+    overridden_units: int
+    cost_per_item: float | None
+    pool_exceeded: bool
+    multi_label_item_count: int
+    returned: float
+    profit: float
+    roi: float | None
+    warnings: list[str] = []
 
 
 class AnalyticsActiveListing(BaseModel):
@@ -161,6 +192,7 @@ class AnalyticsResponse(BaseModel):
     categories: list[AnalyticsGroup]
     brands: list[AnalyticsGroup]
     labels: list[AnalyticsLabelGroup]
+    label_pools: list[AnalyticsLabelPool] = []
     price_tiers: list[AnalyticsGroup]
     aging: list[AnalyticsAging]
     stale: list[AnalyticsStaleListing]

@@ -1,4 +1,4 @@
-"""MCP tools that put photos on a listing: ``add_listing_photos``, ``create_photo_upload_url``, ``set_cover_photo``.
+"""MCP tools for listing photos: ``add_listing_photos``, ``create_photo_upload_url``, ``set_cover_photo``, ``crop_listing_photos``.
 
 Photos take the same path as the app's own uploads (``services/photos.py``):
 the type is read from the bytes, the photo is decoded within the pixel limit,
@@ -30,9 +30,11 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from fastapi import HTTPException, Request
+from pydantic import ValidationError
 from sqlalchemy import delete, event, func, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -42,7 +44,7 @@ from anteroom.database import in_worker_session
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.mcp_photo_upload import McpPhotoUpload
 from anteroom.repositories.queries import ConversationRepo
-from anteroom.services import listing_persistence
+from anteroom.services import listing_persistence, photo_edits
 from anteroom.services import photos as photo_pipeline
 from anteroom.services.hosted_limits import hold_upload_slot, read_bounded_body
 from anteroom.services.photo_store import photo_store
@@ -62,8 +64,10 @@ UPLOAD_PATH = "/api/mcp/photo-uploads/"
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 ACCEPTED_TYPES = "JPEG, PNG, WebP or HEIC"
 _EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic"}
-# Marks a tool result whose photos are stored after the call's session closes.
+# Marks a tool result whose photos are stored or cropped after the call's session closes.
 _UPLOAD_PLACEHOLDER = "_anteroom_photo_upload"
+_CROP_PLACEHOLDER = "_anteroom_photo_crop"
+_ASPECT_TOLERANCE = 0.005
 
 # Where the MCP request arrived, so an upload link points back at the same server.
 request_origin: contextvars.ContextVar[str | None] = contextvars.ContextVar("mcp_request_origin", default=None)
@@ -319,7 +323,7 @@ async def _store_and_save(
         "photo_count": count,
         "published": False,
         "pushed_to_marketplaces": False,
-        "note": "Added to the local listing only. Use set_cover_photo to choose the first photo.",
+        "note": "Added to the Anteroom listing only. Use set_cover_photo to choose the first photo.",
     }
 
 
@@ -522,6 +526,269 @@ def _tool_set_cover_photo(db: Session, args: dict[str, Any], **_kw: Any) -> dict
 
 
 # ---------------------------------------------------------------------------
+# crop_listing_photos
+# ---------------------------------------------------------------------------
+
+
+def _tool_crop_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    mcp_http = _mcp()
+    conv_id = mcp_http._require_str(args, "conversation_id")
+    if ConversationRepo(db).get(conv_id) is None:
+        raise ListingNotFound("Listing not found.")
+    try:
+        mcp_http._assert_not_busy(db, conv_id)
+    except mcp_http.McpToolError as exc:
+        raise PhotoToolError(str(exc)) from None
+
+    aspect = args.get("aspect")
+    raw_crop = args.get("crop")
+    clear_crop = args.get("clear_crop", False)
+    if not isinstance(clear_crop, bool):
+        raise PhotoToolError("clear_crop must be true or false.")
+    modes = int(aspect is not None) + int(raw_crop is not None) + int(clear_crop)
+    if modes != 1:
+        raise PhotoToolError("Provide exactly one of aspect, crop, or clear_crop: true.")
+
+    target_aspect: float | None = None
+    explicit_crop: dict[str, float] | None = None
+    if aspect is not None:
+        if not isinstance(aspect, str) or aspect not in photo_edits.CROP_ASPECTS:
+            allowed = ", ".join(photo_edits.CROP_ASPECTS)
+            raise PhotoToolError(f"aspect must be one of: {allowed}.")
+        target_aspect = photo_edits.CROP_ASPECTS[aspect]
+    elif raw_crop is not None:
+        if not isinstance(raw_crop, dict):
+            raise PhotoToolError("crop must be an object with x, y, width, and height.")
+        try:
+            validated = photo_edits.CropBox.model_validate(raw_crop)
+        except ValidationError as exc:
+            raise PhotoToolError(f"Invalid crop box: {exc.errors()[0]['msg']}") from None
+        explicit_crop = validated.model_dump()
+
+    skip_matching = args.get("skip_matching", True)
+    if not isinstance(skip_matching, bool):
+        raise PhotoToolError("skip_matching must be true or false.")
+
+    general = list(db.scalars(
+        select(Photo)
+        .where(Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
+        .order_by(Photo.display_order, Photo.created_at, Photo.id)
+    ).all())
+    by_id = {photo.id: photo for photo in general}
+
+    raw_ids = args.get("photo_ids")
+    if raw_ids is not None:
+        if (not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > MAX_PHOTO_COUNT
+                or not all(isinstance(pid, str) and pid.strip() for pid in raw_ids)):
+            raise PhotoToolError(f"photo_ids must list 1 to {MAX_PHOTO_COUNT} photo IDs.")
+        if len(set(raw_ids)) != len(raw_ids):
+            raise PhotoToolError("photo_ids must not repeat a photo ID.")
+        missing = [pid for pid in raw_ids if pid not in by_id]
+        if missing:
+            raise PhotoToolError(
+                f"Photo not found among this listing's general photos: {', '.join(missing)}. "
+                "get_listing lists their IDs."
+            )
+        target_photos = [by_id[pid] for pid in raw_ids]
+    else:
+        if explicit_crop is not None:
+            raise PhotoToolError("Pass photo_ids with one photo ID when specifying a custom crop box.")
+        if not general:
+            raise PhotoToolError("This listing has no photos to crop.")
+        target_photos = general
+
+    if explicit_crop is not None and len(target_photos) != 1:
+        raise PhotoToolError("A custom crop box can only be applied to one photo at a time.")
+
+    unsupported = [p.id for p in target_photos if p.mime_type not in photo_edits.SAVE_FORMATS]
+    if unsupported:
+        raise PhotoToolError(f"These photo formats cannot be edited: {', '.join(unsupported)}.")
+
+    job = {
+        "conversation_id": conv_id,
+        "photo_ids": [p.id for p in target_photos],
+        "aspect": aspect,
+        "target_aspect": target_aspect,
+        "crop": explicit_crop,
+        "clear_crop": clear_crop,
+        "skip_matching": skip_matching,
+    }
+    # Rendered and saved by the MCP route once this call's session is closed (finish_pending_crops).
+    return {"_images": [{"type": "text", "text": "", _CROP_PLACEHOLDER: job}]}
+
+
+def pending_crops(body: Any) -> list[dict[str, Any]]:
+    """The tool results in a response that still hold photo crops to render and save."""
+    responses = body if isinstance(body, list) else [body]
+    found = []
+    for response in responses:
+        result = response.get("result") if isinstance(response, dict) else None
+        content = result.get("content") if isinstance(result, dict) else None
+        if isinstance(content, list) and any(isinstance(item, dict) and _CROP_PLACEHOLDER in item for item in content):
+            found.append(result)
+    return found
+
+
+async def finish_pending_crops(
+    pending: list[dict[str, Any]], *, expired: Callable[[], bool], deadline: float,
+) -> None:
+    """Render and save each result's photo crops after the initial DB session closes."""
+    for result in pending:
+        job = next(item[_CROP_PLACEHOLDER] for item in result["content"]
+                   if isinstance(item, dict) and _CROP_PLACEHOLDER in item)
+        try:
+            outcome = await _apply_crops(job, expired=expired, deadline=deadline)
+            result["content"] = [{"type": "text", "text": json.dumps(outcome, indent=2)}]
+            result["isError"] = False
+        except PhotoToolError as exc:
+            result["content"] = [{"type": "text", "text": str(exc)}]
+            result["isError"] = True
+
+
+def _read_crop_photo(db: Session, conv_id: str, photo_id: str) -> dict[str, Any]:
+    mcp_http = _mcp()
+    try:
+        mcp_http._assert_not_busy(db, conv_id)
+    except mcp_http.McpToolError as exc:
+        raise PhotoToolError(str(exc)) from None
+    photo = db.scalar(
+        select(Photo).where(Photo.id == photo_id, Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
+    )
+    if photo is None:
+        raise photo_edits.PhotoNotFoundError("Photo not found.")
+    return {
+        "stored_filename": photo.stored_filename,
+        "source_filename": photo.source_filename,
+        "width": photo.width,
+        "height": photo.height,
+        "edits": photo_edits.current_edits(photo),
+    }
+
+
+def _aspect_matches(width: int | None, height: int | None, target_aspect: float) -> bool:
+    if not width or not height:
+        return False
+    return abs((width / height) - target_aspect) / target_aspect <= _ASPECT_TOLERANCE
+
+
+def _save_crop_edit(
+    db: Session,
+    conv_id: str,
+    photo_id: str,
+    new_crop: photo_edits.CropBox | None,
+    expected_stored: str,
+    expired: Callable[[], bool],
+) -> dict[str, Any]:
+    def _resolve(current: photo_edits.PhotoEdits) -> photo_edits.PhotoEdits | None:
+        updated = photo_edits.with_crop(current, new_crop)
+        return None if updated.is_original() else updated
+
+    def _check_deadline() -> None:
+        if expired():
+            raise TimeoutError("MCP request timed out before saving crop.")
+
+    saved = photo_edits.apply_photo_edit(
+        ConversationRepo(db),
+        conv_id,
+        photo_id,
+        _resolve,
+        expected_stored=expected_stored,
+        validate_save=_check_deadline,
+    )
+    return {
+        "photo_id": saved.id,
+        "status": "cropped",
+        "width": saved.width,
+        "height": saved.height,
+        "has_crop": bool((saved.edits or {}).get("crop")),
+    }
+
+
+async def _crop_one(
+    conv_id: str, photo_id: str, job: dict[str, Any], *, expired: Callable[[], bool],
+) -> dict[str, Any]:
+    info = await in_worker_session(_read_crop_photo, conv_id, photo_id)
+    current: photo_edits.PhotoEdits = info["edits"]
+    width: int | None = info["width"]
+    height: int | None = info["height"]
+    target_aspect: float | None = job["target_aspect"]
+
+    if job["clear_crop"]:
+        if current.crop is None:
+            return {"photo_id": photo_id, "status": "unchanged", "width": width, "height": height, "has_crop": False}
+        new_crop: photo_edits.CropBox | None = None
+    elif target_aspect is not None:
+        if job["skip_matching"] and _aspect_matches(width, height, target_aspect):
+            return {
+                "photo_id": photo_id,
+                "status": "unchanged",
+                "width": width,
+                "height": height,
+                "has_crop": current.crop is not None,
+            }
+        if current.crop is None and current.border is None and width and height:
+            frame_w, frame_h = width, height
+        else:
+            source = info["source_filename"] or info["stored_filename"]
+            frame_w, frame_h = await asyncio.to_thread(photo_edits.uncropped_frame_size, source, current)
+        new_crop = photo_edits.centered_crop(target_aspect, frame_w / frame_h)
+    else:
+        new_crop = photo_edits.CropBox.model_validate(job["crop"])
+
+    return await in_worker_session(
+        _save_crop_edit,
+        conv_id,
+        photo_id,
+        new_crop,
+        info["stored_filename"],
+        expired,
+    )
+
+
+async def _apply_crops(
+    job: dict[str, Any], *, expired: Callable[[], bool], deadline: float,
+) -> dict[str, Any]:
+    conv_id: str = job["conversation_id"]
+    photo_ids: list[str] = job["photo_ids"]
+    photos: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    timed_out = False
+
+    for photo_id in photo_ids:
+        if expired() or monotonic() >= deadline:
+            timed_out = True
+            failed.append({"photo_id": photo_id, "detail": "Not cropped: the request ran out of time."})
+            continue
+        try:
+            photos.append(await _crop_one(conv_id, photo_id, job, expired=expired))
+        except TimeoutError:
+            timed_out = True
+            failed.append({"photo_id": photo_id, "detail": "Not saved: the request ran out of time."})
+        except HTTPException as exc:
+            failed.append({"photo_id": photo_id, "detail": str(exc.detail)})
+        except (PhotoToolError, photo_edits.PhotoNotFoundError, photo_edits.PhotoConflictError, FileNotFoundError, ValueError) as exc:
+            failed.append({"photo_id": photo_id, "detail": str(exc)})
+
+    if not photos:
+        if timed_out:
+            raise PhotoToolError("No photo was cropped: the request ran out of time. Try fewer photos per call.")
+        detail = "; ".join(f"{item['photo_id']}: {item['detail']}" for item in failed)
+        raise PhotoToolError(f"No photo was cropped. {detail}")
+
+    cropped_count = sum(1 for item in photos if item["status"] == "cropped")
+    skipped_count = sum(1 for item in photos if item["status"] == "unchanged")
+    return {
+        "ok": True,
+        "conversation_id": conv_id,
+        "cropped_count": cropped_count,
+        "skipped_count": skipped_count,
+        "failed": failed,
+        "photos": photos,
+        "pushed_to_marketplaces": False,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Catalog
 # ---------------------------------------------------------------------------
 
@@ -602,6 +869,60 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "crop_listing_photos",
+        "title": "Crop listing photos",
+        "description": (
+            "Apply or clear a non-destructive crop on one or more general photos of a listing, keeping the "
+            "original upload, AI Studio background edit, rotation, and other adjustments intact. Pass aspect "
+            "('1:1' for square, '4:5', '3:4', or '4:3') for a centered crop across the listing's photos (or "
+            "named photo_ids), crop for a custom normalized box on one photo, or clear_crop: true to restore "
+            "the full frame. By default skip_matching leaves photos already at that aspect ratio untouched so "
+            "existing custom framing is kept. Does not push changes to live marketplaces."
+        ),
+        "annotations": _WRITE_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
+                "photo_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_PHOTO_COUNT,
+                    "items": {"type": "string"},
+                    "description": "Specific general photo IDs to crop. Omit to apply aspect or clear_crop to all general photos.",
+                },
+                "aspect": {
+                    "type": "string",
+                    "enum": list(photo_edits.CROP_ASPECTS),
+                    "description": "Centered aspect-ratio crop preset ('1:1' square, '4:5', '3:4', or '4:3').",
+                },
+                "crop": {
+                    "type": "object",
+                    "description": "Explicit normalized crop box (0..1 fractions of the turned frame). Requires a single photo_id.",
+                    "properties": {
+                        "x": {"type": "number", "minimum": 0, "maximum": 1},
+                        "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                    },
+                    "required": ["x", "y", "width", "height"],
+                    "additionalProperties": False,
+                },
+                "clear_crop": {
+                    "type": "boolean",
+                    "description": "Set true to clear existing crops back to the full frame.",
+                },
+                "skip_matching": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "When using aspect, skip photos already matching that aspect ratio (keeps custom framing).",
+                },
+            },
+            "required": ["conversation_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {tool["name"]: ("listings", "write") for tool in TOOLS}
@@ -610,4 +931,5 @@ HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "add_listing_photos": _tool_add_listing_photos,
     "create_photo_upload_url": _tool_create_photo_upload_url,
     "set_cover_photo": _tool_set_cover_photo,
+    "crop_listing_photos": _tool_crop_listing_photos,
 }

@@ -172,6 +172,10 @@ class ListingEdits {
             && priceInputs(previous?.listing) !== priceInputs(result.listing)) {
           void this.client.invalidateQueries({ queryKey: ["native-editor-form", this.id] });
         }
+        if (previous?.listing.cost !== result.listing.cost || previous?.listing.quantity !== result.listing.quantity) {
+          void this.client.invalidateQueries({ queryKey: ["label-costs"] });
+          void this.client.invalidateQueries({ queryKey: ["analytics"] });
+        }
         invalidateSheetForListing(this.client, this.id);
         if (!pending) {
           void this.client.invalidateQueries({ queryKey: ["conversation", this.id] });

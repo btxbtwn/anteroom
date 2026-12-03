@@ -9,7 +9,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from anteroom.database import get_db
 from anteroom.models.business_expense import BusinessExpense
-from anteroom.services import expense_csv, profit_and_loss, sales_ledger
+from anteroom.services import expense_csv, label_costs, profit_and_loss, sales_ledger
 from anteroom.services.business_expenses import (
     Category, Expense, ExpenseInput, ExpenseUpdate, MileageAmount, MileageInput, entries, mileage, save,
 )
@@ -19,12 +19,18 @@ hosted_router = APIRouter(prefix="/api/business-expenses", tags=["business-expen
 
 
 @router.get("")
-def list_expenses(start: date, end: date, category: Category | None = None, page: int = Query(1, ge=1, le=1_000_000),
+def list_expenses(start: date, end: date, category: Category | None = None, label: str | None = None,
+                  page: int = Query(1, ge=1, le=1_000_000),
                   db: Session = Depends(get_db, scope="function")) -> list[Expense]:
     if end < start:
         raise HTTPException(422, "End date must be on or after start date.")
-    rows = db.scalars(entries(start, end, category).limit(50).offset((page - 1) * 50))
+    rows = db.scalars(entries(start, end, category, label).limit(50).offset((page - 1) * 50))
     return [Expense.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.get("/label-costs")
+def get_label_costs(db: Session = Depends(get_db, scope="function")) -> label_costs.LabelCostsResponse:
+    return label_costs.label_costs_response(db)
 
 
 @router.post("/mileage")

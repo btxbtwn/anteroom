@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session
 
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
-from anteroom.services import listing_readiness, native_contract, native_marketplaces
+from anteroom.services import label_costs, listing_readiness, native_contract, native_marketplaces
 from anteroom.services.direct_preflight import same_answer
 from anteroom.services.job_snapshot import prepare_listing_snapshot
 from anteroom.services.native_form import attach_form
 from anteroom.services.seller_overrides import get_path, marketplace_text, price_for
+from anteroom.services.vendoo_import import parse_notes
 
 MAX_LISTINGS = listing_readiness.MAX_LISTINGS
 MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
@@ -384,11 +385,17 @@ def for_listings(db: Session, marketplace: str, conv_ids: list[str]) -> dict[str
     market_repo = MarketplaceListingRepo(db)
     columns = SHEET_COLUMNS[marketplace]
     rows: dict[str, dict[str, Any]] = {}
+    convs = [
+        conv for conv in (conv_repo.get(conv_id) for conv_id in list(dict.fromkeys(conv_ids))[:MAX_LISTINGS])
+        if conv is not None
+    ]
+    # Label expense pools span every labelled item, so read them once per sheet.
+    label_cost = label_costs.item_label_costs(
+        db, [(conv.id, parse_notes(getattr(conv, "notes", None))) for conv in convs],
+    ).get
 
-    for conv_id in list(dict.fromkeys(conv_ids))[:MAX_LISTINGS]:
-        conv = conv_repo.get(conv_id)
-        if conv is None:
-            continue
+    for conv in convs:
+        conv_id = conv.id
         listing = listing_repo.get_current(conv_id)
         revision = listing_repo.get_revision(listing.current_revision_id) if listing else None
         if not revision or not isinstance(revision.listing_json, dict):
@@ -401,7 +408,7 @@ def for_listings(db: Session, marketplace: str, conv_ids: list[str]) -> dict[str
             }
             continue
 
-        prepared = prepare_listing_snapshot(db, conv, revision.listing_json)
+        prepared = prepare_listing_snapshot(db, conv, revision.listing_json, label_cost=label_cost)
         attached = attach_form(native_contract.copy_listing(prepared), marketplace, db=db)
         photos = conv_repo.get_all_photos(conv_id)
         records = market_repo.for_conversation(conv_id)
