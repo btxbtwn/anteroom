@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1409 — 2026-12-03
+
+- Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
+
 ## 0.1.1408 — 2026-12-03
 
 - Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
