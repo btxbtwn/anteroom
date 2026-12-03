@@ -163,7 +163,7 @@ def test_import_recognizes_legacy_mileage_key(expenses, edited):
     legacy = original.model_copy(update={"distance": Decimal("10"), "mileage_rate_cents": Decimal("70")})
     with Session(engine) as db:
         row = BusinessExpense(**original.model_dump(), accounting_type="operating_expense",
-                              import_source="csv", import_key=sha256(legacy.model_dump_json().encode()).hexdigest())
+                              import_source="csv", import_key=sha256(legacy.model_dump_json(exclude={"label"}).encode()).hexdigest())
         db.add(row)
         db.commit()
         if edited:
