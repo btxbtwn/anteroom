@@ -6,6 +6,13 @@ body:
   - type: markdown
     attributes:
       value: Search [open issues](https://github.com/btxbtwn/anteroom/issues) first and add to a matching one instead.
+  - type: input
+    id: owner
+    attributes:
+      label: Owner and duplicate check
+      description: Name the owning person or thread, or say who needs to claim it. Note what you searched and link any related issue or PR.
+    validations:
+      required: true
   - type: dropdown
     id: component
     attributes:
@@ -25,9 +32,14 @@ body:
     id: problem
     attributes:
       label: Problem
-      description: What is hard or missing today, and for whom?
+      description: What is hard or missing today, and who is affected?
     validations:
       required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Current behavior and affected release
+      description: Give a small example in the sandbox or describe the current workflow. Include the version or commit SHA if known.
   - type: textarea
     id: proposal
     attributes:
