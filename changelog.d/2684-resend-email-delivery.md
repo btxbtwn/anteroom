@@ -1,1 +1,0 @@
-- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.

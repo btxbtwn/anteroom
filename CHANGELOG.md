@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1408 — 2026-12-03
+
+- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
+
 ## 0.1.1407 — 2026-12-03
 
 - Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
