@@ -6,9 +6,7 @@ import threading
 import time
 import uuid
 
-import aiosmtplib
 import pytest
-from aiosmtplib.errors import SMTPDataError
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -21,7 +19,8 @@ from anteroom.main import app
 from anteroom.models.conversation import Conversation
 from anteroom.models.mcp_feedback import McpFeedback
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
-from anteroom.services import mcp_feedback_tools, mcp_http, mcp_tokens
+from anteroom.services import error_alerts, mcp_feedback_tools, mcp_http, mcp_tokens
+from anteroom.services.error_email_delivery import EmailDeliveryError
 from anteroom.version import app_version
 
 
@@ -54,7 +53,7 @@ def _no_real_mail(monkeypatch):
         raise AssertionError("send_feedback tried to send email")
 
     monkeypatch.setattr(mcp_feedback_tools, "_send_email", refuse)
-    monkeypatch.setattr(aiosmtplib, "SMTP", refuse)
+    monkeypatch.setattr(error_alerts, "send_email", refuse)
     monkeypatch.delenv("ANTEROOM_ERROR_EMAIL", raising=False)
     monkeypatch.delenv("ANTEROOM_SANDBOX", raising=False)
 
@@ -243,7 +242,7 @@ def test_hosted_feedback_is_emailed_after_the_session_closes(hosted, monkeypatch
     [(subject, body, kwargs)] = sent
     assert subject.startswith("[Anteroom feedback] Bug: Etsy import skipped my shipping profile.")
     assert kwargs["sender"] == "Anteroom Feedback"
-    assert kwargs["timeout"] == mcp_feedback_tools.SMTP_TIMEOUT_SECONDS
+    assert kwargs["timeout"] == mcp_feedback_tools.EMAIL_TIMEOUT_SECONDS
     for expected in ("Kind         Bug", f"Seller id    {USER_ID}", "Sent by      AI assistant “Alice's Claude”",
                      f"Listing id   {listing_id}", f"App version  {app_version()}", "Environment  hosted (iad)",
                      f"Feedback id  {data['feedback_id']}", "Etsy import skipped my shipping profile."):
@@ -277,7 +276,7 @@ def test_hosted_failed_email_keeps_the_feedback_and_pauses_the_relay(hosted, mon
     client, engine, _alice, bearer, _token = hosted
 
     def refused(*_args, **_kwargs):
-        raise SMTPDataError(550, "Daily user sending limit exceeded")
+        raise EmailDeliveryError(status_code=429, error_name="daily_quota_exceeded")
 
     monkeypatch.setattr(mcp_feedback_tools, "_send_email", refused)
     data, is_error = _send(client, {"message": "Feature: bulk price drop", "kind": "feature_request"}, bearer)

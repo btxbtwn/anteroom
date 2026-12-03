@@ -783,28 +783,30 @@ Each message contains at most 20 groups; remaining groups stay pending. The
 outbox keeps the latest scrubbed report and occurrence count for each group.
 
 **Budget:** set `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` as a Fly secret (it is not
-set in `deploy/fly/fly.toml`) to an operator-selected allowance below the
-Workspace account's verified relay quota, leaving headroom for other senders.
+set in `deploy/fly/fly.toml`) to an operator-selected allowance within your
+Resend plan's daily limit (for example, below 100/day on Resend Free, leaving
+headroom for Supabase Auth emails, or higher on Resend Pro).
 Its default is zero (`services/error_alerts.py`): retain reports without sending
-until an allowance is configured. Google does not provide our customer-specific
-allowance in the rejection; confirm it with Workspace support rather than
-assuming the published maximum applies to this account.
-Every SMTP attempt, including failed or uncertain attempts, reserves one slot
+until an allowance is configured.
+Every delivery attempt, including failed or uncertain attempts, reserves one slot
 in the rolling 24-hour budget before network activity. A quarter of the budget
 (at least one slot) is reserved for errors. A shared 60/hour ceiling also
 applies. Accounting and backoff live in `error_email_state`. Pending groups
 and issue history live in `error_email_groups`. Both survive restarts and
-are locked transactionally across Machines. SMTP never
-holds a database connection. Only the API role can access this operator table;
+are locked transactionally across Machines. Outbound HTTP requests never
+hold a database connection. Only the API role can access this operator table;
 seller and Supabase client roles have no access.
 
-**Relay refusals:** a daily-quota rejection pauses all senders for 24 hours,
-retaining pending reports. Other permanent SMTP refusals wait an hour; transient
-failures wait five minutes. These are local retry times, not a promise that
-Google's quota has reset. No shutdown flush bypasses the budget. If the process
-dies during SMTP, its reservation remains charged; a 120-second lease prevents
-another sender from immediately repeating it. An uncertain delivery can be
-repeated after lease expiry, still charged against the budget.
+**Provider refusals:** a Resend `429` with `daily_quota_exceeded` or
+`monthly_quota_exceeded` pauses all senders for 24 hours, retaining pending
+reports. Other `429` rate-limit responses honor `Retry-After` (at least 5
+minutes, capped at 1 hour). Permanent `4xx` errors (`401`/`403` invalid API key
+or unverified sender domain, `422` validation errors) wait an hour; `5xx`,
+timeouts, and a missing `ANTEROOM_RESEND_API_KEY` wait five minutes. No
+shutdown flush bypasses the budget. If the process dies during a send, its
+reservation remains charged; a 120-second lease prevents another sender from
+immediately repeating it. An uncertain delivery can be repeated after lease
+expiry, still charged against the budget.
 
 **Seller feedback:** the MCP tool `send_feedback` (`services/mcp_feedback_tools.py`)
 saves each item to the seller's `mcp_feedback` table (row security on), then,
@@ -866,11 +868,29 @@ Resolve records the running server release by default. To specify a release,
 send JSON such as `{"resolved_release":"1.2.3"}`. Same, older, or unknown
 releases keep the issue quiet. A newer comparable release reopens it.
 
-**Delivery:** Google Workspace SMTP relay (`smtp-relay.gmail.com:587`, TLS
-required), which accepts mail only from the app's static egress addresses
-`209.71.113.242` and `2a09:8280:e633:1:0:1d6:a261:0` (`fly ips list`, region
-`sjc`). These are app-scoped, so they survive deploys. A new region needs its
-own egress address added to the relay rule.
+**Delivery:** Resend HTTPS API (`POST https://api.resend.com/emails`,
+redirects disabled so the bearer key is never forwarded), authenticated by the
+Fly secret `ANTEROOM_RESEND_API_KEY`. No static egress IPs or SMTP relay rules
+are needed across Fly regions.
+
+- Verify `myanteroom.com` in Resend (SPF + DKIM DNS records).
+- Set Fly secrets on `peaceful-meadowstone-6944`:
+  - `ANTEROOM_RESEND_API_KEY` — Resend API key scoped to sending on `myanteroom.com`.
+  - `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` — rolling 24-hour cap (keep headroom for Supabase Auth on Free's 100/day cap).
+  - Optional: `ANTEROOM_EMAIL_FROM` (defaults to `alerts@myanteroom.com`), `ANTEROOM_OPERATOR_EMAIL` (defaults to `ccanizares@myanteroom.com`).
+
+**Supabase Auth Custom SMTP (Resend):** Supabase's built-in Auth mailer is
+rate-limited to 2 emails/hour and must be replaced before public onboarding. In
+the Supabase dashboard (**Authentication → SMTP Settings**), enable **Custom
+SMTP** with Resend on the same verified `myanteroom.com` domain:
+
+- **Host:** `smtp.resend.com`
+- **Port:** `465` (SSL) or `587` (STARTTLS)
+- **Username:** `resend`
+- **Password:** a Resend API key scoped to sending on `myanteroom.com`
+- **Sender email:** `auth@myanteroom.com` (Sender name: `Anteroom`)
+- Review **Authentication → Rate Limits** (`rate_limit_email_sent`) to match
+  your Resend tier's sending allowance.
 
 **Not covered:** the Mac app (its errors stay in Settings → Logs), the iPhone
 app, the Chrome extension, the webhook relay, and errors that code catches

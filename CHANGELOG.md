@@ -6,6 +6,31 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1409 — 2026-12-03
+
+- Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
+
+## 0.1.1408 — 2026-12-03
+
+- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
+
+## 0.1.1407 — 2026-12-03
+
+- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
+- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.
+
+## 0.1.1406 — 2026-12-03
+
+- Hosted listing generation and scheduled automations now cache per-seller learned field options in memory and read compact listing projections instead of full listing documents, cutting repeated database transfers.
+
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
+## 0.1.1404 — 2026-12-03
+
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.
+
 ## 0.1.1403 — 2026-12-03
 
 - Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.

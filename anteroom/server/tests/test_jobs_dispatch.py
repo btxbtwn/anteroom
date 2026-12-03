@@ -220,31 +220,24 @@ class PrepareListingSnapshotRetryTest(unittest.TestCase):
         engine = self.db.get_bind()
         event.listen(engine, "before_cursor_execute", record_query)
         self.addCleanup(event.remove, engine, "before_cursor_execute", record_query)
-        loaded_paths = []
-
-        def record_loaded_field(_session, row):
-            if isinstance(row, FieldRegistry):
-                loaded_paths.append(row.category_path)
-
-        event.listen(self.db, "loaded_as_persistent", record_loaded_field)
-        self.addCleanup(event.remove, self.db, "loaded_as_persistent", record_loaded_field)
         with patch("anteroom.services.marketplaces.selected_fillable_platforms", return_value=["depop"]):
-            for path in (MEN_TSHIRT_PATH, None):
+            for index, path in enumerate((MEN_TSHIRT_PATH, None)):
                 with self.subTest(category_path=path):
                     registry_queries.clear()
-                    loaded_paths.clear()
                     listing = {"depop_specifics": {"brand": "Sample Brand"}}
                     if path:
                         listing["category_path"] = path
                     snapshot = prepare_listing_snapshot(self.db, self.conv, listing)
                     specifics = snapshot["depop_specifics"]
-                    self.assertCountEqual(loaded_paths, [None, None, path, path] if path else [None, None])
                     self.assertEqual(specifics["fabricWeave"], "")
                     self.assertEqual("collarStyle" in specifics, bool(path))
+                    self.assertNotIn("neckline", specifics)
                     self.assertEqual(specifics["brand"], "Other" if path else "Sample Brand")
-                    self.assertEqual(len(registry_queries), 1, registry_queries)
-                    self.assertNotIn("field_registry.known_selectors", registry_queries[0])
-                    self.assertNotIn("field_registry.observation_count", registry_queries[0])
+                    # Cold read queries field_registry once (4-column projection); repeat reads hit the per-seller cache.
+                    self.assertEqual(len(registry_queries), 1 if index == 0 else 0, registry_queries)
+                    for stmt in registry_queries:
+                        self.assertNotIn("field_registry.known_selectors", stmt)
+                        self.assertNotIn("field_registry.observation_count", stmt)
 
     def test_retry_keeps_refined_mens_category_over_stale_override(self):
         import json

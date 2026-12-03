@@ -67,6 +67,11 @@ class ItemDetailsEdits {
           const added = splitLabels(submitted.vendooLabels).filter(label => !before.has(label.toLowerCase()));
           void api.settings.setUi({ remember_labels: submitted.vendooLabels, ...(added.length ? { restore_labels: added } : {}) })
             .then(() => this.client.invalidateQueries({ queryKey: ["settings-ui"] })).catch(() => {});
+          void this.client.invalidateQueries({ queryKey: ["label-costs"] });
+          void this.client.invalidateQueries({ queryKey: ["analytics"] });
+        } else if (submitted.cog !== undefined) {
+          void this.client.invalidateQueries({ queryKey: ["label-costs"] });
+          void this.client.invalidateQueries({ queryKey: ["analytics"] });
         }
         void this.client.invalidateQueries({ queryKey: ["conversation", this.id] });
       }

@@ -119,5 +119,5 @@ UNANNOUNCED: dict[str, dict[str, tuple[str, ...] | None]] = {
     "cloud_marketplace_sessions": {"last_used_at": None, "updated_at": None},
     # Every order-history read notes when it saw each open order, and the
     # order's amounts note when and against which reading they were saved.
-    "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis")},
+    "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis", "fee_parser_version")},
 }
