@@ -212,9 +212,9 @@ def get_analytics(
     return AnalyticsResponse.model_validate(_analytics(db, span, start, end, timezone))
 
 
-def _analytics(db: Session, span: str, start: date | None, end: date | None, timezone: str) -> dict:
+def _analytics(db: Session, span: str, start: date | None, end: date | None, timezone: str, *, release: bool = False) -> dict:
     try:
-        return inventory_analytics(db, range_id=span, start=start, end=end, tz_name=timezone)
+        return inventory_analytics(db, range_id=span, start=start, end=end, tz_name=timezone, release=release)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Unknown analytics range, or a custom range without a start on or before its end.") from exc
 
@@ -312,7 +312,7 @@ async def get_hosted_analytics(
 ):
     # A range like the last 30 days moves with the clock, not only with changes.
     return await request.app.state.seller_reads.read(
-        f"analytics:{span}:{start}:{end}:{timezone}", lambda db: _analytics(db, span, start, end, timezone),
+        f"analytics:{span}:{start}:{end}:{timezone}", lambda db: _analytics(db, span, start, end, timezone, release=True),
         refresh_seconds=60)
 
 

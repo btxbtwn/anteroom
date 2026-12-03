@@ -175,26 +175,30 @@ def inventory_response(db):
         for line in analytics.paid:
             if line in db:
                 db.expunge(line)
-    with snapshot_step(db, 'reconcile'):
-        # The hosted worker can own a draft on another Machine. Leave its
-        # status to the worker while it still has queued or running work.
+    sidebar = select(Conversation).options(defer(Conversation.notes)).order_by(
+        Conversation.updated_at.desc(), Conversation.id.desc())
+    # The sidebar rows leave notes unloaded. Reuse the compact notes already parsed for Analytics.
+    notes = {identity: parsed for identity, _title, _status, parsed, _box in analytics.conversations}
+    with snapshot_step(db, 'conversations'):
+        # Read the sidebar rows and worker ownership together so reconciliation
+        # can reuse them. The worker can own a draft on another Machine.
         busy = select(BackgroundTask.id).where(
             BackgroundTask.conversation_id == Conversation.id,
             BackgroundTask.user_id == Conversation.user_id,
             BackgroundTask.status.in_(ACTIVE),
         ).exists()
-        ConversationRepo(db).reconcile_item_statuses(
-            [row for row in db.scalars(select(Conversation).options(defer(Conversation.notes)).where(~busy)).all()
-             if row.id in analytics.statuses],
-            {identity: notes for identity, _title, _status, notes, _box in analytics.conversations},
-            analytics.statuses)
+        loaded = db.execute(sidebar.add_columns(busy)).all()
+        rows = [row for row, _busy in loaded]
+    with snapshot_step(db, 'reconcile'):
+        repaired = ConversationRepo(db).reconcile_item_statuses(
+            [row for row, busy_now in loaded if not busy_now and row.id in analytics.statuses],
+            notes, analytics.statuses)
+        if repaired:
+            # The database's UTC values and recency order can change on repair.
+            rows = db.scalars(sidebar.execution_options(populate_existing=True)).all()
     # Keep the existing sidebar's complete-list contract; it filters and
     # virtualizes locally. No historical pointers or fallback file URLs escape.
-    with snapshot_step(db, 'conversations'):
-        rows = db.scalars(select(Conversation).options(defer(Conversation.notes)).order_by(Conversation.updated_at.desc(), Conversation.id.desc())).all()
     reconciled = {row.id: row.status for row in rows}
-    # Parsed once for analytics; the rows themselves leave notes unloaded.
-    notes = {identity: parsed for identity, _title, _status, parsed, _box in analytics.conversations}
     # Another device may create or delete a draft between these committed reads.
     # The inputs are shared with other requests: replace them, never change them.
     analytics = replace(analytics, conversations=[(identity, title, reconciled.get(identity, status), notes, box)
