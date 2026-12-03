@@ -5,7 +5,7 @@ save; it announces once when it finishes (#2651). A task whose worker died
 never finishes, so the claim sweep that settles it announces for its seller.
 
 Revision ID: b4e2d9c71a05
-Revises: 5d83c1a9f4e2
+Revises: c7a9d3e14b08
 Create Date: 2026-12-03 12:00:00.000000
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 
 revision = 'b4e2d9c71a05'
-down_revision = '5d83c1a9f4e2'
+down_revision = 'c7a9d3e14b08'
 branch_labels = None
 depends_on = None
 
