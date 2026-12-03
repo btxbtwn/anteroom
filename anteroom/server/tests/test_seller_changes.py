@@ -15,6 +15,9 @@ from anteroom.models.seller_change import TOPIC_BY_TABLE, SellerChange
 from anteroom.models.user_preference import UserPreference
 from anteroom.services import schema_migrations
 from anteroom.services.hosted_database import SellerDatabaseSession
+# Loaded at app start: its first import inside a commit's after_commit hook
+# would register Session listeners while SQLAlchemy is iterating them.
+import anteroom.services.native_marketplaces  # noqa: F401, E402
 
 ALICE = str(uuid.uuid4())
 BOB = str(uuid.uuid4())
@@ -426,3 +429,46 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         db.info.pop("quiet_changes", None)
         promotion_automations._finish_round(db, run2.id, Counter(sent=1), None, Counter())
     assert changed_at("automations") > auto_at
+
+
+def test_sweeping_an_interrupted_background_task_announces_listings(feed_engine):
+    """A worker that dies mid-task never finishes it; the claim sweep announces instead (#2651)."""
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.background_task import BackgroundTask
+    from anteroom.services import background_tasks, listing_persistence
+
+    def changed_at(user):
+        with Session(feed_engine) as db:
+            return db.scalar(select(SellerChange.changed_at).where(
+                SellerChange.user_id == user, SellerChange.topic == "listings"))
+
+    lease_token = str(uuid.uuid4())
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(Conversation(id="coat", title="Coat", status="in_progress"))
+        db.flush()
+        db.add(BackgroundTask(
+            id="task-1", conversation_id="coat", kind="generate", status="running",
+            payload={}, lease_token=lease_token, leased_until=datetime.now(UTC) + timedelta(minutes=5),
+        ))
+        db.commit()
+    with SellerDatabaseSession(bind=feed_engine, user_id=BOB) as db:
+        db.add(Conversation(id="bob-coat", title="Coat"))
+        db.commit()
+    alice_at, bob_at = changed_at(ALICE), changed_at(BOB)
+
+    # The leased generation saves a revision quietly, then its worker dies.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.info["background_lease"] = ("task-1", lease_token)
+        listing_persistence.save_revision(db, "coat", {"title": "Wool Coat", "price": 50}, "model")
+    assert changed_at(ALICE) == alice_at
+    with feed_engine.begin() as connection:
+        connection.execute(text("UPDATE background_tasks SET leased_until = now() - interval '1 minute' "
+                                "WHERE id = 'task-1'"))
+
+    assert background_tasks.claim(feed_engine) is None
+    assert changed_at(ALICE) > alice_at
+    assert changed_at(BOB) == bob_at
+    with Session(feed_engine) as db:
+        assert db.get(BackgroundTask, "task-1").status == "failed"
+        assert db.get(Conversation, "coat").status == "draft"
