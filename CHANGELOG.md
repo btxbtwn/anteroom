@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1414 — 2026-12-03
+
+- Clicking **Review duplicates** in Today → Needs attention now opens a side-by-side comparison popup showing both flagged listings' photos and details, where you can merge them, mark them as not duplicates, or open either listing instead of navigating to Listings settings.
+
 ## 0.1.1413 — 2026-12-03
 
 - Inventory search no longer reports sold-out items as live on the marketplace where they sold.
