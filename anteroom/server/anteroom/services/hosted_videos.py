@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx
 from fastapi import HTTPException
 
-from anteroom.services.hosted_photos import BUCKET, IMMUTABLE_CACHE_CONTROL, _storage
+from anteroom.services.hosted_photos import BUCKET, _storage
 
 # The largest video any marketplace takes from Anteroom (eBay's 150 MB).
 MAX_BYTES = 157_286_400
@@ -78,8 +78,11 @@ def upload(key: str, path: Path, mime_type: str) -> None:
     try:
         with path.open('rb') as stream:
             response = _storage.post(f'{origin}/storage/v1/object/{BUCKET}/{key}', content=stream,
+                                     # Browsers play videos straight from signed Storage links, so the
+                                     # object stays uncached: a long max-age would let a browser replay
+                                     # it after the link expires or the video is deleted.
                                      headers={**headers, 'Content-Type': mime_type,
-                                              'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'false'},
+                                              'Cache-Control': 'no-store', 'x-upsert': 'false'},
                                      timeout=httpx.Timeout(UPLOAD_TIMEOUT_SEC, connect=10), follow_redirects=False)
     except httpx.HTTPError:
         raise HTTPException(503, 'Video storage did not answer in time. Try again.') from None

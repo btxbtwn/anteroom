@@ -1,1 +1,1 @@
-- Upload hosted photos and videos to cloud storage with long-lived CDN cache headers instead of `no-store` so immutable media is served from cache instead of re-downloaded on every miss.
+- Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.

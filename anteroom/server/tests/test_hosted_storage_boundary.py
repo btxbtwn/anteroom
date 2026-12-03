@@ -58,8 +58,8 @@ def test_background_storage_uses_server_apikey_without_a_user_bearer(monkeypatch
         assert 'Cache-Control' not in options['headers']
 
 
-def test_storage_and_video_uploads_set_immutable_cache_control_and_gets_allow_cdn(monkeypatch, tmp_path):
-    """Immutable Storage uploads set long max-age; GET reads omit no-store so Smart CDN serves hits (#2652)."""
+def test_photo_uploads_cache_immutably_but_video_uploads_stay_uncached(monkeypatch, tmp_path):
+    """Photo uploads set a long max-age (#2652); videos, played from signed links in the browser, stay no-store."""
     from anteroom.services import hosted_videos
 
     monkeypatch.setenv('SUPABASE_SERVER_SECRET_KEY', 'fake-server-credential')
@@ -97,7 +97,7 @@ def test_storage_and_video_uploads_set_immutable_cache_control_and_gets_allow_cd
     with service_context.use(runtime(OWNER)):
         hosted_videos.upload(video_key, video_file, 'video/mp4')
         assert hosted_videos.read(video_key) == b'video-bytes'
-    assert video_posts[0][1]['headers'].get('Cache-Control') == 'max-age=31536000'
+    assert video_posts[0][1]['headers'].get('Cache-Control') == 'no-store'
     assert 'Cache-Control' not in video_gets[0][1]['headers']
 
 
