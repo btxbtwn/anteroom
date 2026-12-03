@@ -419,8 +419,10 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         promotion_automations._finish_round(db, started.run_id, Counter(), None, Counter())
         assert "quiet_changes" not in db.info
     assert changed_at("automations") == auto_at
+    jobs_at = changed_at("jobs")
 
-    # A round that actually acted on items announces once when it finishes.
+    # A round that actually acted on items announces once when it finishes,
+    # including `jobs`, so a seller action waiting on the queue is released.
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         run2 = PromotionRun(automation_id="auto-1", started_at=now)
         db.info["quiet_changes"] = True
@@ -429,6 +431,7 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         db.info.pop("quiet_changes", None)
         promotion_automations._finish_round(db, run2.id, Counter(sent=1), None, Counter())
     assert changed_at("automations") > auto_at
+    assert changed_at("jobs") > jobs_at
 
 
 def test_sweeping_an_interrupted_background_task_announces_listings(feed_engine):

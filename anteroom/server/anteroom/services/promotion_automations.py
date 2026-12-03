@@ -824,7 +824,7 @@ def _finish_round(
     stop_note: str | None,
     reasons: Counter,
 ) -> PromotionRun | None:
-    from anteroom.services.hosted_database import quiet_changes
+    from anteroom.services.hosted_database import note_changes, quiet_changes
 
     run = db.get(PromotionRun, run_id)
     if run is None:
@@ -833,6 +833,10 @@ def _finish_round(
     run.finished_at = _now()
     run.note = " ".join(part for part in (stop_note, f"Skipped: {_skip_note(reasons)}." if reasons else None) if part)[:500] or None
     no_visible_change = sum(counts.values()) == 0 and stop_note is None
+    if not no_visible_change:
+        # The round's per-send jobs were written quietly; announce `jobs` once so
+        # queue readers (a seller action waiting for Chrome) see them finish.
+        note_changes(db, "jobs")
     with quiet_changes(db, enabled=no_visible_change):
         db.commit()
     db.refresh(run)
