@@ -1086,6 +1086,9 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     revisions_map = {conv_id: revision.id} if revision else {}
     has_unsent = conv_id in unsent_edits(db, [conv], revisions_map, commit_backfill=False)
+    from anteroom.services import label_costs
+
+    cost_of_goods = label_costs.describe_item_cost(db, conv, editable, notes)
 
     return {
         "conversation_id": conv.id,
@@ -1096,6 +1099,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
         "unsent_edits": has_unsent,
         "labels": labels,
+        "cost_of_goods": cost_of_goods,
         "private_notes": str(notes.get("sellerNotes") or ""),
         "listing": editable,
         "validation": {

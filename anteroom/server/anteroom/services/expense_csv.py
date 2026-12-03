@@ -21,7 +21,7 @@ from anteroom.services.business_expenses import Category, ExpenseInput, entries
 from anteroom.services.ledger_exports import text
 
 COLUMNS = tuple(ExpenseInput.model_fields)
-TEXT_COLUMNS = {"vendor", "description", "notes", "origin_destination"}
+TEXT_COLUMNS = {"vendor", "description", "notes", "origin_destination", "label"}
 
 
 class CsvInput(BaseModel):

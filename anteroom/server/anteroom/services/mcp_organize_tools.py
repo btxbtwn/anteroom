@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from anteroom.services import home_dashboard, inventory_labels, pending_edits, similar_items
+from anteroom.services import home_dashboard, inventory_labels, label_costs, pending_edits, similar_items
 from anteroom.services.hosted_listing_contract import MARKETS, stored_listing_fields
 
 MAX_PENDING_ITEMS = 50
@@ -70,7 +70,11 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_labels",
         "title": "Get labels",
-        "description": "List every label in the seller's inventory with the number of items wearing it.",
+        "description": (
+            "List every label in the seller's inventory with the number of items wearing it. "
+            "Labels linked to inventory purchase expenses also include total spent, live per-item "
+            "cost of goods, returned proceeds, profit, ROI and any warnings."
+        ),
         "annotations": _READ,
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -78,9 +82,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "rename_label",
         "title": "Rename label",
         "description": (
-            "Rename a label on every item that wears it, in one step (case-insensitive). An item "
-            "that already has the new label keeps one. To add a label to items, use "
-            "manage_labels_and_notes. Labels are private and never sent to marketplaces."
+            "Rename a label on every item that wears it and on any linked inventory purchase "
+            "expenses, in one step (case-insensitive). An item that already has the new label "
+            "keeps one. To add a label to items, use manage_labels_and_notes. Labels are private "
+            "and never sent to marketplaces."
         ),
         "annotations": {**_WRITE, "idempotentHint": True},
         "inputSchema": {
@@ -185,7 +190,25 @@ def _discard_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dic
 
 
 def _get_labels(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    labels = inventory_labels.label_counts(db)
+    counts = inventory_labels.label_counts(db)
+    snapshot = label_costs.load_label_cost_snapshot(db)
+    by_key: dict[str, dict[str, Any]] = {row["label"].casefold(): dict(row) for row in counts}
+    for pool in snapshot.ordered_pools():
+        entry = by_key.setdefault(pool.key, {"label": pool.label, "items": pool.item_count})
+        entry.update({
+            "expense_count": pool.expense_count,
+            "spent_cents": pool.total_spent_cents,
+            "spent": pool.spent,
+            "currency": pool.currency,
+            "cost_per_unit": pool.cost_per_unit,
+            "total_units": pool.total_units,
+            "pooled_units": pool.pooled_units,
+            "returned": pool.returned,
+            "profit": pool.profit,
+            "roi": pool.roi,
+            "warnings": list(pool.warnings),
+        })
+    labels = sorted(by_key.values(), key=lambda row: (row["label"].casefold(), row["label"]))
     return {"total": len(labels), "labels": labels}
 
 

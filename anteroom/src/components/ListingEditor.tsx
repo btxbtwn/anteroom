@@ -19,6 +19,10 @@ import { EbayVariationsEditor, normalizeVariations, variationTotal } from "./Eba
 import { MarketplaceMedia } from "./MarketplaceMedia";
 import { MEDIA_MARKETPLACES } from "../marketplaceMedia";
 import { ItemDetails } from "./ItemDetails";
+import { BOXES_QUERY_KEY } from "./boxPurchases";
+import { parseNotes as parseItemNotes } from "./itemDetailsData";
+import { splitLabels } from "./itemLabels";
+import { formatPoolAmount, LABEL_COSTS_QUERY_KEY, resolveItemLabelCost } from "./labelCosts";
 import { ListingHistory } from "./ListingHistory";
 import { blockerTarget, isEbayInventoryLocationEdit, matchingEditorField } from "./listingChanges";
 import { SoldElsewhereNotice } from "./SoldElsewhereNotice";
@@ -356,7 +360,7 @@ export function ListingEditor({
             onChange={edits.save}
             generalSections={{
               measurements: <ItemDetails convId={convId} part="measurements" garmentHint={garmentHint} />,
-              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} />,
+              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} manualCost={listing.cost} />,
             }}
           />
           {/* Past versions are a look-back, so they close the form instead of crowding its header. */}
@@ -631,6 +635,21 @@ export function StructuredEditor({
     queryFn: api.settings.packageDimensions,
     enabled: tab === "general",
   });
+  const { data: labelCostData } = useQuery({
+    queryKey: LABEL_COSTS_QUERY_KEY,
+    queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
+    enabled: tab === "general",
+  });
+  const { data: itemConv } = useQuery({
+    queryKey: ["conversation", convId],
+    queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
+    enabled: tab === "general",
+  });
+  const { data: boxData } = useQuery({
+    queryKey: BOXES_QUERY_KEY,
+    queryFn: api.boxes.list,
+    enabled: tab === "general",
+  });
   const { data: savedDefaults } = useQuery({
     queryKey: ["settings-listing-defaults"],
     queryFn: api.settings.listingDefaults,
@@ -755,6 +774,13 @@ export function StructuredEditor({
     });
     return init;
   }, [listing, tab, fields, drafts, rulesEnabled]);
+
+  const itemCostInfo = React.useMemo(() => {
+    if (tab !== "general") return null;
+    const noteLabels = splitLabels(parseItemNotes(itemConv?.notes ?? null).vendooLabels);
+    const box = (boxData?.boxes ?? []).find((row) => row.id === itemConv?.box_id);
+    return resolveItemLabelCost(noteLabels, formFieldText(local["cost"]), box?.cost_per_piece, labelCostData?.pools ?? []);
+  }, [tab, itemConv?.notes, itemConv?.box_id, boxData?.boxes, labelCostData?.pools, local]);
 
   const fieldDefault = (field: EditorField) => {
     if (!field.saveAsDefault || field.locked) return null;
@@ -1220,7 +1246,9 @@ export function StructuredEditor({
       readOnly: f.locked,
       disabled: locked || (f.selectionOnly && !f.options?.length),
       maxLength: f.maxLength ?? undefined,
-      placeholder: f.placeholder,
+      placeholder: tab === "general" && f.key === "cost" && !text.trim() && itemCostInfo?.effectiveCost != null
+        ? itemCostInfo.effectiveCost.toFixed(2)
+        : f.placeholder,
       value: text,
       onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setFieldDraft(f.key, e.target.value); },
       onBlur: () => handleBlur(f.key),
@@ -1375,6 +1403,19 @@ export function StructuredEditor({
                   </p>}
                   {!labelRow && f.type !== "cascade" && !(f.type === "boolean" && f.presentation === "checkbox") && tools && <div className="mt-1 flex">{tools}</div>}
                   {f.help && f.type !== "photos" && !multiSelectControl(f) && <p className="mt-1 text-xs text-muted-foreground">{f.help}</p>}
+                  {tab === "general" && f.key === "cost" && itemCostInfo?.primaryPool && itemCostInfo.source === "label" && itemCostInfo.effectiveCost != null && (
+                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                      {formatPoolAmount(itemCostInfo.effectiveCost, itemCostInfo.primaryPool.currency)} · auto from {itemCostInfo.primaryPool.label}. Type a value to override.
+                    </p>
+                  )}
+                  {tab === "general" && f.key === "cost" && itemCostInfo?.primaryPool && itemCostInfo.source === "manual" && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Manual override deducted from {itemCostInfo.primaryPool.label}. Clear to use auto cost.
+                    </p>
+                  )}
+                  {tab === "general" && f.key === "cost" && itemCostInfo?.warnings.map((warning) => (
+                    <p key={warning} role="status" className="mt-1 text-xs text-warning-foreground">{warning}</p>
+                  ))}
                   {f.warning && <p role="status" className="mt-1 text-xs text-warning-foreground">{f.warning}</p>}
                   {uniqueMarketplaceMessages(f.type === "photos" ? [] : fieldWarnings.get(f.key) ?? [], shownMessages).map((message) =>
                     <p key={message} role="alert" className="mt-1 text-xs text-warning-foreground">{message}</p>)}

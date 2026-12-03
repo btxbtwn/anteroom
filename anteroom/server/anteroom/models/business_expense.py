@@ -14,6 +14,7 @@ class BusinessExpense(SellerOwned, Base):
     __tablename__ = "business_expenses"
     __table_args__ = (
         Index("ix_business_expenses_owner_date", "user_id", "incurred_date", "id"),
+        Index("ix_business_expenses_owner_label", "user_id", "label"),
         Index("ux_business_expenses_owner_import", "user_id", "import_key", unique=True),
     )
 
@@ -35,3 +36,4 @@ class BusinessExpense(SellerOwned, Base):
     origin_destination: Mapped[str | None] = mapped_column(String(512))
     import_source: Mapped[str] = mapped_column(String(8), server_default="manual")
     import_key: Mapped[str | None] = mapped_column(String(64))
+    label: Mapped[str | None] = mapped_column(String(100), nullable=True)

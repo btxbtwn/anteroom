@@ -2051,6 +2051,18 @@
             "title": "Incurred Date",
             "type": "string"
           },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
           "mileage_rate_cents": {
             "anyOf": [
               {
@@ -2176,6 +2188,18 @@
             "title": "Incurred Date",
             "type": "string"
           },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
           "mileage_rate_cents": {
             "anyOf": [
               {
@@ -2297,6 +2321,18 @@
             "format": "date",
             "title": "Incurred Date",
             "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
           },
           "mileage_rate_cents": {
             "anyOf": [
@@ -2810,6 +2846,170 @@
           "automation_actions"
         ],
         "title": "HomeToday",
+        "type": "object"
+      },
+      "LabelCostsResponse": {
+        "description": "All expense-linked label pools plus every label name available for picking.",
+        "properties": {
+          "available_labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Labels",
+            "type": "array"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/components/schemas/LabelPoolSummary"
+            },
+            "title": "Pools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pools",
+          "available_labels"
+        ],
+        "title": "LabelCostsResponse",
+        "type": "object"
+      },
+      "LabelPoolSummary": {
+        "description": "Live cost-of-goods pool and return summary for one expense-linked label.",
+        "properties": {
+          "cost_per_unit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Per Unit"
+          },
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "expense_count": {
+            "title": "Expense Count",
+            "type": "integer"
+          },
+          "item_count": {
+            "title": "Item Count",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "mixed_currencies": {
+            "title": "Mixed Currencies",
+            "type": "boolean"
+          },
+          "multi_label_item_count": {
+            "title": "Multi Label Item Count",
+            "type": "integer"
+          },
+          "overridden_cost_cents": {
+            "title": "Overridden Cost Cents",
+            "type": "integer"
+          },
+          "overridden_units": {
+            "title": "Overridden Units",
+            "type": "integer"
+          },
+          "pool_exceeded": {
+            "title": "Pool Exceeded",
+            "type": "boolean"
+          },
+          "pooled_units": {
+            "title": "Pooled Units",
+            "type": "integer"
+          },
+          "profit": {
+            "title": "Profit",
+            "type": "number"
+          },
+          "remaining_pool_cents": {
+            "title": "Remaining Pool Cents",
+            "type": "integer"
+          },
+          "returned": {
+            "title": "Returned",
+            "type": "number"
+          },
+          "roi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi"
+          },
+          "sold_units": {
+            "title": "Sold Units",
+            "type": "integer"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          },
+          "total_spent_cents": {
+            "title": "Total Spent Cents",
+            "type": "integer"
+          },
+          "total_units": {
+            "title": "Total Units",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "key",
+          "currency",
+          "currencies",
+          "mixed_currencies",
+          "expense_count",
+          "total_spent_cents",
+          "spent",
+          "item_count",
+          "total_units",
+          "sold_units",
+          "pooled_units",
+          "overridden_units",
+          "overridden_cost_cents",
+          "remaining_pool_cents",
+          "cost_per_unit",
+          "pool_exceeded",
+          "multi_label_item_count",
+          "returned",
+          "profit",
+          "roi",
+          "warnings"
+        ],
+        "title": "LabelPoolSummary",
         "type": "object"
       },
       "ListRequest": {
@@ -4947,6 +5147,22 @@
           },
           {
             "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label"
+            }
+          },
+          {
+            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -5093,6 +5309,23 @@
           }
         },
         "summary": "Preview Import"
+      }
+    },
+    "/api/business-expenses/label-costs": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelCostsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Label Costs"
       }
     },
     "/api/business-expenses/mileage": {

@@ -25,13 +25,18 @@ def prepare_listing_snapshot(
     *,
     prefer_listing_category: bool = False,
 ) -> dict:
-    from anteroom.services import stock_locations
+    from anteroom.services import label_costs, stock_locations
     from anteroom.services.boxes import cost_share, get_box
     from anteroom.services.marketplaces import selected_fillable_platforms
     from anteroom.services.registry import RegistryService
+    from anteroom.services.vendoo_import import parse_notes
 
+    derived_label_costs = label_costs.item_label_costs(db, [(conv.id, parse_notes(getattr(conv, "notes", None)))])
     snapshot, notes = _prepare_fields(
-        conv, listing_json, lambda box_id: cost_share(get_box(db, box_id)),
+        conv,
+        listing_json,
+        lambda box_id: cost_share(get_box(db, box_id)),
+        label_cost=derived_label_costs.get,
         prefer_listing_category=prefer_listing_category,
     )
     registry = RegistryService(db)
@@ -45,19 +50,23 @@ def prepare_listing_snapshots(db: Session, items: list[tuple[Conversation, dict]
     """Prepare saved listings together with one seller's learned fields and defaults."""
     if not items:
         return {}
-    from anteroom.services import depop_category, stock_locations
+    from anteroom.services import depop_category, label_costs, stock_locations
     from anteroom.services.boxes import cost_share
     from anteroom.services.marketplaces import selected_fillable_platforms
     from anteroom.services.registry import RegistryService
+    from anteroom.services.vendoo_import import parse_notes
 
     box_ids = {conv.box_id for conv, _ in items if conv.box_id}
     box_costs = {box.id: cost_share(box) for box in db.scalars(
         select(SourceBox).where(SourceBox.id.in_(box_ids))
     )} if box_ids else {}
+    derived_label_costs = label_costs.item_label_costs(
+        db, [(conv.id, parse_notes(getattr(conv, "notes", None))) for conv, _ in items],
+    )
     locations = {location.id: location for location in stock_locations.list_locations(db)}
     depop_leaves = depop_category.preload_leaves(db, [listing for _, listing in items])
     prepared = [
-        _prepare_fields(conv, listing, box_costs.get, depop_leaves=depop_leaves)
+        _prepare_fields(conv, listing, box_costs.get, label_cost=derived_label_costs.get, depop_leaves=depop_leaves)
         for conv, listing in items
     ]
     registry = RegistryService(db)
@@ -77,6 +86,7 @@ def _prepare_fields(
     listing_json: dict,
     box_cost: Callable[[str], float | None],
     *,
+    label_cost: Callable[[str], float | None] | None = None,
     prefer_listing_category: bool = False,
     depop_leaves: DepopLeaves | None = None,
 ) -> tuple[dict, dict]:
@@ -104,6 +114,9 @@ def _prepare_fields(
         cog = float(cog_raw) if cog_raw else None
     except ValueError:
         cog = None
+    # Precedence: manual item COG -> label expense pool -> SourceBox.
+    if cog is None and label_cost is not None and getattr(conv, "id", None):
+        cog = label_cost(conv.id)
     if cog is None and getattr(conv, "box_id", None):
         cog = box_cost(conv.box_id)
     if cog is not None:
