@@ -102,16 +102,13 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
 
 
 @router.get('/{photo_id}')
-def read_photo(draft_id: str, photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
+def read_photo(draft_id: str, photo_id: str, request: Request, db=Depends(get_seller_db, scope="function")):
     photo = get_photo(db, draft_id, photo_id)
-    key, version = photo.stored_filename, photo.checksum
+    key = photo.stored_filename
     db.rollback()
     data = photos.storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
                                owner=request.state.seller.user_id)
-    kept = bool(v) and v == (version or '')[:12]
-    headers = ({'Cache-Control': 'private, max-age=31536000, immutable', 'Vary': 'Authorization'}
-               if kept else {'Cache-Control': 'no-store'})
-    return Response(data, media_type='image/jpeg', headers=headers)
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
 
 @router.delete('/{photo_id}', status_code=204)

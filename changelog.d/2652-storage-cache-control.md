@@ -1,1 +1,1 @@
-- Upload hosted photos and videos with long-lived cache headers instead of `no-store` so Supabase's CDN and browsers stop re-downloading immutable images.
+- Upload hosted photos and videos to cloud storage with long-lived CDN cache headers instead of `no-store` so immutable media is served from cache instead of re-downloaded on every miss.

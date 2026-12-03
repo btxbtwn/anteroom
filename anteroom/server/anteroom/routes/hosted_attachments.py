@@ -27,6 +27,4 @@ def attachment(attachment_id: str, size: int | None = None, db=Depends(get_selle
     assert path is not None  # The hosted photo store resolves or rejects the key.
     if size is not None:
         path = attachment_thumbnail(path, size)
-    # Attachment keys are UUID-immutable; allow private browser caching scoped by sign-in token.
-    return FileResponse(path, media_type='image/jpeg',
-                        headers={'Cache-Control': 'private, max-age=31536000, immutable', 'Vary': 'Authorization'})
+    return FileResponse(path, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})

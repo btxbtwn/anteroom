@@ -119,8 +119,7 @@ def test_private_images_survive_queue_reload_and_delete_without_leaking_to_anoth
         url = '/api/chat-attachments/' + quote(key, safe='')
         fetched = client.get(url, headers=alice)
         assert fetched.content == objects[key]
-        assert fetched.headers['cache-control'] == 'private, max-age=31536000, immutable'
-        assert fetched.headers.get('vary') == 'Authorization'
+        assert fetched.headers['cache-control'] == 'no-store'
         assert client.get(url + '?size=96', headers=alice).status_code == 200
         count = len(reads)
         assert client.get(url, headers=bob).status_code == 404
