@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
 ## 0.1.1404 — 2026-12-03
 
 - Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.

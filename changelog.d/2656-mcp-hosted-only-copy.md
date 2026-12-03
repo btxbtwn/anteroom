@@ -1,1 +1,0 @@
-- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
