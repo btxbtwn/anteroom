@@ -45,6 +45,9 @@ MAX_ORDERS = 2000
 MAX_LINES = 50
 CENT = Decimal("0.01")
 POSHMARK_FEE_PARSER_VERSION = 2
+# Stamped on Poshmark amounts read by a Bridge that reported no fixed parser, so
+# an older Bridge re-reads a doubled order at most once (#2683).
+_POSHMARK_LEGACY_FEE_READ = 1
 _POSHMARK_FIXED_BRIDGE_VERSION = (0, 2, 111)
 _POSHMARK_FEE_TOLERANCE = Decimal("0.02")
 
@@ -194,11 +197,12 @@ def _needs_poshmark_fee_refresh(lines: list[dict]) -> bool:
     Before Bridge 0.2.111, Poshmark's parser summed pm_fee_amount and commission_amount,
     doubling fees on orders from mid-September 2026 onward. Re-read only affected orders
     once, without disturbing seller-edited amounts or orders already read by parser v2+.
+    An order an older parser already re-read carries the legacy stamp and waits until a
+    fixed parser's read clears it (``release_legacy_poshmark_reads``).
     """
     if not lines or any(line.get("source") == "seller" for line in lines):
         return False
-    if all(type(line.get("fee_parser_version")) is int and line["fee_parser_version"] >= POSHMARK_FEE_PARSER_VERSION
-           for line in lines):
+    if all(type(line.get("fee_parser_version")) is int for line in lines):
         return False
     total_revenue = Decimal(0)
     total_fees = Decimal(0)
@@ -234,6 +238,21 @@ def settled_orders(db: Session, marketplace: str, *, refresh_poshmark_fees: bool
         if final and not (marketplace == "poshmark" and refresh_poshmark_fees
                           and _needs_poshmark_fee_refresh(order_lines.get(order_id, [])))
     ]
+
+
+def release_legacy_poshmark_reads(db: Session) -> int:
+    """Drop the legacy stamp once a fixed parser answered, so doubled orders are re-read next sync."""
+    released = 0
+    for sale in db.query(MarketplaceSale).filter(
+            MarketplaceSale.marketplace == "poshmark", MarketplaceSale.source == "marketplace").all():
+        raw = sale.financials if isinstance(sale.financials, dict) else None
+        version = raw.get("fee_parser_version") if raw else None
+        if raw and type(version) is int and version < POSHMARK_FEE_PARSER_VERSION:
+            sale.financials = {key: value for key, value in raw.items() if key != "fee_parser_version"}
+            released += 1
+    if released:
+        db.commit()
+    return released
 
 
 def _placeholders(db: Session, marketplace: str, listing_ids: list[str]) -> list[MarketplaceSale]:
@@ -317,9 +336,11 @@ def save_orders(
                     "updated_at": observed.replace(tzinfo=UTC).isoformat(),
                     "source": "marketplace", "order_final": order.final,
                 }
-                version = fee_parser_version if fee_parser_version is not None else raw.get("fee_parser_version")
-                if marketplace == "poshmark" and type(version) is int:
-                    financials["fee_parser_version"] = version
+                if marketplace == "poshmark":
+                    # Stamp only what this read's parser verified: amounts from an
+                    # older parser replace a v2 stamp with the legacy one.
+                    financials["fee_parser_version"] = (
+                        fee_parser_version if fee_parser_version is not None else _POSHMARK_LEGACY_FEE_READ)
                 # Every read restamps when it saw an open order. A read that found
                 # the order and its amounts as they were is no new revision, so
                 # a ledger edit open meanwhile still saves.
@@ -466,6 +487,8 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
             with start_gate():
                 ensure_archived(db)
                 result = save_orders(db, marketplace, orders, observed, fee_parser_version=fee_parser_version)
+                if fee_parser_version is not None:
+                    release_legacy_poshmark_reads(db)
                 if not more and not unreadable:
                     result["cleared"] = clear_listing_reports(db, marketplace)
             result["matched"] = reconcile_unmatched(db, marketplace=marketplace)

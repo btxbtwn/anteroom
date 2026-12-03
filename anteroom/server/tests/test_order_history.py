@@ -269,3 +269,76 @@ def test_poshmark_sync_refreshes_doubled_fees_once_and_skips_old_desktop_bridge(
         assert sale.financials["fees"] == "2.95"
         assert sale.financials["fee_parser_version"] == 2
         assert order_id in order_history.settled_orders(db, "poshmark")
+
+
+def _poshmark_reply(order_id: str, fees: str, parser_version: int | None) -> dict:
+    reply: dict = {
+        "ok": True,
+        "orders": [{
+            "order_id": order_id, "status": "paid", "final": True,
+            "sold_at": "2026-11-15T00:31:21Z", "currency": "USD",
+            "totals": {"item_revenue": "10.00", "shipping_credit": "0.00", "refunds": "0.00",
+                       "fees": fees, "shipping_cost": "0.00"},
+            "lines": [{"line_id": "l1", "listing_id": "a" * 24, "alt_ids": [], "weight": "10.00", "item_revenue": None}],
+        }],
+    }
+    if parser_version is not None:
+        reply["parser_version"] = parser_version
+    return reply
+
+
+def test_hosted_relay_to_old_bridge_rereads_doubled_order_once_until_a_fixed_bridge_answers(history_db, monkeypatch):
+    order_id = "1234567890abcdef12345678"
+    with history_db() as db:
+        db.add(MarketplaceSale(
+            marketplace="poshmark", order_id=order_id, line_id="l1", listing_id="a" * 24,
+            source="marketplace", order_status="paid",
+            financials={"currency": "USD", "item_revenue": "10.00", "fees": "5.90", "shipping_cost": "0.00",
+                        "order_final": True, "source": "marketplace"},
+        ))
+        db.commit()
+    monkeypatch.setattr("anteroom.services.service_context.current", lambda: type("Ctx", (), {"seller_id": "seller"})())
+    monkeypatch.setattr("anteroom.services.seller_region.seller_region", lambda: type("Region", (), {"country": "US"})())
+    monkeypatch.setattr("anteroom.services.vendoo_sales_archive.ensure_archived", lambda _db: None)
+    relay = type("Relay", (), {})()
+    monkeypatch.setattr("anteroom.services.hosted_browser_relay.relay_for", lambda _seller: relay)
+
+    # The seller's Chrome runs an older Bridge: the doubled order is re-read once,
+    # then stays settled instead of being fetched again on every scheduled sync.
+    relay.read = AsyncMock(return_value=_poshmark_reply(order_id, "5.90", None))
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id not in relay.read.await_args.args[1]["settled"]
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id in relay.read.await_args.args[1]["settled"]
+
+    # Chrome updates: its first read clears the legacy stamp, the next re-reads and fixes the fee.
+    relay.read = AsyncMock(return_value={"ok": True, "parser_version": 2, "orders": []})
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id in relay.read.await_args.args[1]["settled"]
+    relay.read = AsyncMock(return_value=_poshmark_reply(order_id, "2.95", 2))
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id not in relay.read.await_args.args[1]["settled"]
+    with history_db() as db:
+        sale = db.query(MarketplaceSale).filter_by(order_id=order_id).one()
+        assert sale.financials["fees"] == "2.95"
+        assert sale.financials["fee_parser_version"] == 2
+        assert order_id in order_history.settled_orders(db, "poshmark")
+
+
+def test_older_parser_amounts_replace_a_verified_poshmark_stamp(history_db):
+    order_id = "1234567890abcdef12345678"
+    [order] = parse_orders("poshmark", {"orders": _poshmark_reply(order_id, "5.90", None)["orders"]})
+    with history_db() as db:
+        db.add(MarketplaceSale(
+            marketplace="poshmark", order_id=order_id, line_id="l1", listing_id="a" * 24,
+            source="marketplace", order_status="paid",
+            financials={"currency": "USD", "item_revenue": "10.00", "fees": "2.95",
+                        "order_final": False, "source": "marketplace", "fee_parser_version": 2},
+        ))
+        db.commit()
+        order_history.save_orders(db, "poshmark", [order], datetime(2026, 11, 20))
+        sale = db.query(MarketplaceSale).filter_by(order_id=order_id).one()
+        assert sale.financials["fees"] == "5.90"
+        assert sale.financials["fee_parser_version"] == 1
+        assert order_history.release_legacy_poshmark_reads(db) == 1
+        assert order_id not in order_history.settled_orders(db, "poshmark")
