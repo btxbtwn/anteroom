@@ -50,11 +50,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     postgres = op.get_bind().dialect.name == "postgresql"
-    with op.get_context().autocommit_block() if postgres else nullcontext():
-        op.drop_index(
-            INDEX_NAME,
-            table_name="business_expenses",
-            if_exists=postgres,
-            postgresql_concurrently=True,
-        )
+    op.drop_index(INDEX_NAME, table_name="business_expenses", if_exists=postgres)
     op.drop_column("business_expenses", "label")
