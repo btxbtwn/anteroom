@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1412 — 2026-12-03
+
+- Clicking the current page in the navigation rail now keeps that page open.
+
 ## 0.1.1411 — 2026-12-03
 
 - Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.

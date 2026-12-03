@@ -1,1 +1,0 @@
-- Clicking the current page in the navigation rail now keeps that page open.
