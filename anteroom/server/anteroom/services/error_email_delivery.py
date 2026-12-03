@@ -2,6 +2,7 @@
 import re
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ HOURLY_CAP = 60
 MAX_GROUPS_PER_EMAIL = 20
 MAX_PENDING_GROUPS = 500
 MAX_RETRY_DELAY = 3600
+NOT_CONFIGURED_ERROR = 'Resend API key not configured'
 _INVALID_POSTGRES_TEXT = re.compile(r'[\x00\ud800-\udfff]')
 
 
@@ -90,7 +92,7 @@ def classify_failure(exc):
     """
     if isinstance(exc, EmailDeliveryError):
         if exc.not_configured:
-            return ('delivery_failed', 'Resend API key not configured', 300)
+            return ('delivery_failed', NOT_CONFIGURED_ERROR, 300)
         code = exc.status_code
         if code == 429:
             if exc.error_name in {'daily_quota_exceeded', 'monthly_quota_exceeded'}:
@@ -111,13 +113,34 @@ def classify_failure(exc):
     return ('delivery_failed', type(exc).__name__, 300)
 
 
-def reserve_direct_send(store, daily_limit: int, clock=time.time, *, keep_error_reserve: bool = True) -> bool:
+def _clear_not_configured_pause(state: dict[str, Any]) -> None:
+    if state.get('last_error') == NOT_CONFIGURED_ERROR:
+        state['paused_until'] = 0
+        state['last_error'] = None
+        state['failure'] = None
+
+
+def _record_not_configured(state: dict[str, Any], now: float) -> None:
+    state['failure'] = 'delivery_failed'
+    state['last_error'] = NOT_CONFIGURED_ERROR
+    state['paused_until'] = max(state.get('paused_until', 0), now + 300)
+    state['last_failure_at'] = now
+
+
+def reserve_direct_send(
+    store,
+    daily_limit: int,
+    clock=time.time,
+    *,
+    keep_error_reserve: bool = True,
+    is_configured: Callable[[], bool] | None = None,
+) -> bool:
     """Charge one message sent outside the outbox (seller feedback, a database alert) to the shared budget.
 
-    Refused while the relay is paused or another sender holds the lease, and,
-    with ``keep_error_reserve``, whenever it would cut into the quarter of the
-    daily budget kept for errors. An operator alert is an error and may use it.
-    The reservation commits before any network activity.
+    Refused while the provider is unconfigured, paused or another sender holds
+    the lease, and, with ``keep_error_reserve``, whenever it would cut into the
+    quarter of the daily budget kept for errors. An operator alert is an error
+    and may use it. The reservation commits before any network activity.
     """
     daily_limit = max(0, daily_limit)
     if not daily_limit:
@@ -126,6 +149,11 @@ def reserve_direct_send(store, daily_limit: int, clock=time.time, *, keep_error_
         state = transaction.state
         now = clock()
         attempts = state['attempts'] = [t for t in state.get('attempts', []) if t > now - DAY]
+        if is_configured is not None:
+            if not is_configured():
+                _record_not_configured(state, now)
+                return False
+            _clear_not_configured_pause(state)
         reserve = max(1, daily_limit // 4) if keep_error_reserve else 0
         if (len(attempts) >= daily_limit - reserve
                 or sum(t > now - 3600 for t in attempts) >= HOURLY_CAP
@@ -155,11 +183,13 @@ class EmailDelivery:
         clock=time.time,
         enable_lifecycle: bool = True,
         max_pending_groups: int = MAX_PENDING_GROUPS,
+        is_configured: Callable[[], bool] | None = None,
     ):
         self.store, self.send, self.clock = store, send, clock
         self.daily_limit = max(0, daily_limit)
         self.enable_lifecycle = enable_lifecycle
         self.max_pending_groups = max(1, int(max_pending_groups))
+        self.is_configured = is_configured
 
     def _lifecycle_active(self, transaction):
         # The first opted-in sender activates the policy for every upgraded
@@ -256,6 +286,8 @@ class EmailDelivery:
             warning_interval = WARNING_DIGEST_INTERVAL if active else 3600
             attempts = state['attempts'] = [t for t in state.get('attempts', []) if t > now - DAY]
             transaction.expire_sent(now - DAY)
+            if self.is_configured is not None and self.is_configured():
+                _clear_not_configured_pause(state)
             if (len(attempts) >= self.daily_limit
                     or sum(t > now - 3600 for t in attempts) >= HOURLY_CAP
                     or state.get('paused_until', 0) > now or state.get('lease_until', 0) > now):
@@ -274,6 +306,9 @@ class EmailDelivery:
                                                 sent_before=now - ERROR_DIGEST_INTERVAL)
                 selected = errors
             if not selected:
+                return
+            if self.is_configured is not None and not self.is_configured():
+                _record_not_configured(state, now)
                 return
             # Reserve before SMTP, including failures and uncertain crash outcomes.
             # No network call holds this transaction or a database connection.

@@ -392,6 +392,45 @@ def test_resend_error_classification_covers_quota_rate_limit_auth_and_config():
         'delivery_failed', 'Resend API key not configured', 300)
 
 
+def test_missing_resend_key_does_not_burn_daily_budget_and_recovers_when_configured(store):
+    from anteroom.services.error_email_delivery import reserve_direct_send
+
+    now, configured, sent = [100.0], [False], []
+    delivery = EmailDelivery(
+        store,
+        lambda *args: sent.append(args),
+        daily_limit=10,
+        clock=lambda: now[0],
+        is_configured=lambda: configured[0],
+    )
+    delivery.add(report())
+    for step in range(5):
+        if step:
+            now[0] += 301
+        delivery.tick()
+
+    assert sent == []
+    assert delivery.status()['used'] == 0
+    assert delivery.status()['pending'] == 1
+    assert delivery.status()['state'] == 'delivery_failed'
+    assert delivery.status()['last_error'] == 'Resend API key not configured'
+    assert store.read()['attempts'] == []
+
+    # Direct sends (feedback / database watch) also skip burning budget while unconfigured.
+    assert reserve_direct_send(store, 10, clock=lambda: now[0], is_configured=lambda: False) is False
+    assert store.read()['attempts'] == []
+
+    # Once the key is configured, delivery resumes immediately without waiting out the 5-minute pause.
+    configured[0] = True
+    delivery.tick()
+    assert len(sent) == 1
+    assert delivery.status()['used'] == 1
+    assert delivery.status()['pending'] == 0
+    assert delivery.status()['state'] == 'ready'
+    assert reserve_direct_send(store, 10, clock=lambda: now[0], is_configured=lambda: True) is True
+    assert len(store.read()['attempts']) == 2
+
+
 def test_http_deadline_closes_stalled_connection_before_lease_expires(store, monkeypatch):
     import socket
     import time

@@ -295,7 +295,8 @@ def _send(feedback_id: str, subject: str, body: str) -> str:
 
     store = EmailStore(engine)
     try:
-        reserved = error_email_delivery.reserve_direct_send(store, _daily_limit())
+        configured = (lambda: bool(error_alerts.resend_api_key())) if _send_email is error_alerts.send_email else None
+        reserved = error_email_delivery.reserve_direct_send(store, _daily_limit(), is_configured=configured)
     except Exception:  # noqa: BLE001 - the budget is unreadable: do not send around it
         log.warning("Feedback %s not sent: the operator mail budget could not be read", feedback_id, exc_info=True)
         reserved = False

@@ -344,7 +344,8 @@ class AlertHandler(logging.Handler):
         self.delivery = EmailDelivery(store or EmailStore(engine), send, clock=clock,
                                       daily_limit=int(os.environ.get('ANTEROOM_ERROR_EMAIL_DAILY_LIMIT', '0'))
                                       if daily_limit is None else daily_limit,
-                                      enable_lifecycle=os.environ.get('ANTEROOM_ERROR_EMAIL_LIFECYCLE') == '1')
+                                      enable_lifecycle=os.environ.get('ANTEROOM_ERROR_EMAIL_LIFECYCLE') == '1',
+                                      is_configured=(lambda: bool(resend_api_key())) if send is send_email else None)
         self.max_queue = max(1, int(max_queue))
         self._cond = threading.Condition()
         self._errors: deque[dict[str, Any]] = deque()
