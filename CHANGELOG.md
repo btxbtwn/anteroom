@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1403 — 2026-12-03
+
+- Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.
+
 ## 0.1.1402 — 2026-12-02
 
 - Fixed Anteroom Bridge's Chrome Web Store link and automated store release ID (`pdpgcemeaaldpbncpaejkoebenjfdofe`) so Chrome Web Store releases and install links reach the published extension.
