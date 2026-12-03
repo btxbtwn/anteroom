@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,11 @@ class HandoffTests(unittest.TestCase):
     def test_unavailable_fly_read_access_fails_closed(self):
         self.state["machines"] = "FAIL"
         self.blocked("flyctl read failed")
+
+    def test_fixtures_match_the_normal_deploy_steps(self):
+        workflow = SCRIPT.parents[1] / "workflows" / "deploy-hosted.yml"
+        steps = re.findall(r"^\s*- name: (.*)$", workflow.read_text(), re.MULTILINE)
+        self.assertLessEqual(set(STEPS), set(steps))
 
 
 if __name__ == "__main__":
