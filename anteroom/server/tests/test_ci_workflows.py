@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,7 @@ def test_every_selected_job_is_wired_into_the_required_gate() -> None:
     selected_jobs = {name for name, job in jobs.items() if "needs.changes.outputs." in job.get("if", "")}
     direct = set(jobs["ci"]["needs"])
     browser_gate = jobs["studio-browser"]
-    execution_jobs = {"studio-browser-projects", "studio-browser-hosted"}
+    execution_jobs = {"studio-browser-sandbox", "studio-browser-hosted"}
     assert "studio-browser" in direct
     assert execution_jobs <= set(browser_gate["needs"])
     assert browser_gate["if"].startswith("always() &&")
@@ -158,6 +159,29 @@ def test_local_check_driver_uses_selected_groups(
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
     assert ("-m pip_audit" in invoked) == audit
+
+
+@pytest.mark.parametrize("stage", ["Anteroom backend", "Anteroom backend on Postgres"])
+def test_backend_check_commands_do_not_inherit_live_browser_ports(tmp_path: Path, stage: str) -> None:
+    # Execute the actual driver's command with a harmless Python stand-in:
+    # no suite or database, but real shell/environment handling.
+    probe = tmp_path / "python-probe"
+    probe.write_text(
+        f"#!{sys.executable}\nimport json, os\n"
+        "print(json.dumps({key: os.environ.get(key) for key in ('ANTEROOM_PORT', 'ANTEROOM_WEB_PORT')}))\n"
+    )
+    probe.chmod(0o755)
+    line = next(line for line in (ROOT / "check.sh").read_text().splitlines()
+                if line.strip().startswith(f'run "{stage}" bash -c "cd anteroom && ANTEROOM_DATA_DIR='))
+    result = subprocess.run(
+        ["/bin/bash", "-c", f'PY={shlex.quote(str(probe))}\nrun() {{ shift; "$@"; }}\n{line}'],
+        cwd=ROOT,
+        env={**os.environ, "ANTEROOM_PORT": "4459", "ANTEROOM_WEB_PORT": "5294", "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout) == {"ANTEROOM_PORT": None, "ANTEROOM_WEB_PORT": None}
 
 
 def test_pushes_to_main_never_cancel_each_others_ci() -> None:

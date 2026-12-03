@@ -44,6 +44,8 @@ CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'Studio frontend',
           'Studio backend Postgres (1/2)', 'Studio backend Postgres (2/2)',
           'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
 PROJECT_CHECKS = {f'Studio browser project ({project})' for project in BROWSER_PROJECTS} | {'Studio browser execution (hosted)'}
+THREE_PROJECT_CHECKS = CHECKS
+CHECKS = (THREE_PROJECT_CHECKS - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
 # Immutable contract of the configured historical recovery receipt. Absence of
 # a version declaration on any other blob is not evidence of a legacy layout.
 LEGACY_CI_BLOB = 'be450a74d6fdeb4d309b1156337e0d10397c4406'
@@ -351,15 +353,17 @@ def all_jobs(fetch, run_id: str, attempt: str) -> list[dict]:
 def job_contract(ci_blob: str, read_git=git) -> set[str]:
     require_sha(ci_blob)
     if ci_blob == LEGACY_CI_BLOB:
-        return CHECKS - PROJECT_CHECKS
+        return THREE_PROJECT_CHECKS - PROJECT_CHECKS
     try:
         text = read_git('cat-file', 'blob', ci_blob)
     except subprocess.CalledProcessError as error:
         raise ValueError('Unknown verification workflow identity.') from error
     contracts = re.findall(r'^# verification-job-contract: (\S+)$', text, re.MULTILINE)
+    if contracts == ['browser-single-vm-v2']:
+        return CHECKS
     if contracts != ['browser-projects-v1']:
         raise ValueError('Unknown verification workflow identity or job contract.')
-    return CHECKS
+    return THREE_PROJECT_CHECKS
 
 
 def validate_jobs(jobs: list[dict], ci_blob: str | None = None, read_git=git) -> list[dict]:

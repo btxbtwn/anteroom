@@ -1,0 +1,1 @@
+- Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.
