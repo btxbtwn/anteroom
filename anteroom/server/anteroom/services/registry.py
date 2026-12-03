@@ -5,8 +5,7 @@ import re
 from sqlalchemy.orm import Session
 
 from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
-from anteroom.models.registry import FieldRegistry
-from anteroom.repositories.queries import RegistryRepo, _normalize_label
+from anteroom.repositories.queries import CachedFieldEntry, RegistryRepo, _normalize_label
 from anteroom.services.garment_categories import (
     FAMILY_OF_GARMENT,
     family_kind,
@@ -720,7 +719,7 @@ class RegistryService:
     def __init__(self, db: Session):
         self._repo = RegistryRepo(db)
         self._options: dict[str | None, dict[tuple[str, str], list[str]]] = {}
-        self._preloaded: dict[str | None, list[FieldRegistry]] | None = None
+        self._preloaded: dict[str | None, list[CachedFieldEntry]] | None = None
 
     def preload(self, category_paths: set[str]) -> None:
         """Reuse learned fields and choice validation across listing snapshots."""
@@ -729,7 +728,7 @@ class RegistryService:
             self._preloaded.setdefault(entry.category_path, []).append(entry)
         self._options.clear()
 
-    def _fields(self, category_path: str | None) -> list[FieldRegistry]:
+    def _fields(self, category_path: str | None) -> list[CachedFieldEntry]:
         if self._preloaded is None:
             return self._repo.list_fields(None, category_path)
         general = self._preloaded.get(None, [])
