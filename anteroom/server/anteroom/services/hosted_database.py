@@ -314,6 +314,19 @@ def note_changes(session: Session, *tables: str) -> None:
         session.info.setdefault("changed_topics", set()).update(topics)
 
 
+@contextmanager
+def quiet_changes(session: Session, enabled: bool = True) -> Iterator[None]:
+    """Suppress seller_changes broadcasts for commits inside this block without leaking state."""
+    if not enabled or session.info.get("quiet_changes"):
+        yield
+        return
+    session.info["quiet_changes"] = True
+    try:
+        yield
+    finally:
+        session.info.pop("quiet_changes", None)
+
+
 @event.listens_for(SellerDatabaseSession, "do_orm_execute")
 def _note_statement(state):
     if state.is_insert or state.is_update or state.is_delete:

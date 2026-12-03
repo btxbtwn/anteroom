@@ -1,0 +1,1 @@
+- Cut repeated hosted shop refreshes during draft generation, marketplace jobs, and automated promotion rounds so open tabs stay responsive and use much less database bandwidth.

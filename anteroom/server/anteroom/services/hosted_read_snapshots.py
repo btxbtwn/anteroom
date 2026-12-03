@@ -46,7 +46,7 @@ _SIDEBAR_TOPICS = {
 # out of date inside the interval waits for the next build, holding no
 # connection, so no answer is older than the request and the change after
 # the last one is always built.
-REBUILD_SECONDS = {'inventory': 5.0, 'still_listed': 15.0, 'home': 15.0, 'analytics': 15.0,
+REBUILD_SECONDS = {'inventory': 15.0, 'still_listed': 15.0, 'home': 15.0, 'analytics': 15.0,
                    'overview': 15.0, 'ledger': 15.0}
 
 

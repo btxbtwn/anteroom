@@ -697,7 +697,10 @@ def _begin_round(
         "follow_config": dict(row.follow_config) if isinstance(row.follow_config, dict) else None,
     }
     started = _StartedRound(rule, run.id, target_next_run, claimed_slot)
-    db.commit()
+    from anteroom.services.hosted_database import quiet_changes
+
+    with quiet_changes(db):
+        db.commit()
     return started
 
 
@@ -770,12 +773,15 @@ def _record_review_failure(
     pause_reason: str | None,
     signed_out: bool = False,
 ) -> str | None:
+    from anteroom.services.hosted_database import quiet_changes
+
     # The draft may have been deleted while Chrome was reading.
     # Keep the listing identity, without a dangling draft reference.
     if send.conversation_id and db.scalar(select(Conversation.id).where(Conversation.id == send.conversation_id)) is None:
         send.conversation_id = None
     db.add(send)
-    db.commit()
+    with quiet_changes(db):
+        db.commit()
     if pause_reason is not None:
         row = db.get(PromotionAutomation, automation_id)
         if row is not None:
@@ -784,17 +790,23 @@ def _record_review_failure(
 
 
 def _save_preview_send(db: Session, send: ListingPromotion) -> str:
+    from anteroom.services.hosted_database import quiet_changes
+
     db.add(send)
-    db.commit()
+    with quiet_changes(db):
+        db.commit()
     return send.id
 
 
 def _mark_send_skipped(db: Session, send_id: str, exc: PromotionError) -> str:
+    from anteroom.services.hosted_database import quiet_changes
+
     send = db.get(ListingPromotion, send_id)
     if send is None:
         return scrub(str(exc)) or "The marketplace did not answer."
     send.state, send.note = "skipped", str(exc)[:300]
-    db.commit()
+    with quiet_changes(db):
+        db.commit()
     return _skip_reason(exc, send)
 
 
@@ -812,13 +824,17 @@ def _finish_round(
     stop_note: str | None,
     reasons: Counter,
 ) -> PromotionRun | None:
+    from anteroom.services.hosted_database import quiet_changes
+
     run = db.get(PromotionRun, run_id)
     if run is None:
         return None
     run.sent, run.skipped, run.failed = counts["sent"], counts["skipped"], counts["failed"]
     run.finished_at = _now()
     run.note = " ".join(part for part in (stop_note, f"Skipped: {_skip_note(reasons)}." if reasons else None) if part)[:500] or None
-    db.commit()
+    no_visible_change = sum(counts.values()) == 0 and stop_note is None
+    with quiet_changes(db, enabled=no_visible_change):
+        db.commit()
     db.refresh(run)
     db.expunge(run)
     return run
