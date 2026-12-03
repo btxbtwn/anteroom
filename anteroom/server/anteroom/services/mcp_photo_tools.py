@@ -764,6 +764,8 @@ async def _apply_crops(
         except TimeoutError:
             timed_out = True
             failed.append({"photo_id": photo_id, "detail": "Not saved: the request ran out of time."})
+        except HTTPException as exc:
+            failed.append({"photo_id": photo_id, "detail": str(exc.detail)})
         except (PhotoToolError, photo_edits.PhotoNotFoundError, photo_edits.PhotoConflictError, FileNotFoundError, ValueError) as exc:
             failed.append({"photo_id": photo_id, "detail": str(exc)})
 

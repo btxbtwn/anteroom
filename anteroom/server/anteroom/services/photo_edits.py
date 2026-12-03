@@ -165,11 +165,17 @@ def with_crop(edits: PhotoEdits, crop: CropBox | None) -> PhotoEdits:
 
 def uncropped_frame_size(source_filename: str, edits: PhotoEdits) -> tuple[int, int]:
     """Pixel (width, height) of the upright, rotated frame before cropping."""
+    from fastapi import HTTPException
+
     if edits.studio is not None:
         try:
             source = photo_store().local_path(edits.studio.key)
         except (FileNotFoundError, ValueError):
             raise ValueError(STUDIO_MISSING) from None
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise ValueError(STUDIO_MISSING) from None
+            raise
     else:
         try:
             source = photo_store().local_path(source_filename)

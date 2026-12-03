@@ -863,3 +863,39 @@ def test_crop_listing_photos_runs_outside_initial_session_and_honors_deadline(mo
     row = _listing_photos(conv_id)[0]
     assert row.stored_filename == original_key and row.edits is None
     assert not any(photo_store().exists(k) for k in written_keys)
+
+
+def test_crop_listing_photos_records_http_storage_error_per_photo_without_losing_partial_results(monkeypatch):
+    from fastapi import HTTPException
+    from anteroom.services import photo_edits
+
+    client = TestClient(app)
+    conv_id = _draft(client)
+    added, error = _call(client, "add_listing_photos", {
+        "conversation_id": conv_id,
+        "photos": [
+            {"data": _b64(_jpeg(600, 800, "navy")), "filename": "first.jpg"},
+            {"data": _b64(_jpeg(600, 800, "olive")), "filename": "second.jpg"},
+        ],
+    })
+    assert not error, added
+    first_id, second_id = added["added_photo_ids"]
+
+    real_write = photo_edits.write_edit
+    calls = {"n": 0}
+
+    def fail_second(source, mime, edits):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise HTTPException(502, "Storage temporarily unavailable")
+        return real_write(source, mime, edits)
+
+    monkeypatch.setattr(photo_edits, "write_edit", fail_second)
+    got, error = _call(client, "crop_listing_photos", {"conversation_id": conv_id, "aspect": "1:1"})
+    assert not error, got
+    assert got["cropped_count"] == 1
+    assert got["skipped_count"] == 0
+    assert got["failed"] == [{"photo_id": second_id, "detail": "Storage temporarily unavailable"}]
+    by_id = {p.id: p for p in _listing_photos(conv_id)}
+    assert (by_id[first_id].width, by_id[first_id].height) == (600, 600)
+    assert (by_id[second_id].width, by_id[second_id].height) == (600, 800)
