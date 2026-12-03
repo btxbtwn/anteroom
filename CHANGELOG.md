@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1410 — 2026-12-03
+
+- Hosted Inventory, Analytics and Sales Ledger read fewer rows when building your shop. Profit & Loss shares repeated requests for the same report.
+
 ## 0.1.1409 — 2026-12-03
 
 - Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
