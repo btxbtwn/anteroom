@@ -191,6 +191,7 @@ class DatabaseWatch:
 
 def _budget(engine) -> Callable[[], bool | None]:
     from anteroom.repositories.error_email import EmailStore
+    from anteroom.services import error_alerts
     from anteroom.services.error_email_delivery import reserve_direct_send
 
     store = EmailStore(engine)
@@ -203,7 +204,12 @@ def _budget(engine) -> Callable[[], bool | None]:
         if daily_limit <= 0:
             return False  # The operator turned operator mail off.
         try:
-            return reserve_direct_send(store, daily_limit, keep_error_reserve=False)
+            return reserve_direct_send(
+                store,
+                daily_limit,
+                keep_error_reserve=False,
+                is_configured=lambda: bool(error_alerts.resend_api_key()),
+            )
         except Exception:  # noqa: BLE001 - the database holding the budget is down
             return None
     return budget

@@ -49,13 +49,13 @@ All writers first lock the singleton `error_email_state` row (SQLite uses
 serialization; it does not add a seller/draft job gate. Each report reads its
 own group. Status aggregates counts in one consistent statement. A tick selects
 at most the existing 20-group email batch after checking budget/lease/backoff.
-SMTP runs after commit and before a separate completion transaction. Completion
+delivery runs after commit and before a separate completion transaction. Completion
 rechecks the lease token and subtracts only the sent counts, retaining adds made
-during SMTP. Failed or uncertain delivery retains diagnostics and consumes the
+during delivery. Failed or uncertain delivery retains diagnostics and consumes the
 reserved attempt. Consecutive transient failures double the pause from five
 minutes up to one hour, shared by both outbox workers. A successful outbox
 send clears the backoff. Daily quota rejections pause delivery for 24 hours.
-Each SMTP exchange has a 60-second deadline within the 120-second send lease.
+Each Resend HTTP request has a 60-second deadline within the 120-second send lease.
 
 ## Rolling deployment and removal after 2026-12-15
 

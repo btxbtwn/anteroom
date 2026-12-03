@@ -12,7 +12,7 @@ export function ErrorEmailStatus() {
   if (!data?.visible) return null;
   const labels = {
     disabled: "Disabled", needs_budget: "Waiting for a daily budget", ready: "Ready",
-    quota_paused: "Paused by Google’s relay quota", delivery_failed: "Delivery failed",
+    quota_paused: "Paused by email provider quota", delivery_failed: "Delivery failed",
     budget_exhausted: "Email budget used",
   };
   return (
@@ -26,7 +26,7 @@ export function ErrorEmailStatus() {
         {data.daily_limit ? <SettingsNote>{data.used} of {data.daily_limit} email attempts in the last 24 hours; {data.pending} reports pending.</SettingsNote> : null}
         {data.last_error ? <SettingsNote tone="error">{data.last_error}</SettingsNote> : null}
         {data.resume_at ? <SettingsNote>Next eligible attempt: {new Date(data.resume_at * 1000).toLocaleString()}.</SettingsNote> : null}
-        {data.last_success_at ? <SettingsNote>Last accepted by the relay: {new Date(data.last_success_at * 1000).toLocaleString()}.</SettingsNote> : null}
+        {data.last_success_at ? <SettingsNote>Last delivered: {new Date(data.last_success_at * 1000).toLocaleString()}.</SettingsNote> : null}
         {data.dropped ? <SettingsNote tone="error">{data.dropped} reports could not enter the email queue. Check the application logs.</SettingsNote> : null}
       </SettingsRow>
     </SettingsSection>
