@@ -1051,6 +1051,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
             "height": p.height,
             "size_bytes": p.size_bytes,
             "mime_type": p.mime_type,
+            "has_crop": bool((p.edits or {}).get("crop")),
             "url": f"/api/photos/{p.id}",
             "thumb_url": cover_thumb_url(p.id, p.checksum),
         }
@@ -1116,7 +1117,14 @@ def _tool_get_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> d
     return {
         "conversation_id": conv_id,
         "photos": [
-            {"id": p.id, "display_order": p.display_order, "marketplace": p.marketplace}
+            {
+                "id": p.id,
+                "display_order": p.display_order,
+                "marketplace": p.marketplace,
+                "width": p.width,
+                "height": p.height,
+                "has_crop": bool((p.edits or {}).get("crop")),
+            }
             for p in photos
         ],
         "pushed_to_marketplaces": False,

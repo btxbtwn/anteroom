@@ -695,7 +695,7 @@ READ_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items(
 LISTING_WRITE_TOOLS = {
     "create_draft_listing", "edit_listing", "manage_listing_photos",
     "manage_labels_and_notes", "delete_draft_listing", "set_favorite", "confirm_import_match", "reject_import_match",
-    "add_listing_photos", "create_photo_upload_url", "set_cover_photo",
+    "add_listing_photos", "create_photo_upload_url", "set_cover_photo", "crop_listing_photos",
 }
 LISTING_WRITE_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "write"}
 ATTENTION_WRITE_TOOLS = {"dismiss_attention_items", "resolve_attention_items", "restore_attention_items"}
