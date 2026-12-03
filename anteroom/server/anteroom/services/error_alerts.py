@@ -8,13 +8,13 @@ crashes arrive through ``routes/error_reports.py`` and are reported the same way
 
 Reports group by severity and fingerprint. A durable shared outbox batches
 warnings daily, groups repeated errors hourly, and reserves every
-SMTP attempt against a configured rolling 24-hour budget before sending.
+delivery attempt against a configured rolling 24-hour budget before sending.
 
 Messages and stacks pass through ``redaction.redact``; SQL parameters are
-dropped. Delivery runs on its own thread, never on a request. Relay quota
-rejections pause all senders for 24 hours and retain reports for later delivery.
-Only the hosted app with ``ANTEROOM_ERROR_EMAIL=1`` sends; the Mac app and
-sandboxes never do.
+dropped. Delivery runs on its own thread via Resend's HTTPS API, never on a
+request. Provider quota rejections pause all senders for 24 hours and retain
+reports for later delivery. Only the hosted app with ``ANTEROOM_ERROR_EMAIL=1``
+sends; the Mac app and sandboxes never do.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -34,17 +35,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy.exc import DBAPIError, DisconnectionError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from anteroom import app_module_path
+from anteroom.services.error_email_delivery import EmailDeliveryError
 from anteroom.services.marketplace_diagnostics import sanitize_context
 from anteroom.services.redaction import redact
 from anteroom.version import app_version
 
 OPERATOR = "ccanizares@myanteroom.com"
-SMTP_HOST, SMTP_PORT = "smtp-relay.gmail.com", 587
-SMTP_SEND_DEADLINE = 60
+DEFAULT_FROM_ADDRESS = "alerts@myanteroom.com"
+RESEND_API_URL = "https://api.resend.com/emails"
+EMAIL_SEND_DEADLINE = 60.0
 MAX_MESSAGE = 2000
 MAX_STACK = 12000
 # Loggers whose errors are reported. Each is attached directly so a logger
@@ -232,36 +236,84 @@ def operator_email() -> str:
     return os.environ.get("ANTEROOM_OPERATOR_EMAIL", "").strip() or OPERATOR
 
 
+def from_address() -> str:
+    """Sender address on a Resend-verified domain: ANTEROOM_EMAIL_FROM or alerts@myanteroom.com."""
+    return os.environ.get("ANTEROOM_EMAIL_FROM", "").strip() or DEFAULT_FROM_ADDRESS
+
+
+def resend_api_key() -> str:
+    return os.environ.get("ANTEROOM_RESEND_API_KEY", "").strip()
+
+
+def _resend_transport() -> httpx.AsyncBaseTransport | None:
+    """Hook for unit tests to substitute an in-memory HTTP transport."""
+    return None
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
 def send_email(subject: str, body: str, *, sender: str = "Anteroom Errors", timeout: float = 20) -> None:
-    """Workspace SMTP relay: allowed by the app's static egress IPs, TLS required.
+    """Deliver one plain-text operator email through Resend's HTTPS API.
 
-    The total SMTP deadline leaves time to finish the outbox's 120-second lease.
+    The total wall-clock deadline leaves ample time inside the outbox's
+    120-second lease, and redirects are disabled so the API key can never be
+    forwarded to another host.
     """
-    from email.message import EmailMessage
-    from email.utils import make_msgid
-
-    from aiosmtplib import SMTP
+    api_key = resend_api_key()
+    if not api_key:
+        raise EmailDeliveryError(not_configured=True)
 
     recipient = operator_email()
-    domain = recipient.partition("@")[2] or "myanteroom.com"
-    message = EmailMessage()
-    message["From"] = f"{sender} <{recipient}>"
-    message["To"] = recipient
-    message["Subject"] = subject
-    message["Message-ID"] = make_msgid(domain=domain)
-    message.set_content(body)
+    payload = {
+        "from": f"{sender} <{from_address()}>",
+        "to": [recipient],
+        "subject": subject,
+        "text": body,
+    }
+    deadline = max(0.05, min(float(timeout), float(EMAIL_SEND_DEADLINE)))
+
     async def deliver() -> None:
-        smtp = SMTP(hostname=SMTP_HOST, port=SMTP_PORT, local_hostname=domain, timeout=timeout, start_tls=True)
-        try:
-            async with asyncio.timeout(SMTP_SEND_DEADLINE):
-                await smtp.connect()
-                await smtp.send_message(message)
-        finally:
-            # After the reply to DATA, delivery is settled. Close without
-            # waiting for QUIT or flushing unsent data on a timeout.
-            if isinstance(smtp.transport, asyncio.WriteTransport):
-                smtp.transport.abort()
-            smtp.close()
+        transport = _resend_transport()
+        client_kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(deadline),
+            "follow_redirects": False,
+        }
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            try:
+                async with asyncio.timeout(deadline):
+                    response = await client.post(
+                        RESEND_API_URL,
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+            except httpx.TimeoutException:
+                raise TimeoutError("Email delivery timed out") from None
+        if not (200 <= response.status_code < 300):
+            error_name: str | None = None
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("name"), str):
+                error_name = data["name"][:64]
+            raise EmailDeliveryError(
+                status_code=response.status_code,
+                error_name=error_name,
+                retry_after=_parse_retry_after(response.headers.get("retry-after")),
+            )
 
     # Each caller is a worker thread. Closing the private loop does not wait
     # for the OS resolver if cancellation happened during DNS.

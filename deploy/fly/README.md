@@ -301,8 +301,12 @@ why the Mac app sends resets to the default browser. Supabase
 manages session storage and refresh; the backend independently verifies every
 access token. API responses are not cached, and signed-out account UI state is
 discarded. Uvicorn access logs are disabled so callback codes do not enter logs.
-Supabase's default mail service is limited; public onboarding requires the
-project's production email delivery setup.
+Supabase's default mail service is limited to 2 emails/hour; configure
+Supabase Auth **Custom SMTP** with Resend (`smtp.resend.com`, port `465`/`587`,
+username `resend`, sender `auth@myanteroom.com`) before public onboarding. See
+[the Fly.io and Supabase operating guide](../../docs/hosted-production.md#operator-error-emails)
+for Resend domain verification and Fly secrets (`ANTEROOM_RESEND_API_KEY`,
+`ANTEROOM_EMAIL_FROM`, `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT`).
 
 Signed-in sellers can create a draft, edit its title and notes, explicitly save,
 and reopen it. Inventory starts with the 100 most recently updated drafts and supports search and Load more. Saves

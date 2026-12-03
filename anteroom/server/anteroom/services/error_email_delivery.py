@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from aiosmtplib.errors import SMTPResponseException
+import httpx
 
 from anteroom.repositories.error_email import LIFECYCLE_ACTIVE, report_release
 
@@ -57,18 +57,58 @@ def _warning_deadline(state, active):
     return hourly + WARNING_DIGEST_INTERVAL - 3600 if hourly is not None else None
 
 
-def classify_failure(exc):
-    """``(failure, last_error, pause seconds)`` for a refused or failed SMTP attempt.
+class EmailDeliveryError(RuntimeError):
+    """Structured delivery refusal from the email provider (no raw body or secrets)."""
 
-    SMTP may include addresses and server identifiers. Keep a safe,
+    def __init__(
+        self,
+        *,
+        status_code: int | None = None,
+        error_name: str | None = None,
+        retry_after: float | None = None,
+        not_configured: bool = False,
+    ):
+        self.status_code = status_code
+        self.error_name = (error_name or '').strip().lower() or None
+        self.retry_after = retry_after
+        self.not_configured = not_configured
+        detail = (
+            'Resend API key not configured'
+            if not_configured
+            else f'Resend {status_code}: {self.error_name or "delivery rejected"}'
+            if status_code
+            else self.error_name or 'Resend delivery failed'
+        )
+        super().__init__(detail)
+
+
+def classify_failure(exc):
+    """``(failure, last_error, pause seconds)`` for a refused or failed email delivery attempt.
+
+    Provider responses may include addresses or account details. Keep a safe,
     actionable classification instead of retaining the raw response.
     """
-    code = exc.code if isinstance(exc, SMTPResponseException) else None
-    response = exc.message.lower() if isinstance(exc, SMTPResponseException) else ''
-    quota = 'daily' in response and ('limit exceeded' in response or 'quota exceeded' in response)
-    return ('quota_paused' if quota else 'delivery_failed',
-            f'SMTP {code}: {"relay quota exceeded" if quota else "relay rejected delivery"}' if code else type(exc).__name__,
-            DAY if quota else (MAX_RETRY_DELAY if code and code >= 500 else 300))
+    if isinstance(exc, EmailDeliveryError):
+        if exc.not_configured:
+            return ('delivery_failed', 'Resend API key not configured', 300)
+        code = exc.status_code
+        if code == 429:
+            if exc.error_name in {'daily_quota_exceeded', 'monthly_quota_exceeded'}:
+                return ('quota_paused', 'Resend 429: email quota exceeded', DAY)
+            delay = min(MAX_RETRY_DELAY, max(300, int(exc.retry_after or 0)))
+            return ('delivery_failed', 'Resend 429: rate limit exceeded', delay)
+        if code in {401, 403}:
+            return ('delivery_failed', f'Resend {code}: authentication or domain rejected', MAX_RETRY_DELAY)
+        if code is not None and 400 <= code < 500:
+            return ('delivery_failed', f'Resend {code}: delivery rejected', MAX_RETRY_DELAY)
+        if code is not None and code >= 500:
+            return ('delivery_failed', f'Resend {code}: provider unavailable', 300)
+        if code is not None:
+            return ('delivery_failed', f'Resend {code}: unexpected response', 300)
+        return ('delivery_failed', 'Resend delivery failed', 300)
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return ('delivery_failed', 'TimeoutError', 300)
+    return ('delivery_failed', type(exc).__name__, 300)
 
 
 def reserve_direct_send(store, daily_limit: int, clock=time.time, *, keep_error_reserve: bool = True) -> bool:

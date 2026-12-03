@@ -44,9 +44,9 @@ MAX_MESSAGE = 4000
 # sends the same thing over and over. Enough for the first, not the second.
 MAX_PER_HOUR = 5
 SUPPORT_EMAIL = "support@myanteroom.com"
-# How long the call waits for the relay, and how long each SMTP step may take.
+# How long the call waits for email delivery, and the per-request HTTP deadline.
 SEND_WAIT_SECONDS = 15.0
-SMTP_TIMEOUT_SECONDS = 10.0
+EMAIL_TIMEOUT_SECONDS = 10.0
 # Marks the content item standing in for the email until the session closes.
 _PLACEHOLDER = "_anteroom_feedback"
 _send_email = error_alerts.send_email
@@ -286,7 +286,7 @@ def _record(feedback_id: str, delivery: str) -> None:
 def _send(feedback_id: str, subject: str, body: str) -> str:
     """Reserve a slot in the shared mail budget, send, and record the outcome.
 
-    Runs on a worker thread with no session open across the SMTP exchange. It
+    Runs on a worker thread with no session open across the HTTP request. It
     records the outcome itself, so an email that finishes after the call has
     answered is still marked sent.
     """
@@ -303,7 +303,7 @@ def _send(feedback_id: str, subject: str, body: str) -> str:
         outcome = "not_sent"
     else:
         try:
-            _send_email(subject, body, sender="Anteroom Feedback", timeout=SMTP_TIMEOUT_SECONDS)
+            _send_email(subject, body, sender="Anteroom Feedback", timeout=EMAIL_TIMEOUT_SECONDS)
             outcome = "sent"
         except Exception as exc:  # noqa: BLE001 - reported to the assistant and recorded
             outcome = "failed"

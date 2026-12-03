@@ -3,12 +3,11 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from aiosmtplib.errors import SMTPDataError
 from sqlalchemy import create_engine
 
 from anteroom.repositories.error_email import EmailStore
 from anteroom.services.error_alerts import build_report
-from anteroom.services.error_email_delivery import EmailDelivery
+from anteroom.services.error_email_delivery import EmailDelivery, EmailDeliveryError, classify_failure
 
 
 @pytest.fixture
@@ -219,7 +218,7 @@ def test_quota_pause_preserves_critical_and_regression_first_alerts(store):
     delivery.add(regression)
 
     def quota(*_):
-        raise SMTPDataError(550, 'Daily relay quota exceeded')
+        raise EmailDeliveryError(status_code=429, error_name='daily_quota_exceeded')
 
     delivery.send = quota
     delivery.tick()
@@ -320,7 +319,7 @@ def test_quota_rejection_pauses_every_worker_without_discarding_reports(store):
 
     def reject(*args):
         attempts.append(args)
-        raise SMTPDataError(550, '5.7.1 Daily SMTP relay limit exceeded for this customer')
+        raise EmailDeliveryError(status_code=429, error_name='daily_quota_exceeded')
 
     delivery = EmailDelivery(store, reject, daily_limit=20, clock=lambda: now[0])
     delivery.add(report())
@@ -378,27 +377,41 @@ def test_consecutive_failures_back_off_across_senders_and_reset_after_success(st
     assert first.status()['used'] == 8
 
 
-def test_smtp_deadline_closes_stalled_connection_before_lease_expires(store, monkeypatch):
+def test_resend_error_classification_covers_quota_rate_limit_auth_and_config():
+    assert classify_failure(EmailDeliveryError(status_code=429, error_name='daily_quota_exceeded')) == (
+        'quota_paused', 'Resend 429: email quota exceeded', 86400)
+    assert classify_failure(EmailDeliveryError(status_code=429, error_name='monthly_quota_exceeded')) == (
+        'quota_paused', 'Resend 429: email quota exceeded', 86400)
+    assert classify_failure(EmailDeliveryError(status_code=429, error_name='rate_limit_exceeded', retry_after=900)) == (
+        'delivery_failed', 'Resend 429: rate limit exceeded', 900)
+    assert classify_failure(EmailDeliveryError(status_code=403, error_name='validation_error')) == (
+        'delivery_failed', 'Resend 403: authentication or domain rejected', 3600)
+    assert classify_failure(EmailDeliveryError(status_code=503)) == (
+        'delivery_failed', 'Resend 503: provider unavailable', 300)
+    assert classify_failure(EmailDeliveryError(not_configured=True)) == (
+        'delivery_failed', 'Resend API key not configured', 300)
+
+
+def test_http_deadline_closes_stalled_connection_before_lease_expires(store, monkeypatch):
     import socket
     import time
 
     from anteroom.services import error_alerts
 
-    def stall_at_starttls(listener):
-        with listener.accept()[0] as peer, peer.makefile('rb') as commands:
+    def stall_http_response(listener):
+        with listener.accept()[0] as peer:
             peer.settimeout(3)
-            peer.sendall(b'220 localhost SMTP\r\n')
-            assert commands.readline().lower().startswith(b'ehlo ')
-            peer.sendall(b'250-localhost\r\n250 STARTTLS\r\n')
-            assert commands.readline().lower() == b'starttls\r\n'
-            assert commands.read(1) == b''
+            # Drain request bytes and hold the socket open with no response until the client aborts.
+            while peer.recv(4096):
+                pass
 
     with socket.create_server(('127.0.0.1', 0)) as listener, ThreadPoolExecutor(max_workers=1) as server:
         listener.settimeout(3)
-        monkeypatch.setattr(error_alerts, 'SMTP_HOST', '127.0.0.1')
-        monkeypatch.setattr(error_alerts, 'SMTP_PORT', listener.getsockname()[1])
-        monkeypatch.setattr(error_alerts, 'SMTP_SEND_DEADLINE', 0.2, raising=False)
-        relay = server.submit(stall_at_starttls, listener)
+        port = listener.getsockname()[1]
+        monkeypatch.setenv('ANTEROOM_RESEND_API_KEY', '_'.join(('re', 'test', '0123456789abcdef')))
+        monkeypatch.setattr(error_alerts, 'RESEND_API_URL', f'http://127.0.0.1:{port}/emails')
+        monkeypatch.setattr(error_alerts, 'EMAIL_SEND_DEADLINE', 0.2, raising=False)
+        relay = server.submit(stall_http_response, listener)
         leases = []
 
         def send(subject, body):
