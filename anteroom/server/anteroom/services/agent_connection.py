@@ -105,7 +105,7 @@ def describe_hosted(base_url: str) -> dict[str, Any]:
         "install_command": None,
         "hint": None,
         "clients": [],
-        "remote_clients": _remote_clients(mcp_url, require_token=True),
+        "remote_clients": _remote_clients(mcp_url, require_token=True, hosted=True),
     }
 
 
@@ -289,7 +289,7 @@ def _clients(command: str, base_url: str) -> list[dict[str, Any]]:
     )
 
 
-def _remote_clients(mcp_url: str, *, require_token: bool) -> list[dict[str, Any]]:
+def _remote_clients(mcp_url: str, *, require_token: bool, hosted: bool = False) -> list[dict[str, Any]]:
     token_placeholder = "arm_your_access_token"
     headers_block = {"Authorization": f"Bearer {token_placeholder}"} if require_token else {}
 
@@ -357,7 +357,13 @@ def _remote_clients(mcp_url: str, *, require_token: bool) -> list[dict[str, Any]
             "command": None,
         },
     ]
+    hosted_prefix = (
+        "This connects to my hosted Anteroom account (myanteroom.com) only — not the Mac desktop app or any local database. "
+        if hosted
+        else ""
+    )
     guidance = (
+        f"{hosted_prefix}"
         "In Anteroom → Settings → Agents → Access tokens, use Create token. "
         f"I’ll enter the token in the client's private settings or secret store where {token_placeholder} "
         "or a token environment variable is referenced. Keep the token out of chat, logs, and shared configuration. "

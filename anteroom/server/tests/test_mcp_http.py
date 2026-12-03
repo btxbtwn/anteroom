@@ -138,6 +138,25 @@ def test_mcp_every_tool_has_a_human_readable_title():
     assert len(set(titles)) == len(titles)
 
 
+def test_mcp_instructions_and_tool_copy_are_explicitly_hosted_only():
+    """Connected AI clients must always be told this MCP targets hosted myanteroom.com only."""
+    import re
+
+    client = TestClient(app)
+    init = _rpc(client, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "pytest"}})
+    assert init.status_code == 200
+    instructions = init.json()["result"]["instructions"]
+    assert "myanteroom.com" in instructions
+    assert "hosted Anteroom account" in instructions
+    assert "not the Mac desktop app" in instructions
+
+    # Tool descriptions and schemas must not call Anteroom drafts/edits/photos "local",
+    # which misleads connected clients into assuming a local Mac desktop app.
+    for tool in mcp_http.tool_definitions():
+        blob = json.dumps({"description": tool["description"], "inputSchema": tool["inputSchema"]})
+        assert not re.search(r"\blocal(?:ly)?\b", blob, re.IGNORECASE), (tool["name"], blob)
+
+
 def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     client = TestClient(app)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -365,7 +384,7 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     # Safety invariant: delete_draft_listing MUST refuse live listings AND require confirm=True
     refuse_live, err = _call_tool(client, "delete_draft_listing", {"conversation_id": "conv-live", "confirm": True})
     assert err is True
-    assert "unsent local drafts" in refuse_live["error"]
+    assert "unsent Anteroom drafts" in refuse_live["error"]
 
     refuse_unconfirmed, err = _call_tool(client, "delete_draft_listing", {"conversation_id": draft_id, "confirm": False})
     assert err is True
