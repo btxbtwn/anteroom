@@ -340,13 +340,32 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
 
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         db.info["background_lease"] = ("task-1", lease_token)
-        for src, next_price in (("category_analysis", 50), ("native_categories", 51), ("native_fields", 52)):
+        from anteroom.repositories.queries import ConversationRepo
+        ConversationRepo(db).add_message("coat", "assistant", "Analyzing photos...")
+        for src, next_price in (("category_analysis", 50), ("model", 51), ("native_categories", 52), ("native_fields", 53)):
             rev = listing_persistence.save_revision(
                 db, "coat", {**schema_only, "price": next_price}, src,
                 parent_revision_id=rev.id, expected_revision_id=rev.id,
             )
             assert "quiet_changes" not in db.info
     assert changed_at("listings") == listings_at
+
+    # Terminal completion of the leased task announces `listings` once.
+    from anteroom.services import background_tasks, service_context
+
+    def _leased_session():
+        s = SellerDatabaseSession(bind=feed_engine, user_id=ALICE)
+        s.info["background_lease"] = ("task-1", lease_token)
+        return s
+
+    ctx = service_context.ServiceContext(
+        seller_id=ALICE, session_factory=_leased_session,
+        settings=None, secrets=None, photos=None,  # type: ignore[arg-type]
+    )
+    with service_context.use(ctx):
+        background_tasks.finish("task-1", lease_token)
+    assert changed_at("listings") > listings_at
+    listings_at = changed_at("listings")
 
     # A normal user_form edit still announces immediately.
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:

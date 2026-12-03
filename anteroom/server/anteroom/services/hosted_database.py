@@ -341,6 +341,13 @@ def _publish_changes(session):
     # announces once when it finishes instead (account_import.finish).
     if not topics or session.info.get("quiet_changes"):
         return
+    # A running background worker (draft generation, draft chat, assistant
+    # answer) streams progress through background_task_events and announces
+    # `listings` once when its task finishes, fails, or is cancelled (#2651).
+    if session.info.get("background_lease") is not None:
+        topics.discard("listings")
+        if not topics:
+            return
     # Sorted so concurrent commits lock feed rows in the same order.
     rows = [{"user_id": session.user_id, "topic": topic, "changed_at": func.now()} for topic in sorted(topics)]
     statement = insert(SellerChange).values(rows)
