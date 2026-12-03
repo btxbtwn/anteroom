@@ -41,11 +41,11 @@ the newest commit on `main` that passed CI, and its first step
 (`.github/scripts/deploy-gate.py`) skips the run while an open issue carries
 the `production-hold` label: nothing is built, migrated or rolled out, and the
 run's summary names the issue. To hold production, open an issue with that
-label and say why; do not disable auto-merge on PRs for it. Closing the issue
-lifts the hold. The run that found the hold has already finished, so the next
-merge's CI deploys, or run **Deploy hosted** by hand to ship at once. If the
-hold cannot be read, the run fails instead of deploying. A label on a pull
-request is not a hold.
+label and say why. The coordinator keeps the next PR held until there is a
+verified rollout. Closing the issue lifts the deploy hold. For a release
+already waiting on `main`, the release owner follows the hosted runbook to
+resume it. If the hold cannot be read, the run fails instead of deploying.
+`hold-merge` on a pull request controls queuing for that PR.
 
 The hold covers the hosted deploy only. The Chrome Web Store upload, the
 Version workflow and the macOS release build still start on merge. The
@@ -119,10 +119,12 @@ migrated or rolled out:
 
 ## Protected merge and release handoff
 
-Keep one protected auto-merge request active. Owners can prepare and validate
-independent held PRs in parallel. The existing queue workflow checks
-`hold-merge` and serializes migration PRs. The release coordinator keeps
-the wider order by admitting one PR and keeping the others held.
+Keep one protected auto-merge request active. Apply `hold-merge` to
+every PR targeting `main` before it is ready for review, including ordinary
+product and docs PRs. If the opening tool cannot set labels, apply the hold
+while the PR is a draft and then mark it ready. Owners can validate held PRs
+in parallel. The existing queue workflow can arm multiple eligible, unheld
+PRs. Only the release coordinator clears the single selected PR's hold.
 
 1. Name one owning person or thread, a linked issue, and any dependency or
    rollout risk on each PR. Send new failures to that owner. Prefer a small,
