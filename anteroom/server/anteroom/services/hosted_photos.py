@@ -18,6 +18,9 @@ from anteroom.services import hosted_photo_cache, image_decode
 log = logging.getLogger(__name__)
 
 BUCKET = 'anteroom-photos'
+# Every stored object key is UUID-immutable (edits write a new key and delete the old one).
+# Set a 1-year max-age on upload so Supabase Smart CDN serves cache hits instead of origin misses (#2652).
+IMMUTABLE_CACHE_CONTROL = 'max-age=31536000'
 MAX_BYTES = MAX_PHOTO_SIZE_MB * 1024 * 1024
 MAX_PHOTOS = MAX_PHOTO_COUNT
 MAX_SIDE = 2400
@@ -109,8 +112,7 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
         url += '/' + key
     headers = {'Authorization': f'Bearer {token}', 'apikey': public_key,
                'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
-               'Cache-Control': 'no-store',
-               **({'x-upsert': 'true'} if method == 'POST' else {})}
+               **({'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'true'} if method == 'POST' else {})}
     if method == 'DELETE':
         hosted_photo_cache.cache().drop(with_renditions(key))
     try:

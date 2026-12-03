@@ -89,6 +89,15 @@ def test_photo_lifecycle_checks_owner_and_never_uses_local_files(cloud, signing_
     assert client.delete(photo_path, headers=bob).status_code == 404
     downloaded = client.get(photo_path, headers=alice)
     assert downloaded.headers['cache-control'] == 'no-store'
+    version = photo['url'].partition('?v=')[2]
+    assert version
+    versioned = client.get(photo_path + '?v=' + version, headers=alice)
+    assert versioned.status_code == 200
+    assert versioned.headers['cache-control'] == 'private, max-age=31536000, immutable'
+    assert versioned.headers.get('vary') == 'Authorization'
+    stale = client.get(photo_path + '?v=staleversion', headers=alice)
+    assert stale.status_code == 200
+    assert stale.headers['cache-control'] == 'no-store'
     with Image.open(io.BytesIO(downloaded.content)) as image:
         assert not image.getexif()
     with Session(engine) as db:

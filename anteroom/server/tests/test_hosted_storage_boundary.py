@@ -52,6 +52,53 @@ def test_background_storage_uses_server_apikey_without_a_user_bearer(monkeypatch
         assert options['json'] == {'prefixes': [KEY, KEY[:-4] + '.t96.jpg', KEY[:-4] + '.t192.jpg', KEY[:-4] + '.t384.jpg']}
     else:
         assert args[1].endswith('/' + KEY)
+    if method == 'POST':
+        assert options['headers'].get('Cache-Control') == 'max-age=31536000'
+    elif method == 'GET':
+        assert 'Cache-Control' not in options['headers']
+
+
+def test_storage_and_video_uploads_set_immutable_cache_control_and_gets_allow_cdn(monkeypatch, tmp_path):
+    """Immutable Storage uploads set long max-age; GET reads omit no-store so Smart CDN serves hits (#2652)."""
+    from anteroom.services import hosted_videos
+
+    monkeypatch.setenv('SUPABASE_SERVER_SECRET_KEY', 'fake-server-credential')
+    monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'fake-publishable-key')
+    monkeypatch.setenv('SUPABASE_URL', 'https://project.supabase.co')
+
+    captured = []
+
+    def fake_request(method, url, **kwargs):
+        captured.append((method, url, kwargs))
+        return httpx.Response(200, content=b'bytes')
+
+    monkeypatch.setattr(hosted_photos._storage, 'request', fake_request)
+    hosted_photos.storage_call('POST', KEY, 'seller-jwt', b'jpg-data')
+    hosted_photos.storage_call('GET', KEY, 'seller-jwt')
+    assert captured[0][2]['headers'].get('Cache-Control') == 'max-age=31536000'
+    assert 'Cache-Control' not in captured[1][2]['headers']
+
+    video_key = f'{OWNER}/draft_1/{"c" * 32}.video'
+    video_file = tmp_path / 'clip.mp4'
+    video_file.write_bytes(b'video-bytes')
+    video_posts = []
+    video_gets = []
+
+    def fake_post(url, **kwargs):
+        video_posts.append((url, kwargs))
+        return httpx.Response(200, content=b'')
+
+    def fake_get(url, **kwargs):
+        video_gets.append((url, kwargs))
+        return httpx.Response(200, content=b'video-bytes')
+
+    monkeypatch.setattr(hosted_photos._storage, 'post', fake_post)
+    monkeypatch.setattr(hosted_photos._storage, 'get', fake_get)
+    with service_context.use(runtime(OWNER)):
+        hosted_videos.upload(video_key, video_file, 'video/mp4')
+        assert hosted_videos.read(video_key) == b'video-bytes'
+    assert video_posts[0][1]['headers'].get('Cache-Control') == 'max-age=31536000'
+    assert 'Cache-Control' not in video_gets[0][1]['headers']
 
 
 def test_storage_failure_does_not_reflect_provider_details(monkeypatch):

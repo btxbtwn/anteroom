@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException
 
 from anteroom.services import hosted_photo_cache, hosted_photos
-from anteroom.services.hosted_photos import BUCKET, check_key, with_renditions
+from anteroom.services.hosted_photos import BUCKET, IMMUTABLE_CACHE_CONTROL, check_key, with_renditions
 from anteroom.services.service_context import current
 
 
@@ -44,9 +44,9 @@ def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: flo
         kept.drop(with_renditions(key))
     try:
         response = hosted_photos._request(method, url, headers={
-            'apikey': secret, 'Cache-Control': 'no-store',
+            'apikey': secret,
             'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
-            **({'x-upsert': 'true'} if method == 'POST' else {}),
+            **({'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'true'} if method == 'POST' else {}),
         }, timeout=timeout, json={'prefixes': with_renditions(key)} if method == 'DELETE' else None,
                                           content=None if method == 'DELETE' else data)
     except httpx.HTTPError:
