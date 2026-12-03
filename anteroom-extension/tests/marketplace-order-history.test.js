@@ -221,6 +221,55 @@ test('Poshmark reads a bundle order page and a cancelled order', async () => {
   assert.deepEqual(canadian.orders.map(order => order.currency), ['CAD', 'CAD']);
 });
 
+test('Poshmark does not double-count fees when both pm_fee_amount and commission_amount are populated', async () => {
+  const seller = 'cccccccccccccccccccccccc';
+  const under15 = '111111111111111111111111';
+  const over15 = '222222222222222222222222';
+  const commissionOnly = '333333333333333333333333';
+  const zeroPmFee = '444444444444444444444444';
+  const { c } = worker({
+    [`/vm-rest/users/${seller}/orders/sales`]: [200, { data: { sales_summary: [
+      { id: under15, display_status: 'Order Complete' },
+      { id: over15, display_status: 'Order Complete' },
+      { id: commissionOnly, display_status: 'Order Complete' },
+      { id: zeroPmFee, display_status: 'Order Complete' },
+    ] }, meta: { next_max_id: '' } }],
+    [`/order/sales/${under15}`]: [200, poshmarkPage({
+      id: under15, state: 'order_complete', inventory_booked_at: '2026-11-15T00:31:21Z',
+      total_price_amount: { val: '10.0' }, pm_fee_amount: { val: '2.95' }, commission_amount: { val: '2.95' },
+      seller_shipping_discount_amount: null,
+      line_items: [{ id: 'l1', product_id: 'aaaaaaaaaaaaaaaaaaaaaaaa', price_amount: { val: '10.0' } }],
+    })],
+    [`/order/sales/${over15}`]: [200, poshmarkPage({
+      id: over15, state: 'order_complete', inventory_booked_at: '2026-11-15T04:00:37Z',
+      total_price_amount: { val: '18.0' }, pm_fee_amount: { val: '3.6' }, commission_amount: { val: '3.6' },
+      seller_shipping_discount_amount: { val: '2.12' },
+      line_items: [{ id: 'l2', product_id: 'bbbbbbbbbbbbbbbbbbbbbbbb', price_amount: { val: '18.0' } }],
+    })],
+    [`/order/sales/${commissionOnly}`]: [200, poshmarkPage({
+      id: commissionOnly, state: 'order_complete', inventory_booked_at: '2026-11-16T04:00:37Z',
+      total_price_amount: { val: '12.0' }, pm_fee_amount: null, commission_amount: { val: '2.95' },
+      seller_shipping_discount_amount: null,
+      line_items: [{ id: 'l3', product_id: 'dddddddddddddddddddddddd', price_amount: { val: '12.0' } }],
+    })],
+    [`/order/sales/${zeroPmFee}`]: [200, poshmarkPage({
+      id: zeroPmFee, state: 'order_complete', inventory_booked_at: '2026-11-17T04:00:37Z',
+      total_price_amount: { val: '20.0' }, pm_fee_amount: { val: '0.0' }, commission_amount: { val: '4.0' },
+      seller_shipping_discount_amount: null,
+      line_items: [{ id: 'l4', product_id: 'eeeeeeeeeeeeeeeeeeeeeeee', price_amount: { val: '20.0' } }],
+    })],
+  }, { jwt: poshmarkJwt(seller) });
+  const result = await read(c, 'poshmark');
+  assert.equal(result.ok, true);
+  const byId = Object.fromEntries(result.orders.map(order => [order.order_id, order.totals]));
+  assert.equal(byId[under15].fees, '2.95');
+  assert.equal(byId[over15].fees, '3.60');
+  assert.equal(byId[over15].shipping_cost, '2.12');
+  assert.equal(byId[commissionOnly].fees, '2.95');
+  assert.equal(byId[zeroPmFee].fees, '4.00');
+  assert.equal(result.parser_version, 2);
+});
+
 function mercariSummary(rows) {
   return { componentContents: [{ summaryContent: { soldTimeText: 'Sold on 10/11/26', orderItems: rows } }] };
 }

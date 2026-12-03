@@ -165,3 +165,107 @@ def test_order_replaces_a_listing_report_without_losing_corrected_amounts(histor
         assert sale.order_id == "receipt"
         assert sale.financials["item_revenue"] == "23.50"
         assert sale.financials["fees"] == "2.75"
+
+
+def test_settled_poshmark_orders_recheck_only_legacy_overstated_fees(history_db):
+    with history_db() as db:
+        rows = [
+            # Legacy doubled single-item orders (<$15 and >=$15): must be re-read.
+            MarketplaceSale(
+                marketplace="poshmark", order_id="doubled-small", line_id="l1", listing_id="a" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "10.00", "fees": "5.90", "order_final": True, "source": "marketplace"},
+            ),
+            MarketplaceSale(
+                marketplace="poshmark", order_id="doubled-large", line_id="l2", listing_id="b" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "18.00", "fees": "7.20", "order_final": True, "source": "marketplace"},
+            ),
+            # Normal single-item USD and CAD orders: stay settled.
+            MarketplaceSale(
+                marketplace="poshmark", order_id="normal-usd", line_id="l3", listing_id="c" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "10.00", "fees": "2.95", "order_final": True, "source": "marketplace"},
+            ),
+            MarketplaceSale(
+                marketplace="poshmark", order_id="normal-cad", line_id="l4", listing_id="d" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "CAD", "item_revenue": "15.00", "fees": "3.95", "order_final": True, "source": "marketplace"},
+            ),
+            # Normal 2-item bundle ($28 total, $5.60 total fees): stays settled.
+            MarketplaceSale(
+                marketplace="poshmark", order_id="normal-bundle", line_id="b1", listing_id="e" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "12.00", "fees": "2.40", "order_final": True, "source": "marketplace"},
+            ),
+            MarketplaceSale(
+                marketplace="poshmark", order_id="normal-bundle", line_id="b2", listing_id="f" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "16.00", "fees": "3.20", "order_final": True, "source": "marketplace"},
+            ),
+            # Seller-edited row with high fees: never re-read or overwritten.
+            MarketplaceSale(
+                marketplace="poshmark", order_id="seller-edited", line_id="l5", listing_id="1" * 24,
+                source="marketplace", order_status="paid",
+                financials={"currency": "USD", "item_revenue": "10.00", "fees": "5.90", "order_final": True, "source": "seller"},
+            ),
+            # Already verified by fixed parser (v2): stays settled even if fee > 20%.
+            MarketplaceSale(
+                marketplace="poshmark", order_id="verified-v2", line_id="l6", listing_id="2" * 24,
+                source="marketplace", order_status="paid",
+                financials={
+                    "currency": "USD", "item_revenue": "10.00", "fees": "5.90",
+                    "order_final": True, "source": "marketplace", "fee_parser_version": 2,
+                },
+            ),
+        ]
+        db.add_all(rows)
+        db.commit()
+        settled = set(order_history.settled_orders(db, "poshmark"))
+        assert "doubled-small" not in settled
+        assert "doubled-large" not in settled
+        assert {"normal-usd", "normal-cad", "normal-bundle", "seller-edited", "verified-v2"} <= settled
+
+
+def test_poshmark_sync_refreshes_doubled_fees_once_and_skips_old_desktop_bridge(history_db, monkeypatch):
+    order_id = "1234567890abcdef12345678"
+    with history_db() as db:
+        db.add(MarketplaceSale(
+            marketplace="poshmark", order_id=order_id, line_id="l1", listing_id="a" * 24,
+            source="marketplace", order_status="paid",
+            financials={"currency": "USD", "item_revenue": "10.00", "fees": "5.90", "shipping_cost": "0.00",
+                        "order_final": True, "source": "marketplace"},
+        ))
+        db.commit()
+
+    # Old desktop Bridge (< 0.2.111) keeps the order in settled to avoid pointless re-reads.
+    monkeypatch.setattr("anteroom.services.extension_connection.current_extension",
+                        lambda: type("Ext", (), {"version": "0.2.110"})())
+    old_bridge_req = AsyncMock(return_value={"ok": True, "orders": []})
+    monkeypatch.setattr("anteroom.services.browser_bridge.request", old_bridge_req)
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id in old_bridge_req.await_args.args[2]["settled"]
+
+    # Updated Bridge (>= 0.2.111) omits it from settled, receives corrected fee + parser_version=2,
+    # saves the corrected fee, and marks it settled for subsequent passes.
+    monkeypatch.setattr("anteroom.services.extension_connection.current_extension",
+                        lambda: type("Ext", (), {"version": "0.2.111"})())
+    fixed_bridge_req = AsyncMock(return_value={
+        "ok": True,
+        "parser_version": 2,
+        "orders": [{
+            "order_id": order_id, "status": "paid", "final": True,
+            "sold_at": "2026-11-15T00:31:21Z", "currency": "USD",
+            "totals": {"item_revenue": "10.00", "shipping_credit": "0.00", "refunds": "0.00",
+                       "fees": "2.95", "shipping_cost": "0.00"},
+            "lines": [{"line_id": "l1", "listing_id": "a" * 24, "alt_ids": [], "weight": "10.00", "item_revenue": None}],
+        }],
+    })
+    monkeypatch.setattr("anteroom.services.browser_bridge.request", fixed_bridge_req)
+    assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
+    assert order_id not in fixed_bridge_req.await_args.args[2]["settled"]
+    with history_db() as db:
+        sale = db.query(MarketplaceSale).filter_by(order_id=order_id).one()
+        assert sale.financials["fees"] == "2.95"
+        assert sale.financials["fee_parser_version"] == 2
+        assert order_id in order_history.settled_orders(db, "poshmark")
