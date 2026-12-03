@@ -323,7 +323,7 @@ async def _store_and_save(
         "photo_count": count,
         "published": False,
         "pushed_to_marketplaces": False,
-        "note": "Added to the local listing only. Use set_cover_photo to choose the first photo.",
+        "note": "Added to the Anteroom listing only. Use set_cover_photo to choose the first photo.",
     }
 
 

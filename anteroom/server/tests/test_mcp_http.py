@@ -138,6 +138,48 @@ def test_mcp_every_tool_has_a_human_readable_title():
     assert len(set(titles)) == len(titles)
 
 
+def test_hosted_mcp_instructions_say_hosted_only(cloud, signing_keys):  # noqa: F811
+    """Hosted clients are told this MCP targets the hosted myanteroom.com account only."""
+    client, _ = cloud
+    init = _rpc(
+        client, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "pytest"}},
+        extra_headers=headers(signing_keys, USER_ID),
+    )
+    assert init.status_code == 200, init.text
+    instructions = init.json()["result"]["instructions"]
+    assert "hosted Anteroom account (myanteroom.com) only" in instructions
+    assert "not the Mac desktop app" in instructions
+
+    draft, is_error = _call_tool(
+        client, "create_draft_listing", {"title": "Hosted"}, extra_headers=headers(signing_keys, USER_ID),
+    )
+    assert not is_error, draft
+    assert "myanteroom.com" in draft["note"]
+
+
+def test_mcp_instructions_and_tool_copy_name_the_mac_database_on_desktop():
+    """The Mac app's own MCP must not claim to be the hosted account."""
+    import re
+
+    client = TestClient(app)
+    init = _rpc(client, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "pytest"}})
+    assert init.status_code == 200
+    instructions = init.json()["result"]["instructions"]
+    assert "this Mac's Anteroom database" in instructions
+    assert "hosted Anteroom account (myanteroom.com) only" not in instructions
+    assert "not the Mac desktop app" not in instructions
+
+    draft, is_error = _call_tool(client, "create_draft_listing", {"title": "Desktop"})
+    assert not is_error, draft
+    assert "myanteroom.com" not in draft["note"]
+
+    # Tool descriptions and schemas must not call Anteroom drafts/edits/photos "local",
+    # which misleads connected clients into assuming a local Mac desktop app.
+    for tool in mcp_http.tool_definitions():
+        blob = json.dumps({"description": tool["description"], "inputSchema": tool["inputSchema"]})
+        assert not re.search(r"\blocal(?:ly)?\b", blob, re.IGNORECASE), (tool["name"], blob)
+
+
 def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     client = TestClient(app)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -365,7 +407,7 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     # Safety invariant: delete_draft_listing MUST refuse live listings AND require confirm=True
     refuse_live, err = _call_tool(client, "delete_draft_listing", {"conversation_id": "conv-live", "confirm": True})
     assert err is True
-    assert "unsent local drafts" in refuse_live["error"]
+    assert "unsent Anteroom drafts" in refuse_live["error"]
 
     refuse_unconfirmed, err = _call_tool(client, "delete_draft_listing", {"conversation_id": draft_id, "confirm": False})
     assert err is True

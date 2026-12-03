@@ -137,6 +137,7 @@ def _run_mcp_call(
         deferred_deletes=deferred_deletes,
         expired=expired,
         agent=agent,
+        hosted=is_hosted,
     )
 
 
