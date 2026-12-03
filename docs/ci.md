@@ -30,6 +30,12 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+Independent PRs can run useful checks concurrently. A manual CI run against
+one held branch provides evidence for its exact head without enabling merge
+or deployment. Use the protected PR run as the merge gate. CI cancels
+superseded runs of the same PR only. Push CI on `main` runs to completion
+for each commit.
+
 Merging and releasing to production are separate steps. `Deploy hosted` ships
 the newest commit on `main` that passed CI, and its first step
 (`.github/scripts/deploy-gate.py`) skips the run while an open issue carries
@@ -99,7 +105,7 @@ every backend module.
 
 ## Deploy-sensitive pull requests
 
-Most PRs change what the app does and merge independently. A PR is
+Independent PRs can be prepared and tested in parallel. A PR is
 **deploy-sensitive** when merging it changes how production is tested, built,
 migrated or rolled out:
 
@@ -111,39 +117,49 @@ migrated or rolled out:
 - hosted capacity, connections, workers or storage
   ([docs/hosted-production.md](hosted-production.md)).
 
-These go **one active, one next**:
+## Protected merge and release handoff
 
-- **Active:** at most one deploy-sensitive PR is queued at a time. Its owner
-  stays with it until all of these are true, then says so in a comment on the
-  next PR: it merged; `CI` passed on its merge commit on `main`; `Deploy
-  hosted` shipped it (the run's `Deployed commit` notice, and
-  `https://myanteroom.com/api/health` reports that version); and
-  `/api/ready` answers 200.
-- **Next:** at most one more is prepared: Quick checks green, review findings
-  answered, and labelled `hold-merge` so the lane does not queue it. Its
-  description says what it waits for. After the hand-off its owner merges
-  `origin/main` only if the two overlap (a revision is re-parented on `main`'s
-  new head), removes the label, and becomes the active owner.
-- **Everything else deploy-sensitive** waits as an issue, or as a PR labelled
-  `hold-merge` that nobody is running full suites for.
+Keep one protected auto-merge request active. Owners can prepare and validate
+independent held PRs in parallel. The existing queue workflow checks
+`hold-merge` and serializes migration PRs. The release coordinator keeps
+the wider order by admitting one PR and keeping the others held.
 
-Put `hold-merge` on a deploy-sensitive PR when you open it, and take it off
-only when it becomes the active one. The **Queue ready pull requests** workflow
-enforces one case by itself (one queued Alembic revision); the label is what
-keeps the rest in order. Ordinary PRs are not limited by this rule and keep
-merging around the active one.
+1. Name one owning person or thread, a linked issue, and any dependency or
+   rollout risk on each PR. Send new failures to that owner. Prefer a small,
+   self-contained PR and a squash merge through protected auto-merge when
+   selected by the coordinator. The existing queue workflow uses merge
+   commits. Both methods put one first-parent commit per PR on `main`.
+2. Before handing off, confirm the next PR's exact head, Quick and Linked
+   issue checks, independent review and open findings, mergeability,
+   dependencies and local or branch CI evidence. Update its branch for
+   a conflict, failed check or needed dependency. Keep substantive holds
+   until resolved. Release only the operational hold for the selected PR.
+3. Record the actual merge SHA and time. For the prior handoff, verify push
+   CI on the merge, then verify the normal hosted deploy from its
+   `Deployed commit` notice. Confirm the live app version and `/api/ready`,
+   check the app and worker groups are started on the expected image, and
+   confirm the isolated synthetic seller saved and reopened its draft. These
+   are existing steps in [Deploy hosted](../.github/workflows/deploy-hosted.yml).
+   Use [the hosted release runbook](../deploy/fly/README.md#hosted-release-owner)
+   for role checks, rollout failures, and rollback. A skipped deploy or a
+   healthy older version leaves the handoff pending.
+4. Keep the next PR held while a required check fails, production is held,
+   or the rollout fails or rolls back. Record the blocker and the existing
+   owner's next action. If the waiting PR is already armed, disable its
+   auto-merge and record why. Once the normal rollout is verified, hand off
+   to the next eligible PR.
 
-Each deploy-sensitive PR's description names its **owner** (the thread, agent
-or person who will stay with it), its issue, what it must merge after, the
-checks run on its current head, and the next step or blocker. One owner per
-PR: when its checks fail, go back to the owning thread rather than starting
-another agent on the same failure.
+Record these intervals with the PR head, run/attempt IDs and deployed commit:
 
-When a gate goes red (`CI` on `main` fails on the active PR's merge, or
-`Deploy hosted` fails), the active owner handles it and the next PR keeps its
-label. To stop production from changing meanwhile, open a `production-hold`
-issue; do not disable auto-merge on unrelated PRs. If the next PR was already
-queued, disable its auto-merge and say why in a comment.
+| Interval | Start and end |
+| --- | --- |
+| Required CI elapsed | Protected PR CI run created to the successful required `CI` check completed. Record runner queue time separately where available. |
+| Green to merge | Required `CI` check completed to GitHub's merge timestamp. |
+| Merge to healthy | GitHub's merge timestamp to verified app and worker rollout and successful draft save/reopen. |
+
+Compare these intervals across a small batch and record retries, holds and
+gaps in ownership. Leave unfinished intervals open. A PR can be merged
+while its hosted release is still pending.
 
 ## Job selection
 

@@ -12,11 +12,12 @@ hosted API to Fly.io. The hosted deploy skips its rollout while an open issue
 carries the `production-hold` label (see [docs/ci.md](docs/ci.md)); nothing
 else waits. Opening or closing a hold is the owner's call: an agent opens one
 only for a deploy it has seen fail or a production incident, says why in the
-issue, and never closes one it did not open. Agents open every PR ready for review
-and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
-ready to merge (see **Pull requests**), then stay with it until it merges.
-GitHub checks only CI before merging a queued PR; everything else is the
-agent's to confirm first.
+issue, and never closes one it did not open. Agents open PRs ready for review
+and validate independent branches in parallel. One release coordinator owns
+the protected auto-merge handoff and stays with it through the hosted release
+verification in [docs/ci.md](docs/ci.md#protected-merge-and-release-handoff).
+GitHub checks only CI before merging a queued PR. The coordinator confirms
+the other requirements first.
 
 **Invariant:** Automation must never publish listings by default. Generation, category
 resolution and draft creation run unattended and stop at a saved draft.
@@ -305,12 +306,14 @@ CI (`.github/workflows/ci.yml`) runs these on every pull request and push to `ma
 - **Marketplace value matrix:** a change to how a General size, condition, color or category becomes a marketplace's value keeps `anteroom/server/tests/test_marketplace_value_matrix.py` and `anteroom-extension/tests/marketplace-value-matrix.test.js` green. They run every General value through the production mapping against the option lists captured in `skills/list-this/references/`, so a refreshed form sweep that updates those lists is checked by the matrix too. Their known-gap lists only shrink: fix the mapping, then remove the entry.
 - **Secrets:** Do not track `.env`, key files, photos, or private exports. CI scans the working tree and the commits a change adds with gitleaks (`./check.sh` does too when gitleaks is installed).
 
-**Linking issues:** Every PR closes at least one issue. Put a closing keyword
+**Linking issues:** Every PR closes at least one issue it actually completes. Put a closing keyword
 in the description, one per issue: `Closes #12, closes #14` (`Fixes` and
 `Resolves` work too; `Closes #12, #14` closes only #12). GitHub honors the
 keywords only in the description or a commit message and only for PRs into
 `main`; a keyword in a comment or a title does nothing. Use `Refs #<n>` for an
-issue the PR touches but does not finish, and keep that issue open. Check the
+issue the PR touches but does not finish, and keep that issue open. If the PR
+delivers only part of an issue, close a separately tracked sub-issue whose
+acceptance criteria the PR completes. Check the
 link with `gh pr view <n> --json closingIssuesReferences`; the **Linked issue**
 workflow fails a PR that closes nothing (dependency bots are exempt). If you
 link or unlink an issue in the PR's Development sidebar, edit and save the PR
@@ -341,10 +344,15 @@ check passes and checks nothing else.
 
 Keep the merge lane moving:
 
-- Queue a PR as soon as it meets the bar. The full stage starts only when a PR
-  is queued, so a ready PR that is not queued is making no progress.
-- A production hold is not a reason to disable auto-merge. Production is held
-  with an open `production-hold` issue; PRs keep merging.
+- Prefer small PRs that cover one issue. Use a protected squash merge for a
+  self-contained PR when the coordinator selects it. The current queue
+  workflow uses merge commits. Keep one first-parent commit per PR so Version
+  groups its release notes correctly.
+- Run useful branch CI concurrently under the appropriate holds. Keep one
+  protected auto-merge request and one verified production rollout at a time.
+  The coordinator checks the last release before handing off to the next PR.
+- If production is held (`production-hold`), keep preparing and testing
+  branches. The next protected handoff waits for release evidence.
 - Disable auto-merge only for a reason on that PR: its `CI` failed, you are
   about to push to it, or a review found a blocker. Say why in a PR comment
   when you do, and queue it again yourself when the reason clears. A PR left
@@ -357,16 +365,14 @@ Keep the merge lane moving:
   it, so you rarely queue by hand. It skips a PR labelled `hold-merge`: use
   that label for a PR that must wait for the owner, since a "Disarmed" comment
   only holds until the next push.
-- A PR that changes how production is tested, built, migrated or rolled out is
-  deploy-sensitive. At most one is queued and one more prepared behind it,
-  labelled `hold-merge`; its owner stays until production runs it and then
-  hands off. See [Deploy-sensitive pull requests](docs/ci.md#deploy-sensitive-pull-requests).
+- A PR that changes how production is tested, built, migrated or rolled out
+  is deploy-sensitive. Keep it labelled `hold-merge` until the coordinator
+  confirms the handoff. See [Deploy-sensitive pull requests](docs/ci.md#deploy-sensitive-pull-requests).
 - When about ten PRs are open, finish and merge those before opening another.
   File new work as an issue meanwhile.
 
-Do not automatically update other open PRs. Keep merge
-commits: release notes are grouped by them. CI on `main` checks the merged
-result for interactions between independently tested PRs: it runs every push
+Do not automatically update other open PRs. CI on `main` checks the merged
+result for interactions between independently tested PRs. It runs every push
 to completion, and the hosted deploy waits for it to pass on the merge it
 ships. Never turn off the required `CI` check.
 
