@@ -57,7 +57,10 @@ def export(db: Session, start: date, end: date, category: Category | None) -> st
 
 
 def _import_key(expense: ExpenseInput) -> str:
-    return hashlib.sha256(expense.model_dump_json().encode()).hexdigest()
+    # An unlabelled expense hashes as it did before labels existed, so a CSV
+    # imported before the upgrade is still recognised as a duplicate.
+    exclude = {"label"} if expense.label is None else None
+    return hashlib.sha256(expense.model_dump_json(exclude=exclude).encode()).hexdigest()
 
 
 def load(db: Session, content: str, *, commit: bool) -> CsvResult:

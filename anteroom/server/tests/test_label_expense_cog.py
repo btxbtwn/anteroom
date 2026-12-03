@@ -313,6 +313,13 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
         conv_box = db.get(Conversation, "box-only")
         snap_box = job_snapshot.prepare_listing_snapshot(db, conv_box, {"title": "Box Sweater", "price": 40.0})
         assert snap_box["cost"] == 50.0
+        # A listing's own cost is a manual override: the label pool must not replace it.
+        conv_manual = db.get(Conversation, "manual-1")
+        manual_doc = {"title": "Leather Boots", "price": 40.0, "cost": 25.0}
+        assert job_snapshot.prepare_listing_snapshot(db, conv_manual, manual_doc)["cost"] == 25.0
+        bulk = job_snapshot.prepare_listing_snapshots(db, [(conv_manual, manual_doc), (conv_active, {"title": "A"})])
+        assert bulk["manual-1"]["cost"] == 25.0
+        assert bulk["active-1"]["cost"] == 12.0
         assert db.query(ListingRevision).count() == rev_count_before
 
         # Sales records reflect computed label COG and clear "cost of goods" from missing_sale_data.
@@ -370,6 +377,47 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
     }).status_code == 201
     recalc = client.get(f"{ROOT}/label-costs").json()
     assert recalc["pools"][0]["cost_per_unit"] == 14.0
+
+
+def test_listing_sheet_reads_label_pools_once(isolated_app, monkeypatch):
+    _client, engine, _config = isolated_app
+    from anteroom.services import listing_sheet
+
+    with Session(engine) as db:
+        db.add(BusinessExpense(
+            incurred_date=date(2026, 3, 1), amount_cents=3000, category="inventory_purchases",
+            accounting_type="inventory_purchase", vendor="Goodwill", description="", notes="", label="Haul",
+        ))
+        for index in range(3):
+            _seed_item(db, f"sheet-{index}", f"Item {index}", labels="Haul")
+        db.commit()
+
+        calls: list[int] = []
+        real = label_costs.compute_label_pools_for_keys
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(label_costs, "compute_label_pools_for_keys", counting)
+        listing_sheet.for_listings(db, "ebay", [f"sheet-{index}" for index in range(3)])
+        assert len(calls) == 1
+
+
+def test_csv_import_keys_for_unlabelled_expenses_match_pre_label_imports():
+    from hashlib import sha256
+
+    from anteroom.services.business_expenses import ExpenseInput
+    from anteroom.services.expense_csv import _import_key
+
+    expense = ExpenseInput(incurred_date=date(2026, 2, 4), amount_cents=1200, category="shipping_supplies")
+    pre_label = expense.model_dump_json(exclude={"label"})
+    assert '"label"' not in pre_label
+    assert _import_key(expense) == sha256(pre_label.encode()).hexdigest()
+    labelled = ExpenseInput(
+        incurred_date=date(2026, 2, 4), amount_cents=1200, category="inventory_purchases", label="Haul",
+    )
+    assert _import_key(labelled) != _import_key(labelled.model_copy(update={"label": "Other"}))
 
 
 def test_residual_split_clamps_at_zero_and_warns_when_overrides_exceed_pool(isolated_app):
