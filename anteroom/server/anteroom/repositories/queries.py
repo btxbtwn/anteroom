@@ -289,7 +289,7 @@ class ConversationRepo:
         own = statuses(self.db, list(notes.items()))
         self.reconcile_item_statuses(conversations, notes, own)
 
-    def reconcile_item_statuses(self, conversations, notes, own) -> None:
+    def reconcile_item_statuses(self, conversations, notes, own) -> bool:
         """Persist already-derived inventory statuses without repeating their reads."""
         from anteroom.services import activity
         from anteroom.services.streaming import active_generation
@@ -315,6 +315,7 @@ class ConversationRepo:
                 changed = True
         if changed:
             self.db.commit()
+        return changed
 
     def add_message(
         self,
