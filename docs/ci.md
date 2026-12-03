@@ -78,8 +78,8 @@ pinned to the head it read) when all of these hold:
 It never merges directly, pushes, edits a PR or resolves a thread, and its run
 summary gives the reason for every PR it left alone. The Claude auto-fix bot
 still pauses auto-merge before it pushes a fix and leaves it off; this workflow
-queues the PR again once the fixed head passes the same checks. Put
-`hold-merge` on a PR that must wait for the owner.
+can queue the PR again once the fixed head passes the same checks. Keep
+`hold-merge` on every waiting PR until the coordinator selects its head.
 
 It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
 (pull requests and contents: read and write) kept in the `merge-lane`
@@ -95,7 +95,7 @@ leaves two migration heads and stops the hosted deploy. The workflow queues
 one only when no queued PR adds a revision and its `down_revision` is `main`'s
 head, lowest PR number first. A queued PR with more files than one page counts
 as adding one, and if `main` moved while the pass was running, revision PRs
-wait for the next pass. Agents follow the same rule when queuing by hand.
+wait for the next pass. The coordinator follows the same rule for a manual handoff.
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
