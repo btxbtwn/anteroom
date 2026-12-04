@@ -984,6 +984,27 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     assert "--admin" not in script and "--squash" not in script and "--rebase" not in script
 
 
+def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    pg_options = jobs["studio-backend-postgres"]["services"]["postgres"]["options"]
+    assert "--tmpfs /var/lib/postgresql/data:" in pg_options
+    uv_steps = [
+        step
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert uv_steps
+    for step in uv_steps:
+        assert step["with"]["enable-cache"] == "true"
+        assert step["with"]["cache-dependency-glob"] == "anteroom/uv.lock"
+    installer = (ROOT / "anteroom" / "scripts" / "install-locked.sh").read_text()
+    assert "uv pip install" in installer
+    assert "--require-hashes" in installer
+    assert "--no-deps" in installer
+    assert "--no-build-isolation" in installer
+
+
 def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
     run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
@@ -995,4 +1016,3 @@ def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
     assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
     assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step
-
