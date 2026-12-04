@@ -15,7 +15,7 @@ from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services import activity, background_tasks
 from anteroom.services.photo_store import photo_store
 from anteroom.services.chat_citations import (
-    citations_to_plain_text,
+    seller_words,
 )
 from anteroom.routes.attachments import AttachmentUpload, store_uploads
 from anteroom.services.chat_attachments import attach_to_last_user_turn
@@ -233,7 +233,7 @@ async def run_message(conv_id: str, body: ChatMessage, *, stored_attachments=Non
                     provider_name=provider_name,
                     provider_model=provider_model,
                     stream_error=stream_error,
-                    user_message=citations_to_plain_text(body.text),
+                    user_message=seller_words(body.text),
                     field_paths=work.fields if option_catalog.rows else None,
                 )
             )

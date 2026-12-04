@@ -2067,7 +2067,9 @@ def persist_generated_listing(
             listing["marketplace_categories"] = dict(selected["marketplace_categories"])
     # Regenerate carries the seller's SKU, package size, confirmed price,
     # measurements and flaws into notes; keep them on the new listing even if
-    # the model invents others. The SKU is the seller's alone: none is made up.
+    # the model invents others. Every SKU is the seller's alone: none is made up.
+    trusted_skus = copy.deepcopy(revisions[0].listing_json) if revisions and isinstance(
+        revisions[0].listing_json, dict) else {}
     conv = repo.get(conv_id)
     measured_size = size_source = ""
     if conv:
@@ -2079,11 +2081,13 @@ def persist_generated_listing(
                 analysis = current_photo_analysis(repo, conv_id) or ""
             measured_size, size_source = _measured_generation_size(listing, seller, analysis)
         apply_seller_description_facts(listing, seller)
-        seller_sku = str(seller.get("sku") or "").strip()
-        if seller_sku:
-            listing["sku"] = seller_sku
-        else:
-            listing.pop("sku", None)
+        if "sku" in seller:
+            # Item Details holds the seller's SKU, a deliberate blank included.
+            seller_sku = str(seller.get("sku") or "").strip()
+            if seller_sku:
+                trusted_skus["sku"] = seller_sku
+            else:
+                trusted_skus.pop("sku", None)
         # The size the seller confirmed from the tag is General Size; marketplace
         # size slots that followed the model's size follow the seller's instead.
         # A Size the seller set in the editor (locked) wins over the tag everywhere,
@@ -2103,10 +2107,6 @@ def persist_generated_listing(
         if size:
             # Even when the model agreed, a direct tab it left blank takes the tag size.
             pinned_size = (size, model_size)
-        # Marketplace copies from the model must not override the seller's SKU.
-        for key, value in listing.items():
-            if key.endswith("_specifics") and isinstance(value, dict):
-                value.pop("sku", None)
         package = str(seller.get("packageDimensions") or "").strip()
         if package:
             listing["package_dimensions_in"] = package
@@ -2181,6 +2181,9 @@ def persist_generated_listing(
 
         restore_locked(listing, capture_locked(revisions[0].listing_json))
         materialize_prices(listing)
+    from anteroom.services.sku_guard import keep_trusted_skus
+
+    listing = keep_trusted_skus(listing, trusted_skus)
     revision = listing_persistence.save_revision(
         db, conv_id, listing, source=source, expected_revision_id=expected_revision_id, use_saved_defaults=True,
     )
@@ -2274,6 +2277,9 @@ async def persist_generated_listing_with_repair(
     if _validation_blockers(listing):
         updated = await fill_validation_gaps(provider, listing, analysis=analysis, notes=notes)
         if isinstance(updated, dict) and updated:
+            from anteroom.services.sku_guard import keep_trusted_skus
+
+            updated = keep_trusted_skus(updated, listing)
             def finalize(db):
                 _check_photos(db, conv_id, expected_photo_fingerprint)
                 return listing_persistence.save_revision(

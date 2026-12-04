@@ -95,7 +95,7 @@ export function emptyFieldsPrompt(
 Reply with JSON in this exact shape:
 
 \`\`\`json
-{"missing_fields":[{"marketplace":"general","field":"SKU","value":"..."}]}
+{"missing_fields":[{"marketplace":"general","field":"Color","value":"..."}]}
 \`\`\`
 
 Use the marketplace ids and field names exactly as listed. Anteroom updates the listing JSON and Forms/Fields UI when this reply finishes; filling the live Vendoo draft is a separate step.

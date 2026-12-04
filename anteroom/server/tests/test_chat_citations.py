@@ -5,6 +5,7 @@ from anteroom.services.chat_citations import (
     citations_to_plain_text,
     expand_citations_for_provider,
     parse_citation_href,
+    seller_words,
 )
 
 
@@ -77,3 +78,8 @@ class TestCitationsToPlainText:
         assert citations_to_plain_text(link(comment="wrong fibre")) == (
             "The lining is silk.\nComment: wrong fibre"
         )
+
+
+def test_quoted_text_is_not_the_sellers_own_words():
+    assert "A1" not in seller_words(f"{link(text='SKU: A1')} Use this")
+    assert "wrong fibre" in seller_words(link(comment="wrong fibre"))

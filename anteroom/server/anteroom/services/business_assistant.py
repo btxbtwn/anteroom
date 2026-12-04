@@ -150,7 +150,8 @@ CHANGES_INSTRUCTIONS = (
     "```changes\n"
     '[{{"listing": "LISTING-ID", "set": {{"asking": 24, "labels": ["Bin 4", "Sale"]}}}}]\n'
     "```\n"
-    "- `set` may hold: asking (whole dollars), cost (dollars), title, description, brand, size, sku, labels (every "
+    "- `set` may hold: asking (whole dollars), cost (dollars), title, description, brand, size, sku (only one the "
+    "seller typed in this message), labels (every "
     "label the listing should have afterwards, not only the new ones), and box (a box id from the boxes table, or "
     "null to take the listing out of its box).\n"
     "- Sizes: a listing has one general size, and the title carries that size. Men's bottoms keep the waist as "
