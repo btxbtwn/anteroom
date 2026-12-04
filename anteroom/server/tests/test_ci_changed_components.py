@@ -123,6 +123,7 @@ def test_without_a_known_base_everything_runs(repository: tuple[Path, str]) -> N
         (".github/workflows/dependency-audit.yml\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
         ("check.sh\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
         ("anteroom/src/App.tsx\n", flags("frontend", "browser", "health", "source_contracts")),
+        ("anteroom/src/api/contract.gen.ts\n", flags("frontend", "browser", "health", "source_contracts")),
         ("anteroom/src/App.test.tsx\n", flags("frontend", "health", "source_contracts")),
         ("anteroom/e2e/editor.e2e.ts\n", flags("frontend", "browser", "health")),
         ("anteroom/vite.config.ts\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
@@ -217,9 +218,9 @@ def test_every_backend_test_reading_frontend_e2e_or_extension_is_in_source_contr
     for rel in listed:
         assert (ROOT / "anteroom" / rel).is_file(), f"Missing listed source contract test: {rel}"
 
-    # Match real repository path traversals into frontend/public/e2e/extension directories.
+    # Match direct repo path traversals and indirect contract script reads into frontend/public/e2e/extension.
     repo_read = re.compile(
-        r"""(?:parents\[[23]\]|ROOT|REPO|resource_root\(\))\s*/\s*["'](?:src|public|e2e|hosted-e2e|anteroom-extension)["'/]"""
+        r"""(?:parents\[[23]\]|ROOT|REPO|resource_root\(\))\s*/\s*["'](?:src|public|e2e|hosted-e2e|anteroom-extension)["'/]|api-contract\.py"""
     )
     unlisted: list[str] = []
     for path in sorted((ROOT / "anteroom" / "server" / "tests").glob("test_*.py")):

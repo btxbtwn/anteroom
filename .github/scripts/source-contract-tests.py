@@ -11,6 +11,7 @@ from __future__ import annotations
 
 SOURCE_CONTRACT_TESTS: tuple[str, ...] = (
     "server/tests/test_ai_key_providers.py",
+    "server/tests/test_api_contract.py",
     "server/tests/test_audit_fixes.py",
     "server/tests/test_bridge_approvals.py",
     "server/tests/test_chrome_web_store.py",
