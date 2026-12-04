@@ -96,23 +96,24 @@ def test_selector_failure_cannot_be_hidden_by_output_capture(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    ("changed", "frontend", "backend", "browser", "audit"),
+    ("changed", "frontend", "backend", "browser", "audit", "source_contracts"),
     [
-        ("anteroom/server/anteroom/routes/example.py", False, True, True, False),
-        ("anteroom/server/tests/test_example.py", False, True, False, False),
-        ("anteroom/src/App.tsx", True, True, True, False),
-        ("anteroom/uv.lock", False, True, True, True),
-        ("docs/example.md", False, False, False, False),
+        ("anteroom/server/anteroom/routes/example.py", False, True, True, False, False),
+        ("anteroom/server/tests/test_example.py", False, True, False, False, False),
+        ("anteroom/src/App.tsx", True, False, True, False, True),
+        ("anteroom/uv.lock", False, True, True, True, False),
+        ("docs/example.md", False, False, False, False, False),
     ],
 )
 def test_local_check_driver_uses_selected_groups(
-    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool,
+    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool, source_contracts: bool,
 ) -> None:
     repo = tmp_path / "repo"
     scripts = repo / ".github" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(ROOT / "check.sh", repo)
     shutil.copy(ROOT / ".github" / "scripts" / "changed-components.py", scripts)
+    shutil.copy(ROOT / ".github" / "scripts" / "source-contract-tests.py", scripts)
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
@@ -155,7 +156,8 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest" in invoked) == backend
+    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
     assert ("-m pip_audit" in invoked) == audit

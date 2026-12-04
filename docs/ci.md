@@ -174,9 +174,10 @@ the old and new paths. An unavailable base runs every check group.
 | --- | --- |
 | Backend runtime | Backend on SQLite and Postgres, code health, both browser suites |
 | Backend tests only | Backend on SQLite and Postgres, code health |
-| Frontend runtime | Frontend tests and both builds, backend, code health, both browser suites |
-| Frontend tests only | Frontend tests and both builds, backend, code health |
-| Extension or listing skills | Backend, code health, browser suites; extension checks for extension changes |
+| Frontend runtime | Frontend tests and both builds, code health (with cross-component backend contract tests), both browser suites |
+| Frontend tests only | Frontend tests and both builds, code health (with cross-component backend contract tests) |
+| Extension | Extension checks, code health (with cross-component backend contract tests), browser suites |
+| Listing skills | Backend, code health, browser suites |
 | Skill references (`skills/list-this/references/`) or the extension manifest | Also frontend and extension checks: the editor imports the field list and the manifest's version, and the extension's value matrix reads the option lists |
 | iPhone tool installer or `ios.yml` | Backend, code health (a backend test reads them) |
 | Python dependencies or their installer | Backend, code health, browser suites, dependency audit |
@@ -184,8 +185,10 @@ the old and new paths. An unavailable base runs every check group.
 | Relay | Relay checks |
 | CI workflow, selector or local check driver | All check groups |
 
-Backend tests inspect frontend, extension and skill sources, so those changes
-must keep backend coverage. Browser-test inputs also run frontend checks because
+Cross-component backend tests that inspect frontend, public, or extension
+sources live in `.github/scripts/source-contract-tests.py` (enforced by
+`test_ci_changed_components.py`) and run inside `Studio code health` when full
+backend suites are skipped. Browser-test inputs also run frontend checks because
 knip scans e2e imports. Generated API contracts keep their backend verification.
 Unknown inputs conservatively run every Studio suite. Repo checks and changelog
 validation always run. The changelog check fails a pull request that changes

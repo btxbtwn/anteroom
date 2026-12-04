@@ -55,6 +55,7 @@ jobs:
       audit: ${{ steps.changes.outputs.audit }}
       extension: ${{ steps.changes.outputs.extension }}
       relay: ${{ steps.changes.outputs.relay }}
+      source_contracts: ${{ steps.changes.outputs.source_contracts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -541,6 +542,11 @@ jobs:
         run: .venv/bin/python scripts/check-design.py
       - name: Python lint
         run: .venv/bin/ruff check server
+      - name: Cross-component backend contract tests
+        if: needs.changes.outputs.source_contracts == 'true' && needs.changes.outputs.backend != 'true'
+        run: |
+          mapfile -t contract_tests < <(.venv/bin/python ../.github/scripts/source-contract-tests.py)
+          ANTEROOM_DATA_DIR="${{ runner.temp }}/anteroom-contract-data" .venv/bin/python -m pytest -q "${contract_tests[@]}"
 
   dependency-audit:
     name: Dependency audit
