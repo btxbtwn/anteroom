@@ -499,11 +499,39 @@ def test_cover_thumbnails_are_made_once(cloud, signing_keys, monkeypatch):  # no
     assert first.content == again.content
     with Image.open(io.BytesIO(first.content)) as result:
         assert result.size == (96, 48)
-    assert len(reads) == 1
+    # Upload pre-generated the kept thumbnails, so neither 96px nor 192px reads the full photo (#2710).
+    assert reads == []
     # The cache never answers for a seller who does not own the photo.
     assert client.get(cover_url, headers=bob).status_code == 404
     assert client.get('/api/photos/' + photo + '/thumb?size=192', headers=alice).status_code == 200
-    assert len(reads) == 2
+    assert reads == []
+
+
+def test_upload_succeeds_even_if_thumbnail_pregeneration_fails(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """A Storage hiccup while uploading pre-generated thumbnails must not fail the photo upload (#2710)."""
+    from fastapi import HTTPException
+
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+
+    def storage(method, key, _token, data=None, **_kw):
+        if method == 'POST':
+            if '.t' in key:
+                raise HTTPException(503, 'Storage temporarily unavailable')
+            stored[key] = data
+        return stored.get(key, b'')
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (400, 200), 'blue').save(image, 'JPEG')
+    uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+    assert uploaded.status_code == 201
+    photo = uploaded.json()['id']
+    assert len(stored) == 1
+    thumb = client.get('/api/photos/' + photo + '/thumb?size=96', headers=alice)
+    assert thumb.status_code == 200
 
 
 

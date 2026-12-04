@@ -91,7 +91,7 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
     key = photos.new_key(request.state.seller.user_id, draft_id)
     await asyncio.to_thread(photos.storage_call, 'POST', key, token, image)
     try:
-        return await in_seller_session(request, save_photo, draft_id, key, image, width, height, marketplace)
+        saved = await in_seller_session(request, save_photo, draft_id, key, image, width, height, marketplace)
     except Exception:
         # A refused or failed save must not leave an unreachable object behind.
         try:
@@ -99,6 +99,9 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
         except HTTPException:
             pass
         raise
+    # Pre-generate kept thumbnails while the normalized bytes are already in memory (#2710).
+    await asyncio.to_thread(photos.store_thumbnails, key, image, token, version=hashlib.sha256(image).hexdigest())
+    return saved
 
 
 @router.get('/{photo_id}')
