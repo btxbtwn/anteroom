@@ -1029,20 +1029,29 @@ def test_queue_ready_prs_merge_queue_mode_batches_ordinary_prs_and_blocks_evicte
         3,
         id="PR_3",
         checks=ci_ok,
-        timelineItems={"nodes": [{"createdAt": "2026-11-29T10:05:00Z", "reason": "BUILD_FAILED"}]},
+        timelineItems={"nodes": [{
+            "createdAt": "2026-11-29T10:05:00Z",
+            "reason": "BUILD_FAILED",
+            "beforeCommit": {"oid": f"{3:040x}"},
+        }]},
     )
+    # Replacement commit created locally before the old head was evicted still qualifies
+    # because beforeCommit.oid points at the evicted SHA, not the current head.
     re_pushed = _pull(
         4,
         id="PR_4",
         checks=ci_ok,
-        timelineItems={"nodes": [{"createdAt": "2026-11-29T08:55:00Z", "reason": "BUILD_FAILED"}]},
+        timelineItems={"nodes": [{
+            "createdAt": "2026-11-29T10:05:00Z",
+            "reason": "BUILD_FAILED",
+            "beforeCommit": {"oid": "f" * 40},
+        }]},
     )
-    mig_in_queue = _with_revision(5, id="PR_5", mergeQueueEntry={"id": "MQE_2", "position": 2, "state": "QUEUED"})
     mig_waiting = _with_revision(6, id="PR_6", checks=ci_ok)
     stale_quick_only = _pull(7, id="PR_7")
 
     queue, skipped = lane.plan(
-        [ci_only, in_queue, evicted, re_pushed, mig_in_queue, mig_waiting, stale_quick_only],
+        [ci_only, in_queue, evicted, re_pushed, mig_waiting, stale_quick_only],
         "head",
         lambda _pr, _path: ["head"],
         merge_queue=True,
@@ -1050,11 +1059,44 @@ def test_queue_ready_prs_merge_queue_mode_batches_ordinary_prs_and_blocks_evicte
     assert [pr["number"] for pr in queue] == [1, 4]
     assert dict(skipped) == {
         2: "already in merge queue",
-        3: "removed from merge queue (BUILD_FAILED) since its last commit",
-        5: "already in merge queue",
-        6: "another queued pull request adds an Alembic revision",
+        3: "removed from merge queue (BUILD_FAILED) on this head",
+        6: "waiting for the merge queue to drain before a deploy-sensitive pull request",
         7: "CI is missing",
     }
+
+    # A held or deploy-sensitive PR already in the merge queue keeps ordinary PRs out so it rolls out solo.
+    held_in_queue = _pull(
+        8,
+        id="PR_8",
+        labels={"nodes": [{"name": "hold-merge"}]},
+        mergeQueueEntry={"id": "MQE_3", "position": 1, "state": "QUEUED"},
+    )
+    q_held, skip_held = lane.plan([held_in_queue, ci_only], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert q_held == []
+    assert dict(skip_held) == {
+        8: "already in merge queue",
+        1: "a deploy-sensitive pull request is in the merge queue",
+    }
+
+    fly_in_queue = _pull(
+        9,
+        id="PR_9",
+        files={"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "deploy/fly/fly.toml", "changeType": "MODIFIED"}]},
+        mergeQueueEntry={"id": "MQE_4", "position": 1, "state": "QUEUED"},
+    )
+    q_fly, skip_fly = lane.plan([fly_in_queue, ci_only], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert q_fly == []
+    assert dict(skip_fly) == {
+        9: "already in merge queue",
+        1: "a deploy-sensitive pull request is in the merge queue",
+    }
+
+    # When the queue is empty and a deploy-sensitive PR goes first, ordinary PRs wait for it to land solo.
+    mig_first = _with_revision(1, id="PR_10", checks=ci_ok)
+    ordinary_after = _pull(2, id="PR_11", checks=ci_ok)
+    q_solo, skip_solo = lane.plan([mig_first, ordinary_after], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert [pr["number"] for pr in q_solo] == [1]
+    assert dict(skip_solo) == {2: "a deploy-sensitive pull request is in the merge queue"}
 
     calls: list[tuple[tuple[str, ...], str | None]] = []
     lane.gh = lambda *args, token=None, stdin=None: (calls.append((args, token)), "")[1]

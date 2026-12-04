@@ -46,6 +46,18 @@ from pathlib import Path
 
 VERSIONS = "anteroom/server/anteroom/migrations/versions"
 HOLD_LABEL = "hold-merge"
+DEPLOY_SENSITIVE_PREFIXES = (
+    "anteroom/server/anteroom/migrations/",
+    "deploy/fly/",
+    ".github/scripts/",
+)
+DEPLOY_SENSITIVE_FILES = {
+    ".dockerignore",
+    ".github/workflows/deploy-hosted.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/version.yml",
+    ".github/workflows/queue-ready-prs.yml",
+}
 QUICK, REVIEW, FULL = "Quick checks", "Claude review", "CI"
 BOTS = {"dependabot", "dependabot[bot]", "renovate", "renovate[bot]"}
 HOSTED_REPO = "btxbtwn/anteroom"
@@ -72,7 +84,7 @@ query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = fal
         autoMergeRequest { enabledAt }
         mergeQueueEntry { id position state }
         timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-          nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } }
+          nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
         }
         labels(first: 30) { pageInfo @include(if: $handoff) { hasNextPage } nodes { name } }
         closingIssuesReferences(first: 1) @include(if: $handoff) { nodes { number } }
@@ -124,6 +136,18 @@ def latest_checks(contexts: list[dict]) -> dict[str, str]:
     }
 
 
+def is_deploy_sensitive(pr: dict) -> bool:
+    """Touches migrations, Fly deploy config, release workflows/scripts, or carries hold-merge."""
+    if HOLD_LABEL in {label["name"] for label in pr["labels"]["nodes"]}:
+        return True
+    if pr["files"]["pageInfo"]["hasNextPage"]:
+        return True
+    return any(
+        item["path"] in DEPLOY_SENSITIVE_FILES or item["path"].startswith(DEPLOY_SENSITIVE_PREFIXES)
+        for item in pr["files"]["nodes"]
+    )
+
+
 def may_add_revision(pr: dict) -> bool:
     """Adds an Alembic revision, or has more files than were read and so might."""
     return bool(added_revisions(pr)) or pr["files"]["pageInfo"]["hasNextPage"]
@@ -173,9 +197,14 @@ def blocker(pr: dict, *, merge_queue: bool = False) -> str | None:
         return f"{open_threads} open review thread(s)"
     removals = (pr.get("timelineItems") or {}).get("nodes") or []
     for removal in removals:
-        if removal and (removal.get("createdAt") or "") > commit["committedDate"]:
+        if not removal:
+            continue
+        evicted_oid = (removal.get("beforeCommit") or {}).get("oid")
+        if evicted_oid == pr["headRefOid"] or (
+            not evicted_oid and (removal.get("createdAt") or "") > commit["committedDate"]
+        ):
             reason = removal.get("reason") or "evicted"
-            return f"removed from merge queue ({reason}) since its last commit"
+            return f"removed from merge queue ({reason}) on this head"
     comments = pr["comments"]["nodes"]
     for comment in comments:
         if comment["body"].lstrip().startswith("Disarmed") and comment["createdAt"] > commit["committedDate"]:
@@ -217,10 +246,19 @@ def plan(
     """
     queue: list[dict] = []
     skipped: list[tuple[int, str]] = []
+    any_in_queue = any(pr["autoMergeRequest"] or pr.get("mergeQueueEntry") for pr in prs)
+    solo_in_queue = merge_queue and any(
+        (pr["autoMergeRequest"] or pr.get("mergeQueueEntry")) and is_deploy_sensitive(pr) for pr in prs
+    )
     migration_queued = any((pr["autoMergeRequest"] or pr.get("mergeQueueEntry")) and may_add_revision(pr) for pr in prs)
     for pr in sorted(prs, key=lambda item: item["number"]):
         why = blocker(pr, merge_queue=merge_queue)
         revisions = added_revisions(pr)
+        deploy_sensitive = merge_queue and is_deploy_sensitive(pr)
+        if why is None and solo_in_queue:
+            why = "a deploy-sensitive pull request is in the merge queue"
+        if why is None and deploy_sensitive and (any_in_queue or queue):
+            why = "waiting for the merge queue to drain before a deploy-sensitive pull request"
         if why is None and revisions:
             if migration_queued:
                 why = "another queued pull request adds an Alembic revision"
@@ -234,6 +272,8 @@ def plan(
                 migration_queued = True
         if why is None:
             queue.append(pr)
+            if deploy_sensitive:
+                solo_in_queue = True
         else:
             skipped.append((pr["number"], why))
     return queue, skipped

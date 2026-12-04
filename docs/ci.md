@@ -41,8 +41,10 @@ GitHub and every PR must pass through the merge queue. In that mode:
   failing PR under `ALLGREEN`);
 - `queue-ready-prs.py` enqueues ordinary unheld PRs directly into the merge
   queue via `enqueuePullRequest` (pinned to `expectedHeadOid`), skips PRs
-  already in `mergeQueueEntry` or evicted from the queue since their last
-  commit, and continues to serialize Alembic migrations one at a time;
+  already in `mergeQueueEntry` or evicted on the current head SHA
+  (`beforeCommit.oid`), and keeps deploy-sensitive PRs (Alembic migrations,
+  `deploy/fly/`, release workflows/scripts, or `hold-merge` entries) isolated
+  from ordinary batches;
 - deploy-sensitive PRs keep `hold-merge` so they roll out solo while ordinary
   PRs batch through the merge queue and ship together in a single `Deploy hosted`
   rollout.
