@@ -30,24 +30,34 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
-When **GitHub Merge Queue** is active on `main`'s ruleset together with the
-repository variable `MERGE_QUEUE_ENABLED=true`, direct merges are blocked by
-GitHub and every PR must pass through the merge queue. In that mode:
+Optional **GitHub Merge Queue** support exists behind the repository variable
+`MERGE_QUEUE_ENABLED=true`, but it is **unavailable on `btxbtwn/anteroom`**
+today and `MERGE_QUEUE_ENABLED` **must stay unset**:
 
-- each `pull_request` push runs only the quick stage (~1.5 minutes) and reports
-  `CI` so ready PRs can enter the merge queue without running full CI twice;
-- `merge_group` runs the full stage once per batch of up to 5 PRs combined onto
-  `main`, merging the whole batch together if green (and evicting only a
-  failing PR under `ALLGREEN`);
-- `queue-ready-prs.py` enqueues ordinary unheld PRs directly into the merge
-  queue via `enqueuePullRequest` (pinned to `expectedHeadOid`), skips PRs
-  already in `mergeQueueEntry` or evicted on the current head SHA
-  (`beforeCommit.oid`), and keeps deploy-sensitive PRs (Alembic migrations,
-  `deploy/fly/`, release workflows/scripts, or `hold-merge` entries) isolated
-  from ordinary batches;
-- deploy-sensitive PRs keep `hold-merge` so they roll out solo while ordinary
-  PRs batch through the merge queue and ship together in a single `Deploy hosted`
-  rollout.
+- GitHub's native merge queue requires an **organization-owned** repository
+  ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue#who-can-use-this-feature));
+  `btxbtwn/anteroom` is a public user-owned repository (`owner.type=User`), so
+  active ruleset `26315517` on `main` requires the Actions `CI` check and has no
+  `merge_queue` rule.
+- **Never set `MERGE_QUEUE_ENABLED=true` unless a `merge_queue` rule is active
+  on `main` first.** With `MERGE_QUEUE_ENABLED=true`, quick-stage `pull_request`
+  runs report the required `CI` check so ready PRs can enter a merge queue; without
+  a `merge_queue` rule blocking direct merges, setting the variable alone would
+  let quick runs satisfy the required `CI` gate for a direct merge without full CI.
+- On an eligible organization-owned repository with a `merge_queue` rule active
+  on `main` and `MERGE_QUEUE_ENABLED=true`:
+  - each `pull_request` push runs only the quick stage and reports `CI` to admit
+    ready PRs into the merge queue;
+  - GitHub triggers a separate `merge_group` full-stage CI build for each queued
+    entry (GitHub's merge-limit settings do **not** combine multiple PRs into a
+    single `merge_group` CI build; they only control how many green entries merge
+    together once their individual `merge_group` builds pass);
+  - `queue-ready-prs.py` enqueues ordinary unheld PRs directly into the merge
+    queue via `enqueuePullRequest` (pinned to `expectedHeadOid`), skips PRs
+    already in `mergeQueueEntry` or evicted on the current head SHA
+    (`beforeCommit.oid`), and keeps deploy-sensitive PRs (Alembic migrations,
+    `deploy/fly/`, release workflows/scripts, or `hold-merge` entries) isolated
+    from ordinary entries so they roll out solo.
 
 Independent PRs can run useful checks concurrently. A manual CI run against
 one held branch provides evidence for its exact head without enabling merge
