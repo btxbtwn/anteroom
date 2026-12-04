@@ -103,7 +103,7 @@ function poshmarkOfferCents(priceCents, percent) {
 
 async function poshmarkOfferShipping(client, account, id, offerCents) {
   const amount = encodeURIComponent(JSON.stringify({ val: String(offerCents / 100), currency_code: 'USD' }));
-  const rows = await client.call('GET', `/vm-rest/users/${account.user_id}/seller_shipping_discounts/offer?price_amount=${amount}&object_id=${id}&app_version=5.04`,
+  const rows = await client.call('GET', `/vm-rest/users/${account.user_id}/seller_shipping_discounts/offer?price_amount=${amount}&object_id=${id}&app_version=${poshmarkVersionConfig().offer_app_version}`,
     undefined, { step: 'offer-shipping', what: 'shipping discounts' });
   const list = Array.isArray(rows) ? rows : Array.isArray(rows?.discounts) ? rows.discounts : null;
   if (!list || list.some(row => !/^[a-f0-9]{24}$/.test(String(row.id)) || typeof row.label !== 'string')) {

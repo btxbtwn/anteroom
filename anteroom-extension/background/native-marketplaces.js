@@ -29,7 +29,8 @@ function sendBrowserResult(msg, result) {
 // Returns the claimed operation, or null when Chrome is busy for that scope.
 function claimNativeOperation(scope, id) {
   if (nativeOperations.has('*') || (scope === '*' ? nativeOperations.size > 0 : nativeOperations.has(scope))) return null;
-  const operation = { id, scope, tabId: null, cancelled: false, controller: new AbortController() };
+  const config = typeof currentBridgeConfig === 'function' ? currentBridgeConfig() : null;
+  const operation = { id, scope, tabId: null, cancelled: false, controller: new AbortController(), config };
   nativeOperations.set(scope, operation);
   return operation;
 }
