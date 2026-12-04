@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1425 — 2026-12-04
+
+- Speed up sandbox browser verification during releases by running desktop, phone, and WebKit checks across parallel runners with two shards each.
+
 ## 0.1.1424 — 2026-12-04
 
 - Speed up database verification during releases by reusing the pre-migrated test template across the remaining hosted test suites.

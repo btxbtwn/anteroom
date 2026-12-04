@@ -1,1 +1,0 @@
-- Speed up sandbox browser verification during releases by running desktop, phone, and WebKit checks across parallel runners with two shards each.
