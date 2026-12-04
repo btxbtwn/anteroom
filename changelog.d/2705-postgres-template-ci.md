@@ -1,1 +1,1 @@
-- Speed up Postgres CI with per-worker migrated template databases, tmpfs Postgres storage, refreshed shard duration estimates, and cached `uv pip install` in `install-locked.sh`.
+- Faster internal testing and builds; no change to how Anteroom works.
