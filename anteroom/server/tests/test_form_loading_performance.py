@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 
 from anteroom.database import Base
@@ -267,22 +266,21 @@ class EbayFormConcurrencyAndCacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(saved_payloads[0]["_native_forms"]["poshmark"], loaded_poshmark[0])
 
 
-def test_hosted_form_releases_db_connection_before_external_network_wait(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+def test_hosted_form_releases_db_connection_before_external_network_wait(migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
     """Hosted form route must release its pooled Postgres connection before awaiting external APIs."""
     import httpx
     from sqlalchemy import create_engine as sa_create_engine
     from test_hosted_drafts import headers
     from test_seller_sessions import PROJECT_URL
     from anteroom.hosted import create_app
-    from anteroom.services import mercari_api, schema_migrations
+    from anteroom.services import mercari_api
 
-    if migration_engine.dialect.name != "postgresql":
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("Hosted data routes require PostgreSQL")
-    schema_migrations.ensure_schema(migration_engine)
 
     # Single-connection pool proves no connection is held during the Mercari network wait:
     # while the form request waits on Mercari, a concurrent /api/status must succeed immediately.
-    tight_engine = sa_create_engine(migration_engine.url, pool_size=1, max_overflow=0, pool_timeout=1.0)
+    tight_engine = sa_create_engine(migrated_engine.url, pool_size=1, max_overflow=0, pool_timeout=1.0)
     monkeypatch.setattr("anteroom.database.engine", tight_engine)
     monkeypatch.setattr("anteroom.database.SessionLocal", sessionmaker(bind=tight_engine, autoflush=False, autocommit=False))
 
@@ -346,7 +344,7 @@ def test_hosted_form_releases_db_connection_before_external_network_wait(migrati
         tight_engine.dispose()
 
 
-def test_hosted_concurrent_multiseller_forms_coalesce_and_stay_responsive(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+def test_hosted_concurrent_multiseller_forms_coalesce_and_stay_responsive(migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
     """Two sellers loading 24 forms + 16 listing reads concurrently on a 4-connection pool see 0 errors
     and coalesce identical public Mercari shipping quote requests."""
     import time
@@ -356,13 +354,12 @@ def test_hosted_concurrent_multiseller_forms_coalesce_and_stay_responsive(migrat
     from test_hosted_drafts import BOB, headers
     from test_seller_sessions import PROJECT_URL, USER_ID
     from anteroom.hosted import create_app
-    from anteroom.services import mercari_api, schema_migrations
+    from anteroom.services import mercari_api
 
-    if migration_engine.dialect.name != "postgresql":
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("Hosted data routes require PostgreSQL")
-    schema_migrations.ensure_schema(migration_engine)
 
-    pooled_engine = sa_create_engine(migration_engine.url, pool_size=4, max_overflow=0, pool_timeout=5.0)
+    pooled_engine = sa_create_engine(migrated_engine.url, pool_size=4, max_overflow=0, pool_timeout=5.0)
     monkeypatch.setattr("anteroom.database.engine", pooled_engine)
     monkeypatch.setattr("anteroom.database.SessionLocal", sessionmaker(bind=pooled_engine, autoflush=False, autocommit=False))
 

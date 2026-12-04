@@ -48,9 +48,8 @@ def owned_values(values, seller):
     return values | ({"job_id": f"job-{seller}"} if "job_id" in values else {})
 
 
-def prepare(engine, revision="head"):
+def seed_sellers(engine):
     load_models()
-    command.upgrade(migration_config(engine), revision)
     with engine.begin() as connection:
         for seller in (ALICE, BOB):
             connection.execute(sa.text("INSERT INTO conversations (id, user_id) VALUES (:item, :seller)"),
@@ -60,10 +59,16 @@ def prepare(engine, revision="head"):
                                {"job": f"job-{seller}", "item": f"item-{seller}", "seller": seller})
 
 
+def prepare(engine, revision="head"):
+    load_models()
+    command.upgrade(migration_config(engine), revision)
+    seed_sellers(engine)
+
+
 @pytest.mark.parametrize("table_name,values", CASES + PLAID_CASES, ids=[case[0] for case in CASES + PLAID_CASES])
-def test_independent_shops_can_reuse_keys_but_same_shop_cannot(migration_engine, table_name, values):  # noqa: F811
-    engine = migration_engine
-    prepare(engine)
+def test_independent_shops_can_reuse_keys_but_same_shop_cannot(migrated_engine, table_name, values):
+    engine = migrated_engine
+    seed_sellers(engine)
     table = Base.metadata.tables[table_name]
     for seller in [ALICE, BOB]:
         with engine.begin() as connection:
@@ -101,11 +106,11 @@ def test_upgrade_keeps_all_keyed_records_and_matches_models(migration_engine):  
             connection.execute(Base.metadata.tables[name].insert().values(**owned_values(values, BOB), user_id=BOB))
 
 
-def test_hosted_copy_receipts_and_photo_identity_are_separate_per_seller(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_hosted_copy_receipts_and_photo_identity_are_separate_per_seller(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("Hosted sessions require PostgreSQL")
-    prepare(engine)
+    seed_sellers(engine)
     for seller, item in [(ALICE, "alice-copy"), (BOB, "bob-copy")]:
         with SellerDatabaseSession(bind=engine, user_id=seller) as db:
             db.add(Conversation(id=item))
@@ -121,11 +126,11 @@ def test_hosted_copy_receipts_and_photo_identity_are_separate_per_seller(migrati
             assert db.get(PhotoFingerprint, {"user_id": seller, "checksum": "same-photo"}).dhash == item
 
 
-def test_hosted_ebay_in_flight_lock_is_per_seller(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_hosted_ebay_in_flight_lock_is_per_seller(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("Hosted sessions require PostgreSQL")
-    prepare(engine)
+    seed_sellers(engine)
     table = Base.metadata.tables["ebay_actions"]
     values = dict(CASES[-1][1])
     for seller in [ALICE, BOB]:
