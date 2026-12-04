@@ -8,7 +8,7 @@ test("the sunrise welcome is an opt-in page with keyboard navigation", async ({ 
   await expect(page.getByRole("heading", { name: "Today", exact: true })).toBeAttached();
   await expect(page.getByRole("heading", { name: greeting })).toHaveCount(0);
 
-  await page.goto(previewUrl);
+  await page.goto(previewUrl, { waitUntil: "commit" });
   await expect(page.getByRole("heading", { name: greeting })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const shortcuts = page.getByRole("group", { name: "Workspace shortcuts" });
@@ -24,10 +24,12 @@ test("the sunrise welcome is an opt-in page with keyboard navigation", async ({ 
 });
 
 for (const action of ["Inventory", "Create draft", "Analytics", "Settings"] as const) {
-  test(`the sunrise welcome opens ${action}`, async ({ page }) => {
-    await page.goto(previewUrl);
+  test(`the sunrise welcome opens ${action}`, async ({ page, phone }) => {
+    await page.goto(previewUrl, { waitUntil: "commit" });
     const shortcuts = page.getByRole("group", { name: "Workspace shortcuts" });
-    await shortcuts.getByRole("button", { name: action, exact: true }).click();
+    const shortcut = shortcuts.getByRole("button", { name: action, exact: true });
+    if (phone) await shortcut.tap();
+    else await shortcut.click();
     await expect(shortcuts).toHaveCount(0);
 
     if (action === "Inventory") {
