@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1424 — 2026-12-04
+
+- Speed up database verification during releases by reusing the pre-migrated test template across the remaining hosted test suites.
+
 ## 0.1.1423 — 2026-12-04
 
 - Verify saved Vendoo edits survive a reload without competing navigation.
