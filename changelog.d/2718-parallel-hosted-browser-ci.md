@@ -1,1 +1,0 @@
-- Speed up hosted browser verification during releases by running desktop and phone checks in parallel.

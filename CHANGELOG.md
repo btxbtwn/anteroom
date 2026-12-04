@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1422 — 2026-12-04
+
+- Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
+
 ## 0.1.1421 — 2026-12-04
 
 - Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
