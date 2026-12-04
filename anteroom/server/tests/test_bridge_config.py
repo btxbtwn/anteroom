@@ -98,6 +98,27 @@ def test_validate_config_rejects_unknown_fields_and_unsafe_values():
             bridge_config.validate_config(bad)
 
 
+def test_override_without_rev_above_default_is_refused(config_key, monkeypatch):
+    """A rev-1 override would be dropped by Bridges as a downgrade, so refuse it loudly."""
+    monkeypatch.setenv(bridge_config.CONFIG_ENV, json.dumps({"disabled_marketplaces": ["mercari"]}))
+    with pytest.raises(ValueError, match="rev above the default"):
+        bridge_config.signed_token()
+
+    monkeypatch.setenv(bridge_config.CONFIG_ENV, json.dumps({"rev": 1, "cfg": {"disabled_marketplaces": ["mercari"]}}))
+    with pytest.raises(ValueError, match="rev above the default"):
+        bridge_config.signed_token()
+
+    monkeypatch.setenv(bridge_config.CONFIG_ENV, json.dumps({"cfg": {"disabled_marketplaces": ["mercari"]}}))
+    with pytest.raises(ValueError, match="rev above the default"):
+        bridge_config.signed_token()
+
+    monkeypatch.setenv(bridge_config.REV_ENV, "2")
+    token = bridge_config.signed_token()
+    claims = jwt.decode(token, config_key.public, algorithms=["ES256"], audience=bridge_config.AUDIENCE)
+    assert claims["rev"] == 2
+    assert claims["cfg"]["disabled_marketplaces"] == ["mercari"]
+
+
 def test_python_signed_config_verifies_in_extension(config_key, monkeypatch):
     monkeypatch.setenv(
         bridge_config.CONFIG_ENV,

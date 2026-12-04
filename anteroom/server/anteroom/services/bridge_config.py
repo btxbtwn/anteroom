@@ -125,7 +125,8 @@ def _validate_semver(value: Any, label: str) -> str | None:
 
 def _load_envelope() -> tuple[int, dict[str, Any], str | None, str | None]:
     raw_json = os.environ.get(CONFIG_ENV, "").strip()
-    rev = 1
+    rev: Any = 1
+    explicit_rev = False
     min_bridge = _validate_semver(os.environ.get(MIN_BRIDGE_ENV), "min_bridge")
     max_bridge = _validate_semver(os.environ.get(MAX_BRIDGE_ENV), "max_bridge")
     cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -141,6 +142,7 @@ def _load_envelope() -> tuple[int, dict[str, Any], str | None, str | None]:
             cfg = validate_config(parsed["cfg"])
             if "rev" in parsed:
                 rev = parsed["rev"]
+                explicit_rev = True
             if "min_bridge" in parsed:
                 min_bridge = _validate_semver(parsed["min_bridge"], "min_bridge")
             if "max_bridge" in parsed:
@@ -150,8 +152,16 @@ def _load_envelope() -> tuple[int, dict[str, Any], str | None, str | None]:
 
     if rev_env := os.environ.get(REV_ENV, "").strip():
         rev = int(rev_env)
+        explicit_rev = True
     if not isinstance(rev, int) or isinstance(rev, bool) or rev < 1:
         raise ValueError("Bridge config revision must be a positive integer.")
+    # Rev 1 is the unconfigured default Bridges already hold; an override at rev 1
+    # would be refused by them as a downgrade, so the kill-switch would never apply.
+    if raw_json and (not explicit_rev or rev < 2):
+        raise ValueError(
+            f"{CONFIG_ENV} requires a monotonic rev above the default (>= 2), "
+            f"set in its envelope or {REV_ENV}."
+        )
     return rev, cfg, min_bridge, max_bridge
 
 

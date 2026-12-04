@@ -682,7 +682,7 @@ openssl pkey -in bridge-config-signing.pem -pubout | sed '1d;$d' | tr -d '\n'; e
 
 Keep the private key off the Mac; when unset or offline, the Bridge safely runs
 with its bundled defaults. Optional overrides live in `ANTEROOM_BRIDGE_CONFIG_JSON`
-(with monotonic integer `rev`, optional `min_bridge`/`max_bridge`, and `cfg`).
+(with a required monotonic integer `rev` of 2 or more, or `ANTEROOM_BRIDGE_CONFIG_REV`; optional `min_bridge`/`max_bridge`, and `cfg`).
 
 ## 7. App sign-in for MCP (Claude, ChatGPT, Gemini)
 
