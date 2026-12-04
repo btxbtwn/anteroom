@@ -62,6 +62,9 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/update"),
     ("get", "/api/conversations/{identity}/photos"),
+    ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
+    ("get", "/api/photos/{photo_id}"),
+    ("get", "/api/photos/{photo_id}/thumb"),
     ("get", "/api/listing-sheet"),
     ("post", "/api/conversations/{conv_id}/photos/studio"),
     ("get", "/api/assistant/name"),
@@ -94,6 +97,9 @@ HOSTED_ONLY_OPERATIONS = {
     ("put", "/api/settings/email-alerts"),
     ("post", "/api/settings/email-alerts/preview"),
     ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
+    ("get", "/api/photos/{photo_id}"),
+    ("get", "/api/photos/{photo_id}/thumb"),
 }
 
 
@@ -153,9 +159,29 @@ class ErrorDetail(ContractModel):
     detail: str
 
 
+class SignedPhotoUrlResponse(ContractModel):
+    """Reused Supabase Smart CDN signed URL negotiated by hosted photo routes."""
+
+    url: str
+    expires_in: int
+
+
 # The error answers a contract operation may give, by status code: what
 # either server answers, so a client handles both.
 Responses = dict[int | str, dict[str, Any]]
+SIGNED_PHOTO_RESPONSES: Responses = {
+    200: {
+        "model": SignedPhotoUrlResponse,
+        "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept.",
+        "content": {
+            "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+            "application/vnd.anteroom.signed-url+json": {
+                "schema": {"$ref": "#/components/schemas/SignedPhotoUrlResponse"},
+            },
+        },
+    },
+    404: {"model": ErrorDetail, "description": "The photo does not exist for this seller."},
+}
 NOT_FOUND: Responses = {404: {"model": ErrorDetail, "description": "The listing does not exist for this seller."}}
 GOAL_NOT_FOUND: Responses = {404: {"model": ErrorDetail, "description": "The goal does not exist for this seller."}}
 SCHEDULE_REFUSED: Responses = {

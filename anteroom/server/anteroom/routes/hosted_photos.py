@@ -2,7 +2,7 @@
 import asyncio
 import hashlib
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from typing import Literal
 from sqlalchemy import func, select
 
@@ -10,7 +10,7 @@ from anteroom.models.conversation import Conversation, Photo
 from anteroom.routes import api_contract as contract
 from anteroom.routes.hosted_workspace import photo_response
 from anteroom.services import hosted_photos as photos
-from anteroom.services.hosted_database import get_seller_db, in_seller_session
+from anteroom.services.hosted_database import SellerDatabaseSession, get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import hold_upload_slot, read_bounded_body
 
 router = APIRouter(prefix='/api/drafts/{draft_id}/photos')
@@ -73,8 +73,27 @@ def save_photo(db, draft_id, key, data, width, height, marketplace=None):
     return response
 
 
+def _photo_key_is_live(user_id: str, draft_id: str, photo_id: str, key: str) -> bool:
+    """Short seller-scoped check that ``key`` is still this photo's active stored key."""
+    from anteroom.database import engine
+
+    if engine.dialect.name != 'postgresql':
+        return False
+    try:
+        with SellerDatabaseSession(user_id=user_id, bind=engine) as db:
+            return db.scalar(
+                select(Photo.id).where(
+                    Photo.id == photo_id,
+                    Photo.conversation_id == draft_id,
+                    Photo.stored_filename == key,
+                )
+            ) is not None
+    except Exception:
+        return False
+
+
 @router.post('', response_model=contract.ListingPhoto, status_code=201)
-async def upload_photo(draft_id: str, request: Request, marketplace: Literal['poshmark', 'mercari', 'depop', 'ebay', 'etsy'] | None = None):
+async def upload_photo(draft_id: str, request: Request, background: BackgroundTasks, marketplace: Literal['poshmark', 'mercari', 'depop', 'ebay', 'etsy'] | None = None):
     # Check ownership before reading bytes. Hold one per-seller upload slot
     # across body receive and Pillow normalization so concurrent uploads cannot
     # exhaust Machine RAM or starve other sellers, then release before Storage I/O.
@@ -88,10 +107,11 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
         image, width, height = await asyncio.to_thread(photos.normalize, bytes(data))
         del data
     token = request.headers['authorization'].partition(' ')[2]
-    key = photos.new_key(request.state.seller.user_id, draft_id)
+    user_id = request.state.seller.user_id
+    key = photos.new_key(user_id, draft_id)
     await asyncio.to_thread(photos.storage_call, 'POST', key, token, image)
     try:
-        return await in_seller_session(request, save_photo, draft_id, key, image, width, height, marketplace)
+        saved = await in_seller_session(request, save_photo, draft_id, key, image, width, height, marketplace)
     except Exception:
         # A refused or failed save must not leave an unreachable object behind.
         try:
@@ -99,6 +119,21 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
         except HTTPException:
             pass
         raise
+    # Pre-generate kept thumbnails from the normalized bytes already in memory
+    # (#2710), after the response: the photo is saved, so the seller must not
+    # wait on thumbnail encoding or Storage writes. store_thumbnails never raises
+    # and rechecks that the photo still references ``key`` before and after Storage
+    # writes so an immediate delete or replacement cannot leave orphaned renditions.
+    photo_id = saved['id']
+    background.add_task(
+        photos.store_thumbnails,
+        key,
+        image,
+        token,
+        version=hashlib.sha256(image).hexdigest(),
+        still_live=lambda: _photo_key_is_live(user_id, draft_id, photo_id, key),
+    )
+    return saved
 
 
 @router.get('/{photo_id}')

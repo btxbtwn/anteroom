@@ -3,11 +3,13 @@ from math import ceil
 from uuid import UUID
 from typing import Literal
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from anteroom.services import hosted_photo_cache
 from anteroom.services.device_routes import token_matches
 from anteroom.services.hosted_browser_relay import LONGEST_WAIT_S, ChromeReadError, relay_for as chrome_for
+from anteroom.services.hosted_storage import checked_photo_key
 from anteroom.services.mac_inference import NO_REPLY, NOT_TAKEN, OPERATIONS, MacCallFailed, MacUnavailable, relay_for as mac_for
 from anteroom.services.provider_deadlines import ProviderStalled
 from anteroom.services.request_timing import note
@@ -180,4 +182,20 @@ async def cancel_cloud_marketplace(body: CloudMarketplaceCancel, authorization: 
 
     cancelled = await cloud_marketplace.cancel_local(_owner(body.user_id), body.job_id)
     return {'ok': True, 'cancelled': bool(cancelled)}
+
+
+@router.get('/photo-cache/{key:path}')
+def read_photo_cache(
+    key: str,
+    authorization: str | None = Header(default=None),
+    seller_id: str | None = Header(default=None, alias='X-Anteroom-Seller-Id'),
+):
+    """Serve a photo already held in this process's local disk cache; never touches Supabase."""
+    _authorized(authorization)
+    owner = _owner(seller_id or '')
+    checked_photo_key(key, owner)
+    data = hosted_photo_cache.cache().read(key, owner)
+    if data is None:
+        raise HTTPException(404, 'Not found')
+    return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 

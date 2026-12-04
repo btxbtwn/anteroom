@@ -27,7 +27,8 @@ def test_copy_and_template_make_private_independent_drafts_with_no_marketplace_j
     def storage(method, key, token, data=None, **_kw):
         assert key.startswith(USER_ID + '/')
         assert token == alice['Authorization'].partition(' ')[2]
-        if method == 'POST':
+        # Uploads also keep thumbnails (#2710); this test follows the photos only.
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
             stored[key] = data
         elif method == 'DELETE':
             stored.pop(key, None)

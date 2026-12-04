@@ -6,6 +6,18 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1434 — 2026-12-04
+
+- Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.
+
+## 0.1.1433 — 2026-12-04
+
+- Read freshly uploaded photos from the web Machine's local cache over Fly's private network before downloading them from cloud storage in background jobs.
+
+## 0.1.1432 — 2026-12-04
+
+- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.
+
 ## 0.1.1431 — 2026-12-04
 
 - Added a server-signed remote config endpoint (`/api/bridge-config`) and dedicated extension verifier for safe, non-executable Anteroom Bridge parameters (Poshmark query version tokens and emergency marketplace kill-switches) with bundled offline defaults and per-operation pinning.

@@ -1,3 +1,4 @@
+import type { SignedPhotoUrlResponse } from "./contract.gen";
 import { noteDatabaseResponse } from "./databaseReachability";
 import { scheduleRequest } from "./requestScheduler";
 
@@ -278,10 +279,93 @@ export function studioUpload(input: string, body: FormData, options: StudioUploa
   return scheduleRequest(input, { signal: options.signal }, () => executeStudioUpload(input, body, options, session));
 }
 
-/** Hold a single scheduler slot through the image body download. */
+const SIGNED_PHOTO_URL_MEDIA_TYPE = "application/vnd.anteroom.signed-url+json";
+const SIGNED_PHOTO_ACCEPT = `${SIGNED_PHOTO_URL_MEDIA_TYPE}, image/jpeg, image/*;q=0.8`;
+const DIRECT_PHOTO_ACCEPT = "image/jpeg, image/*;q=0.8";
+/** Overall deadline for one signed CDN photo download (headers and body). */
+export const SIGNED_PHOTO_CDN_TIMEOUT_MS = 30_000;
+
+function isSignablePhotoPath(input: string, origin: string): boolean {
+  try {
+    const pathname = new URL(input, origin).pathname;
+    return (
+      /^\/api\/conversations\/[^/]+\/photos\/[^/]+\/bytes$/.test(pathname)
+      || /^\/api\/photos\/[^/]+(?:\/thumb)?$/.test(pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSignedPhotoUrlResponse(response: Response): boolean {
+  const contentType = response.headers?.get?.("content-type") ?? "";
+  return contentType.split(";", 1)[0].trim().toLowerCase() === SIGNED_PHOTO_URL_MEDIA_TYPE;
+}
+
+function isTrustedSignedPhotoUrl(value: unknown, sessionOrigin: string): value is string {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    const parsed = new URL(value);
+    const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) return false;
+    if (!parsed.pathname.includes("/storage/v1/object/sign/anteroom-photos/")) return false;
+    if (parsed.origin === sessionOrigin && parsed.pathname.startsWith("/api/")) return false;
+    return Boolean(parsed.searchParams.get("token"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hold a single scheduler slot through the image body download.
+ *
+ * Hosted photo routes answer with a reused Supabase Smart CDN signed URL when
+ * negotiated via `Accept`. The follow-up CDN fetch uses `cache: "no-store"` so
+ * the browser HTTP cache never retains private photos past expiry, deletion, or
+ * sign-out; per-seller Cache Storage in `privateImages.ts` owns device caching.
+ */
 export function studioImage(input: string, signal: AbortSignal, session: HostedApiSession | null) {
   return scheduleRequest(input, { signal }, async () => {
-    const response = await executeStudioFetch(input, { signal }, session);
+    const negotiateSigned = Boolean(session && isSignablePhotoPath(input, session.origin));
+    const options: RequestInit = negotiateSigned
+      ? { signal, headers: { Accept: SIGNED_PHOTO_ACCEPT } }
+      : { signal };
+    const response = await executeStudioFetch(input, options, session);
+    if (negotiateSigned && session && response.ok && isSignedPhotoUrlResponse(response)) {
+      const payload = await response.json().catch(() => null) as Partial<SignedPhotoUrlResponse> | null;
+      if (isTrustedSignedPhotoUrl(payload?.url, session.origin)) {
+        // A stalled CDN connection or body must not hold the scheduler slot:
+        // abort it at the deadline and fall back to the authenticated proxy.
+        const cdnController = new AbortController();
+        const abortCdn = () => cdnController.abort();
+        signal.addEventListener("abort", abortCdn, { once: true });
+        const cdnTimer = setTimeout(abortCdn, SIGNED_PHOTO_CDN_TIMEOUT_MS);
+        try {
+          const cdn = await raceAbort(fetch(payload.url, {
+            signal: cdnController.signal,
+            cache: "no-store",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+          }), cdnController.signal);
+          if (hostedSession !== session) throw new Error("Your account changed.");
+          if (cdn.ok) {
+            const blob = await raceAbort(cdn.blob(), cdnController.signal);
+            if (hostedSession !== session) throw new Error("Your account changed.");
+            if (blob.size > 0) return { status: cdn.status, blob };
+          }
+        } catch (error) {
+          if (signal.aborted || hostedSession !== session) throw error;
+        } finally {
+          clearTimeout(cdnTimer);
+          signal.removeEventListener("abort", abortCdn);
+        }
+      }
+      // Signed URL expired, rejected, or unreadable: fall back once to proxying bytes.
+      const fallback = await executeStudioFetch(input, { signal, headers: { Accept: DIRECT_PHOTO_ACCEPT } }, session);
+      const blob = fallback.ok ? await fallback.blob() : null;
+      if (hostedSession !== session) throw new Error("Your account changed.");
+      return { status: fallback.status, blob };
+    }
     const blob = response.ok ? await response.blob() : null;
     if (hostedSession !== session) throw new Error("Your account changed.");
     return { status: response.status, blob };

@@ -918,7 +918,7 @@ final class AnteroomAPI: Sendable {
         if let key, let kept = await immutable.data(for: key) { return kept }
         let generation = await immutable.generation
         let query = version.map { [URLQueryItem(name: "v", value: $0)] } ?? []
-        let data = try await send(request("GET", "api/conversations/\(listingID)/photos/\(photoID)/bytes", query: query))
+        let data = try await fetchPhotoBytes("api/conversations/\(listingID)/photos/\(photoID)/bytes", query: query)
         if let key { await immutable.store(data, for: key, generation: generation) }
         return data
     }
@@ -940,7 +940,7 @@ final class AnteroomAPI: Sendable {
         do {
             var query = [URLQueryItem(name: "size", value: String(size))]
             if let version { query.append(URLQueryItem(name: "v", value: version)) }
-            let data = try await send(request("GET", "api/photos/\(photoID)/thumb", query: query))
+            let data = try await fetchPhotoBytes("api/photos/\(photoID)/thumb", query: query)
             await thumbnails.leave()
             if let key { await immutable.store(data, for: key, generation: generation) }
             return data
@@ -1353,17 +1353,51 @@ final class AnteroomAPI: Sendable {
         try JSONDecoder().decode(T.self, from: try await send(request))
     }
 
+    /// Requests a reused Supabase Smart CDN signed URL for a hosted photo or
+    /// thumbnail and downloads bytes directly without sending the seller's JWT
+    /// to Storage. Falls back to the authenticated proxy route if signing is
+    /// unavailable or the signed CDN download fails.
+    private func fetchPhotoBytes(_ path: String, query: [URLQueryItem]) async throws -> Data {
+        var prepared = try await request("GET", path, query: query)
+        prepared.request.setValue(SignedPhotoURL.acceptHeader, forHTTPHeaderField: "Accept")
+        let (data, response) = try await sendWithResponse(prepared)
+        guard SignedPhotoURL.isSignedURLResponse(response) else {
+            return data
+        }
+        if let signedURL = SignedPhotoURL.parse(data, apiBaseURL: baseURL) {
+            var cdnRequest = URLRequest(url: signedURL)
+            cdnRequest.httpMethod = "GET"
+            do {
+                let (cdnData, cdnResponse) = try await performWithResponse(cdnRequest, session: prepared.session)
+                if (200..<300).contains(cdnResponse.statusCode), !cdnData.isEmpty {
+                    return cdnData
+                }
+            } catch {
+                if error.isCancellation { throw error }
+            }
+        }
+        var fallback = try await request("GET", path, query: query)
+        fallback.request.setValue(SignedPhotoURL.directAcceptHeader, forHTTPHeaderField: "Accept")
+        return try await send(fallback)
+    }
+
     private func send(_ prepared: PreparedRequest) async throws -> Data {
+        try await sendWithResponse(prepared).0
+    }
+
+    private func sendWithResponse(_ prepared: PreparedRequest) async throws -> (Data, HTTPURLResponse) {
         let request = prepared.request
         let session = prepared.session
-        let (data, status) = try await perform(request, session: session)
+        let (data, response) = try await performWithResponse(request, session: session)
+        let status = response.statusCode
         if status == 401 {
             let refusal = try await renewAfterRefusal(data)
             // Only a read is safe to send again; anything else may already have run.
             guard let token = refusal.token, request.httpMethod == "GET" else { throw refusal.error }
             var retry = request
             retry.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (again, againStatus) = try await perform(retry, session: session)
+            let (again, againResponse) = try await performWithResponse(retry, session: session)
+            let againStatus = againResponse.statusCode
             if againStatus == 401, Self.isSessionRefusal(again) {
                 // A token issued moments ago was refused too: the account can't be used.
                 await auth.signedOut()
@@ -1372,16 +1406,16 @@ final class AnteroomAPI: Sendable {
             guard (200..<300).contains(againStatus) else {
                 throw APIError(status: againStatus, message: Self.message(from: again, status: againStatus))
             }
-            return again
+            return (again, againResponse)
         }
         guard (200..<300).contains(status) else {
             throw APIError(status: status, message: Self.message(from: data, status: status))
         }
-        return data
+        return (data, response)
     }
 
-    private func perform(_ request: URLRequest, session: URLSession) async throws -> (Data, Int) {
-        let (data, response) = try await readRetry.run(request) { request in
+    private func performWithResponse(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
+        try await readRetry.run(request) { request in
             try sessions.withCurrent(session) {}
             let (data, response) = try await session.data(for: request)
             try sessions.withCurrent(session) {}
@@ -1392,7 +1426,6 @@ final class AnteroomAPI: Sendable {
             if DataReachability.namesDatabase(http) { databaseUnavailable() }
             return (data, http)
         }
-        return (data, response.statusCode)
     }
 
     /// The server refused a request with 401. A refusal of the seller's session
@@ -1503,6 +1536,9 @@ private final class SessionBox: @unchecked Sendable {
 
     init(configuration: URLSessionConfiguration) {
         let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
+        // Ephemeral sessions keep no disk cache; clearing urlCache ensures even
+        // in-memory URLCache never retains signed CDN photo responses across deletes.
+        copy.urlCache = nil
         self.configuration = copy
         session = URLSession(configuration: copy)
     }
