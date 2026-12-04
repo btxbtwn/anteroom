@@ -1,0 +1,1 @@
+- Moved Depop condition and color normalization to the Anteroom server and seller-facing marketplace error copy to the web app so future mapping or wording updates no longer require an Anteroom Bridge extension release.

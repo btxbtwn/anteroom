@@ -266,10 +266,63 @@ export function marketplaceFieldLabel(field: string): string {
   return last.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 }
 
+interface MarketplaceErrorContext {
+  error_code?: string | null;
+  error_fields?: readonly NativeErrorField[] | null;
+}
+
+function normalizeErrorFieldKey(marketplace: ErrorMarketplace, field: string): string {
+  return marketplace === "depop" && DEPOP_SHIPPING_FIELDS.has(field)
+    ? "depop_specifics.parcelSize"
+    : field;
+}
+
+function marketplaceFieldHint(field: string, marketplace: ErrorMarketplace): string {
+  const name = marketplaceName(marketplace);
+  if (field === "price" || field === "poshmark_specifics.poshmarkPrice" || field.endsWith(".price")) {
+    return `Check or adjust the ${name} price.`;
+  }
+  if (field === "photos" || field.startsWith("marketplace_photos.")) {
+    return "Check the listing photos.";
+  }
+  if (field.startsWith("direct_category_ids.") || field.startsWith("marketplace_category_ids.")) {
+    return `Check the ${name} category.`;
+  }
+  if (field === "sku" || field === "depop_specifics.sku" || field === "poshmark_specifics.poshmarkSku") {
+    return `Choose a different SKU for ${name}.`;
+  }
+  return `Check the ${name} ${marketplaceFieldLabel(field).toLowerCase()}.`;
+}
+
+function structuredMarketplaceError(marketplace: ErrorMarketplace, context?: MarketplaceErrorContext): string | null {
+  const code = context?.error_code?.trim();
+  if (!code) return null;
+  const name = marketplaceName(marketplace);
+  if (code === "missing_fields" && context?.error_fields?.length) {
+    const labels = [...new Set(
+      context.error_fields.map((item) => marketplaceFieldLabel(normalizeErrorFieldKey(marketplace, item.field))),
+    )];
+    if (labels.length) return `${name} needs ${labels.join(", ")}.`;
+  }
+  if (code === "signed_out") return `Sign in to ${name} in Chrome, then try again.`;
+  if (code === "challenge") return `${name} asked for a quick browser check. Open ${name} in Chrome, complete it, then try again.`;
+  if (code === "rate_limited") return `${name} is busy right now. Wait a moment, then try again.`;
+  if (code === "chrome_unavailable") return "Chrome is disconnected. Open Chrome with Anteroom Bridge connected, then try again.";
+  if (code === "network") return `${name} is having trouble right now. Try again in a moment.`;
+  if (code === "schema_drift") return `${name} didn't keep some of this listing's details. Check the listing and try again.`;
+  return null;
+}
+
 /** Turn any primary marketplace error string into regular, seller-facing English. */
-export function humanizeMarketplaceError(text: string | null | undefined, marketplace: ErrorMarketplace): string | null {
+export function humanizeMarketplaceError(
+  text: string | null | undefined,
+  marketplace: ErrorMarketplace,
+  context?: MarketplaceErrorContext,
+): string | null {
   const raw = text?.trim();
-  if (!raw) return null;
+  if (!raw || (context?.error_code && raw.toLowerCase() === context.error_code.toLowerCase())) {
+    return structuredMarketplaceError(marketplace, context);
+  }
   const name = marketplaceName(marketplace);
   if (looksLikeJsonPayload(raw)) {
     const extracted = extractMessageFromJson(raw);
@@ -532,11 +585,11 @@ function descriptionFieldFor(marketplace: ErrorMarketplace): string {
  * from persisted error messages that predate structured `error_fields`.
  */
 export function recoveryFields(marketplace: ErrorMarketplace, draft: NativeDraft): NativeErrorField[] {
-  const rawFields = (draft.error_fields ?? []).map((item) => (
-    marketplace === "depop" && DEPOP_SHIPPING_FIELDS.has(item.field)
-      ? { ...item, field: "depop_specifics.parcelSize" }
-      : item
-  ));
+  const rawFields = (draft.error_fields ?? []).map((item) => {
+    const field = normalizeErrorFieldKey(marketplace, item.field);
+    const message = item.message?.trim() || marketplaceFieldHint(field, marketplace);
+    return { ...item, field, message };
+  });
   const explicit = rawFields.filter((item, index) => (
     marketplace !== "depop"
     || item.field !== "depop_specifics.parcelSize"

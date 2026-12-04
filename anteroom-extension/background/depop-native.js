@@ -5,10 +5,24 @@ const DEPOP_COLOURS = new Set(['black', 'grey', 'white', 'brown', 'tan', 'cream'
 
 const DEPOP_CONDITIONS = new Set(['brand_new', 'used_like_new', 'used_excellent', 'used_good', 'used_fair']);
 
-// Studio's form already carries Depop's own slug; a plain label is mapped the way Vendoo maps it.
+// Packaged safety bounds: accept canonical slugs sent by the server directly.
+function depopCanonicalCondition(value) {
+  const slug = String(value || '').trim().toLowerCase();
+  return DEPOP_CONDITIONS.has(slug) ? slug : '';
+}
+
+function depopCanonicalColour(value) {
+  const slug = String(value || '').trim().toLowerCase();
+  return DEPOP_COLOURS.has(slug) ? slug : '';
+}
+
+// Removal note: Anteroom servers prior to 2026-12-03 sent raw labels instead of
+// server-normalized slugs in depop_specifics; keep this label fallback for older
+// servers and Depop API readback until 2027-03-01.
 function depopCondition(value) {
+  const canonical = depopCanonicalCondition(value);
+  if (canonical) return canonical;
   const text = String(value || '').trim().toLowerCase();
-  if (DEPOP_CONDITIONS.has(text)) return text;
   if (/defect|imperfection/.test(text)) return 'used_good';
   if (/fair|poor/.test(text)) return 'used_fair';
   if (/excellent/.test(text)) return 'used_excellent';
@@ -19,6 +33,8 @@ function depopCondition(value) {
 }
 
 function depopColour(value) {
+  const canonical = depopCanonicalColour(value);
+  if (canonical) return canonical;
   const name = String(value || '').trim().toLowerCase().replace('gray', 'grey').replace('beige', 'tan')
     .replace(/^multi[- ]?colou?r(?:ed)?$/, 'multi');
   return DEPOP_COLOURS.has(name) ? name : '';
@@ -48,12 +64,20 @@ function depopChosenPhotos(photos) {
 
 function depopFormFields(listing, attributes) {
   const specifics = listing?.form?.specifics || {};
+  const depopSpec = listing?.depop_specifics;
   const fields = {};
-  // The Depop form's own Color picks, otherwise General's primary and secondary color.
-  const own = listing?.depop_specifics?.colour;
-  const colour = (Array.isArray(own) ? own : [listing?.primaryColor, listing?.secondaryColor]).map(depopColour).filter(Boolean);
+  // Prefer server-normalized canonical slugs on depop_specifics (including explicit clears).
+  const own = depopSpec?.colour;
+  const colour = (Array.isArray(own) ? own : [listing?.primaryColor, listing?.secondaryColor])
+    .map(value => depopCanonicalColour(value) || depopColour(value)).filter(Boolean);
   if (colour.length || Array.isArray(own)) fields.colour = [...new Set(colour)].slice(0, 2);
-  const condition = depopCondition(listing?.depop_specifics?.condition || listing?.form?.overrides?.condition || listing?.condition);
+  const hasOwnCondition = Boolean(depopSpec && Object.hasOwn(depopSpec, 'condition') && depopSpec.condition != null);
+  const rawCondition = hasOwnCondition
+    ? depopSpec.condition
+    : (listing?.form?.overrides?.condition || listing?.condition);
+  const condition = String(rawCondition ?? '').trim() === ''
+    ? ''
+    : (depopCanonicalCondition(rawCondition) || depopCondition(rawCondition));
   if (condition) fields.condition = condition;
   for (const key of ['age', 'source', 'style']) {
     const own = listing?.depop_specifics?.[key];
@@ -1124,28 +1148,29 @@ function depopLiveMismatch(state, wanted) {
   return parts;
 }
 
+// Canonical field paths only — seller-facing field hints live in the web app (marketplaceErrors.ts).
 const DEPOP_MISMATCH_FIELD_MAP = {
-  price: ['price', 'Check or adjust the Depop price.'],
-  category: ['direct_category_ids.depop', 'Check the Depop category.'],
-  size: ['depop_specifics.size', 'Check the Depop size.'],
-  description: ['depop_specifics.description', 'Check the Depop description.'],
-  photos: ['photos', 'Check the listing photos.'],
-  brand: ['depop_specifics.brand', 'Check the Depop brand.'],
-  condition: ['depop_specifics.condition', 'Check the Depop condition.'],
-  colour: ['depop_specifics.colour', 'Check the Depop color.'],
-  color: ['depop_specifics.colour', 'Check the Depop color.'],
-  shipping: ['depop_specifics.parcelSize', 'Check the Depop package size.'],
-  'package size': ['depop_specifics.parcelSize', 'Check the Depop package size.'],
+  price: 'price',
+  category: 'direct_category_ids.depop',
+  size: 'depop_specifics.size',
+  description: 'depop_specifics.description',
+  photos: 'photos',
+  brand: 'depop_specifics.brand',
+  condition: 'depop_specifics.condition',
+  colour: 'depop_specifics.colour',
+  color: 'depop_specifics.colour',
+  shipping: 'depop_specifics.parcelSize',
+  'package size': 'depop_specifics.parcelSize',
 };
 
 function depopMismatchFields(parts) {
   const seen = new Set();
   const out = [];
   for (const raw of parts || []) {
-    const entry = DEPOP_MISMATCH_FIELD_MAP[String(raw || '').trim().toLowerCase()];
-    if (!entry || seen.has(entry[0])) continue;
-    seen.add(entry[0]);
-    out.push({ field: entry[0], message: entry[1] });
+    const field = DEPOP_MISMATCH_FIELD_MAP[String(raw || '').trim().toLowerCase()];
+    if (!field || seen.has(field)) continue;
+    seen.add(field);
+    out.push({ field, message: '' });
   }
   return out.length ? out : null;
 }
