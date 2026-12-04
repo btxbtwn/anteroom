@@ -174,9 +174,10 @@ the old and new paths. An unavailable base runs every check group.
 | --- | --- |
 | Backend runtime | Backend on SQLite and Postgres, code health, both browser suites |
 | Backend tests only | Backend on SQLite and Postgres, code health |
-| Frontend runtime | Frontend tests and both builds, backend, code health, both browser suites |
-| Frontend tests only | Frontend tests and both builds, backend, code health |
-| Extension or listing skills | Backend, code health, browser suites; extension checks for extension changes |
+| Frontend runtime | Frontend tests and both builds, code health (with cross-component backend contract tests), both browser suites |
+| Frontend tests only | Frontend tests and both builds, code health (with cross-component backend contract tests) |
+| Extension | Extension checks, code health (with cross-component backend contract tests), browser suites |
+| Listing skills | Backend, code health, browser suites |
 | Skill references (`skills/list-this/references/`) or the extension manifest | Also frontend and extension checks: the editor imports the field list and the manifest's version, and the extension's value matrix reads the option lists |
 | iPhone tool installer or `ios.yml` | Backend, code health (a backend test reads them) |
 | Python dependencies or their installer | Backend, code health, browser suites, dependency audit |
@@ -184,8 +185,10 @@ the old and new paths. An unavailable base runs every check group.
 | Relay | Relay checks |
 | CI workflow, selector or local check driver | All check groups |
 
-Backend tests inspect frontend, extension and skill sources, so those changes
-must keep backend coverage. Browser-test inputs also run frontend checks because
+Cross-component backend tests that inspect frontend, public, or extension
+sources live in `.github/scripts/source-contract-tests.py` (enforced by
+`test_ci_changed_components.py`) and run inside `Studio code health` when full
+backend suites are skipped. Browser-test inputs also run frontend checks because
 knip scans e2e imports. Generated API contracts keep their backend verification.
 Unknown inputs conservatively run every Studio suite. Repo checks and changelog
 validation always run. The changelog check fails a pull request that changes
@@ -570,13 +573,15 @@ durations fell from 152.6 to 81.5 seconds. The baseline also needed two retries,
 and the updated run passed on its first attempts. Compare job timestamps again
 on GitHub-hosted runners to measure the effect on CI.
 
-The local #2348 single-VM pilot runs desktop Chromium, phone Chromium and phone
-WebKit as three sequential one-worker steps in one `ubuntu-latest` execution
-job. Locked dependencies install once. Each project uses a fresh disposable
-sandbox, data folder, Vite cache and report paths. Hosted browser execution starts
-independently. The stable `Studio browser tests (sandbox)` and `(hosted)`
-checks gate their execution results; required `CI` still requires that matrix
-to succeed. No branch-protection or repository settings change is needed.
+The local #2348 single-VM runner runs desktop Chromium, phone Chromium and phone
+WebKit concurrently as three isolated one-worker projects in one `ubuntu-latest`
+execution job. Locked dependencies install once and the frontend bundle is built
+once and served via `vite preview` (`ANTEROOM_SANDBOX_PREBUILT=1`). Each project
+uses its own API/web ports, disposable sandbox, data folder, Vite cache and
+report paths. Hosted browser execution starts independently. The stable
+`Studio browser tests (sandbox)` and `(hosted)` checks gate their execution
+results; required `CI` still requires that matrix to succeed. No
+branch-protection or repository settings change is needed.
 
 Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact

@@ -61,12 +61,14 @@ def _no_real_mail(monkeypatch):
 @pytest.fixture
 def desktop():
     with SessionLocal() as db:
-        for model in (McpFeedback, McpAccessToken, McpOAuthConnection, Conversation):
+        for model in (McpFeedback, McpAccessToken, McpOAuthConnection):
             db.query(model).delete()
+        db.query(Conversation).filter_by(id="coat-1").delete()
         db.commit()
     yield TestClient(app)
     with SessionLocal() as db:
         db.query(McpFeedback).delete()
+        db.query(Conversation).filter_by(id="coat-1").delete()
         db.commit()
 
 

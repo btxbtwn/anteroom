@@ -231,9 +231,8 @@ def open_pull_requests(repo: str, *, handoff: bool = False) -> list[dict]:
     found: list[dict] = []
     cursor = None
     while True:
-        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
-        if handoff:
-            args += ["-F", "handoff=true"]
+        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"handoff={'true' if handoff else 'false'}"]
         if cursor:
             args += ["-f", f"cursor={cursor}"]
         page = json.loads(gh(*args))["data"]["repository"]["pullRequests"]
