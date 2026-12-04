@@ -1,1 +1,0 @@
-- Verify saved Vendoo edits survive a reload without competing navigation.

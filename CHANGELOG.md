@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1423 — 2026-12-04
+
+- Verify saved Vendoo edits survive a reload without competing navigation.
+
 ## 0.1.1422 — 2026-12-04
 
 - Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
