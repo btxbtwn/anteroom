@@ -132,8 +132,8 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
                'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
                **({'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'true'} if method == 'POST' else {})}
     if method == 'DELETE':
-        _drop_thumbnails(key)
         renditions = with_renditions(key)
+        _drop_thumbnails(key)
         hosted_photo_cache.cache().drop(renditions)
         signed_url_cache().drop(renditions)
     try:
@@ -144,8 +144,8 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
         raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
     if method == 'DELETE':
         # Again after the answer, in case a GET or sign in flight kept it meanwhile.
-        _drop_thumbnails(key)
         renditions = with_renditions(key)
+        _drop_thumbnails(key)
         hosted_photo_cache.cache().drop(renditions)
         signed_url_cache().drop(renditions)
         if response.status_code == 404:
@@ -178,6 +178,8 @@ def remove_objects(keys: list[str], token: str) -> None:
     for start in range(0, len(keys), 1000):
         batch = keys[start:start + 1000]
         drop_keys = _expand_for_drop(batch)
+        for key in batch:
+            _drop_thumbnails(key)
         signed_url_cache().drop(drop_keys)
         try:
             response = _request(
@@ -186,6 +188,8 @@ def remove_objects(keys: list[str], token: str) -> None:
                 timeout=60, json={'prefixes': batch})
         except httpx.HTTPError:
             raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
+        for key in batch:
+            _drop_thumbnails(key)
         hosted_photo_cache.cache().drop(batch)
         signed_url_cache().drop(drop_keys)
         if not response.is_success and response.status_code != 404:
@@ -302,6 +306,7 @@ def _delete_renditions(key: str, token: str) -> None:
     renditions = [rendition_key(key, size) for size in KEPT_THUMB_SIZES]
     _drop_thumbnails(key)
     hosted_photo_cache.cache().drop(renditions)
+    signed_url_cache().drop(renditions)
     try:
         remove_objects(renditions, token)
     except HTTPException:
@@ -460,9 +465,15 @@ class SignedUrlCache:
     """Bounded per-process cache of reusable signed Storage URLs, keyed by ``(owner, key)``.
 
     Reusing the same signed URL across renders, tabs and devices keeps Cloudflare Smart CDN
-    cache keys warm instead of minting a fresh token per request. Entries are evicted on
-    delete and account deletion; a generation counter prevents an in-flight sign from
-    re-populating a key that was dropped concurrently.
+    cache keys warm instead of minting a fresh token per request (1-hour signed TTL, reused
+    while at least 15 minutes remain). Local entries are evicted on delete, photo replacement,
+    rendition cleanup, and account deletion; a generation counter (``_drop_epoch``) prevents
+    an in-flight sign from re-populating a key that was dropped concurrently.
+
+    Provider-side bounds (per Supabase Smart CDN docs): signed token expiry alone does not
+    evict already-cached edge bytes; object deletion triggers Smart CDN invalidation after
+    propagation rather than instantaneous revocation. Clients fetch signed URLs without
+    browser HTTP disk caching and clear seller-scoped caches on sign-out/switch.
     """
 
     def __init__(

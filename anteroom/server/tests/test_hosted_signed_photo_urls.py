@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
-from anteroom.services import hosted_photo_cache, hosted_photos, hosted_storage, service_context
+from anteroom.services import hosted_photos, hosted_storage, service_context
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
@@ -268,6 +268,18 @@ def test_delete_evicts_photo_and_rendition_signed_urls_including_inflight_race(f
     thread.join(5)
     assert not hosted_photos.signed_url_cache().has(ALICE, key)
 
+    # Same generation fence for concurrent account deletion (drop_seller).
+    entered.clear()
+    release.clear()
+    thread = threading.Thread(target=lambda: hosted_photos.signed_url(key, f'token-{ALICE}', owner=ALICE))
+    thread.start()
+    assert entered.wait(5)
+    hosted_photos.signed_url_cache().drop_seller(ALICE)
+    release.set()
+    thread.join(5)
+    assert not hosted_photos.signed_url_cache().has(ALICE, key)
+    fake_storage.on_sign = None
+
 
 def test_hosted_photo_and_thumbnail_routes_issue_reused_signed_urls_and_fallback(
     cloud, signing_keys, fake_storage, monkeypatch,  # noqa: F811
@@ -316,13 +328,23 @@ def test_hosted_photo_and_thumbnail_routes_issue_reused_signed_urls_and_fallback
     assert legacy.headers['cache-control'] == 'private, max-age=31536000, immutable'
     assert legacy.headers.get('vary') == 'Authorization'
 
-    # Upload pre-generates kept renditions (#2710). Remove .t96.jpg to model a photo stored before
-    # that: the first call generates + uploads it and returns JPEG bytes.
+    # Upload pre-generated the kept thumbnail (.t96.jpg, #2710), so the very first signed request hits immediately.
     thumb_key = hosted_photos.rendition_key(stored_key, 96)
+    assert thumb_key in fake_storage.objects
+    pregen_thumb = client.get(f'/api/photos/{photo_id}/thumb?size=96', headers=alice_signed)
+    assert pregen_thumb.status_code == 200
+    assert pregen_thumb.headers['content-type'].startswith(hosted_photos.SIGNED_URL_CONTENT_TYPE)
+    assert pregen_thumb.json()['url'].startswith(
+        f'https://project.supabase.co/storage/v1/object/sign/anteroom-photos/{thumb_key}?token='
+    )
+    assert fake_storage.gets[thumb_key] == 0
+
+    # Legacy photo whose rendition (.t96.jpg) is not yet in Storage: first call generates + uploads it and returns JPEG bytes.
     fake_storage.objects.pop(thumb_key, None)
     hosted_photos._thumbs.clear()
+    hosted_photos.reset_signed_url_cache()
+    from anteroom.services import hosted_photo_cache
     hosted_photo_cache.cache().drop([thumb_key])
-    hosted_photos.signed_url_cache().drop([thumb_key])
     first_thumb = client.get(f'/api/photos/{photo_id}/thumb?size=96', headers=alice_signed)
     assert first_thumb.status_code == 200
     assert first_thumb.headers['content-type'] == 'image/jpeg'
@@ -356,10 +378,21 @@ def test_hosted_photo_and_thumbnail_routes_issue_reused_signed_urls_and_fallback
     assert fallback.headers['cache-control'] == 'no-store'
     fake_storage.sign_status = None
 
-    # Deleting the photo evicts both photo and thumbnail signed URLs.
+    # Deleting the photo evicts both photo and thumbnail signed URLs, and rendition cleanup alone
+    # (_delete_renditions, used when upload pre-generation races a replace) drops rendition signed URLs
+    # without deleting the parent source object.
     assert client.get(photo_url, headers=alice_signed).status_code == 200
     assert client.get(f'/api/photos/{photo_id}/thumb?size=96', headers=alice_signed).status_code == 200
     assert hosted_photos.signed_url_cache().has(ALICE, stored_key)
+    assert hosted_photos.signed_url_cache().has(ALICE, thumb_key)
+    hosted_photos._delete_renditions(stored_key, alice['Authorization'].partition(' ')[2])
+    assert stored_key in fake_storage.objects
+    assert hosted_photos.signed_url_cache().has(ALICE, stored_key)
+    assert not hosted_photos.signed_url_cache().has(ALICE, thumb_key)
+    assert thumb_key not in fake_storage.objects
+    # Re-warm thumb and verify full photo delete evicts both photo and rendition signed URLs.
+    fake_storage.objects[thumb_key] = _jpeg(96, 48)
+    assert client.get(f'/api/photos/{photo_id}/thumb?size=96', headers=alice_signed).status_code == 200
     assert hosted_photos.signed_url_cache().has(ALICE, thumb_key)
     assert client.delete(f'/api/conversations/{identity}/photos/{photo_id}', headers=alice).status_code == 200
     assert not hosted_photos.signed_url_cache().has(ALICE, stored_key)
