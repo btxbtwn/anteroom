@@ -1,0 +1,1 @@
+- Prevent brief 503 errors during hosted updates by keeping the old server open for a short drain window while traffic shifts to the new one, and batch rapid consecutive hosted deploys into fewer updates.

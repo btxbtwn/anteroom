@@ -227,6 +227,11 @@ class HandoffTests(unittest.TestCase):
         steps[-2]["conclusion"] = "success"
         run["id"] = 19
         self.blocked("a newer hosted run exists")
+        run["id"] = 17
+        run["event"] = "workflow_dispatch"
+        self.blocked("normal hosted rollout has not succeeded")
+        run["event"] = "schedule"
+        self.assertEqual(self.run_handoff().returncode, 0)
 
     def test_rollback_missing_readiness_and_production_hold(self):
         original = copy.deepcopy(self.state)

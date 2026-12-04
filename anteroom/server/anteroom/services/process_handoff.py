@@ -3,9 +3,10 @@
 Fly's blue-green deploy starts the new Machine and moves traffic to it before
 it stops the old one. The schedulers assume a newly started process means the
 previous one is gone: they close rounds and mark sends a restart cut off. So
-only the Machine holding the ``schedulers`` lease runs them. When a Machine is
-told to stop, it releases its Mac and Chrome routes at once (its listening
-socket is already closed), and its schedulers start no new marketplace work;
+only the Machine holding the ``schedulers`` lease runs them. When a Machine is told to stop, it marks itself draining and releases its Mac
+and Chrome routes at once (refusing new device claims while the listening
+socket stays open briefly for Fly's blue-green proxy drain), and its schedulers
+start no new marketplace work;
 one already talking to a marketplace gets up to ``DRAIN_GRACE_S`` to finish
 while this Machine keeps renewing the lease. Then it stops its schedulers and
 releases the lease, and the new Machine takes it over within seconds.
@@ -29,7 +30,7 @@ from contextlib import contextmanager
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from anteroom.services.device_routes import clear_route_cache, machine_id, routing_enabled
+from anteroom.services.device_routes import clear_route_cache, machine_id, routing_enabled, set_draining
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ _idle.set()
 
 def begin_draining() -> None:
     """Called from the shutdown signal: hand work over before requests drain."""
+    set_draining(True)
     _draining.set()
 
 
@@ -63,6 +65,7 @@ def draining() -> bool:
 
 
 def reset() -> None:
+    set_draining(False)
     _draining.clear()
     clear_route_cache()
 
@@ -158,7 +161,7 @@ async def lead(engine, starts: dict[str, Callable[[], Callable[[], None]]],
         while not _draining.is_set():
             await renew()
             await asyncio.to_thread(_draining.wait, RENEW_S)
-        # The socket is closed: move the devices now, not after the grace.
+        # New device claims are refused while draining: move the devices now, not after the grace.
         await asyncio.to_thread(release_routes, engine)
         drained = True
         on_drain()

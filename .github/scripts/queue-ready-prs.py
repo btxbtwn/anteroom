@@ -286,9 +286,9 @@ def verify_handoff_release(repo: str, main_sha: str, run_id: int) -> tuple[str, 
     if len(holds) >= 100 or any("pull_request" not in item for item in holds):
         raise ValueError("production is held or its hold state could not be confirmed")
     run = latest_hosted_run(repo, run_id)
-    if (run["event"], run["head_branch"], run["status"], run["conclusion"]) != (
-        "workflow_run", "main", "completed", "success",
-    ):
+    if run["event"] not in {"workflow_run", "schedule"} or (
+        run["head_branch"], run["status"], run["conclusion"],
+    ) != ("main", "completed", "success"):
         raise ValueError("normal hosted rollout has not succeeded")
     jobs = api(repo, f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
     deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]

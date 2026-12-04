@@ -218,13 +218,19 @@ passed on every merge since the commit production runs
 before production even when a later merge's narrower checks pass. The
 automatic branch-update workflow stays disabled.
 
-`Deploy hosted` starts only for a passed CI run of a push to this repository's
-`main`; the event starts the run and nothing more. The run reads `main` and
-GitHub's CI results itself to choose the commit and check the span. It does
-not hold a runner while CI is queued or running on a merge it would ship: it
-ends as **deferred** with a notice naming those commits, having built,
-migrated and rolled out nothing, and the CI run that passes last starts the
-deploy that ships. A failed or cancelled CI run in the span still fails the
+`Deploy hosted` starts for a passed CI run of a push to this repository's
+`main`, on a twice-hourly schedule (`17,47 * * * *`) to sweep batched commits,
+and on manual dispatch; the event starts the run and nothing more. Automatic
+and scheduled runs skip when production already runs the chosen commit or
+deployed within the cooldown (`vars.DEPLOY_COOLDOWN_MINUTES`, default 45
+minutes), reducing cutover churn and `/tmp` photo cache resets during merge
+bursts (#2519); manual `workflow_dispatch` bypasses the cooldown and
+already-deployed check. The run reads `main` and GitHub's CI results itself to
+choose the commit and check the span. It does
+not hold a runner while CI is queued or running on a merge it would ship: automatic and scheduled runs
+end as **deferred** with a notice naming those commits, having built,
+migrated and rolled out nothing, and the CI run that passes last (or the next
+scheduled sweep) starts the deploy that ships. A failed or cancelled CI run in the span still fails the
 deploy and opens the alert issue. That alert comes from the next deploy run a
 passing CI starts (normally the failed merge's own release commit); a failed
 run starts no deploy itself, so **Claude release auto-fix** is the first

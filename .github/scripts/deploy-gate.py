@@ -29,6 +29,7 @@ wait-for-tested-code.py's job.
 from __future__ import annotations
 
 import argparse
+from datetime import UTC, datetime, timedelta
 import json
 import os
 import subprocess
@@ -38,10 +39,75 @@ from pathlib import Path
 
 NOTES_DIR = "changelog.d"
 HOLD_LABEL = "production-hold"
+DEPLOYED_TITLE = "Deployed commit"
+RECORD_STEP_NAME = "Record the deployed commit"
+DEPLOY_RUNS_PAGE = 50
+DEPLOY_RUNS_PAGES = 6
 
 
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def gh_api(path: str):
+    out = subprocess.run(["gh", "api", path], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+
+def is_ancestor(older: str, newer: str) -> bool:
+    if older == newer:
+        return True
+    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], capture_output=True).returncode == 0
+
+
+def _parse_utc(timestamp: str | None) -> datetime | None:
+    if not timestamp:
+        return None
+    parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def last_deployed(
+    repo: str,
+    *,
+    limit: int = DEPLOY_RUNS_PAGE,
+    pages: int = DEPLOY_RUNS_PAGES,
+    max_age: timedelta | None = None,
+    now: datetime | None = None,
+) -> tuple[str | None, datetime | None]:
+    """(sha, completed_at_utc) of the newest successful Deploy hosted run that recorded a Deployed commit."""
+    current = now or datetime.now(UTC)
+    for page in range(1, pages + 1):
+        suffix = f"&page={page}" if page > 1 else ""
+        runs = gh_api(
+            f"repos/{repo}/actions/workflows/deploy-hosted.yml/runs?status=success&per_page={limit}{suffix}"
+        )["workflow_runs"]
+        for run in runs:
+            if max_age is not None:
+                run_ts = _parse_utc(run.get("updated_at") or run.get("created_at"))
+                if run_ts is not None and (current - run_ts) >= max_age:
+                    return None, None
+            for job in gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]:
+                steps = job.get("steps")
+                if isinstance(steps, list) and steps:
+                    if not any(
+                        isinstance(step, dict)
+                        and step.get("name") == RECORD_STEP_NAME
+                        and step.get("conclusion") == "success"
+                        for step in steps
+                    ):
+                        continue
+                for note in gh_api(f"repos/{repo}/check-runs/{job['id']}/annotations"):
+                    if note.get("title") == DEPLOYED_TITLE:
+                        sha = (note.get("message") or "").strip()
+                        if sha:
+                            ts = _parse_utc(
+                                job.get("completed_at") or run.get("updated_at") or run.get("created_at")
+                            )
+                            return sha, ts
+        if len(runs) < limit:
+            return None, None
+    return None, None
 
 
 def has_pending_notes(sha: str) -> bool:
@@ -125,21 +191,61 @@ def main() -> int:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--trigger", required=True, help="The commit whose CI (or dispatch) started this run.")
     parser.add_argument("--hold-label", default=HOLD_LABEL, help="Open issues with this label pause every deploy.")
+    parser.add_argument(
+        "--cooldown-minutes",
+        type=int,
+        default=0,
+        help="Defer automatic deploys when production deployed within this many minutes (0 disables).",
+    )
+    parser.add_argument(
+        "--skip-if-deployed",
+        action="store_true",
+        help="Skip when production already runs the chosen commit (or a descendant of it).",
+    )
     args = parser.parse_args()
+    if args.cooldown_minutes < 0:
+        parser.error("--cooldown-minutes must be >= 0")
 
     trigger = git("rev-parse", args.trigger)
     # A failed lookup stops the run: never deploy without knowing there is no hold.
     holds = open_holds(args.repo, args.hold_label)
     target: str | None = None
+    skip_notice: tuple[str, str] | None = None
     if not holds:
         target, passed = choose(candidates(trigger), has_pending_notes, lambda sha: ci_state(args.repo, sha))
         for line in passed:
             print(line)
+    if target and (args.skip_if_deployed or args.cooldown_minutes > 0):
+        now = datetime.now(UTC)
+        max_age = None if args.skip_if_deployed else timedelta(minutes=args.cooldown_minutes)
+        deployed_sha, deployed_at = last_deployed(args.repo, max_age=max_age, now=now)
+        if args.skip_if_deployed and deployed_sha and is_ancestor(target, deployed_sha):
+            skip_notice = (
+                "Already deployed",
+                f"Production already runs {deployed_sha[:8]} (includes {target[:8]}); nothing new to deploy.",
+            )
+            target = None
+        elif args.cooldown_minutes > 0 and deployed_sha and deployed_at is not None:
+            cooldown = timedelta(minutes=args.cooldown_minutes)
+            elapsed = now - deployed_at
+            if elapsed < cooldown:
+                elapsed_min = max(0, int(elapsed.total_seconds() // 60))
+                remaining_min = max(1, (int((cooldown - elapsed).total_seconds()) + 59) // 60)
+                skip_notice = (
+                    "Deploy batched",
+                    f"Production deployed {elapsed_min}m ago ({deployed_sha[:8]}); deferring {target[:8]} "
+                    f"for ~{remaining_min}m ({args.cooldown_minutes}m cooldown). The next scheduled sweep "
+                    "or a manual workflow_dispatch ships the accumulated batch.",
+                )
+                target = None
     lines = [f"skip={'false' if target else 'true'}"]
     if holds:
         shown = ", ".join(f"#{number}" for number in holds)
         print(f"::warning title=Production hold::Not deploying: {shown} is open with the {args.hold_label} label. "
               "Close it, then run Deploy hosted or wait for the next merge.")
+    elif skip_notice is not None:
+        title, message = skip_notice
+        print(f"::notice title={title}::{message}")
     elif target:
         if target != git("rev-parse", "HEAD"):
             git("checkout", "--quiet", "--detach", target)

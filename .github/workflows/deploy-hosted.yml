@@ -13,6 +13,10 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # Sweeps merges that were batched during a deploy cooldown once the window
+  # ends (off the top of the hour to avoid GitHub Actions :00 queue spikes).
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       reconcile_live_release:
@@ -44,6 +48,7 @@ jobs:
     # choose and check what ships.
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -77,20 +82,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGER: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          DEPLOY_COOLDOWN_MINUTES: ${{ vars.DEPLOY_COOLDOWN_MINUTES || '45' }}
           # Set only on a manual run that asked to record an already-live
           # release: this job then chooses nothing and every later step skips.
           RECONCILE_ONLY: ${{ inputs.reconcile_live_release }}
         # Checks out the newest first-parent commit from the trigger to main's
         # tip that passed CI and has no pending changelog.d/ notes (their
         # "Release Anteroom" commit ships that code). Skips when there is none,
-        # and while an open issue carries the production-hold label.
+        # while an open issue carries the production-hold label, and (for
+        # automatic/scheduled runs) when production already runs the commit or
+        # deployed within the cooldown window. Manual workflow_dispatch always
+        # bypasses the cooldown and already-deployed check.
         run: |
           if [ "$RECONCILE_ONLY" = "true" ]; then
             echo "::notice::Reconcile run: this job deploys nothing; see the reconcile job."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER"
+          cooldown_args=()
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            cooldown_args=(--cooldown-minutes "$DEPLOY_COOLDOWN_MINUTES" --skip-if-deployed)
+          fi
+          python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER" "${cooldown_args[@]}"
           echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Wait for CI on the code being shipped
@@ -98,10 +112,10 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          # A deploy that CI started does not wait for CI that is queued or
-          # running: it ends here as deferred, and the CI run that passes last
-          # starts the deploy that ships. A manual run waits, as before.
-          DEFER: ${{ github.event_name == 'workflow_run' && '--defer-pending' || '' }}
+          # Automatic and scheduled runs do not wait for CI that is queued or
+          # running: they end here as deferred, and the CI run that passes last
+          # (or the next scheduled sweep) ships. A manual run waits, as before.
+          DEFER: ${{ github.event_name != 'workflow_dispatch' && '--defer-pending' || '' }}
         # Every merge since the commit production runs (the last "Deployed
         # commit" notice) must have passed CI: CI on main checks only what each
         # merge changed. A release commit's merge may still be running.
