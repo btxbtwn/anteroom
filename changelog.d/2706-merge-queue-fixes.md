@@ -1,1 +1,0 @@
-- Faster, more reliable internal releases and update checks; no change to how Anteroom works.
