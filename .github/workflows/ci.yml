@@ -102,7 +102,7 @@ jobs:
             # The event's base SHA can predate a release already in that merge.
             python anteroom/scripts/check-changelog.py --base "$(git rev-parse HEAD^1)"
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ] && [ -n "$MERGE_GROUP_BASE" ]; then
-            python anteroom/scripts/check-changelog.py --base "$MERGE_GROUP_BASE"
+            python anteroom/scripts/check-changelog.py --base "$MERGE_GROUP_BASE" --branch main
           else
             python anteroom/scripts/check-changelog.py
           fi

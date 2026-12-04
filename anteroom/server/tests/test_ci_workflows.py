@@ -194,6 +194,8 @@ def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     triggers = workflow("ci.yml")["on"]["pull_request"]["types"]
     assert set(triggers) == {"opened", "synchronize", "reopened", "auto_merge_enabled"}
     assert "merge_group" in workflow("ci.yml")["on"]
+    changelog_step = workflow("ci.yml")["jobs"]["changelog"]["steps"][-1]["run"]
+    assert '--base "$MERGE_GROUP_BASE" --branch main' in changelog_step
 
 
 def test_conflict_autofix_skips_version_release_commits() -> None:
