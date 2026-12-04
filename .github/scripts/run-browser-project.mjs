@@ -4,7 +4,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { projects } from "./browser-project-evidence.mjs";
+import { projects, singleVmJob } from "./browser-project-evidence.mjs";
 import { verifyProjectCollections } from "./verify-browser-evidence.mjs";
 
 export const PROJECT_PORTS = Object.freeze({
@@ -122,6 +122,7 @@ async function main() {
     const result = spawnSync(args[0], args.slice(1), { env: { ...env, ...extra }, stdio: "inherit", timeout: 40 * 60 * 1000 });
     if (result.error || result.status !== 0) throw new Error(`Browser command failed (${result.signal ?? result.status}): ${args[0]}`);
   }
+  const prepareMode = process.env.GITHUB_JOB === singleVmJob ? "prepare-single-vm" : "prepare";
   if (local) {
     writeFileSync(join(directory, "identity-key"), randomBytes(32), { flag: "wx", mode: 0o600 });
     writeFileSync(join(directory, "metadata.json"), JSON.stringify({ kind: "local-profile-only", project, source,
@@ -130,7 +131,7 @@ async function main() {
       playwright: JSON.parse(readFileSync("node_modules/@playwright/test/package.json")).version,
     }), { flag: "wx" });
   } else {
-    run([process.execPath, "../.github/scripts/browser-project-evidence.mjs", "prepare-single-vm", directory, project]);
+    run([process.execPath, "../.github/scripts/browser-project-evidence.mjs", prepareMode, directory, project]);
   }
   run(["npm", "run", "e2e", "--", "--list", "--reporter=../.github/scripts/browser-evidence-reporter.mjs"],
     { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "full.json") });
@@ -187,7 +188,7 @@ async function main() {
   if (!local) {
     // Recheck the source, locks, installed package and execution context after the tests.
     const check = join(root, `post-${project}`);
-    run([process.execPath, "../.github/scripts/browser-project-evidence.mjs", "prepare-single-vm", check, project]);
+    run([process.execPath, "../.github/scripts/browser-project-evidence.mjs", prepareMode, check, project]);
   }
   writeFileSync(join(directory, "timing.json"), JSON.stringify({ project, kind: local ? "local-profile-only" : "github-actions",
     shards: shardCount, started: new Date(started).toISOString(), completed: new Date().toISOString(), elapsedMs: Date.now() - started }), { flag: "wx" });
