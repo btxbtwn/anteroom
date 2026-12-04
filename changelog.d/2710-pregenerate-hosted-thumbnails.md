@@ -1,1 +1,0 @@
-- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.

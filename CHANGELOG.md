@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1432 — 2026-12-04
+
+- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.
+
 ## 0.1.1431 — 2026-12-04
 
 - Added a server-signed remote config endpoint (`/api/bridge-config`) and dedicated extension verifier for safe, non-executable Anteroom Bridge parameters (Poshmark query version tokens and emergency marketplace kill-switches) with bundled offline defaults and per-operation pinning.
