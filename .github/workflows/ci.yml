@@ -412,7 +412,35 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
       - name: Desktop and phone layouts (hosted)
-        run: npm run e2e:hosted
+        run: |
+          mkdir -p e2e/results/hosted "$RUNNER_TEMP/hosted-browser-logs"
+          ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 \
+            PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop \
+            PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop \
+            VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop" \
+            npm run e2e:hosted -- --project=desktop \
+            >"$RUNNER_TEMP/hosted-browser-logs/desktop.log" 2>&1 &
+          pid_desktop=$!
+          ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 \
+            PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone \
+            PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone \
+            VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone" \
+            npm run e2e:hosted -- --project=phone \
+            >"$RUNNER_TEMP/hosted-browser-logs/phone.log" 2>&1 &
+          pid_phone=$!
+          rc_desktop=0
+          rc_phone=0
+          wait "$pid_desktop" || rc_desktop=$?
+          wait "$pid_phone" || rc_phone=$?
+          for project in desktop phone; do
+            echo "::group::Hosted browser project: $project"
+            cat "$RUNNER_TEMP/hosted-browser-logs/$project.log" || true
+            echo "::endgroup::"
+          done
+          if [ "$rc_desktop" -ne 0 ] || [ "$rc_phone" -ne 0 ]; then
+            echo "Hosted browser project exit codes: desktop=$rc_desktop phone=$rc_phone" >&2
+            exit 1
+          fi
       - name: Keep marketplace-session desktop and phone screenshots
         if: always()
         timeout-minutes: 10
