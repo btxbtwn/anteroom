@@ -280,11 +280,13 @@ def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head,
         raise ValueError(f"{FULL} is {actions_checks[FULL]} in GitHub Actions")
 
 
-def verify_handoff_release(repo: str, main_sha: str, run_id: int) -> tuple[str, int]:
+def verify_handoff_release(
+    repo: str, main_sha: str, run_id: int, *, verified_skipped: set[tuple[int, int]] | None = None
+) -> tuple[str, int]:
     holds = api(repo, "issues?state=open&labels=production-hold&per_page=100")
     if len(holds) >= 100 or any("pull_request" not in item for item in holds):
         raise ValueError("production is held or its hold state could not be confirmed")
-    run = latest_hosted_run(repo, run_id)
+    run = latest_hosted_run(repo, run_id, verified_skipped=verified_skipped)
     if run["event"] not in {"workflow_run", "schedule"} or (
         run["head_branch"], run["status"], run["conclusion"],
     ) != ("main", "completed", "success"):
@@ -336,15 +338,49 @@ def _is_skipped_gate_run(repo: str, run: dict) -> bool:
     return all(conclusions.get(step) == "skipped" for step in RELEASE_STEPS)
 
 
-def latest_hosted_run(repo: str, run_id: int) -> dict:
-    runs = api(repo, "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=20")["workflow_runs"]
-    target_index = next((idx for idx, run in enumerate(runs) if run["id"] == run_id), None)
-    if target_index is None:
+HOSTED_RUNS_PAGE = 100
+HOSTED_RUNS_PAGES = 6
+
+
+def latest_hosted_run(
+    repo: str,
+    run_id: int,
+    *,
+    page_size: int = HOSTED_RUNS_PAGE,
+    pages: int = HOSTED_RUNS_PAGES,
+    verified_skipped: set[tuple[int, int]] | None = None,
+) -> dict:
+    newer: list[dict] = []
+    target: dict | None = None
+    for page in range(1, pages + 1):
+        suffix = f"&page={page}" if page > 1 else ""
+        runs = api(
+            repo, f"actions/workflows/deploy-hosted.yml/runs?branch=main&per_page={page_size}{suffix}"
+        )["workflow_runs"]
+        for run in runs:
+            if run["id"] == run_id:
+                target = run
+                break
+            newer.append(run)
+        if target is not None or len(runs) < page_size:
+            break
+    if target is None:
         raise ValueError("selected release is missing or a newer hosted run exists")
-    for newer in runs[:target_index]:
-        if not _is_skipped_gate_run(repo, newer):
+    for run in newer:
+        key = (int(run["id"]), int(run["run_attempt"]))
+        if (
+            verified_skipped is not None
+            and key in verified_skipped
+            and run.get("event") in {"workflow_run", "schedule"}
+            and (run.get("head_branch"), run.get("status"), run.get("conclusion"))
+            == ("main", "completed", "success")
+        ):
+            continue
+        if not _is_skipped_gate_run(repo, run):
             raise ValueError("selected release is missing or a newer hosted run exists")
-    return runs[target_index]
+        if verified_skipped is not None:
+            verified_skipped.add(key)
+    return target
 
 
 def dry_run_handoff(args, revision_parents) -> int:
@@ -353,12 +389,15 @@ def dry_run_handoff(args, revision_parents) -> int:
         main_head = head_revision(Path(args.versions)) if main_sha == checkout_commit() else None
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
                                  main_head, revision_parents)
-        version, attempt = verify_handoff_release(args.repo, main_sha, args.release_run)
+        verified_skipped: set[tuple[int, int]] = set()
+        version, attempt = verify_handoff_release(
+            args.repo, main_sha, args.release_run, verified_skipped=verified_skipped
+        )
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
                                  main_head, revision_parents)
         if api(args.repo, "commits/main")["sha"] != main_sha:
             raise ValueError("main moved during the check")
-        live_run = latest_hosted_run(args.repo, args.release_run)
+        live_run = latest_hosted_run(args.repo, args.release_run, verified_skipped=verified_skipped)
         if (live_run["run_attempt"], live_run["status"], live_run["conclusion"]) != (attempt, "completed", "success"):
             raise ValueError("the hosted attempt changed during the check")
     except subprocess.CalledProcessError as error:
