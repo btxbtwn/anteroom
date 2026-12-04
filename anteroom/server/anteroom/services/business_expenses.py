@@ -3,11 +3,12 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, WithJsonSchema, model_validator
-from sqlalchemy import select
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.models.business_expense import BusinessExpense
+from anteroom.services.inventory_labels import MAX_LABEL_LENGTH
 
 Category = Literal[
     "inventory_purchases", "sourcing_transportation", "shipping_supplies", "shipping_labels",
@@ -28,11 +29,30 @@ class ExpenseInput(BaseModel):
     distance_unit: Literal["mi", "km"] | None = None
     mileage_rate_cents: DecimalText | None = Field(default=None, gt=0, max_digits=12, decimal_places=6)
     origin_destination: str | None = Field(default=None, max_length=512)
+    label: str | None = Field(default=None, max_length=MAX_LABEL_LENGTH)
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def validate_label(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Label must be text.")
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Label must not be blank.")
+        if len(cleaned) > MAX_LABEL_LENGTH:
+            raise ValueError(f"Label must be at most {MAX_LABEL_LENGTH} characters.")
+        if "," in cleaned:
+            raise ValueError("Label cannot contain a comma.")
+        return cleaned
 
     @model_validator(mode="after")
     def validate_trip(self) -> Self:
         if self.amount_cents == 0:
             raise ValueError("Amount must be non-zero.")
+        if self.label is not None and self.category != "inventory_purchases":
+            raise ValueError("Labels can only be attached to inventory purchase expenses.")
         fields = (self.distance, self.distance_unit, self.mileage_rate_cents)
         if self.category != "mileage":
             if any(value is not None for value in (*fields, self.origin_destination)):
@@ -65,10 +85,15 @@ def round_cents(amount: Decimal) -> int:
     return int(amount.to_integral_value(rounding=ROUND_HALF_UP))
 
 
-def entries(start: date, end: date, category: Category | None = None):
+def entries(start: date, end: date, category: Category | None = None, label: str | None = None):
     query = select(BusinessExpense).where(BusinessExpense.incurred_date.between(start, end))
     if category is not None:
         query = query.where(BusinessExpense.category == category)
+    if label is not None and label.strip():
+        query = query.where(
+            BusinessExpense.label.is_not(None),
+            func.lower(BusinessExpense.label) == label.strip().lower(),
+        )
     return query.order_by(BusinessExpense.incurred_date.desc(), BusinessExpense.id.desc())
 
 

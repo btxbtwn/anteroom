@@ -438,8 +438,9 @@ Follow **How to Work on a Change** in `AGENTS.md` for each bug:
   bug with reproduction steps instead.
 - Before opening a PR, check open PRs and issues for the same bug. Do not
   duplicate one.
-- Queue a fix PR to merge itself (`gh pr merge <n> --auto --merge`) only
-  when all of these hold:
+- Apply `hold-merge` before marking a fix PR ready for review. Send it to
+  the release coordinator for the [protected handoff](ci.md#protected-merge-and-release-handoff)
+  only when all of these hold:
   - it has a test that failed before the fix and passes after, both runs
     recorded in the PR;
   - it changes nothing in publishing, delisting or marketplace actions

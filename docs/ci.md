@@ -30,16 +30,22 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+Independent PRs can run useful checks concurrently. A manual CI run against
+one held branch provides evidence for its exact head without enabling merge
+or deployment. Use the protected PR run as the merge gate. CI cancels
+superseded runs of the same PR only. Push CI on `main` runs to completion
+for each commit.
+
 Merging and releasing to production are separate steps. `Deploy hosted` ships
 the newest commit on `main` that passed CI, and its first step
 (`.github/scripts/deploy-gate.py`) skips the run while an open issue carries
 the `production-hold` label: nothing is built, migrated or rolled out, and the
 run's summary names the issue. To hold production, open an issue with that
-label and say why; do not disable auto-merge on PRs for it. Closing the issue
-lifts the hold. The run that found the hold has already finished, so the next
-merge's CI deploys, or run **Deploy hosted** by hand to ship at once. If the
-hold cannot be read, the run fails instead of deploying. A label on a pull
-request is not a hold.
+label and say why. The coordinator keeps the next PR held until there is a
+verified rollout. Closing the issue lifts the deploy hold. For a release
+already waiting on `main`, the release owner follows the hosted runbook to
+resume it. If the hold cannot be read, the run fails instead of deploying.
+`hold-merge` on a pull request controls queuing for that PR.
 
 The hold covers the hosted deploy only. The Chrome Web Store upload, the
 Version workflow and the macOS release build still start on merge. The
@@ -72,8 +78,8 @@ pinned to the head it read) when all of these hold:
 It never merges directly, pushes, edits a PR or resolves a thread, and its run
 summary gives the reason for every PR it left alone. The Claude auto-fix bot
 still pauses auto-merge before it pushes a fix and leaves it off; this workflow
-queues the PR again once the fixed head passes the same checks. Put
-`hold-merge` on a PR that must wait for the owner.
+can queue the PR again once the fixed head passes the same checks. Keep
+`hold-merge` on every waiting PR until the coordinator selects its head.
 
 It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
 (pull requests and contents: read and write) kept in the `merge-lane`
@@ -89,7 +95,7 @@ leaves two migration heads and stops the hosted deploy. The workflow queues
 one only when no queued PR adds a revision and its `down_revision` is `main`'s
 head, lowest PR number first. A queued PR with more files than one page counts
 as adding one, and if `main` moved while the pass was running, revision PRs
-wait for the next pass. Agents follow the same rule when queuing by hand.
+wait for the next pass. The coordinator follows the same rule for a manual handoff.
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
@@ -99,7 +105,7 @@ every backend module.
 
 ## Deploy-sensitive pull requests
 
-Most PRs change what the app does and merge independently. A PR is
+Independent PRs can be prepared and tested in parallel. A PR is
 **deploy-sensitive** when merging it changes how production is tested, built,
 migrated or rolled out:
 
@@ -111,39 +117,51 @@ migrated or rolled out:
 - hosted capacity, connections, workers or storage
   ([docs/hosted-production.md](hosted-production.md)).
 
-These go **one active, one next**:
+## Protected merge and release handoff
 
-- **Active:** at most one deploy-sensitive PR is queued at a time. Its owner
-  stays with it until all of these are true, then says so in a comment on the
-  next PR: it merged; `CI` passed on its merge commit on `main`; `Deploy
-  hosted` shipped it (the run's `Deployed commit` notice, and
-  `https://myanteroom.com/api/health` reports that version); and
-  `/api/ready` answers 200.
-- **Next:** at most one more is prepared: Quick checks green, review findings
-  answered, and labelled `hold-merge` so the lane does not queue it. Its
-  description says what it waits for. After the hand-off its owner merges
-  `origin/main` only if the two overlap (a revision is re-parented on `main`'s
-  new head), removes the label, and becomes the active owner.
-- **Everything else deploy-sensitive** waits as an issue, or as a PR labelled
-  `hold-merge` that nobody is running full suites for.
+Keep one protected auto-merge request active. Apply `hold-merge` to
+every PR targeting `main` before it is ready for review, including ordinary
+product and docs PRs. If the opening tool cannot set labels, apply the hold
+while the PR is a draft and then mark it ready. Owners can validate held PRs
+in parallel. The existing queue workflow can arm multiple eligible, unheld
+PRs. Only the release coordinator clears the single selected PR's hold.
 
-Put `hold-merge` on a deploy-sensitive PR when you open it, and take it off
-only when it becomes the active one. The **Queue ready pull requests** workflow
-enforces one case by itself (one queued Alembic revision); the label is what
-keeps the rest in order. Ordinary PRs are not limited by this rule and keep
-merging around the active one.
+1. Name one owning person or thread, a linked issue, and any dependency or
+   rollout risk on each PR. Send new failures to that owner. Prefer a small,
+   self-contained PR and a squash merge through protected auto-merge when
+   selected by the coordinator. The existing queue workflow uses merge
+   commits. Both methods put one first-parent commit per PR on `main`.
+2. Before handing off, confirm the next PR's exact head, Quick and Linked
+   issue checks, independent review and open findings, mergeability,
+   dependencies and local or branch CI evidence. Update its branch for
+   a conflict, failed check or needed dependency. Keep substantive holds
+   until resolved. Release only the operational hold for the selected PR.
+3. Record the actual merge SHA and time. For the prior handoff, verify push
+   CI on the merge, then verify the normal hosted deploy from its
+   `Deployed commit` notice. Confirm the live app version and `/api/ready`,
+   check the app and worker groups are started on the expected image, and
+   confirm the isolated synthetic seller saved and reopened its draft. These
+   are existing steps in [Deploy hosted](../.github/workflows/deploy-hosted.yml).
+   Use [the hosted release runbook](../deploy/fly/README.md#hosted-release-owner)
+   for role checks, rollout failures, and rollback. A skipped deploy or a
+   healthy older version leaves the handoff pending.
+4. Keep the next PR held while a required check fails, production is held,
+   or the rollout fails or rolls back. Record the blocker and the existing
+   owner's next action. If the waiting PR is already armed, disable its
+   auto-merge and record why. Once the normal rollout is verified, hand off
+   to the next eligible PR.
 
-Each deploy-sensitive PR's description names its **owner** (the thread, agent
-or person who will stay with it), its issue, what it must merge after, the
-checks run on its current head, and the next step or blocker. One owner per
-PR: when its checks fail, go back to the owning thread rather than starting
-another agent on the same failure.
+Record these intervals with the PR head, run/attempt IDs and deployed commit:
 
-When a gate goes red (`CI` on `main` fails on the active PR's merge, or
-`Deploy hosted` fails), the active owner handles it and the next PR keeps its
-label. To stop production from changing meanwhile, open a `production-hold`
-issue; do not disable auto-merge on unrelated PRs. If the next PR was already
-queued, disable its auto-merge and say why in a comment.
+| Interval | Start and end |
+| --- | --- |
+| Required CI elapsed | Protected PR CI run created to the successful required `CI` check completed. Record runner queue time separately where available. |
+| Green to merge | Required `CI` check completed to GitHub's merge timestamp. |
+| Merge to healthy | GitHub's merge timestamp to verified app and worker rollout and successful draft save/reopen. |
+
+Compare these intervals across a small batch and record retries, holds and
+gaps in ownership. Leave unfinished intervals open. A PR can be merged
+while its hosted release is still pending.
 
 ## Job selection
 

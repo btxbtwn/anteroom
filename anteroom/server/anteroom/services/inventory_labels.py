@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
 from anteroom.repositories.queries import ConversationRepo
 from anteroom.services.vendoo_import import merge_notes, parse_notes, split_vendoo_labels
@@ -77,7 +78,11 @@ def label_counts(db: Session) -> list[dict[str, Any]]:
 
 
 def _rewrite(db: Session, label: Any, replacement: str | None) -> dict[str, Any]:
-    """Replace (or with ``None`` remove) ``label`` on every item, in the caller's one transaction."""
+    """Replace (or with ``None`` remove) ``label`` on every item, in the caller's one transaction.
+
+    When renaming (``replacement is not None``), matching ``BusinessExpense.label`` rows are
+    updated in the same transaction so linked purchase expenses stay attached to the label.
+    """
     target = _clean(label, "label").casefold()
     repo = ConversationRepo(db)
     changed: list[str] = []
@@ -93,10 +98,25 @@ def _rewrite(db: Session, label: Any, replacement: str | None) -> dict[str, Any]
         repo.write_notes(conv.id, merge_notes(conv.notes, {"vendooLabels": ", ".join(updated)}),
                          bump_updated_at=False, commit=False)
         changed.append(conv.id)
-    if not changed:
+    expenses_changed = 0
+    if replacement is not None:
+        exp_query = (
+            select(BusinessExpense)
+            .where(BusinessExpense.label.is_not(None))
+            .order_by(BusinessExpense.id)
+            .with_for_update()
+        )
+        for expense in db.scalars(exp_query).all():
+            if expense.label and expense.label.strip().casefold() == target:
+                expense.label = replacement
+                expenses_changed += 1
+    if not changed and not expenses_changed:
         raise LabelError(f"No item has the label {label!r}.")
     db.commit()
-    return {"items_changed": len(changed), "conversation_ids": changed[:_LISTED_IDS]}
+    result: dict[str, Any] = {"items_changed": len(changed), "conversation_ids": changed[:_LISTED_IDS]}
+    if replacement is not None:
+        result["expenses_changed"] = expenses_changed
+    return result
 
 
 def rename_label(db: Session, label: Any, new_label: Any) -> dict[str, Any]:

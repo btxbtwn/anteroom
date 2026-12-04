@@ -6,6 +6,55 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1415 — 2026-12-03
+
+- Cut repeated hosted shop refreshes during draft generation, marketplace jobs, and automated promotion rounds so open tabs stay responsive and use much less database bandwidth.
+
+## 0.1.1414 — 2026-12-03
+
+- Clicking **Review duplicates** in Today → Needs attention now opens a side-by-side comparison popup showing both flagged listings' photos and details, where you can merge them, mark them as not duplicates, or open either listing instead of navigating to Listings settings.
+
+## 0.1.1413 — 2026-12-03
+
+- Inventory search no longer reports sold-out items as live on the marketplace where they sold.
+
+## 0.1.1412 — 2026-12-03
+
+- Clicking the current page in the navigation rail now keeps that page open.
+
+## 0.1.1411 — 2026-12-03
+
+- Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.
+
+## 0.1.1410 — 2026-12-03
+
+- Hosted Inventory, Analytics and Sales Ledger read fewer rows when building your shop. Profit & Loss shares repeated requests for the same report.
+
+## 0.1.1409 — 2026-12-03
+
+- Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
+
+## 0.1.1408 — 2026-12-03
+
+- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
+
+## 0.1.1407 — 2026-12-03
+
+- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
+- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.
+
+## 0.1.1406 — 2026-12-03
+
+- Hosted listing generation and scheduled automations now cache per-seller learned field options in memory and read compact listing projections instead of full listing documents, cutting repeated database transfers.
+
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
+## 0.1.1404 — 2026-12-03
+
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.
+
 ## 0.1.1403 — 2026-12-03
 
 - Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.

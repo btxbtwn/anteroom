@@ -547,16 +547,16 @@ def test_inventory_list_closes_the_seller_session_before_returning(monkeypatch):
 
     closed = []
 
-    class Result:
+    class Result(list):
         def all(self):
-            return []
+            return list(self)
 
     class DB:
         def scalars(self, *_args, **_kwargs):
             return Result()
 
         def execute(self, *_args, **_kwargs):
-            return []
+            return Result()
 
         def rollback(self):
             return None
@@ -571,11 +571,7 @@ def test_inventory_list_closes_the_seller_session_before_returning(monkeypatch):
         def reconcile_item_statuses(self, conversations, notes, statuses):
             assert conversations == []
             assert notes == statuses == {}
-            return None
-
-        def current_revision_ids(self):
-            assert closed == []
-            return {}
+            return False
 
     def unsent_edits(db, conversations, revisions, **_kwargs):
         assert closed == []
@@ -584,11 +580,10 @@ def test_inventory_list_closes_the_seller_session_before_returning(monkeypatch):
         return set()
 
     monkeypatch.setattr('anteroom.services.unsent_edits.unsent_edits', unsent_edits)
-    monkeypatch.setattr('anteroom.repositories.queries.ConversationRepo', Repo)
+    monkeypatch.setattr(hosted_workspace, 'ConversationRepo', Repo)
     from anteroom.services.inventory_analytics import AnalyticsInputs
     monkeypatch.setattr('anteroom.services.inventory_analytics.read_analytics_inputs',
                         lambda _db: AnalyticsInputs({}, {}, [], {}, {}))
-    monkeypatch.setattr('anteroom.services.sales_records.read_sale_lines', lambda _db: [])
     assert hosted_workspace.inventory_response(DB()) == []
     assert closed == ['closed']
 

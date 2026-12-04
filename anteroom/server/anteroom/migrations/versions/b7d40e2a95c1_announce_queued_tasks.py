@@ -4,7 +4,7 @@ Postgres sends ``pg_notify('anteroom_task_queued', '')`` when a queued task is
 inserted, on commit of the writing transaction; see services/task_signals.py.
 
 Revision ID: b7d40e2a95c1
-Revises: 5d83c1a9f4e2
+Revises: b4e2d9c71a05
 Create Date: 2026-12-01 12:00:00.000000
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from alembic import op
 
 
 revision = 'b7d40e2a95c1'
-down_revision = '5d83c1a9f4e2'
+down_revision = 'b4e2d9c71a05'
 branch_labels = None
 depends_on = None
 

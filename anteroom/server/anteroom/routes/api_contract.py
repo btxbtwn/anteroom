@@ -37,6 +37,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("get", "/api/analytics/offers"),
     ("get", "/api/analytics/offers/log"),
     ("get", "/api/business-expenses"),
+    ("get", "/api/business-expenses/label-costs"),
     ("post", "/api/business-expenses"),
     ("put", "/api/business-expenses/{expense_id}"),
     ("delete", "/api/business-expenses/{expense_id}"),

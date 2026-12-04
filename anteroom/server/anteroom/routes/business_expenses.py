@@ -2,28 +2,35 @@
 from datetime import UTC, date, timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from anteroom.database import get_db
 from anteroom.models.business_expense import BusinessExpense
-from anteroom.services import expense_csv, profit_and_loss, sales_ledger
+from anteroom.services import expense_csv, label_costs, profit_and_loss, sales_ledger
 from anteroom.services.business_expenses import (
     Category, Expense, ExpenseInput, ExpenseUpdate, MileageAmount, MileageInput, entries, mileage, save,
 )
 
 router = APIRouter(prefix="/api/business-expenses", tags=["business-expenses"])
+hosted_router = APIRouter(prefix="/api/business-expenses", tags=["business-expenses"])
 
 
 @router.get("")
-def list_expenses(start: date, end: date, category: Category | None = None, page: int = Query(1, ge=1, le=1_000_000),
+def list_expenses(start: date, end: date, category: Category | None = None, label: str | None = None,
+                  page: int = Query(1, ge=1, le=1_000_000),
                   db: Session = Depends(get_db, scope="function")) -> list[Expense]:
     if end < start:
         raise HTTPException(422, "End date must be on or after start date.")
-    rows = db.scalars(entries(start, end, category).limit(50).offset((page - 1) * 50))
+    rows = db.scalars(entries(start, end, category, label).limit(50).offset((page - 1) * 50))
     return [Expense.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.get("/label-costs")
+def get_label_costs(db: Session = Depends(get_db, scope="function")) -> label_costs.LabelCostsResponse:
+    return label_costs.label_costs_response(db)
 
 
 @router.post("/mileage")
@@ -70,14 +77,32 @@ def profit_report(start: date, end: date, mode: profit_and_loss.AccountingMode =
                   db: Session = Depends(get_db, scope="function")) -> list[profit_and_loss.CurrencyReport]:
     after = after.astimezone(UTC) if after else None
     before = before.astimezone(UTC) if before else None
+    return _profit_report(db, start, end, mode, after, before)
+
+
+def _profit_report(db: Session, start: date, end: date, mode: profit_and_loss.AccountingMode,
+                   after: AwareDatetime | None, before: AwareDatetime | None, *,
+                   release: bool = False) -> list[profit_and_loss.CurrencyReport]:
     if ((after and after.date() != start)
             or (before and (before - timedelta(microseconds=1)).date() != end)
             or (after and before and after >= before)):
         raise HTTPException(422, "Choose date and time boundaries for the same reporting period.")
     try:
-        return profit_and_loss.report(db, start, end, mode, after=after, before=before)
+        return profit_and_loss.report(db, start, end, mode, after=after, before=before, release=release)
     except sales_ledger.LedgerError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+@hosted_router.get("/profit-and-loss")
+async def hosted_profit_report(request: Request, start: date, end: date,
+                               mode: profit_and_loss.AccountingMode = "accrual",
+                               after: AwareDatetime | None = None,
+                               before: AwareDatetime | None = None) -> list[profit_and_loss.CurrencyReport]:
+    after = after.astimezone(UTC) if after else None
+    before = before.astimezone(UTC) if before else None
+    return await request.app.state.seller_reads.read(
+        f"profit:{start}:{end}:{mode}:{after}:{before}",
+        lambda db: _profit_report(db, start, end, mode, after, before, release=True))
 
 
 @router.get("/profit-and-loss.csv")

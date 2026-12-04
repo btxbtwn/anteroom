@@ -141,12 +141,16 @@ def finish(task_id, token, *, error=None):
         ).values(status='failed' if error else 'completed', error=error,
                  lease_token=None, leased_until=None, updated_at=func.now())
             .returning(BackgroundTask.id, BackgroundTask.conversation_id)).first()
-        if finished is not None and finished.conversation_id is not None:
+        if finished is None:
+            db.rollback()
+            raise _lost(db, task_id)
+        if finished.conversation_id is not None:
             db.execute(update(Conversation).where(Conversation.id == finished.conversation_id, Conversation.status == 'in_progress')
                        .values(status='draft'))
+        # The task has settled; drop the lease marker so this terminal commit
+        # announces `listings` once to every open tab.
+        db.info.pop('background_lease', None)
         db.commit()
-        if finished is None:
-            raise _lost(db, task_id)
 
 
 def expire_unclaimed(db, task_id):

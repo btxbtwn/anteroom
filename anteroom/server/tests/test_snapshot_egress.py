@@ -1,5 +1,7 @@
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import event
@@ -59,6 +61,7 @@ WHOLE_SHOP_SNAPSHOTS = (
     ('analytics', '/api/analytics?range=30d'),
     ('overview', '/api/analytics/overview?start=2026-06-01&end=2026-11-29'),
     ('ledger', '/api/sales-ledger?start=2026-06-01&end=2026-11-29&q=&attention=all&sort=newest&page=1'),
+    ('profit', '/api/business-expenses/profit-and-loss?start=2026-06-01&end=2026-11-29&mode=cash'),
 )
 
 
@@ -86,6 +89,9 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
                   for table in re.findall(r'\b(?:FROM|JOIN|UPDATE|INTO)\s+"?(\w+)', statement, re.IGNORECASE)}
         read_topics = {TOPIC_BY_TABLE[table] for table in tables if table in TOPIC_BY_TABLE}
         assert read_topics - {None} == set(hosted_read_snapshots._SIDEBAR_TOPICS[name])
+        if name in ('analytics', 'ledger', 'profit'):
+            sales = [statement for statement in statements if 'FROM marketplace_sales' in statement]
+            assert len(sales) == 1 and 'JOIN conversations' in sales[0]
 
 
 # A shop the size the hosting audit measured: 1,400 items whose notes carry
@@ -383,6 +389,10 @@ def test_the_inventory_build_uses_its_own_version_for_the_analytics_read(cloud, 
     assert len([statement for statement in statements if 'FROM seller_changes' in statement]) == 2
     # And no second read of the sales ledger with item titles.
     assert not [statement for statement in statements if 'FROM marketplace_sales LEFT OUTER JOIN' in statement]
+    # Reconciliation and the response use the same conversation entities.
+    assert sum(statement.startswith('SELECT conversations.id, conversations.title, conversations.status, '
+                                    'conversations.box_id, conversations.stock_location_id')
+               for statement in statements) == 1
     client.app.state.seller_reads.completed.clear()
     again, response = _statements(engine, lambda: client.get('/api/conversations', headers=auth))
     assert response.status_code == 200
@@ -400,20 +410,81 @@ REPEATED_READS = (
 # (252 KB, every sale). The others already sent the feed only (3 to 12 rows).
 
 
-def test_every_repeated_whole_shop_read_costs_a_version_check(cloud, signing_keys):  # noqa: F811
+def test_every_repeated_whole_shop_read_costs_a_version_check(cloud, signing_keys, monkeypatch):  # noqa: F811
     client, engine = cloud
     auth = headers(signing_keys)
     _seed_shop(engine)
     sent = {}
+    now = [0.]
+    monkeypatch.setattr(hosted_read_snapshots, 'monotonic', lambda: now[0])
     for path in REPEATED_READS:
         # The first read also settles one-time archive work.
         for _ in range(2):
             assert client.get(path, headers=auth).status_code == 200
+        if path.startswith('/api/sales-ledger'):
+            now[0] += 61  # Explicit date ranges have no time-based refresh.
         sent[path], status = _bytes_sent(engine, lambda path=path: client.get(path, headers=auth).status_code)
         assert status == 200
     print('\n'.join(f'repeat {path}: {value["rows"]} rows, {value["bytes"]} bytes' for path, value in sent.items()))
     # The change feed and the busy items, never the shop's rows.
     assert {path: value for path, value in sent.items() if value['rows'] > 15 or value['bytes'] > 1000} == {}
+
+
+def test_concurrent_profit_reads_share_a_build_and_see_committed_expenses(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from anteroom.services import profit_and_loss
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    bob = headers(signing_keys, BOB)
+    path = '/api/business-expenses/profit-and-loss?start=2026-06-01&end=2026-11-29'
+    _seed_shop(engine)
+    assert client.get('/api/conversations', headers=alice).status_code == 200  # Finish the one-time archive.
+    entered, checked, release = threading.Event(), threading.Event(), threading.Event()
+    builds, checks = [], []
+    original_report = profit_and_loss.report
+    original_version = hosted_read_snapshots._version
+
+    def report(db, *args, **kwargs):
+        if db.user_id == USER_ID:
+            builds.append(1)
+            entered.set()
+            assert release.wait(10)
+        return original_report(db, *args, **kwargs)
+
+    def version(context, name):
+        result = original_version(context, name)
+        if context.seller_id == USER_ID:
+            checks.append(1)
+            if len(checks) == 4:
+                checked.set()
+        return result
+
+    monkeypatch.setattr(profit_and_loss, 'report', report)
+    monkeypatch.setattr(hosted_read_snapshots, '_version', version)
+    with ThreadPoolExecutor(4) as pool:
+        futures = [pool.submit(client.get, path, headers=alice)]
+        try:
+            assert entered.wait(10)
+            futures.extend(pool.submit(client.get, path, headers=alice) for _ in range(3))
+            assert checked.wait(10)
+            other = client.get(path, headers=bob)
+            assert other.status_code == 200 and other.json() == []
+        finally:
+            release.set()
+        responses = [future.result(timeout=10) for future in futures]
+    assert all(response.status_code == 200 for response in responses)
+    before = responses[0].json()
+    assert before and all(response.json() == before for response in responses)
+    assert builds == [1]
+    expense = client.post('/api/business-expenses', headers=alice, json={
+        'incurred_date': '2026-07-01', 'category': 'shipping_supplies', 'amount_cents': 1234,
+    })
+    assert expense.status_code == 201, expense.text
+    updated = client.get(path, headers=alice)
+    assert updated.status_code == 200
+    usd = next(report for report in updated.json() if report['currency'] == 'USD')
+    assert {'label': 'Operating Expenses', 'amount_cents': 1234} in usd['lines']
+    assert client.get(path, headers=bob).json() == []
 
 
 def test_photos_and_job_progress_rebuild_only_the_screens_that_show_them(cloud, signing_keys, monkeypatch):  # noqa: F811

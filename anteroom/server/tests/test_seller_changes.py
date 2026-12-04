@@ -15,6 +15,9 @@ from anteroom.models.seller_change import TOPIC_BY_TABLE, SellerChange
 from anteroom.models.user_preference import UserPreference
 from anteroom.services import schema_migrations
 from anteroom.services.hosted_database import SellerDatabaseSession
+# Loaded at app start: its first import inside a commit's after_commit hook
+# would register Session listeners while SQLAlchemy is iterating them.
+import anteroom.services.native_marketplaces  # noqa: F401, E402
 
 ALICE = str(uuid.uuid4())
 BOB = str(uuid.uuid4())
@@ -281,3 +284,195 @@ def test_a_stamp_alone_announces_nothing_and_a_seller_visible_change_still_does(
         db.get(MarketplaceSale, "sale").order_status = "cancelled"
         db.commit()
     assert changed_at("sales") > sales
+
+
+def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_changes(feed_engine):
+    """Progress events, schema-only saves, and leased intermediate generation steps stay quiet (#2651)."""
+    from collections import Counter
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.background_task import BackgroundTask
+    from anteroom.models.job import Job, JobEvent
+    from anteroom.models.listing_promotion import ListingPromotion
+    from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
+    from anteroom.services import listing_persistence, native_contract, promotion_automations
+
+    def changed_at(topic):
+        with Session(feed_engine) as db:
+            return db.scalar(select(SellerChange.changed_at).where(SellerChange.user_id == ALICE, SellerChange.topic == topic))
+
+    # 1. JobEvent writes do not announce "jobs"; Job writes still do.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(Conversation(id="coat", title="Coat"))
+        db.flush()
+        db.add(Job(id="job-1", conversation_id="coat", approved_revision_id="", listing_snapshot={}, status="dispatched", current_step="send"))
+        db.commit()
+    jobs_at = changed_at("jobs")
+    assert jobs_at is not None
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(JobEvent(id="ev-1", job_id="job-1", sequence=1, event_type="native_progress", step="send", payload={"label": "Working"}))
+        db.commit()
+    assert changed_at("jobs") == jobs_at
+
+    # 2. Foreground native_schema saves that advance current_revision_id announce `listings`
+    # so other open editors stay in sync; leased generation steps (including native_schema) stay quiet.
+    base_listing = {"title": "Wool Coat", "price": 50, "category_path": "Women > Coats"}
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        first_rev = listing_persistence.save_revision(db, "coat", base_listing, "user_form")
+        assert "quiet_changes" not in db.info
+    listings_at = changed_at("listings")
+    assert listings_at is not None
+
+    schema_only = {**base_listing, native_contract.KEY: {"poshmark": {"fields": [{"key": "brand"}]}}}
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        rev = listing_persistence.save_revision(
+            db, "coat", schema_only, "native_schema", parent_revision_id=first_rev.id, expected_revision_id=first_rev.id,
+        )
+        assert "quiet_changes" not in db.info
+    assert changed_at("listings") > listings_at
+
+    # During an active background generation lease, intermediate steps (including native_schema) stay quiet.
+    lease_token = "lease-token-1"
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(BackgroundTask(
+            id="task-1", conversation_id="coat", kind="generate", status="running",
+            payload={}, lease_token=lease_token, leased_until=datetime.now(UTC) + timedelta(minutes=5),
+        ))
+        db.commit()
+    listings_at = changed_at("listings")
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.info["background_lease"] = ("task-1", lease_token)
+        from anteroom.repositories.queries import ConversationRepo
+        ConversationRepo(db).add_message("coat", "assistant", "Analyzing photos...")
+        for src, next_price in (("category_analysis", 50), ("native_schema", 50), ("model", 51), ("native_categories", 52), ("native_fields", 53)):
+            rev = listing_persistence.save_revision(
+                db, "coat", {**schema_only, "price": next_price}, src,
+                parent_revision_id=rev.id, expected_revision_id=rev.id,
+            )
+            assert "quiet_changes" not in db.info
+    assert changed_at("listings") == listings_at
+
+    # Terminal completion of the leased task announces `listings` once.
+    from anteroom.services import background_tasks, service_context
+
+    def _leased_session():
+        s = SellerDatabaseSession(bind=feed_engine, user_id=ALICE)
+        s.info["background_lease"] = ("task-1", lease_token)
+        return s
+
+    ctx = service_context.ServiceContext(
+        seller_id=ALICE, session_factory=_leased_session,
+        settings=None, secrets=None, photos=None,  # type: ignore[arg-type]
+    )
+    with service_context.use(ctx):
+        background_tasks.finish("task-1", lease_token)
+    assert changed_at("listings") > listings_at
+    listings_at = changed_at("listings")
+
+    # A normal user_form edit still announces immediately.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        listing_persistence.save_revision(
+            db, "coat", {**schema_only, "price": 60}, "user_form",
+            parent_revision_id=rev.id, expected_revision_id=rev.id,
+        )
+        assert "quiet_changes" not in db.info
+    assert changed_at("listings") > listings_at
+
+    # 3. Routine per-item promotion automation writes and empty rounds stay quiet; real sends/pauses announce.
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(PromotionAutomation(
+            id="auto-1", marketplace="poshmark", action="offer", name="Poshmark offers",
+            enabled=True, discount_percent=10, next_run_at=now - timedelta(minutes=1),
+        ))
+        db.commit()
+    auto_at = changed_at("automations")
+    assert auto_at is not None
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        started = promotion_automations._begin_round(db, "auto-1", now, None, None)
+        assert started is not None
+        assert "quiet_changes" not in db.info
+    assert changed_at("automations") == auto_at
+
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        skipped = ListingPromotion(
+            batch_id="b1", conversation_id="coat", marketplace="poshmark", action="offer",
+            listing_id="p1", title="Coat", automation_id="auto-1", state="skipped",
+            expires_at=now + timedelta(minutes=10),
+        )
+        promotion_automations._record_review_failure(db, skipped, "auto-1", None)
+        preview = ListingPromotion(
+            batch_id="b1", conversation_id="coat", marketplace="poshmark", action="offer",
+            listing_id="p2", title="Coat", automation_id="auto-1", state="preview",
+            expires_at=now + timedelta(minutes=10),
+        )
+        send_id = promotion_automations._save_preview_send(db, preview)
+        promotion_automations._mark_send_skipped(db, send_id, promotion_automations.PromotionError(409, "no likers"))
+        assert "quiet_changes" not in db.info
+    # Per-item preview/skip writes and round start did not broadcast "automations".
+    assert changed_at("automations") == auto_at
+
+    # An empty round (zero items processed, no stop note) stays quiet too.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        promotion_automations._finish_round(db, started.run_id, Counter(), None, Counter())
+        assert "quiet_changes" not in db.info
+    assert changed_at("automations") == auto_at
+    jobs_at = changed_at("jobs")
+
+    # A round that actually acted on items announces once when it finishes,
+    # including `jobs`, so a seller action waiting on the queue is released.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        run2 = PromotionRun(automation_id="auto-1", started_at=now)
+        db.info["quiet_changes"] = True
+        db.add(run2)
+        db.commit()
+        db.info.pop("quiet_changes", None)
+        promotion_automations._finish_round(db, run2.id, Counter(sent=1), None, Counter())
+    assert changed_at("automations") > auto_at
+    assert changed_at("jobs") > jobs_at
+
+
+def test_sweeping_an_interrupted_background_task_announces_listings(feed_engine):
+    """A worker that dies mid-task never finishes it; the claim sweep announces instead (#2651)."""
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.background_task import BackgroundTask
+    from anteroom.services import background_tasks, listing_persistence
+
+    def changed_at(user):
+        with Session(feed_engine) as db:
+            return db.scalar(select(SellerChange.changed_at).where(
+                SellerChange.user_id == user, SellerChange.topic == "listings"))
+
+    lease_token = str(uuid.uuid4())
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.add(Conversation(id="coat", title="Coat", status="in_progress"))
+        db.flush()
+        db.add(BackgroundTask(
+            id="task-1", conversation_id="coat", kind="generate", status="running",
+            payload={}, lease_token=lease_token, leased_until=datetime.now(UTC) + timedelta(minutes=5),
+        ))
+        db.commit()
+    with SellerDatabaseSession(bind=feed_engine, user_id=BOB) as db:
+        db.add(Conversation(id="bob-coat", title="Coat"))
+        db.commit()
+    alice_at, bob_at = changed_at(ALICE), changed_at(BOB)
+
+    # The leased generation saves a revision quietly, then its worker dies.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        db.info["background_lease"] = ("task-1", lease_token)
+        listing_persistence.save_revision(db, "coat", {"title": "Wool Coat", "price": 50}, "model")
+    assert changed_at(ALICE) == alice_at
+    with feed_engine.begin() as connection:
+        connection.execute(text("UPDATE background_tasks SET leased_until = now() - interval '1 minute' "
+                                "WHERE id = 'task-1'"))
+
+    assert background_tasks.claim(feed_engine) is None
+    assert changed_at(ALICE) > alice_at
+    assert changed_at(BOB) == bob_at
+    with Session(feed_engine) as db:
+        assert db.get(BackgroundTask, "task-1").status == "failed"
+        assert db.get(Conversation, "coat").status == "draft"

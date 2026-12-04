@@ -12,11 +12,12 @@ hosted API to Fly.io. The hosted deploy skips its rollout while an open issue
 carries the `production-hold` label (see [docs/ci.md](docs/ci.md)); nothing
 else waits. Opening or closing a hold is the owner's call: an agent opens one
 only for a deploy it has seen fail or a production incident, says why in the
-issue, and never closes one it did not open. Agents open every PR ready for review
-and queue it for auto-merge (`gh pr merge <n> --auto --merge`) as soon as it is
-ready to merge (see **Pull requests**), then stay with it until it merges.
-GitHub checks only CI before merging a queued PR; everything else is the
-agent's to confirm first.
+issue, and never closes one it did not open. Agents open PRs ready for review
+and validate independent branches in parallel. One release coordinator owns
+the protected auto-merge handoff and stays with it through the hosted release
+verification in [docs/ci.md](docs/ci.md#protected-merge-and-release-handoff).
+GitHub checks only CI before merging a queued PR. The coordinator confirms
+the other requirements first.
 
 **Invariant:** Automation must never publish listings by default. Generation, category
 resolution and draft creation run unattended and stop at a saved draft.
@@ -167,11 +168,10 @@ Every bug fix, feature and refactor follows the same loop. Component details
    changed, browser tests included (`--fast` skips those while iterating). For
    a visible change, look at it in the sandbox at desktop and phone sizes,
    put screenshots in the PR and show them to the seller in your reply.
-7. **Open the PR ready for review, not as a draft, linked to its issue.** The
-   description starts with `Closes #<n>` so merging into `main` closes the
-   issue (see **Pull requests** below). Queue it with
-   `gh pr merge <n> --auto --merge` only once it is ready to merge. Stay with
-   it until it merges.
+7. **Open a held PR linked to its issue.** The description starts with
+   `Closes #<n>` for the issue it completes. Apply `hold-merge` before making
+   it ready for review. Stay with its checks and findings and give the
+   release coordinator the exact head and evidence for the handoff.
 
 The type check in `./check.sh` uses CI's locked baseline mode. After fixing a
 recorded type error, regenerate the baseline with `basedpyright --writebaseline`,
@@ -305,12 +305,14 @@ CI (`.github/workflows/ci.yml`) runs these on every pull request and push to `ma
 - **Marketplace value matrix:** a change to how a General size, condition, color or category becomes a marketplace's value keeps `anteroom/server/tests/test_marketplace_value_matrix.py` and `anteroom-extension/tests/marketplace-value-matrix.test.js` green. They run every General value through the production mapping against the option lists captured in `skills/list-this/references/`, so a refreshed form sweep that updates those lists is checked by the matrix too. Their known-gap lists only shrink: fix the mapping, then remove the entry.
 - **Secrets:** Do not track `.env`, key files, photos, or private exports. CI scans the working tree and the commits a change adds with gitleaks (`./check.sh` does too when gitleaks is installed).
 
-**Linking issues:** Every PR closes at least one issue. Put a closing keyword
+**Linking issues:** Every PR closes at least one issue it actually completes. Put a closing keyword
 in the description, one per issue: `Closes #12, closes #14` (`Fixes` and
 `Resolves` work too; `Closes #12, #14` closes only #12). GitHub honors the
 keywords only in the description or a commit message and only for PRs into
 `main`; a keyword in a comment or a title does nothing. Use `Refs #<n>` for an
-issue the PR touches but does not finish, and keep that issue open. Check the
+issue the PR touches but does not finish, and keep that issue open. If the PR
+delivers only part of an issue, close a separately tracked sub-issue whose
+acceptance criteria the PR completes. Check the
 link with `gh pr view <n> --json closingIssuesReferences`; the **Linked issue**
 workflow fails a PR that closes nothing (dependency bots are exempt). If you
 link or unlink an issue in the PR's Development sidebar, edit and save the PR
@@ -318,7 +320,7 @@ description or push a commit to refresh the check. A sidebar change alone
 does not trigger the workflow. An issue found while working on another one
 gets its own issue and PR, not a line in this one.
 
-**Pull requests:** Open every PR ready for review, never as a draft: run `gh pr create` without `--draft`, so reviewers and review bots see it from the start (the Codex and Claude reviews skip drafts). Leave drafts that already exist as they are; mark one ready only when its own work is done. Ready for review is not ready to merge. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`, part of **Quick checks**) fails when a PR changes `VERSION` or `CHANGELOG.md`, when a note is malformed, or when a PR that changes `anteroom/` does not add `changelog.d/<branch-slug>.md` (the branch name lowercased, with every run of other characters turned into `-`; dependency-bot PRs are exempt). `./check.sh` runs the same rule first and stops there; run it alone with `python3 anteroom/scripts/check-changelog.py --base origin/main` before starting the long suites.
+**Pull requests:** Apply `hold-merge` to every PR targeting `main` before marking it ready for review. If the tool cannot apply the label on creation, create the PR as a draft, label it, then mark it ready. Keep unfinished drafts as drafts. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`, part of **Quick checks**) fails when a PR changes `VERSION` or `CHANGELOG.md`, when a note is malformed, or when a PR that changes `anteroom/` does not add `changelog.d/<branch-slug>.md` (the branch name lowercased, with every run of other characters turned into `-`; dependency-bot PRs are exempt). `./check.sh` runs the same rule first and stops there; run it alone with `python3 anteroom/scripts/check-changelog.py --base origin/main` before starting the long suites.
 
 When a check fails, read its log (`gh run view <run-id> --log-failed`), reproduce the failure locally with the same command or `./check.sh`, and fix the cause before pushing again. Do not push guesses at CI. Several Anteroom PRs are often open at once. Because none of them touch `VERSION` or `CHANGELOG.md`, they do not conflict over versions.
 
@@ -326,7 +328,7 @@ When a check fails, read its log (`gh run view <run-id> --log-failed`), reproduc
 Do not update a PR or restart CI solely because another PR merged. Update only
 for real conflicts, failed checks or a needed dependency.
 
-Queue a PR with `gh pr merge <n> --auto --merge` only when all of these hold
+The release coordinator queues a PR through protected auto-merge only when all of these hold
 for its current head commit: `./check.sh` passed for the components it
 changes (and the native checks for Mac or iPhone changes), the **Quick checks**
 are green, an independent review found no blocker, and every review finding,
@@ -341,32 +343,34 @@ check passes and checks nothing else.
 
 Keep the merge lane moving:
 
-- Queue a PR as soon as it meets the bar. The full stage starts only when a PR
-  is queued, so a ready PR that is not queued is making no progress.
-- A production hold is not a reason to disable auto-merge. Production is held
-  with an open `production-hold` issue; PRs keep merging.
-- Disable auto-merge only for a reason on that PR: its `CI` failed, you are
-  about to push to it, or a review found a blocker. Say why in a PR comment
-  when you do, and queue it again yourself when the reason clears. A PR left
-  disarmed with a passing `CI` check never merges.
+- Prefer small PRs that cover one issue. Use a protected squash merge for a
+  self-contained PR when the coordinator selects it. The current queue
+  workflow uses merge commits. Keep one first-parent commit per PR so Version
+  groups its release notes correctly.
+- Run useful branch CI concurrently under the appropriate holds. Keep one
+  protected auto-merge request and one verified production rollout at a time.
+  The coordinator checks the last release before handing off to the next PR.
+- If production is held (`production-hold`), keep preparing and testing
+  branches. The next protected handoff waits for release evidence.
+- Disable auto-merge if the PR is armed out of order, its `CI` failed, a
+  review found a blocker, or you are about to push to it. Say why in a PR
+  comment and tell the coordinator when the reason clears.
 - A PR that adds an Alembic revision is queued only when no other queued PR
   adds one and its `down_revision` is `main`'s current head. Two that merge
   independently leave `main` with two migration heads.
-- The **Queue ready pull requests** workflow queues a PR that meets its checks
-  (see [docs/ci.md](docs/ci.md)), including after the auto-fix bot repaired
-  it, so you rarely queue by hand. It skips a PR labelled `hold-merge`: use
-  that label for a PR that must wait for the owner, since a "Disarmed" comment
-  only holds until the next push.
-- A PR that changes how production is tested, built, migrated or rolled out is
-  deploy-sensitive. At most one is queued and one more prepared behind it,
-  labelled `hold-merge`; its owner stays until production runs it and then
-  hands off. See [Deploy-sensitive pull requests](docs/ci.md#deploy-sensitive-pull-requests).
+- The **Queue ready pull requests** workflow can queue any eligible PR
+  without `hold-merge`, including after auto-fix. It does not enforce one
+  active PR. Keep the hold on every waiting PR and let only the coordinator
+  release it for the selected head. A "Disarmed" comment only lasts until
+  the next push.
+- A PR that changes how production is tested, built, migrated or rolled out
+  is deploy-sensitive. Keep it labelled `hold-merge` until the coordinator
+  confirms the handoff. See [Deploy-sensitive pull requests](docs/ci.md#deploy-sensitive-pull-requests).
 - When about ten PRs are open, finish and merge those before opening another.
   File new work as an issue meanwhile.
 
-Do not automatically update other open PRs. Keep merge
-commits: release notes are grouped by them. CI on `main` checks the merged
-result for interactions between independently tested PRs: it runs every push
+Do not automatically update other open PRs. CI on `main` checks the merged
+result for interactions between independently tested PRs. It runs every push
 to completion, and the hosted deploy waits for it to pass on the merge it
 ships. Never turn off the required `CI` check.
 

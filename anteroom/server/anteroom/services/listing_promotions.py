@@ -763,9 +763,12 @@ async def perform_account_action(
                 expires_at=_now() + PREVIEW_TTL,
                 sent_at=_now(),
             )
+            from anteroom.services.hosted_database import quiet_changes
+
             db.add(row)
             db.flush()
-            db.commit()
+            with quiet_changes(db):
+                db.commit()
         payload = {
             "action_id": row.id,
             "marketplace": marketplace,
@@ -848,7 +851,10 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
     require_chrome(row.marketplace, db=db)
     repo = JobRepo(db)
     listing = ListingRepo(db).get_current(conv.id)
-    with listing_mode.guard(db, "direct"):
+    from anteroom.services.hosted_database import quiet_changes
+
+    automated = bool(row.automation_id)
+    with listing_mode.guard(db, "direct"), quiet_changes(db, enabled=automated):
         if repo.get_active() or has_active_account_send(db):
             raise PromotionError(409, "Another automation job is queued or running. Wait for it to finish.", "busy")
         # Again under the seller's lock (shared by every Machine on Postgres):
@@ -877,7 +883,8 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
             if row.action in ("offer", "bundle_offer"):
                 if row.discount_percent not in allowed_discounts:
                     db.rollback()
-                    repo.update_status(job_id, "failed", STEP, error="The automation discount changed before this was sent.")
+                    with quiet_changes(db, enabled=automated):
+                        repo.update_status(job_id, "failed", STEP, error="The automation discount changed before this was sent.")
                     raise PromotionError(409, "This automation changed or was turned off. Nothing was sent.", "paused")
                 approval = approval.where(
                     or_(PromotionAutomation.min_likes.is_(None),
@@ -889,7 +896,8 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
             still_on = db.execute(approval.values(enabled=True))
             if type_cast(CursorResult, still_on).rowcount != 1:
                 db.rollback()
-                repo.update_status(job_id, "failed", STEP, error="The automation changed or was turned off before this was sent.")
+                with quiet_changes(db, enabled=automated):
+                    repo.update_status(job_id, "failed", STEP, error="The automation changed or was turned off before this was sent.")
                 raise PromotionError(409, "This automation changed or was turned off. Nothing was sent.", "paused")
         # Durable before Cloud or Chrome is asked: a crash from here on is unknown, never resent.
         row.state, row.job_id, row.sent_at = "sending", job_id, _now()
@@ -902,7 +910,8 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
             if row.waterfall_step is not None:
                 payload["waterfall_step"] = row.waterfall_step
             payload["bundle_item_floors"] = _poshmark_bundle_floors(db, row)
-        db.commit()
+        with quiet_changes(db, enabled=automated):
+            db.commit()
         label = (
             "Sharing" if payload["action"] == "share"
             else "Sending bundle offer" if payload["action"] == "bundle_offer"
@@ -922,24 +931,32 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
 
 
 def _finish_send(db: Session, promotion_id: str, job_id: str | None, result: dict | None) -> dict:
+    from anteroom.services.hosted_database import quiet_changes
+
     row = _get(db, promotion_id)
+    automated = bool(row.automation_id)
     _settle(row, result)
     error_code = (result or {}).get("error_code")
-    db.commit()
-    if job_id is not None:
-        JobRepo(db).update_status(job_id, "completed" if row.state == "done" else "failed", STEP,
-                                  error=None if row.state == "done" else (row.note or "")[:300])
+    with quiet_changes(db, enabled=automated):
+        db.commit()
+        if job_id is not None:
+            JobRepo(db).update_status(job_id, "completed" if row.state == "done" else "failed", STEP,
+                                      error=None if row.state == "done" else (row.note or "")[:300])
     return {**out(row), "error_code": error_code, "stop": error_code in STOP_CODES}
 
 
 def _interrupted_send(db: Session, promotion_id: str, job_id: str | None) -> None:
+    from anteroom.services.hosted_database import quiet_changes
+
     db.rollback()
     fresh = db.get(ListingPromotion, promotion_id)
-    if fresh and fresh.state == "sending":
-        fresh.state, fresh.note = "unknown", UNKNOWN_NOTE
-        db.commit()
-    if job_id is not None:
-        JobRepo(db).update_status(job_id, "failed", STEP, error="The action stopped before it finished.")
+    automated = bool(fresh and fresh.automation_id)
+    with quiet_changes(db, enabled=automated):
+        if fresh and fresh.state == "sending":
+            fresh.state, fresh.note = "unknown", UNKNOWN_NOTE
+            db.commit()
+        if job_id is not None:
+            JobRepo(db).update_status(job_id, "failed", STEP, error="The action stopped before it finished.")
 
 
 def _settle(row: ListingPromotion, result: dict | None) -> None:

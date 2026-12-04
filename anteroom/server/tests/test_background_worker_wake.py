@@ -5,17 +5,19 @@ import time
 from contextlib import asynccontextmanager
 
 import pytest
+from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
-from test_task_signals import ALICE, hosted, wait_until  # noqa: F401
+from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_task_signals import ALICE, BOB, hosted, running_task, wait_until  # noqa: F401
 from anteroom.database import Base, load_models, make_engine
 from anteroom.models.assistant import AssistantThread
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation
-from anteroom.services import background_tasks as queue, background_worker, task_signals
+from anteroom.models.seller_change import SellerChange
+from anteroom.services import background_tasks as queue, background_worker, schema_migrations, task_signals
 from anteroom.services.hosted_database import SellerDatabaseSession
 
 
@@ -180,6 +182,59 @@ def test_a_task_queued_by_another_process_wakes_the_worker(hosted, monkeypatch, 
     idle, woke = asyncio.run(scenario())
     assert idle == 0
     assert woke < 1
+
+
+def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine, monkeypatch):  # noqa: F811
+    engine = migration_engine
+    if engine.dialect.name != 'postgresql':
+        pytest.skip('Task notices need Postgres')
+    command.upgrade(migration_config(engine), 'b4e2d9c71a05')
+    interrupted_id, _ = running_task(engine, BOB)
+    listings_changed = select(SellerChange.changed_at).where(
+        SellerChange.user_id == BOB, SellerChange.topic == 'listings',
+    )
+    with SellerDatabaseSession(user_id=BOB, bind=engine) as db:
+        draft_id = db.get(BackgroundTask, interrupted_id).conversation_id
+        db.get(Conversation, draft_id).status = 'in_progress'
+        db.commit()
+        changed_before = db.scalar(listings_changed)
+
+    schema_migrations.ensure_schema(engine)
+    monkeypatch.setattr(task_signals, 'FALLBACK_S', 30.0)
+    signals = task_signals.start(engine.url)
+    idle = threading.Event()
+    claim = queue.claim
+
+    def observe_claim(bind):
+        claimed = claim(bind)
+        if claimed is None:
+            idle.set()
+        return claimed
+
+    def expire_lease():
+        with engine.begin() as db:
+            db.execute(update(BackgroundTask).where(BackgroundTask.id == interrupted_id)
+                       .values(leased_until=text("now() - interval '1 minute'")))
+
+    async def scenario():
+        await wait_until(lambda: signals.connected)
+        async with running_worker(monkeypatch, engine, observe_claim) as (_claims, started):
+            await wait_until(idle.is_set)
+            await asyncio.to_thread(expire_lease)
+            task_id = await asyncio.to_thread(_insert_as_another_process, engine, 'chat')
+            await wait_until(lambda: started == [task_id], 5)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        task_signals.stop()
+
+    with SellerDatabaseSession(user_id=BOB, bind=engine) as db:
+        interrupted = db.get(BackgroundTask, interrupted_id)
+        assert interrupted.status == 'failed'
+        assert interrupted.lease_token is None
+        assert db.get(Conversation, draft_id).status == 'draft'
+        assert db.scalar(listings_changed) > changed_before
 
 
 def test_a_missed_queue_notice_only_delays_the_start_until_the_fallback(hosted, monkeypatch):  # noqa: F811

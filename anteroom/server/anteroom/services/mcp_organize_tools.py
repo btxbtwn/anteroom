@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from anteroom.services import home_dashboard, inventory_labels, pending_edits, similar_items
+from anteroom.services import home_dashboard, inventory_labels, label_costs, pending_edits, similar_items
 from anteroom.services.hosted_listing_contract import MARKETS, stored_listing_fields
 
 MAX_PENDING_ITEMS = 50
@@ -28,10 +28,11 @@ TOOLS: list[dict[str, Any]] = [
         "name": "get_pending_edits",
         "title": "Get unsent edits",
         "description": (
-            "List items with local edits not yet sent to their live marketplaces: which live "
+            "List items with Anteroom edits not yet sent to their live marketplaces: which live "
             "marketplaces are behind, and for each changed field the value live now and the new "
-            "local value (changes is null when Anteroom does not know which version a marketplace "
-            "has). Sending these edits happens only in Anteroom."
+            "saved value (changes is null when Anteroom does not know which version a marketplace "
+            "has). These edits stay in Anteroom until sent (via send_unsent_edits when allowed, "
+            "or in Anteroom)."
         ),
         "annotations": _READ,
         "inputSchema": {
@@ -48,8 +49,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "discard_pending_edits",
         "title": "Discard unsent edits",
         "description": (
-            "Put an item back to the version last sent to its live marketplaces, dropping local "
-            "edits that were never sent. Never contacts a marketplace. Pass the item's current "
+            "Put an item back to the version last sent to its live marketplaces, dropping unsent "
+            "Anteroom edits that were never sent. Never contacts a marketplace. Pass the item's current "
             "revision_id (from get_listing or get_pending_edits). A scheduled draft is unscheduled "
             "like after any edit. When marketplaces were sent different versions, the newest is "
             "used unless marketplace names the one to match."
@@ -69,7 +70,11 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_labels",
         "title": "Get labels",
-        "description": "List every label in the seller's inventory with the number of items wearing it.",
+        "description": (
+            "List every label in the seller's inventory with the number of items wearing it. "
+            "Labels linked to inventory purchase expenses also include total spent, live per-item "
+            "cost of goods, returned proceeds, profit, ROI and any warnings."
+        ),
         "annotations": _READ,
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -77,9 +82,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "rename_label",
         "title": "Rename label",
         "description": (
-            "Rename a label on every item that wears it, in one step (case-insensitive). An item "
-            "that already has the new label keeps one. To add a label to items, use "
-            "manage_labels_and_notes. Labels are private and never sent to marketplaces."
+            "Rename a label on every item that wears it and on any linked inventory purchase "
+            "expenses, in one step (case-insensitive). An item that already has the new label "
+            "keeps one. To add a label to items, use manage_labels_and_notes. Labels are private "
+            "and never sent to marketplaces."
         ),
         "annotations": {**_WRITE, "idempotentHint": True},
         "inputSchema": {
@@ -157,7 +163,7 @@ def _get_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         "offset": offset,
         "limit": limit,
         "items": items[offset:offset + limit],
-        "note": "Local edits only. Nothing here was sent; the seller sends edits from Anteroom.",
+        "note": "Saved in Anteroom only. Nothing here was sent to marketplaces.",
     }
 
 
@@ -177,14 +183,32 @@ def _discard_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         "marketplaces_still_behind": [row["marketplace"] for item in still for row in item["marketplaces"]],
         "pushed_to_marketplaces": False,
         "note": (
-            "The local item now matches what its marketplaces show. No marketplace was contacted."
+            "The saved Anteroom item now matches what its marketplaces show. No marketplace was contacted."
             if result["discarded"] else "Nothing to discard: the item already matches what was sent."
         ),
     }
 
 
 def _get_labels(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    labels = inventory_labels.label_counts(db)
+    counts = inventory_labels.label_counts(db)
+    snapshot = label_costs.load_label_cost_snapshot(db)
+    by_key: dict[str, dict[str, Any]] = {row["label"].casefold(): dict(row) for row in counts}
+    for pool in snapshot.ordered_pools():
+        entry = by_key.setdefault(pool.key, {"label": pool.label, "items": pool.item_count})
+        entry.update({
+            "expense_count": pool.expense_count,
+            "spent_cents": pool.total_spent_cents,
+            "spent": pool.spent,
+            "currency": pool.currency,
+            "cost_per_unit": pool.cost_per_unit,
+            "total_units": pool.total_units,
+            "pooled_units": pool.pooled_units,
+            "returned": pool.returned,
+            "profit": pool.profit,
+            "roi": pool.roi,
+            "warnings": list(pool.warnings),
+        })
+    labels = sorted(by_key.values(), key=lambda row: (row["label"].casefold(), row["label"]))
     return {"total": len(labels), "labels": labels}
 
 

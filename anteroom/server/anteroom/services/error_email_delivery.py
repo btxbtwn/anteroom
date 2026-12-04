@@ -2,10 +2,11 @@
 import re
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from aiosmtplib.errors import SMTPResponseException
+import httpx
 
 from anteroom.repositories.error_email import LIFECYCLE_ACTIVE, report_release
 
@@ -16,6 +17,7 @@ HOURLY_CAP = 60
 MAX_GROUPS_PER_EMAIL = 20
 MAX_PENDING_GROUPS = 500
 MAX_RETRY_DELAY = 3600
+NOT_CONFIGURED_ERROR = 'Resend API key not configured'
 _INVALID_POSTGRES_TEXT = re.compile(r'[\x00\ud800-\udfff]')
 
 
@@ -57,27 +59,88 @@ def _warning_deadline(state, active):
     return hourly + WARNING_DIGEST_INTERVAL - 3600 if hourly is not None else None
 
 
-def classify_failure(exc):
-    """``(failure, last_error, pause seconds)`` for a refused or failed SMTP attempt.
+class EmailDeliveryError(RuntimeError):
+    """Structured delivery refusal from the email provider (no raw body or secrets)."""
 
-    SMTP may include addresses and server identifiers. Keep a safe,
+    def __init__(
+        self,
+        *,
+        status_code: int | None = None,
+        error_name: str | None = None,
+        retry_after: float | None = None,
+        not_configured: bool = False,
+    ):
+        self.status_code = status_code
+        self.error_name = (error_name or '').strip().lower() or None
+        self.retry_after = retry_after
+        self.not_configured = not_configured
+        detail = (
+            'Resend API key not configured'
+            if not_configured
+            else f'Resend {status_code}: {self.error_name or "delivery rejected"}'
+            if status_code
+            else self.error_name or 'Resend delivery failed'
+        )
+        super().__init__(detail)
+
+
+def classify_failure(exc):
+    """``(failure, last_error, pause seconds)`` for a refused or failed email delivery attempt.
+
+    Provider responses may include addresses or account details. Keep a safe,
     actionable classification instead of retaining the raw response.
     """
-    code = exc.code if isinstance(exc, SMTPResponseException) else None
-    response = exc.message.lower() if isinstance(exc, SMTPResponseException) else ''
-    quota = 'daily' in response and ('limit exceeded' in response or 'quota exceeded' in response)
-    return ('quota_paused' if quota else 'delivery_failed',
-            f'SMTP {code}: {"relay quota exceeded" if quota else "relay rejected delivery"}' if code else type(exc).__name__,
-            DAY if quota else (MAX_RETRY_DELAY if code and code >= 500 else 300))
+    if isinstance(exc, EmailDeliveryError):
+        if exc.not_configured:
+            return ('delivery_failed', NOT_CONFIGURED_ERROR, 300)
+        code = exc.status_code
+        if code == 429:
+            if exc.error_name in {'daily_quota_exceeded', 'monthly_quota_exceeded'}:
+                return ('quota_paused', 'Resend 429: email quota exceeded', DAY)
+            delay = min(MAX_RETRY_DELAY, max(300, int(exc.retry_after or 0)))
+            return ('delivery_failed', 'Resend 429: rate limit exceeded', delay)
+        if code in {401, 403}:
+            return ('delivery_failed', f'Resend {code}: authentication or domain rejected', MAX_RETRY_DELAY)
+        if code is not None and 400 <= code < 500:
+            return ('delivery_failed', f'Resend {code}: delivery rejected', MAX_RETRY_DELAY)
+        if code is not None and code >= 500:
+            return ('delivery_failed', f'Resend {code}: provider unavailable', 300)
+        if code is not None:
+            return ('delivery_failed', f'Resend {code}: unexpected response', 300)
+        return ('delivery_failed', 'Resend delivery failed', 300)
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return ('delivery_failed', 'TimeoutError', 300)
+    return ('delivery_failed', type(exc).__name__, 300)
 
 
-def reserve_direct_send(store, daily_limit: int, clock=time.time, *, keep_error_reserve: bool = True) -> bool:
+def _clear_not_configured_pause(state: dict[str, Any]) -> None:
+    if state.get('last_error') == NOT_CONFIGURED_ERROR:
+        state['paused_until'] = 0
+        state['last_error'] = None
+        state['failure'] = None
+
+
+def _record_not_configured(state: dict[str, Any], now: float) -> None:
+    state['failure'] = 'delivery_failed'
+    state['last_error'] = NOT_CONFIGURED_ERROR
+    state['paused_until'] = max(state.get('paused_until', 0), now + 300)
+    state['last_failure_at'] = now
+
+
+def reserve_direct_send(
+    store,
+    daily_limit: int,
+    clock=time.time,
+    *,
+    keep_error_reserve: bool = True,
+    is_configured: Callable[[], bool] | None = None,
+) -> bool:
     """Charge one message sent outside the outbox (seller feedback, a database alert) to the shared budget.
 
-    Refused while the relay is paused or another sender holds the lease, and,
-    with ``keep_error_reserve``, whenever it would cut into the quarter of the
-    daily budget kept for errors. An operator alert is an error and may use it.
-    The reservation commits before any network activity.
+    Refused while the provider is unconfigured, paused or another sender holds
+    the lease, and, with ``keep_error_reserve``, whenever it would cut into the
+    quarter of the daily budget kept for errors. An operator alert is an error
+    and may use it. The reservation commits before any network activity.
     """
     daily_limit = max(0, daily_limit)
     if not daily_limit:
@@ -86,6 +149,11 @@ def reserve_direct_send(store, daily_limit: int, clock=time.time, *, keep_error_
         state = transaction.state
         now = clock()
         attempts = state['attempts'] = [t for t in state.get('attempts', []) if t > now - DAY]
+        if is_configured is not None:
+            if not is_configured():
+                _record_not_configured(state, now)
+                return False
+            _clear_not_configured_pause(state)
         reserve = max(1, daily_limit // 4) if keep_error_reserve else 0
         if (len(attempts) >= daily_limit - reserve
                 or sum(t > now - 3600 for t in attempts) >= HOURLY_CAP
@@ -115,11 +183,13 @@ class EmailDelivery:
         clock=time.time,
         enable_lifecycle: bool = True,
         max_pending_groups: int = MAX_PENDING_GROUPS,
+        is_configured: Callable[[], bool] | None = None,
     ):
         self.store, self.send, self.clock = store, send, clock
         self.daily_limit = max(0, daily_limit)
         self.enable_lifecycle = enable_lifecycle
         self.max_pending_groups = max(1, int(max_pending_groups))
+        self.is_configured = is_configured
 
     def _lifecycle_active(self, transaction):
         # The first opted-in sender activates the policy for every upgraded
@@ -216,6 +286,8 @@ class EmailDelivery:
             warning_interval = WARNING_DIGEST_INTERVAL if active else 3600
             attempts = state['attempts'] = [t for t in state.get('attempts', []) if t > now - DAY]
             transaction.expire_sent(now - DAY)
+            if self.is_configured is not None and self.is_configured():
+                _clear_not_configured_pause(state)
             if (len(attempts) >= self.daily_limit
                     or sum(t > now - 3600 for t in attempts) >= HOURLY_CAP
                     or state.get('paused_until', 0) > now or state.get('lease_until', 0) > now):
@@ -234,6 +306,9 @@ class EmailDelivery:
                                                 sent_before=now - ERROR_DIGEST_INTERVAL)
                 selected = errors
             if not selected:
+                return
+            if self.is_configured is not None and not self.is_configured():
+                _record_not_configured(state, now)
                 return
             # Reserve before SMTP, including failures and uncertain crash outcomes.
             # No network call holds this transaction or a database connection.
