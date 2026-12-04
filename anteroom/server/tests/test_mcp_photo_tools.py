@@ -26,7 +26,7 @@ from anteroom.models.job import Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.mcp_photo_upload import McpPhotoUpload
 from anteroom.models.mcp_token import McpAccessToken
-from anteroom.services import mcp_http, mcp_photo_tools, mcp_tokens
+from anteroom.services import hosted_photos, mcp_http, mcp_photo_tools, mcp_tokens
 from anteroom.services.photo_store import photo_store
 
 PHOTO_TOOLS = {"add_listing_photos", "create_photo_upload_url", "set_cover_photo", "crop_listing_photos"}
@@ -488,7 +488,7 @@ def test_hosted_inline_photos_go_to_the_sellers_private_storage(cloud, signing_k
     assert key.startswith(f"{USER_ID}/{conv_id}/") and key in objects
     # Hosted photos are stored upright, bounded and without EXIF, like the web app's uploads.
     with Image.open(io.BytesIO(objects[key])) as image:
-        assert image.format == "JPEG" and max(image.size) <= 2400 and image.height > image.width
+        assert image.format == "JPEG" and max(image.size) <= hosted_photos.MAX_SIDE and image.height > image.width
         assert not image.getexif()
     # An MCP token never reaches Storage: the server key writes, scoped to this seller.
     assert all(auth is None for _method, _url, auth in calls)
@@ -509,7 +509,8 @@ def test_hosted_inline_photos_go_to_the_sellers_private_storage(cloud, signing_k
     assert cropped["cropped_count"] == 1 and cropped["skipped_count"] == 0 and cropped["failed"] == []
     with Session(engine) as db:
         after = db.query(Photo).filter(Photo.conversation_id == conv_id).all()
-    assert len(after) == 1 and after[0].width == after[0].height == 1600
+    # 3000x2000 rotated 90° -> 1365x2048 at MAX_SIDE=2048; centered 1:1 crop is 1365x1364 (1px rounding).
+    assert len(after) == 1 and after[0].width == 1365 and abs(after[0].width - after[0].height) <= 1
     assert after[0].source_filename == key and after[0].stored_filename in objects
     assert after[0].stored_filename.startswith(f"{USER_ID}/{conv_id}/")
 

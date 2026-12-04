@@ -7,7 +7,6 @@ from time import perf_counter
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
@@ -15,8 +14,8 @@ from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.services import item_status, schema_migrations
 
 
-def test_quantity_history_returns_one_row_per_requested_item(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_quantity_history_returns_one_row_per_requested_item(migrated_engine):  # noqa: F811
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     now = datetime(2026, 11, 1, tzinfo=UTC)
     with Session(engine) as db:
@@ -144,11 +143,11 @@ def test_status_batches_never_drop_requested_scope():
     assert set.union(*scopes) == set(result)
 
 
-def test_sql_quantity_summary_matches_historical_replay(migration_engine):  # noqa: F811
+def test_sql_quantity_summary_matches_historical_replay(migrated_engine):  # noqa: F811
     """Corrections, restocks, missing/invalid quantities and undated history."""
     import random
 
-    engine = migration_engine
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     now = datetime(2026, 11, 1, tzinfo=UTC)
     randomizer = random.Random(71)

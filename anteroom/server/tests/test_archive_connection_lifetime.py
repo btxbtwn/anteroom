@@ -7,7 +7,6 @@ from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.models.sourcing import SourceBox
 from anteroom.models.user_preference import UserPreference
@@ -52,8 +51,8 @@ def seller_checkouts(engine):
 
 
 @pytest.fixture(params=[True, False], ids=['autoflush', 'no-autoflush'])
-def archived_boxes(migration_engine, request):  # noqa: F811
-    engine = migration_engine
+def archived_boxes(migrated_engine, request):
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     with Session(engine) as db:
         db.add(UserPreference(user_id=USER_ID, key='settings', value={ARCHIVED_KEY: 'already archived'}))

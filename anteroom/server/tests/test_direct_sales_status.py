@@ -12,7 +12,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.services import listing_persistence
 from anteroom.database import Base, get_db, load_models
 from anteroom.main import app
@@ -57,12 +56,9 @@ def env(monkeypatch):
 
 
 @pytest.fixture
-def undo_env(env, migration_engine):  # noqa: F811
+def undo_env(env, migrated_engine):
     """Exercise sale undo on the selected dialect, not env's SQLite stand-in."""
-    from anteroom.services import schema_migrations
-
-    schema_migrations.ensure_schema(migration_engine)
-    with Session(bind=migration_engine) as db:
+    with Session(bind=migrated_engine) as db:
         app.dependency_overrides[get_db] = lambda: db
         yield SimpleNamespace(db=db, client=env.client)
 

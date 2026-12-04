@@ -24,7 +24,10 @@ BUCKET = 'anteroom-photos'
 IMMUTABLE_CACHE_CONTROL = 'max-age=31536000'
 MAX_BYTES = MAX_PHOTO_SIZE_MB * 1024 * 1024
 MAX_PHOTOS = MAX_PHOTO_COUNT
-MAX_SIDE = 2400
+# 2048 px satisfies every marketplace's minimums/recommendations (eBay 1600px zoom,
+# Etsy 2000px recommended, Poshmark/Mercari/Depop), stays above VISION_MAX_SIDE (1600)
+# for full-resolution tag retries, and keeps yardstick ticks and 1:1 crops crisp.
+MAX_SIDE = 2048
 # Thumbnail sizes the apps ask for (covers and photo strips). These are kept in
 # Storage beside the photo, so a restart or deploy never has to remake them.
 # 384 is the iPhone's photo tiles (about 136 pt at 3x).
