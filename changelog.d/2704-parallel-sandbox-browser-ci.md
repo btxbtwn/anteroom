@@ -1,1 +1,1 @@
-- Speed up sandbox browser CI by running desktop, phone, and phone-webkit projects concurrently on isolated ports against a prebuilt frontend bundle and avoiding tab-search timeouts in `openListing`.
+- Faster internal testing and builds; no change to how Anteroom works.

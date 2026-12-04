@@ -1,9 +1,10 @@
 import { expect, test } from "./fixtures";
 
 test("a failed startup download offers to reload the workspace", async ({ page }) => {
-  // The dev server loads /src/main.tsx; the prebuilt bundle loads a hashed /assets/ module.
+  // The dev server loads /src/main.tsx (after Vite's /@vite/client); the prebuilt bundle loads a hashed /assets/ module.
   const html = await (await page.request.get("/")).text();
-  const src = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/)?.[1];
+  const srcs = [...html.matchAll(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/g)].map(match => match[1]);
+  const src = srcs.find(value => !new URL(value, "http://localhost").pathname.startsWith("/@"));
   expect(src, "the page has an entry module").toBeTruthy();
   const entryPath = new URL(src!, "http://localhost").pathname;
   const entryModule = (url: URL) => url.pathname === entryPath;
