@@ -95,7 +95,6 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
       };
       const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000 : action === "poshmark_form" ? 35000 : 2000;
       const timer = channel.setTimeout(() => {
-        liveBridgeChannels.delete(channel);
         finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" });
       }, timeout);
       channel.addEventListener("message", listener);

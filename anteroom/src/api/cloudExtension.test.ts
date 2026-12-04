@@ -76,7 +76,7 @@ describe("cloud extension transport", () => {
     expect(c.listeners.size).toBe(0);
     expect(c.timers.size).toBe(0);
   });
-  it("falls back to a bare unavailable reply at the request deadline when a previously live Bridge disappears", async () => {
+  it("falls back to a bare unavailable reply at the request deadline and keeps ignoring stale replies after one slow status", async () => {
     const c = channel();
     markLiveBridge(c.target);
     const pending = cloudExtension(ACCOUNT, c.target).status();
@@ -84,6 +84,12 @@ describe("cloud extension transport", () => {
     expect(c.delays).toEqual([2000]);
     for (const timer of c.timers.values()) timer();
     await expect(pending).resolves.toEqual({ ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] });
+
+    // A subsequent status check must still ignore the stale script so the waking live Bridge wins.
+    const next = cloudExtension(ACCOUNT, c.target).status();
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[1].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[1].data.requestId, live: true, ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] } });
+    await expect(next).resolves.toEqual({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
   });
   it("resolves immediately when a live Bridge itself reports unavailable on a long marketplace command", async () => {
     const c = channel();
