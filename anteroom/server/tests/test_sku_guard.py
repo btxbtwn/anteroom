@@ -74,6 +74,24 @@ class KeepTrustedSkusTest(unittest.TestCase):
         self.assertEqual(kept["depop_specifics"], {"sku": "DEP-1"})
         self.assertEqual(kept["etsy_specifics"], {"sku": "ETSY-1"})
 
+    def test_a_dropped_marketplace_block_reports_only_the_fields_with_saved_sku_rows(self):
+        variations = {"aspects": ["Size"], "rows": [{"values": {"Size": "S"}, "sku": "A"}]}
+        sizes = [{"sizeId": "M", "sku": "B"}]
+        saved = {
+            "ebay_specifics": {"sku": "EBAY-1", "brand": "Nike", "variations": variations},
+            "poshmark_specifics": {"sizes": sizes},
+            "depop_specifics": {"sku": "DEPOP-1", "material": ["Cotton"]},
+        }
+        for wrote in ({}, dict.fromkeys(saved), dict.fromkeys(saved, "invalid"), dict.fromkeys(saved, {})):
+            with self.subTest(wrote=wrote):
+                names: list[str] = []
+                self.assertEqual(keep_trusted_skus(wrote, saved, kept=names), {
+                    "ebay_specifics": {"sku": "EBAY-1", "variations": variations},
+                    "poshmark_specifics": {"sizes": sizes},
+                    "depop_specifics": {"sku": "DEPOP-1"},
+                })
+                self.assertEqual(names, ["eBay variations", "Poshmark sizes"])
+
     def test_a_row_is_matched_by_its_values_in_any_key_order(self):
         saved = {"ebay_specifics": {"variations": {"rows": [
             {"values": {"Size": "M", "Color": "Red"}, "sku": "V1"}]}}}
@@ -83,8 +101,10 @@ class KeepTrustedSkusTest(unittest.TestCase):
 
     def test_a_dropped_parent_keeps_its_nested_skus(self):
         saved = {"ebay_specifics": {"variations": {"sku": "BASE", "enabled": True}, "brand": "Nike"}}
-        kept = keep_trusted_skus({"ebay_specifics": {"brand": "Nike"}}, saved)
+        names: list[str] = []
+        kept = keep_trusted_skus({"ebay_specifics": {"brand": "Nike"}}, saved, kept=names)
         self.assertEqual(kept["ebay_specifics"], {"brand": "Nike", "variations": {"sku": "BASE", "enabled": True}})
+        self.assertEqual(names, [])
 
     def test_private_bookkeeping_keyed_by_path_is_not_a_sku(self):
         evidence = {"depop_specifics.sku": {"value": "x", "quote": "y"}}
@@ -406,6 +426,21 @@ class ListingSkuTest(unittest.TestCase):
                 self.assertEqual(self.latest()["ebay_specifics"]["variations"], variations)
                 notes = [m.text for m in ConversationRepo(self.db).get_messages(self.conv.id) if m.role == "system"]
                 self.assertTrue(any("Kept eBay variations as saved" in note and "editor" in note for note in notes), notes)
+
+    def test_chat_reports_restored_rows_when_removing_marketplace_blocks(self):
+        variations = {"aspects": ["Size"], "rows": [{"values": {"Size": "S"}, "quantity": 1, "sku": "A"}]}
+        self.save({**LISTING, "ebay_specifics": {"brand": "Nike", "variations": variations},
+                   "depop_specifics": {"sku": "DEP-1", "material": ["Cotton"]}})
+        self.assertTrue(self.chat('```json\n[{"op":"remove","path":"/ebay_specifics"},'
+                                  '{"op":"remove","path":"/depop_specifics"}]\n```',
+                                  "Remove the eBay and Depop details"))
+        self.assertEqual(self.latest()["ebay_specifics"]["variations"], variations)
+        self.assertNotEqual(self.latest()["ebay_specifics"].get("brand"), "Nike")
+        self.assertEqual(self.latest()["depop_specifics"]["sku"], "DEP-1")
+        notes = [m.text for m in ConversationRepo(self.db).get_messages(self.conv.id) if m.role == "system"]
+        self.assertEqual([note for note in notes if note.startswith("Kept ")], [
+            "Kept eBay variations as saved because rows with SKUs were removed or renamed. Change those rows in the editor.",
+        ])
 
     def test_chat_copies_the_exact_sku_the_seller_typed(self):
         replies = (

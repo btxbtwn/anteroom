@@ -137,9 +137,20 @@ def _holds_sku(saved: object) -> bool:
     return isinstance(saved, list) and any(_holds_sku(row) for row in saved)
 
 
-def _block_skus(saved: dict) -> dict:
+def _holds_sku_rows(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(_holds_sku_rows(child) for child in value.values())
+    return isinstance(value, list) and _holds_sku(value)
+
+
+def _block_skus(saved: dict, *, market: str = "", kept: list[str] | None = None) -> dict:
     """What a dropped block keeps: its SKUs, and any nested block or rows holding one."""
-    return {key: copy.deepcopy(value) for key, value in saved.items() if is_sku_key(key) or _holds_sku(value)}
+    restored = {key: copy.deepcopy(value) for key, value in saved.items() if is_sku_key(key) or _holds_sku(value)}
+    if market and kept is not None:
+        for key, value in restored.items():
+            if not is_sku_key(key) and _holds_sku_rows(value):
+                _note_kept(kept, market, key)
+    return restored
 
 
 _MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
@@ -189,6 +200,8 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
             else:
                 out[key] = value
         for key, previous in saved.items():
+            restored_market = (key.removesuffix("_specifics")
+                               if whole and not market and str(key).endswith("_specifics") else "")
             if is_sku_key(key):
                 out.setdefault(key, copy.deepcopy(previous))
             elif isinstance(previous, list) and not isinstance(out.get(key), list) and _holds_sku(previous):
@@ -197,11 +210,14 @@ def _settle(candidate: object, trusted: object, allowed, market: str = "", *, ro
                 out[key] = copy.deepcopy(previous)
                 _note_kept(kept, market, key)
             elif not out.get(key) and _holds_sku(previous):
-                if market or isinstance(previous, list):
-                    _note_kept(kept, market, key)
-                out[key] = _block_skus(previous) if not market and isinstance(previous, dict) else copy.deepcopy(previous)
+                if not market and isinstance(previous, dict):
+                    out[key] = _block_skus(previous, market=restored_market, kept=kept)
+                else:
+                    out[key] = copy.deepcopy(previous)
+                    if kept is not None and _holds_sku_rows(previous):
+                        _note_kept(kept, market, key)
             elif isinstance(previous, dict) and not isinstance(out.get(key), dict):
-                skus = _block_skus(previous)
+                skus = _block_skus(previous, market=restored_market, kept=kept)
                 if skus:
                     out[key] = skus
         return out
