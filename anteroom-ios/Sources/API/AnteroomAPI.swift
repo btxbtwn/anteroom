@@ -1270,6 +1270,22 @@ final class AnteroomAPI: Sendable {
 
     // MARK: Shared appearance preferences
 
+    func sellerEmailSettings() async throws -> SellerEmailSettings {
+        try await decode(request("GET", "api/settings/email-alerts"))
+    }
+
+    func saveSellerEmailSettings(_ preferences: SellerEmailPreferences) async throws -> SellerEmailSettings {
+        try await decode(request("PUT", "api/settings/email-alerts", json: preferences))
+    }
+
+    func sellerEmailPreview(_ input: SellerEmailPreviewInput) async throws -> SellerEmailPreview {
+        try await decode(request("POST", "api/settings/email-alerts/preview", json: input))
+    }
+
+    func sendSellerEmailTest(_ input: SellerEmailPreviewInput) async throws -> SellerEmailTestResult {
+        try await decode(request("POST", "api/settings/email-alerts/test", json: input))
+    }
+
     func appearance() async throws -> AppearancePreferences {
         try await decode(request("GET", "api/settings/ui"))
     }

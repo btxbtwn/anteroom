@@ -32,6 +32,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from anteroom import app_module_path
 from anteroom.services import mcp_oauth
 from anteroom.services.request_timing import RequestTimingMiddleware
+from anteroom.services.seller_email_unsubscribe import UNSUBSCRIBE_PATH
 
 from anteroom.services.seller_sessions import (
     InvalidSession,
@@ -236,6 +237,9 @@ class SellerSessionMiddleware:
             return
         if scope["type"] != "http" or (
             (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            # The seller email link authorizes only opt-out with its signed token.
+            or (scope["method"] in {"GET", "POST"} and scope["path"].startswith(UNSUBSCRIBE_PATH)
+                and scope["path"].count("/") == 4)
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
             or (
@@ -482,7 +486,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
                 hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
-                plaid_expenses,
+                hosted_seller_email, plaid_expenses,
             )
             from anteroom.services import background_tasks as queue
             from anteroom.routes.assistant import answer_task
@@ -506,7 +510,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                     handler(exc)
 
             worker.add_done_callback(_watch_worker)
-            starts[process_handoff.LEASE] = scheduler_set([
+            jobs = [
                 # Automations still submit regenerations through the same durable queue.
                 (lambda: hosted_automation_scheduler.serve(engine), 'anteroom-automations'),
                 (lambda: hosted_offer_scheduler.serve(engine), 'anteroom-offers'),
@@ -518,7 +522,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
-            ])
+            ]
+            if sender := hosted_seller_email.available_sender():
+                jobs.append((lambda: hosted_seller_email.serve(engine, sender), 'anteroom-seller-email'))
+            starts[process_handoff.LEASE] = scheduler_set(jobs)
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
             from anteroom.services import hosted_promotion_scheduler, hosted_sale_checks
             # These act in sellers' Chrome tabs, which connect to the web
@@ -653,6 +660,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     from anteroom.routes.hosted_settings import router as settings_router, keys_router
     app.include_router(settings_router)
     app.include_router(keys_router)
+    from anteroom.routes.seller_email_alerts import public_router as email_unsubscribe_router, router as seller_email_router
+    app.include_router(seller_email_router)
+    app.include_router(email_unsubscribe_router)
     from anteroom.routes.hosted_tasks import router as task_router
     app.include_router(task_router)
     from anteroom.routes.mac_inference import router as mac_ai_router

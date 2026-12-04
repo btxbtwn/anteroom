@@ -323,6 +323,34 @@ this increment; draft data lives in Postgres. The API dependency refuses local
 SQLite if the cloud database is missing.
 
 
+## Seller email alerts
+
+Seller alert delivery is off unless a seller opts in under Settings → Notifications.
+The hosted worker checks due accounts for sales and listing alerts. The hosted
+web process handles settings, test emails and signed one-click unsubscribe. Local
+mode and sandboxes disable Resend delivery.
+
+Enable delivery by configuring these variables on the hosted app so both
+process roles receive them. Seller alerts use the same Resend API key as
+operator email. Set the seller From address on a domain that key can send
+from. The seller limit defaults to zero and covers test emails and automatic
+alerts. Choose a limit that leaves room within the shared Resend quota for
+operator and account email.
+
+- `ANTEROOM_RESEND_API_KEY`
+- `ANTEROOM_SELLER_EMAIL_FROM` (for example `Anteroom <alerts@myanteroom.com>`)
+- `ANTEROOM_SELLER_EMAIL_REPLY_TO` (optional)
+- `ANTEROOM_SELLER_EMAIL_DAILY_LIMIT` (rolling 24-hour maximum)
+- `ANTEROOM_SELLER_EMAIL_UNSUBSCRIBE_SECRET` (at least 32 random bytes, shared across hosted processes)
+
+The seller-scoped `anteroom_private.seller_email_address()` function must be
+owned by a role that can read `auth.users.email` and `email_confirmed_at`. Check
+on a throwaway hosted account with a verified address. On staging, set a small
+daily limit and use **Send test email** to verify receipt, DKIM and the one-click
+unsubscribe headers before enabling a production budget. Set the daily limit to zero to pause delivery. Anteroom
+stores event references and send outcomes and omits message bodies and
+destinations from its delivery records.
+
 ## Private draft photos and General fields
 
 Apply the canonical Alembic head before deploying. Revision `c25ff7e26196`
