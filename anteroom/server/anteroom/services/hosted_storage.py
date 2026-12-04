@@ -6,6 +6,7 @@ Foreground HTTP photo routes continue using their seller's session JWT.
 """
 import os
 import re
+from time import monotonic
 
 import httpx
 from fastapi import HTTPException
@@ -88,10 +89,15 @@ def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: flo
         cached = kept.read(key, context.seller_id)
         if cached is not None:
             return cached
+        started = monotonic()
         peer = _fetch_peer_cache(key, context.seller_id, timeout=timeout)
         if peer is not None:
             kept.keep(key, peer)
             return peer
+        # The peer attempt spent part of the caller's budget; Storage gets what is left.
+        timeout -= monotonic() - started
+        if timeout <= 0:
+            raise HTTPException(503, 'Background photo storage is temporarily unavailable')
     secret, origin = _server_storage()
     url = f'{origin}/storage/v1/object/{BUCKET}'
     if method != 'DELETE':

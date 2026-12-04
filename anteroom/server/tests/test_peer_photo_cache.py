@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 
 from anteroom.hosted import create_app, http_log
@@ -228,6 +229,53 @@ def test_worker_photo_call_falls_back_to_supabase_on_peer_miss_or_error(monkeypa
     assert peer_calls == [f'http://127.0.0.1:8080/internal/photo-cache/{key}']
     assert storage_request.call_count == 1
     assert hosted_photo_cache.cache().has(key, ALICE)
+
+
+def _worker_with_peer(monkeypatch):
+    monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'worker')
+    monkeypatch.setenv('ANTEROOM_PROCESS_TOKEN', 'process-token')
+    monkeypatch.setenv('ANTEROOM_PEER_PHOTO_CACHE_URL', 'http://127.0.0.1:8080')
+    monkeypatch.setenv('SUPABASE_SERVER_SECRET_KEY', 'fake-server-credential')
+    monkeypatch.setenv('SUPABASE_URL', 'https://project.supabase.co')
+    clock = [100.0]
+    monkeypatch.setattr(hosted_storage, 'monotonic', lambda: clock[0])
+    return clock
+
+
+def test_worker_photo_call_charges_peer_time_to_storage_deadline(monkeypatch):
+    clock = _worker_with_peer(monkeypatch)
+    photo_bytes = _jpeg((70, 20, 200))
+
+    def slow_peer(request: httpx.Request) -> httpx.Response:
+        clock[0] += 1.5
+        return httpx.Response(404)
+
+    storage_request = Mock(return_value=httpx.Response(200, content=photo_bytes))
+    monkeypatch.setattr(hosted_storage, '_peer_cache', httpx.Client(transport=httpx.MockTransport(slow_peer)))
+    monkeypatch.setattr(hosted_photos._storage, 'request', storage_request)
+
+    with service_context.use(runtime(ALICE)):
+        assert hosted_storage.photo_call('GET', _key(ALICE), timeout=10) == photo_bytes
+
+    assert storage_request.call_args.kwargs['timeout'] == pytest.approx(8.5)
+
+
+def test_worker_photo_call_stops_when_peer_spent_the_whole_deadline(monkeypatch):
+    clock = _worker_with_peer(monkeypatch)
+
+    def stalled_peer(request: httpx.Request) -> httpx.Response:
+        clock[0] += 3.0
+        raise httpx.ReadTimeout('peer timed out')
+
+    storage_request = Mock(side_effect=AssertionError('No budget left for Storage'))
+    monkeypatch.setattr(hosted_storage, '_peer_cache', httpx.Client(transport=httpx.MockTransport(stalled_peer)))
+    monkeypatch.setattr(hosted_photos._storage, 'request', storage_request)
+
+    with service_context.use(runtime(ALICE)), pytest.raises(HTTPException) as raised:
+        hosted_storage.photo_call('GET', _key(ALICE), timeout=2)
+
+    assert raised.value.status_code == 503
+    storage_request.assert_not_called()
 
 
 @pytest.mark.parametrize('role', ['web', 'all', ''])
