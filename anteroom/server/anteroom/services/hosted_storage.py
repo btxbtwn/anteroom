@@ -103,7 +103,9 @@ def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: flo
     if method != 'DELETE':
         url += '/' + key
     if method == 'DELETE':
-        kept.drop(with_renditions(key))
+        renditions = with_renditions(key)
+        kept.drop(renditions)
+        hosted_photos.signed_url_cache().drop(renditions)
     try:
         response = hosted_photos._request(method, url, headers={
             'apikey': secret,
@@ -114,8 +116,10 @@ def photo_call(method: str, key: str, data: bytes | None = None, *, timeout: flo
     except httpx.HTTPError:
         raise HTTPException(503, 'Background photo storage is temporarily unavailable') from None
     if method == 'DELETE':
-        # Again after the answer, in case a GET in flight kept it meanwhile.
-        kept.drop(with_renditions(key))
+        # Again after the answer, in case a GET or sign in flight kept it meanwhile.
+        renditions = with_renditions(key)
+        kept.drop(renditions)
+        hosted_photos.signed_url_cache().drop(renditions)
     if response.status_code == 404 or (method == 'HEAD' and response.status_code == 400):
         if method == 'DELETE':
             return b''

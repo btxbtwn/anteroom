@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import defer
@@ -624,24 +625,55 @@ def photos(identity: str, marketplace: str | None = None, db=Depends(get_seller_
     return [photo_response(row) for row in db.scalars(statement.order_by(Photo.display_order, Photo.id)).all()]
 
 
-@router.get('/conversations/{identity}/photos/{photo_id}/bytes')
+def _wants_signed_url(request: Request) -> bool:
+    from anteroom.services.hosted_photos import SIGNED_URL_CONTENT_TYPE
+
+    accept = request.headers.get('accept', '')
+    return any(
+        part.split(';', 1)[0].strip().lower() == SIGNED_URL_CONTENT_TYPE
+        for part in accept.split(',')
+    )
+
+
+def _signed_url_response(url: str, expires_in: int) -> JSONResponse:
+    from anteroom.services.hosted_photos import SIGNED_URL_CONTENT_TYPE
+
+    body = contract.SignedPhotoUrlResponse(url=url, expires_in=expires_in).model_dump(mode='json')
+    return JSONResponse(
+        body,
+        media_type=SIGNED_URL_CONTENT_TYPE,
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@router.get('/conversations/{identity}/photos/{photo_id}/bytes', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
                 db=Depends(get_seller_db, scope="function")):
-    from anteroom.services.hosted_photos import storage_call
+    from anteroom.services.hosted_photos import PhotoObjectMissing, SignedUrlUnavailable, signed_url, storage_call
     row = owned_photo(db, identity, photo_id)
     key, version = row.stored_filename, row.checksum
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
-    data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
-                        owner=request.state.seller.user_id)
+    token = request.headers['authorization'].partition(' ')[2]
+    owner = request.state.seller.user_id
+    wants_signed = _wants_signed_url(request)
+    if wants_signed:
+        try:
+            url, expires_in = signed_url(key, token, owner=owner)
+            return _signed_url_response(url, expires_in)
+        except PhotoObjectMissing:
+            raise HTTPException(404, 'Photo not found') from None
+        except SignedUrlUnavailable:
+            pass
+    data = storage_call('GET', key, token, owner=owner)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
-    kept = bool(v) and v == (version or '')[:12]
+    kept = not wants_signed and bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
                                                            'Vary': 'Authorization'} if kept else None)
 
 
-@router.get('/photos/{photo_id}')
+@router.get('/photos/{photo_id}', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
@@ -698,10 +730,10 @@ def media_rules():
 
 
 
-@router.get('/photos/{photo_id}/thumb')
+@router.get('/photos/{photo_id}/thumb', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=32, le=512), v: str = '',
                     db=Depends(get_seller_db, scope="function")):
-    from anteroom.services.hosted_photos import check_key, thumbnail
+    from anteroom.services.hosted_photos import check_key, thumbnail, thumbnail_signed_url
     # One row: row security limits it to the seller, and the key must sit under their draft.
     row = db.execute(select(Photo.conversation_id, Photo.stored_filename, Photo.checksum)
                      .where(Photo.id == photo_id)).first()
@@ -711,10 +743,16 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
     key, version = row.stored_filename, row.checksum
     # Release the read transaction before Storage I/O, as photo_bytes does.
     db.rollback()
-    data = thumbnail(key, version, size, request.headers['authorization'].partition(' ')[2],
-                     owner=request.state.seller.user_id)
+    token = request.headers['authorization'].partition(' ')[2]
+    owner = request.state.seller.user_id
+    wants_signed = _wants_signed_url(request)
+    if wants_signed:
+        signed = thumbnail_signed_url(key, size, token, owner=owner)
+        if signed is not None:
+            return _signed_url_response(*signed)
+    data = thumbnail(key, version, size, token, owner=owner)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
-    kept = bool(v) and v == (version or '')[:12]
+    kept = not wants_signed and bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
                                                            'Vary': 'Authorization'} if kept else None)
 
