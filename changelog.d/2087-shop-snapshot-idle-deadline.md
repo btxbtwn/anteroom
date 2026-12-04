@@ -1,0 +1,1 @@
+- Stabilize the hosted assistant shop-snapshot idle-deadline test so CI runner pauses no longer trip its timeout.
