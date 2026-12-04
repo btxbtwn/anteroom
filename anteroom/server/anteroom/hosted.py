@@ -239,7 +239,7 @@ class SellerSessionMiddleware:
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
         if scope["type"] != "http" or (
-            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config", "/api/bridge-config"} and scope["method"] == "GET")
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
             or (
@@ -801,6 +801,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # app sign in to the same project when it moves its listings.
         return {"supabase_url": os.environ.get("SUPABASE_URL", ""),
                 "publishable_key": os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")}
+
+    @app.get("/api/bridge-config")
+    def bridge_config_route():
+        from anteroom.services import bridge_config
+
+        return JSONResponse(
+            {"token": bridge_config.signed_token()},
+            headers={"Cache-Control": "public, max-age=300"},
+        )
 
     @app.get("/api/health")
     def health():
