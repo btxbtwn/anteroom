@@ -281,12 +281,15 @@ def test_a_drain_with_nothing_running_hands_over_at_once():
 def test_the_shutdown_waits_stay_under_fly_kill_timeout():
     import re
     from pathlib import Path
+    from anteroom import hosted_server
 
     fly = (Path(__file__).resolve().parents[3] / 'deploy' / 'fly' / 'fly.toml').read_text()
     kill_timeout = int(re.search(r'^kill_timeout = (\d+)', fly, re.M).group(1))
-    # Uvicorn drains requests (120 s), then hosted.py waits for the handoff and
-    # the draft worker (120 s) side by side, then stops each loop (up to 20 s).
-    assert 120 + max(process_handoff.HANDOFF_WAIT_S, 120) + 20 < kill_timeout
+    # Pre-stop cutover drain keeps the socket open while Fly's proxy converges,
+    # then Uvicorn drains requests (120 s), then hosted.py waits for the handoff
+    # and the draft worker (120 s) side by side, then stops each loop (up to 20 s).
+    assert hosted_server.CUTOVER_DRAIN_S >= 5
+    assert hosted_server.CUTOVER_DRAIN_S + 120 + max(process_handoff.HANDOFF_WAIT_S, 120) + 20 < kill_timeout
     assert process_handoff.HANDOFF_WAIT_S >= process_handoff.DRAIN_GRACE_S + 40, "two scheduler sets stop one after the other"
 
 
@@ -632,3 +635,111 @@ def test_hosted_server_main_exits_nonzero_when_worker_failed(monkeypatch):
         hosted_server.main()
     assert exited.value.code == 1
     assert registered[-1] is None
+
+
+def test_hosted_server_keeps_listening_during_cutover_drain_and_closes_keepalive():
+    import signal
+    import httpx
+    import uvicorn
+    from fastapi import FastAPI
+    from anteroom.hosted import ResponseHeadersMiddleware
+    from anteroom.hosted_server import HostedServer, dual_stack_socket
+
+    mini = FastAPI()
+    mini.add_middleware(ResponseHeadersMiddleware, supabase_url='https://example.supabase.co')
+
+    @mini.get('/api/health')
+    def health():
+        return {'status': 'ok'}
+
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+
+    sock = dual_stack_socket(port)
+    config = uvicorn.Config(mini, access_log=False, log_level='error', timeout_graceful_shutdown=5)
+    server = HostedServer(config, cutover_drain_s=0.4)
+    server.install_signal_handlers = lambda: None
+    thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert server.started, 'server did not start'
+
+        # Trigger SIGTERM as Fly does during blue-green cutover.
+        signaled_at = time.monotonic()
+        server.handle_exit(signal.SIGTERM, None)
+        assert process_handoff.draining()
+        assert server.should_exit
+
+        # Let uvicorn's main_loop tick past should_exit and enter shutdown().
+        time.sleep(0.15)
+        # A new TCP connection arriving during Fly's routing convergence must still
+        # succeed instead of failing with ECONNREFUSED / 503, and ask the proxy to
+        # drop keep-alive so the next request routes to the green Machine.
+        with httpx.Client(timeout=2.0) as client:
+            response = client.get(f'http://127.0.0.1:{port}/api/health')
+        assert response.status_code == 200
+        assert response.json() == {'status': 'ok'}
+        assert response.headers.get('connection', '').lower() == 'close'
+
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert time.monotonic() - signaled_at >= 0.35
+    finally:
+        server.force_exit = True
+        server.should_exit = True
+        thread.join(timeout=2)
+
+
+def test_hosted_server_cutover_drain_by_role_and_worker_failure(monkeypatch):
+    import uvicorn
+    from anteroom.hosted_server import CUTOVER_DRAIN_S, HostedServer
+
+    monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'web')
+    assert HostedServer(uvicorn.Config('anteroom.hosted:app')).cutover_drain_s == CUTOVER_DRAIN_S
+    monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'all')
+    assert HostedServer(uvicorn.Config('anteroom.hosted:app')).cutover_drain_s == CUTOVER_DRAIN_S
+    monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'worker')
+    assert HostedServer(uvicorn.Config('anteroom.hosted:app')).cutover_drain_s == 0.0
+
+    # A crashed worker exits without waiting out the cutover drain delay.
+    called: list[str] = []
+
+    async def fake_super_shutdown(self, sockets=None):
+        called.append('super')
+
+    monkeypatch.setattr(uvicorn.Server, 'shutdown', fake_super_shutdown)
+    server = HostedServer(uvicorn.Config('anteroom.hosted:app'), cutover_drain_s=5.0)
+    server.exit_on_worker_failure(RuntimeError('boom'))
+    started = time.monotonic()
+    asyncio.run(server.shutdown())
+    assert called == ['super']
+    assert time.monotonic() - started < 1.0
+
+
+def test_draining_machine_does_not_reclaim_device_route_and_replays_to_green(storage, monkeypatch):  # noqa: F811
+    engine, _sessions = storage
+    owner = str(uuid.uuid4())
+    machine(monkeypatch, 'blue', 8080)
+    assert device_routes.claim(owner, 'chrome', engine).owned
+
+    # Blue receives SIGTERM and releases its routes while still serving late requests.
+    process_handoff.begin_draining()
+    process_handoff.release_routes(engine)
+
+    # A late poll reaching blue during the cutover drain must NOT re-claim blue.
+    assert device_routes.claim(owner, 'chrome', engine) is None
+
+    # Once green claims the device, any late poll hitting blue resolves to green for fly-replay.
+    process_handoff.reset()
+    machine(monkeypatch, 'green', 8081)
+    assert device_routes.claim(owner, 'chrome', engine).owned
+
+    machine(monkeypatch, 'blue', 8080)
+    process_handoff.begin_draining()
+    late = device_routes.claim(owner, 'chrome', engine)
+    assert late is not None and not late.owned and late.machine_id == 'green'
+    assert device_routes.replay_instance(late) == 'green'
