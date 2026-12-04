@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1107,13 +1107,13 @@ def unschedule_on_sale(db: Session, conv_id: str | None) -> bool:
     """
     if not conv_id:
         return False
-    conv = db.get(Conversation, conv_id, with_for_update=True, populate_existing=True)
-    if conv is None:
+    if db.scalar(select(Conversation.id).where(Conversation.id == conv_id).with_for_update()) is None:
         return False
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
     if listing is None or listing.scheduled_status != "scheduled":
         return False
-    if not _is_sold_or_has_sale(db, conv):
+    conv = db.get(Conversation, conv_id, populate_existing=True)
+    if conv is None or not _is_sold_or_has_sale(db, conv):
         return False
     cleared = _clear_schedule(
         db,
