@@ -9,6 +9,13 @@ body:
         Title the issue with the symptom as the seller sees it, not the suspected cause.
         Search [open issues](https://github.com/btxbtwn/anteroom/issues) first and add to a matching one instead.
         Remove listing text, buyer details and tokens from anything you paste.
+  - type: input
+    id: owner
+    attributes:
+      label: Owner and duplicate check
+      description: Name the owning person or thread, or say who needs to claim it. Note what you searched and link any related issue or PR.
+    validations:
+      required: true
   - type: dropdown
     id: component
     attributes:
@@ -27,13 +34,14 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version
-      description: Settings → General → About, the status bar, or the commit SHA.
+      label: Affected release
+      description: Settings → General → About, the status bar, or the commit SHA. Include the last known good release if known.
+      placeholder: Version, commit SHA, or unknown
   - type: textarea
     id: what-happened
     attributes:
       label: What happened
-      description: What you did, what you expected, and what you got.
+      description: What you did, what you expected, what happened, and who or what it affects.
     validations:
       required: true
   - type: textarea

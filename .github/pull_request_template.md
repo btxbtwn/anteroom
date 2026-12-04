@@ -1,14 +1,16 @@
 <!--
-Closing keyword first: merging into main closes the issue. Use one keyword per
-issue ("Closes #12, closes #14"). Every PR needs at least one; file the issue
-first if there isn't one (Bug, Feature or Task form). Use "Refs #n" for an
-issue this PR touches but does not finish.
+Closes is for an issue whose acceptance criteria this PR completes. Use one
+closing keyword per issue ("Closes #12, closes #14"). Use "Refs #n" for partial
+work and close a separately tracked sub-issue this PR completes. The Linked
+issue check still requires a closing link.
 -->
 Closes #
 
 ## Summary
 
--
+- Owner and owning thread:
+- Scope and impact:
+- Dependencies, rollout risk and current blocker:
 
 ## Kind
 
@@ -37,7 +39,13 @@ Root cause (bug fixes):
 - [ ] Visible change: screenshots from `./sandbox.sh` at desktop and phone sizes below
 - [ ] Schema change: Alembic revision included and tested against the previous release's database
 
-Tests and screenshots:
+- Tested head SHA, commands and results (link runs, receipts and screenshots):
+- Review status at this head (link findings and their resolutions, or list what's open):
+
+## Release
+
+- Merged (commit and time):
+- Verified live (deploy run, deployed commit and version, app and worker checks, draft save/reopen, and time):
 
 ## Invariants
 

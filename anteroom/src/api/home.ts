@@ -104,6 +104,61 @@ export function resolveLabel(kind: AttentionKind): string {
   return kind === "duplicate_listing" ? "Not duplicates" : "Resolve";
 }
 
+/** Extract the two conversation IDs from a `duplicate:<first>:<second>` attention key. */
+export function parseDuplicatePairKey(key: string): [string, string] | null {
+  const firstSep = key.indexOf(":");
+  if (firstSep === -1 || key.slice(0, firstSep) !== "duplicate") return null;
+  const rest = key.slice(firstSep + 1);
+  const secondSep = rest.indexOf(":");
+  if (secondSep <= 0 || secondSep === rest.length - 1) return null;
+  const first = rest.slice(0, secondSep);
+  const second = rest.slice(secondSep + 1);
+  if (!first || !second || first === second) return null;
+  return [first, second];
+}
+
+const DUPLICATE_REASON_LABELS: Record<string, string> = {
+  "same photo": "Same photo",
+  "same sku": "Same SKU",
+  "similar title": "Similar title",
+  "similar photo": "Cover photos look alike",
+};
+
+/** Pull the structured match reasons from a duplicate alert's detail line, if present. */
+export function parseDuplicateReasons(detail: string): string[] {
+  const match = /\(([^()]+)\)\.?$/.exec(detail.trim());
+  if (!match) return [];
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const part of match[1]!.split(",")) {
+    const label = DUPLICATE_REASON_LABELS[part.trim().toLowerCase()];
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+/** Remove a merged duplicate alert (and any other pair referencing the merged item) immediately. */
+export function patchHomeAfterMerge(
+  home: HomeSummaryResponse,
+  itemKey: string,
+  mergedId: string,
+): HomeSummaryResponse {
+  const keepItem = (entry: AttentionItem) => {
+    if (entry.key === itemKey) return false;
+    if (entry.kind !== "duplicate_listing") return true;
+    const pair = parseDuplicatePairKey(entry.key);
+    return !pair || (pair[0] !== mergedId && pair[1] !== mergedId);
+  };
+  return withLists(home, {
+    needs_attention: (home.needs_attention ?? []).filter(keepItem),
+    dismissed: (home.dismissed ?? []).filter(keepItem),
+    resolved: (home.resolved ?? []).filter(keepItem),
+  });
+}
+
 /**
  * Goal mutations still rebuild home_summary for progress bars, but must not
  * replace Needs attention — that scan can lag an optimistic Dismiss/Restore.

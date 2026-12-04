@@ -792,6 +792,7 @@ struct Expense: Identifiable, Codable, Hashable, Sendable {
     var distanceUnit: String?
     var mileageRateCents: String?
     var originDestination: String?
+    var label: String?
     var id: String
     var revision: Int
     /// One of: operating_expense, inventory_purchase, needs_review.
@@ -800,7 +801,7 @@ struct Expense: Identifiable, Codable, Hashable, Sendable {
     var importSource: String
 
     enum CodingKeys: String, CodingKey {
-        case currency, category, vendor, description, notes, distance, id, revision
+        case currency, category, vendor, description, notes, distance, label, id, revision
         case incurredDate = "incurred_date"
         case amountCents = "amount_cents"
         case distanceUnit = "distance_unit"
@@ -825,6 +826,7 @@ extension Expense {
         distanceUnit = try values.decodeIfPresent(String.self, forKey: .distanceUnit)
         mileageRateCents = try values.decodeIfPresent(String.self, forKey: .mileageRateCents)
         originDestination = try values.decodeIfPresent(String.self, forKey: .originDestination)
+        label = try values.decodeIfPresent(String.self, forKey: .label)
         id = try values.decode(String.self, forKey: .id)
         revision = try values.decode(Int.self, forKey: .revision)
         accountingType = try values.decode(String.self, forKey: .accountingType)
@@ -846,9 +848,10 @@ struct ExpenseInput: Codable, Hashable, Sendable {
     var distanceUnit: String?
     var mileageRateCents: String?
     var originDestination: String?
+    var label: String?
 
     enum CodingKeys: String, CodingKey {
-        case currency, category, vendor, description, notes, distance
+        case currency, category, vendor, description, notes, distance, label
         case incurredDate = "incurred_date"
         case amountCents = "amount_cents"
         case distanceUnit = "distance_unit"
@@ -871,6 +874,7 @@ extension ExpenseInput {
         distanceUnit = try values.decodeIfPresent(String.self, forKey: .distanceUnit)
         mileageRateCents = try values.decodeIfPresent(String.self, forKey: .mileageRateCents)
         originDestination = try values.decodeIfPresent(String.self, forKey: .originDestination)
+        label = try values.decodeIfPresent(String.self, forKey: .label)
     }
 }
 
@@ -888,10 +892,11 @@ struct ExpenseUpdate: Codable, Hashable, Sendable {
     var distanceUnit: String?
     var mileageRateCents: String?
     var originDestination: String?
+    var label: String?
     var expectedRevision: Int
 
     enum CodingKeys: String, CodingKey {
-        case currency, category, vendor, description, notes, distance
+        case currency, category, vendor, description, notes, distance, label
         case incurredDate = "incurred_date"
         case amountCents = "amount_cents"
         case distanceUnit = "distance_unit"
@@ -915,6 +920,7 @@ extension ExpenseUpdate {
         distanceUnit = try values.decodeIfPresent(String.self, forKey: .distanceUnit)
         mileageRateCents = try values.decodeIfPresent(String.self, forKey: .mileageRateCents)
         originDestination = try values.decodeIfPresent(String.self, forKey: .originDestination)
+        label = try values.decodeIfPresent(String.self, forKey: .label)
         expectedRevision = try values.decode(Int.self, forKey: .expectedRevision)
     }
 }
@@ -1070,6 +1076,60 @@ extension HomeToday {
         sharesSent = try values.decode(Int.self, forKey: .sharesSent)
         offersSent = try values.decode(Int.self, forKey: .offersSent)
         automationActions = try values.decode(Int.self, forKey: .automationActions)
+    }
+}
+
+/// All expense-linked label pools plus every label name available for picking.
+struct LabelCostsResponse: Codable, Hashable, Sendable {
+    var pools: [LabelPoolSummary]
+    var availableLabels: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case pools
+        case availableLabels = "available_labels"
+    }
+}
+
+/// Live cost-of-goods pool and return summary for one expense-linked label.
+struct LabelPoolSummary: Codable, Hashable, Sendable {
+    var label: String
+    var key: String
+    var currency: String
+    var currencies: [String]
+    var mixedCurrencies: Bool
+    var expenseCount: Int
+    var totalSpentCents: Int
+    var spent: Double
+    var itemCount: Int
+    var totalUnits: Int
+    var soldUnits: Int
+    var pooledUnits: Int
+    var overriddenUnits: Int
+    var overriddenCostCents: Int
+    var remainingPoolCents: Int
+    var costPerUnit: Double?
+    var poolExceeded: Bool
+    var multiLabelItemCount: Int
+    var returned: Double
+    var profit: Double
+    var roi: Double?
+    var warnings: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case label, key, currency, currencies, spent, returned, profit, roi, warnings
+        case mixedCurrencies = "mixed_currencies"
+        case expenseCount = "expense_count"
+        case totalSpentCents = "total_spent_cents"
+        case itemCount = "item_count"
+        case totalUnits = "total_units"
+        case soldUnits = "sold_units"
+        case pooledUnits = "pooled_units"
+        case overriddenUnits = "overridden_units"
+        case overriddenCostCents = "overridden_cost_cents"
+        case remainingPoolCents = "remaining_pool_cents"
+        case costPerUnit = "cost_per_unit"
+        case poolExceeded = "pool_exceeded"
+        case multiLabelItemCount = "multi_label_item_count"
     }
 }
 
@@ -1715,6 +1775,17 @@ struct ReportLine: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case label
         case amountCents = "amount_cents"
+    }
+}
+
+/// Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.
+struct SignedPhotoUrlResponse: Codable, Hashable, Sendable {
+    var url: String
+    var expiresIn: Int
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case expiresIn = "expires_in"
     }
 }
 

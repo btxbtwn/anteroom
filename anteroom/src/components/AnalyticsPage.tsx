@@ -8,8 +8,9 @@ import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
 import { browserTimeZone } from "../api/home";
 import { shiftIsoDay } from "../api/pageQueries";
-import type { AnalyticsGroup, AnalyticsRange, InventoryAnalytics } from "../api/types";
-import { labelDotClass, type LabelColor } from "../labelColors";
+import type { AnalyticsGroup, AnalyticsLabelGroup, AnalyticsLabelPool, AnalyticsRange, InventoryAnalytics } from "../api/types";
+import { formatPoolAmount } from "./labelCosts";
+import { labelDotClass } from "../labelColors";
 import { cn } from "../lib/utils";
 import {
   ANALYTICS_RANGES, compactMoney, compareChange, dayRange, daysHint, formatChange, formatCurrency, formatDays,
@@ -169,6 +170,8 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
               <PerformanceList title="Labels" rows={data.labels} metric={rankMetric} search={breakdownSearch} />
             </div>
           </PageSection>
+
+          {data.label_pools && data.label_pools.length > 0 ? <LabelPoolsSection pools={data.label_pools} /> : null}
 
           <PriceTiers tiers={data.price_tiers} />
 
@@ -470,7 +473,7 @@ function PerformanceList({ title, rows, marketplace = false, metric, search }: {
   metric: RankMetric;
   search: string;
   title: string;
-  rows: (AnalyticsGroup & { color?: LabelColor | null })[];
+  rows: (AnalyticsGroup & Partial<Pick<AnalyticsLabelGroup, "color" | "cost_per_item" | "roi">>)[];
   marketplace?: boolean;
 }) {
   const ranked = rows.filter(row => (marketplace ? marketplaceName(row.id) : row.label).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())).sort((a, b) => {
@@ -496,13 +499,57 @@ function PerformanceList({ title, rows, marketplace = false, metric, search }: {
                   {row.label}
                 </span>
               ) : row.label}
-              meta={`${saleCount(row.count)}${row.median_days != null ? ` · ${formatDays(row.median_days)} median` : ""}`}
+              meta={`${saleCount(row.count)}${row.median_days != null ? ` · ${formatDays(row.median_days)} median` : ""}${row.cost_per_item != null ? ` · ${formatCurrency(row.cost_per_item)}/item` : ""}${row.roi != null ? ` · ${Math.round(row.roi * 100)}% ROI` : ""}`}
               value={metric === "count" ? row.count : row[metric] == null ? "—" : formatCurrency(row[metric])}
               valueHint={metric === "profit" ? (row.profit_known === 0 ? "Cost missing" : `Cost on ${row.profit_known}/${row.count} · fees on ${row.fees_known}/${row.profit_known}`) : undefined}
             />
           ))}
         </RowList>
       )}
+    </PageSection>
+  );
+}
+
+function LabelPoolsSection({ pools }: { pools: readonly AnalyticsLabelPool[] }) {
+  return (
+    <PageSection
+      aria-label="Expense-linked labels"
+      title="Expense-linked labels"
+      description="Inventory purchase expenses pooled by label, with live cost per item and lifetime returns."
+    >
+      <RowList>
+        {pools.map((pool) => {
+          const perItem = pool.cost_per_item != null
+            ? `${formatPoolAmount(pool.cost_per_item, pool.currency)}/item`
+            : pool.item_count > 0 && pool.pooled_units === 0
+              ? "all overridden"
+              : "no items tagged";
+          const roiLabel = pool.roi == null ? "No spend" : `${pool.roi >= 0 ? "+" : ""}${Math.round(pool.roi * 100)}% ROI`;
+          return (
+            <li key={pool.id} className="space-y-1 px-4 py-2.5 text-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    {pool.color ? <span aria-hidden className={cn("size-2 shrink-0 rounded-full", labelDotClass(pool.color))} /> : null}
+                    <span className="truncate">{pool.label}</span>
+                  </span>
+                  <span className="block text-xs text-muted-foreground tabular-nums">
+                    {pool.item_count} {pool.item_count === 1 ? "item" : "items"}
+                    {pool.total_units !== pool.item_count ? ` (${pool.total_units} units)` : ""} · {perItem} · {formatPoolAmount(pool.spent, pool.currency)} spent · {formatPoolAmount(pool.returned, pool.currency)} returned
+                  </span>
+                </span>
+                <span className="shrink-0 text-right tabular-nums">
+                  <span className="block text-foreground">{formatPoolAmount(pool.profit, pool.currency)}</span>
+                  <span className="block text-xs text-muted-foreground">{roiLabel}</span>
+                </span>
+              </div>
+              {pool.warnings.map((warning) => (
+                <p key={warning} role="status" className="text-xs text-warning-foreground">{warning}</p>
+              ))}
+            </li>
+          );
+        })}
+      </RowList>
     </PageSection>
   );
 }

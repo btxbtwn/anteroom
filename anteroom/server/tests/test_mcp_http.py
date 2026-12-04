@@ -1473,6 +1473,36 @@ def test_search_inventory_live_marketplaces_leave_out_delisted_and_sold_ones():
     assert not err and still_live["total"] == 1
 
 
+@pytest.mark.parametrize("quantity", [1, 2])
+def test_search_inventory_uses_sales_ledger_for_sold_out_marketplaces(quantity):
+    notes = {
+        "vendooMarketplaces": ["ebay", "mercari"],
+        "vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m222/"},
+        "marketplaceDelists": {
+            "mercari": {"state": "deleted", "listing_id": "m222", "url": "https://www.mercari.com/us/item/m222/"},
+        },
+    }
+    with SessionLocal() as db:
+        conv = Conversation(id="ledger-jacket", title="Wool Ledger Jacket", status="active", notes=json.dumps(notes))
+        db.add(conv)
+        db.flush()
+        rev = ListingRevision(id="ledger-jacket-rev", conversation_id=conv.id,
+                              listing_json={"title": conv.title, "quantity": quantity}, source="test")
+        db.add(rev)
+        db.flush()
+        db.add(Listing(conversation_id=conv.id, current_revision_id=rev.id))
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="published", listing_id="123",
+                                  listing_url="https://www.ebay.com/itm/123", revision_id=rev.id))
+        db.add(MarketplaceSale(conversation_id=conv.id, marketplace="ebay", listing_id="123",
+                               order_id="ledger-jacket-order", line_id="ledger-jacket-line", quantity=1))
+        db.commit()
+
+    inv, err = _call_tool(TestClient(app), "search_inventory", {"query": "Wool Ledger Jacket"})
+    assert not err
+    assert inv["items"][0]["live_marketplaces"] == ([] if quantity == 1 else ["ebay"])
+    assert inv["items"][0]["sold_marketplaces"] == (["ebay"] if quantity == 1 else [])
+
+
 def test_an_mcp_write_that_finishes_after_the_timeout_is_not_saved(monkeypatch):
     import time
 

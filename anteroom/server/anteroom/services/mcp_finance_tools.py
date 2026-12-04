@@ -96,8 +96,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "List the seller's business expenses (supplies, labels, fees, subscriptions, mileage, inventory "
             "purchases) with totals per currency and category for every match. Filter by date range (default the "
-            f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), category and text in the vendor, "
-            "description or notes. For how expenses affect profit use get_profit_and_loss."
+            f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), category, inventory label and text "
+            "in the vendor, description, notes or label. For how expenses affect profit use get_profit_and_loss."
         ),
         "annotations": _READ,
         "inputSchema": {
@@ -106,7 +106,8 @@ TOOLS: list[dict[str, Any]] = [
                 "start": {**_DATE, "description": f"First day, ISO YYYY-MM-DD (default {DEFAULT_PERIOD_DAYS - 1} days before end)."},
                 "end": {**_DATE, "description": "Last day, ISO YYYY-MM-DD (default today, UTC)."},
                 "category": {"type": "string", "enum": list(CATEGORIES)},
-                "query": {"type": "string", "maxLength": 200, "description": "Text in the vendor, description or notes."},
+                "label": {"type": "string", "maxLength": 100, "description": "Only inventory purchase expenses attached to this inventory label (case-insensitive)."},
+                "query": {"type": "string", "maxLength": 200, "description": "Text in the vendor, description, notes or label."},
                 **_PAGE,
             },
             "additionalProperties": False,
@@ -267,12 +268,18 @@ def _profit_and_loss(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str,
 def _search_expenses(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     start, end = _period(args, _last_days)
     category = _choice(args, "category", CATEGORIES)
+    raw_label = args.get("label")
+    label: str | None = None
+    if raw_label is not None and raw_label != "":
+        if not isinstance(raw_label, str) or len(raw_label.strip()) > 100:
+            raise ValueError("label must be text of at most 100 characters.")
+        label = raw_label.strip() or None
     query = _text(args, "query")
     limit = _int(args, "limit", 25, MAX_PAGE, minimum=1)
     offset = _int(args, "offset", 0, MAX_OFFSET)
     rows = [
-        row for row in db.scalars(entries(start, end, cast(Category | None, category)))
-        if not query or query in f"{row.vendor} {row.description} {row.notes}".casefold()
+        row for row in db.scalars(entries(start, end, cast(Category | None, category), label))
+        if not query or query in f"{row.vendor} {row.description} {row.notes} {row.label or ''}".casefold()
     ]
     totals: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -303,6 +310,7 @@ def _search_expenses(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str,
             "currency": row.currency,
             "category": row.category,
             "accounting_type": row.accounting_type,
+            "label": row.label,
             "vendor": row.vendor,
             "description": row.description,
             "notes": row.notes,

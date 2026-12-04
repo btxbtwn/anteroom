@@ -4,6 +4,19 @@ import { expect, test } from "./fixtures";
 test.describe("navigation rail", () => {
   test.skip(({ phone }) => phone, "Phones navigate from the drawer");
 
+  test("clicking the current Today or Analytics page keeps it open", async ({ page }) => {
+    await page.goto("/");
+    const pages = page.getByRole("navigation", { name: "Pages" });
+    for (const name of ["Today", "Analytics"]) {
+      const item = pages.getByRole("button", { name, exact: true });
+      if (await item.getAttribute("aria-current") !== "page") await item.click();
+      await expect(item).toHaveAttribute("aria-current", "page");
+      await item.click();
+      await expect(item).toHaveAttribute("aria-current", "page");
+      await expect(page.getByRole("heading", { level: 1, name, exact: true })).toHaveCount(1);
+    }
+  });
+
   test("shows names only while a mouse rests on it, and stays when the listings are hidden", async ({ page }) => {
     await page.goto("/");
     const pages = page.getByRole("navigation", { name: "Pages" });

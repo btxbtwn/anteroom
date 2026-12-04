@@ -205,7 +205,9 @@ def read_paid_lines(db: Session, conv_ids: set[str] | None = None) -> list[Marke
                                              MarketplaceSale.order_status.in_(PAID_STATUSES))
     if conv_ids is not None:
         query = query.filter(MarketplaceSale.conversation_id.in_(conv_ids))
-    return query.all()
+    # Use ledger order so equal-distance Vendoo copies are matched the same
+    # way whether reporting loads all sales or inventory reads just paid lines.
+    return query.order_by(MarketplaceSale.received_at, MarketplaceSale.id).all()
 
 
 def group_paid_lines(lines: list[MarketplaceSale]) -> dict[str, list[MarketplaceSale]]:

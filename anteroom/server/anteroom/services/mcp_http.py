@@ -39,6 +39,7 @@ from anteroom.services import (
     draft_scheduling,
     home_dashboard,
     inventory_labels,
+    item_status,
     listing_editor,
     mcp_catalog_tools,
     mcp_favorite_tools,
@@ -953,6 +954,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             fields_by_conv[conv_id] = doc
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
+    ledger_statuses = item_status.sold_units(db, convs)
     unsent_ids = unsent_edits(db, convs, revisions_by_conv, commit_backfill=False)
 
     photo_count_query = (
@@ -981,6 +983,9 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items()
             if when
         }
+        ledger_status = ledger_statuses.get(conv.id)
+        if ledger_status is not None:
+            sold.update(ledger_status.sold_on)
         # As the web app reads it: the import's marketplaces less the ones Anteroom
         # delisted or the seller marked not listed, plus Anteroom's own live
         # listings, less the marketplaces the item sold on.
@@ -1087,6 +1092,9 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     revisions_map = {conv_id: revision.id} if revision else {}
     has_unsent = conv_id in unsent_edits(db, [conv], revisions_map, commit_backfill=False)
+    from anteroom.services import label_costs
+
+    cost_of_goods = label_costs.describe_item_cost(db, conv, editable, notes)
 
     return {
         "conversation_id": conv.id,
@@ -1097,6 +1105,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
         "unsent_edits": has_unsent,
         "labels": labels,
+        "cost_of_goods": cost_of_goods,
         "private_notes": str(notes.get("sellerNotes") or ""),
         "listing": editable,
         "validation": {

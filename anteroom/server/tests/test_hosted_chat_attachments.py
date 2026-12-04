@@ -13,19 +13,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, headers
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import PROJECT_URL, USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.hosted import create_app
 from anteroom.models.background_task import BackgroundTask
-from anteroom.services import schema_migrations
 
 
 def test_private_images_survive_queue_reload_and_delete_without_leaking_to_another_seller(
-        migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+        migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted attachments require Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
     objects, reads = {}, []
@@ -89,7 +86,7 @@ def test_private_images_survive_queue_reload_and_delete_without_leaking_to_anoth
             })
             assert refused.status_code == 499
             assert not objects
-            with Session(migration_engine) as db:
+            with Session(migrated_engine) as db:
                 assert db.scalar(select(BackgroundTask).where(BackgroundTask.conversation_id == identity)) is None
         with monkeypatch.context() as failed:
             def conflict(*args, **kwargs):
@@ -111,13 +108,15 @@ def test_private_images_survive_queue_reload_and_delete_without_leaking_to_anoth
         assert attached['width'] == 8
         key = attached['id']
         assert key.startswith(USER_ID + '/' + identity + '/')
-        with Session(migration_engine) as db:
+        with Session(migrated_engine) as db:
             task = db.scalar(select(BackgroundTask).where(BackgroundTask.conversation_id == identity))
             assert task.status == 'completed'
             payload = json.dumps(task.payload)
             assert encoded not in payload and 'data_url' not in payload
         url = '/api/chat-attachments/' + quote(key, safe='')
-        assert client.get(url, headers=alice).content == objects[key]
+        fetched = client.get(url, headers=alice)
+        assert fetched.content == objects[key]
+        assert fetched.headers['cache-control'] == 'no-store'
         assert client.get(url + '?size=96', headers=alice).status_code == 200
         count = len(reads)
         assert client.get(url, headers=bob).status_code == 404

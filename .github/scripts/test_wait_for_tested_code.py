@@ -1333,6 +1333,7 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         # mode its gate step chooses nothing, so every later step of it skips.
         self.assertIn(
             "    if: >-\n      github.event_name == 'workflow_dispatch' ||\n"
+            "      github.event_name == 'schedule' ||\n"
             "      (github.event.workflow_run.conclusion == 'success' &&\n"
             "       github.event.workflow_run.event == 'push' &&\n"
             "       github.event.workflow_run.head_branch == 'main' &&\n"

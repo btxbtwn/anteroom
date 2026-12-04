@@ -11,17 +11,26 @@ and desktop timers do not run in this container.
 
 ## Automatic deploys
 
-`.github/workflows/deploy-hosted.yml` deploys every push to `main` once CI
-passes on it. It ships the newest commit on `main`'s first-parent line, from
+`.github/workflows/deploy-hosted.yml` deploys pushes to `main` once CI
+passes on them, with a 45-minute cooldown between automatic deploys
+(`vars.DEPLOY_COOLDOWN_MINUTES`, default `45`) so rapid merge bursts batch into
+one rollout instead of replacing Machines and clearing `/tmp` photo caches on
+every pull request (#2519). It ships the newest commit on `main`'s first-parent line, from
 the commit whose CI started it up to the tip, that passed CI and has no notes
 left in `changelog.d/` (the `Release Anteroom` commit the Version workflow
 pushes next ships that code with its version). A later run never picks an
 older commit, so CI runs that finish out of order or a re-run can never put
 older code over newer code, and a busy stream of merges still deploys the
-newest tested one (`.github/scripts/deploy-gate.py`). A manual run checks
-CI on the tip the same way. When no such commit exists it skips, successfully
-and with a notice. Only runs that will deploy queue for the one-at-a-time
-deploy slot, so a failed CI on `main` never displaces a waiting deploy.
+newest tested one (`.github/scripts/deploy-gate.py`). Automatic and scheduled
+runs skip when production already runs that commit (or a descendant of it) or
+deployed within the cooldown window; a twice-hourly scheduled sweep
+(`17,47 * * * *`) ships accumulated batches once the cooldown ends. A manual
+run (**Deploy hosted → Run workflow**) checks CI on the tip and `production-hold`
+the same way, but bypasses the cooldown and already-deployed check so operators
+can deploy or redeploy immediately. When no such commit exists it skips,
+successfully and with a notice. Only runs that will deploy queue for the
+one-at-a-time deploy slot, so a failed CI on `main` never displaces a waiting
+deploy.
 
 Then, in order, it:
 
@@ -205,18 +214,24 @@ move a running Machine.
 
 ## Shutdown during deployments
 
-Fly sends SIGTERM with a 300-second grace period. On the signal, the Machine
-releases its Mac and Chrome routes at once (its listening socket is closed), the
-draft worker stops claiming tasks, and Auto-Relist and scheduled publishing start
-no new listing. A relist or scheduled publish already talking to a marketplace gets
+Fly sends SIGTERM with a 300-second grace period. On the signal, the web
+Machine keeps its listening socket open for 10 seconds (`hosted_server.CUTOVER_DRAIN_S`)
+while answering with `Connection: close` so Fly's edge proxies finish
+converging to the new Machine without hitting refused connections or 503s (#2519).
+At the same time, the Machine releases its Mac and Chrome routes (and refuses to
+re-claim them while draining, replaying late polls to the new Machine once it
+claims them and returning `204` immediately on idle long-polls), the draft
+worker stops claiming tasks, and Auto-Relist and scheduled publishing start no
+new listing. A relist or scheduled publish already talking to a marketplace gets
 up to 75 seconds to finish while this Machine keeps renewing the scheduler lease,
 so the new Machine does not start its schedulers until the old one hands over.
 Then the schedulers stop and the lease is released.
-Meanwhile Uvicorn allows active requests 120 seconds to finish. After that the
+After the 10-second cutover drain, Uvicorn closes the listening socket and
+allows active requests 120 seconds to finish. After that the
 app waits, side by side, up to 120 seconds for the handoff and up to 120
 seconds for the draft worker to save its current draft, then stops the
 background loops (up to 20 seconds), which keeps the whole stop under 300
-seconds. This also drains draft work whose browser has disconnected. Work that exceeds
+seconds (10 + 120 + 120 + 20 = 270 s). This also drains draft work whose browser has disconnected. Work that exceeds
 the grace period remains protected by its expiring lease and is never marked
 complete or replayed automatically. The seller must review the saved draft and
 retry interrupted work. A new web version offers a Reload app button instead
@@ -301,8 +316,12 @@ why the Mac app sends resets to the default browser. Supabase
 manages session storage and refresh; the backend independently verifies every
 access token. API responses are not cached, and signed-out account UI state is
 discarded. Uvicorn access logs are disabled so callback codes do not enter logs.
-Supabase's default mail service is limited; public onboarding requires the
-project's production email delivery setup.
+Supabase's default mail service is limited to 2 emails/hour; configure
+Supabase Auth **Custom SMTP** with Resend (`smtp.resend.com`, port `465`/`587`,
+username `resend`, sender `auth@myanteroom.com`) before public onboarding. See
+[the Fly.io and Supabase operating guide](../../docs/hosted-production.md#operator-error-emails)
+for Resend domain verification and Fly secrets (`ANTEROOM_RESEND_API_KEY`,
+`ANTEROOM_EMAIL_FROM`, `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT`).
 
 Signed-in sellers can create a draft, edit its title and notes, explicitly save,
 and reopen it. Inventory starts with the 100 most recently updated drafts and supports search and Load more. Saves

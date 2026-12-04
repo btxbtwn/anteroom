@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { addLabel, removeLabel, splitLabels } from "./itemLabels";
 import { BOXES_QUERY_KEY, boxStoreName } from "./boxPurchases";
+import { formatPoolAmount, LABEL_COSTS_QUERY_KEY, resolveItemLabelCost } from "./labelCosts";
 import { STOCK_LOCATIONS_QUERY_KEY } from "./settings/StockLocationsRow";
 import { GARMENTS, type Garment } from "./garmentMeasurements";
 import { applyReading, readingSuggestion } from "../measurementReading";
@@ -27,6 +28,8 @@ interface Props {
   part: "measurements" | "notes";
   /** The listing's category and title, which pick the garment until the seller chooses one. */
   garmentHint?: { category?: string; title?: string };
+  /** Current manual Cost of Goods from the General listing editor, if set. */
+  manualCost?: unknown;
 }
 
 type TextKey = Exclude<keyof ItemDetailsData, "garment" | "measurements">;
@@ -66,7 +69,7 @@ function clearLegacyStoredLabels() {
   }
 }
 
-export function ItemDetails({ convId, part, garmentHint }: Props) {
+export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
   const queryClient = useQueryClient();
   const runtime = useWorkspaceRuntime();
   const edits = useMemo(() => itemDetailsEdits(queryClient, convId), [queryClient, convId]);
@@ -221,6 +224,11 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
   const { data: boxData } = useQuery({ queryKey: BOXES_QUERY_KEY, queryFn: api.boxes.list, enabled: part === "notes" });
   const boxes = boxData?.boxes ?? [];
   const box = boxes.find((row) => row.id === conv?.box_id);
+  const { data: labelCostData } = useQuery({
+    queryKey: LABEL_COSTS_QUERY_KEY,
+    queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
+    enabled: part === "notes",
+  });
   const chooseBox = async (boxId: string) => {
     try {
       const updated = await api.conversations.update(convId, { box_id: boxId || null });
@@ -246,6 +254,11 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
   };
 
   const currentLabels = splitLabels(details.vendooLabels);
+  const effectiveManualCost = typeof manualCost === "number" || typeof manualCost === "string" ? manualCost : details.cog;
+  const resolvedCost = useMemo(
+    () => resolveItemLabelCost(currentLabels, effectiveManualCost, box?.cost_per_piece, labelCostData?.pools ?? []),
+    [currentLabels, effectiveManualCost, box?.cost_per_piece, labelCostData?.pools],
+  );
   const selectedKeys = new Set(currentLabels.map((label) => label.toLowerCase()));
   const token = labelDraft.trim().toLowerCase();
   const labelSuggestions = recentLabels.filter((label) => {
@@ -480,6 +493,22 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
               ))}
             </div>
           )}
+          {resolvedCost.primaryPool && resolvedCost.source === "label" && resolvedCost.effectiveCost != null && (
+            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+              {formatPoolAmount(resolvedCost.effectiveCost, resolvedCost.primaryPool.currency)} · auto from {resolvedCost.primaryPool.label}
+            </p>
+          )}
+          {resolvedCost.primaryPool && resolvedCost.source === "manual" && resolvedCost.manualCostValue != null && (
+            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+              Manual cost {formatPoolAmount(resolvedCost.manualCostValue, resolvedCost.primaryPool.currency)} overrides {resolvedCost.primaryPool.label}
+              {resolvedCost.primaryPool.cost_per_unit != null
+                ? ` (${formatPoolAmount(resolvedCost.primaryPool.cost_per_unit, resolvedCost.primaryPool.currency)}/item for other items)`
+                : ""}.
+            </p>
+          )}
+          {resolvedCost.warnings.map((warning) => (
+            <p key={warning} role="status" className="mt-1 text-xs text-warning-foreground">{warning}</p>
+          ))}
         </div>
         {boxes.length ? (
           <div>
@@ -495,7 +524,11 @@ export function ItemDetails({ convId, part, garmentHint }: Props) {
               ))}
             </NativeSelect>
             {box?.cost_per_piece != null && (
-              <p className="mt-1 text-xs text-muted-foreground">A blank Cost uses this box's ${box.cost_per_piece.toFixed(2)} per piece.</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {resolvedCost.primaryPool && resolvedCost.primaryPool.cost_per_unit != null
+                  ? `Cost uses the ${resolvedCost.primaryPool.label} label pool before this box's $${box.cost_per_piece.toFixed(2)} per piece.`
+                  : `A blank Cost uses this box's $${box.cost_per_piece.toFixed(2)} per piece.`}
+              </p>
             )}
           </div>
         ) : null}

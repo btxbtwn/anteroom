@@ -392,7 +392,8 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     actions = spec.get("actions") or []
     needs_live = any(action["type"] in {"delist", "relist"} for action in actions)
     conversations = db.query(Conversation).all()
-    listings = _listings_by_conversation(db)
+    need_haystack = bool(filters.get("department") or filters.get("category") or filters.get("brand"))
+    listings = _listings_by_conversation(db, need_haystack=need_haystack)
     rows = db.query(MarketplaceListing).all()
     by_item: dict[str, list[MarketplaceListing]] = {}
     for row in rows:
@@ -1061,13 +1062,56 @@ def _summary(spec: dict) -> str:
     return f"{spec.get('name') or 'Automation'}: {schedule}. {actions}. {markets}."
 
 
-def _listings_by_conversation(db: Session) -> dict[str, dict]:
+_SPECIFICS_KEYS = ("ebay_specifics", "poshmark_specifics", "mercari_specifics", "depop_specifics", "etsy_specifics")
+
+
+def _listings_by_conversation(db: Session, *, need_haystack: bool = False) -> dict[str, dict]:
+    """Read only the small projection automations need, never whole listing_json blobs (#2653)."""
+    if not need_haystack:
+        rows = (
+            db.query(Listing.conversation_id, ListingRevision.inventory_fields)
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .all()
+        )
+        return {conv_id: dict(fields) for conv_id, fields in rows if isinstance(fields, dict)}
+
+    lj = ListingRevision.listing_json
+    extra_cols = [
+        lj["department"],
+        lj["category"],
+        lj["tags"],
+        *(lj[key]["categoryPath"] for key in _SPECIFICS_KEYS),
+        *(lj[key]["category_path"] for key in _SPECIFICS_KEYS),
+    ]
     rows = (
-        db.query(Listing.conversation_id, ListingRevision.listing_json)
+        db.query(Listing.conversation_id, ListingRevision.inventory_fields, *extra_cols)
         .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
         .all()
     )
-    return {conv_id: body for conv_id, body in rows if isinstance(body, dict)}
+    out: dict[str, dict] = {}
+    for row in rows:
+        conv_id, fields, department, category, tags = row[0], row[1], row[2], row[3], row[4]
+        if not isinstance(fields, dict):
+            continue
+        body = dict(fields)
+        if department is not None:
+            body["department"] = department
+        if category is not None:
+            body["category"] = category
+        if tags is not None:
+            body["tags"] = tags
+        camel_vals = row[5:5 + len(_SPECIFICS_KEYS)]
+        snake_vals = row[5 + len(_SPECIFICS_KEYS):]
+        for key, camel, snake in zip(_SPECIFICS_KEYS, camel_vals, snake_vals, strict=True):
+            if camel is not None or snake is not None:
+                spec: dict[str, Any] = {}
+                if camel is not None:
+                    spec["categoryPath"] = camel
+                if snake is not None:
+                    spec["category_path"] = snake
+                body[key] = spec
+        out[conv_id] = body
+    return out
 
 
 def _current(db: Session, conv_id: str) -> tuple[ListingRevision | None, dict | None]:
@@ -1093,15 +1137,15 @@ def _original_price(db: Session, conv_id: str, current: float | None, *, persist
     if row is not None:
         return float(row.original_price)
     first = (
-        db.query(ListingRevision)
+        db.query(ListingRevision.inventory_fields)
         .filter(ListingRevision.conversation_id == conv_id)
         .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
         .all()
     )
     original = None
-    for revision in first:
-        if isinstance(revision.listing_json, dict) and _number(revision.listing_json.get("price")):
-            original = _number(revision.listing_json.get("price"))
+    for (fields,) in first:
+        if isinstance(fields, dict) and _number(fields.get("price")):
+            original = _number(fields.get("price"))
             break
     if original is None:
         original = current

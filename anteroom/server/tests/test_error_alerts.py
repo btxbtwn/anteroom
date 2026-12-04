@@ -1,4 +1,5 @@
 """Operator error emails: structured, grouped, scrubbed and never blocking."""
+import json
 import logging
 import sys
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from anteroom.services.error_alerts import AlertHandler, build_report, render_em
 
 
 FAKE_KEY = "-".join(("fake", "value", "123456789"))
+FAKE_RESEND_KEY = "_".join(("re", "test", "0123456789abcdef"))
 
 
 @pytest.fixture(autouse=True)
@@ -136,18 +138,81 @@ def test_handled_http_refusal_is_logged_without_private_url_or_body():
     assert message % tuple(args) == "GET /api/items/{item_id} answered 409"
 
 
-def test_email_goes_to_operator_over_tls(monkeypatch):
+def test_email_goes_to_operator_via_resend(monkeypatch):
+    import httpx
+
     monkeypatch.delenv("ANTEROOM_OPERATOR_EMAIL", raising=False)
-    with patch("aiosmtplib.SMTP", autospec=True) as factory:
-        smtp = factory.return_value
-        smtp.transport = None
+    monkeypatch.delenv("ANTEROOM_EMAIL_FROM", raising=False)
+    monkeypatch.setenv("ANTEROOM_RESEND_API_KEY", FAKE_RESEND_KEY)
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"id": "email_123"})
+
+    monkeypatch.setattr(error_alerts, "_resend_transport", lambda: httpx.MockTransport(handler))
+    send_email("subject", "body")
+    assert captured["method"] == "POST"
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["auth"] == f"Bearer {FAKE_RESEND_KEY}"
+    assert captured["body"] == {
+        "from": "Anteroom Errors <alerts@myanteroom.com>",
+        "to": ["ccanizares@myanteroom.com"],
+        "subject": "subject",
+        "text": "body",
+    }
+
+
+def test_send_email_refuses_when_resend_api_key_missing(monkeypatch):
+    from anteroom.services.error_email_delivery import EmailDeliveryError
+
+    monkeypatch.delenv("ANTEROOM_RESEND_API_KEY", raising=False)
+    with pytest.raises(EmailDeliveryError) as exc_info:
         send_email("subject", "body")
-    factory.assert_called_once_with(hostname="smtp-relay.gmail.com", port=587, local_hostname="myanteroom.com",
-                                    timeout=20, start_tls=True)
-    smtp.connect.assert_awaited_once()
-    smtp.close.assert_called_once()
-    message = smtp.send_message.await_args.args[0]
-    assert message["To"] == "ccanizares@myanteroom.com"
+    assert exc_info.value.not_configured is True
+
+
+def test_send_email_maps_resend_http_errors_without_leaking_payload(monkeypatch):
+    import httpx
+    from anteroom.services.error_email_delivery import EmailDeliveryError
+
+    monkeypatch.setenv("ANTEROOM_RESEND_API_KEY", FAKE_RESEND_KEY)
+
+    def quota_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"statusCode": 429, "name": "daily_quota_exceeded", "message": "secret-account@example.com over limit"},
+            headers={"Retry-After": "120"},
+        )
+
+    monkeypatch.setattr(error_alerts, "_resend_transport", lambda: httpx.MockTransport(quota_handler))
+    with pytest.raises(EmailDeliveryError) as exc_info:
+        send_email("subject", "body")
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.error_name == "daily_quota_exceeded"
+    assert exc_info.value.retry_after == 120.0
+    assert "secret-account@example.com" not in str(exc_info.value)
+
+    def redirect_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+
+    monkeypatch.setattr(error_alerts, "_resend_transport", lambda: httpx.MockTransport(redirect_handler))
+    with pytest.raises(EmailDeliveryError) as redirect_exc:
+        send_email("subject", "body")
+    assert redirect_exc.value.status_code == 302
+
+
+def test_resend_api_key_is_redacted_in_error_reports():
+    from anteroom.services.redaction import redact
+
+    fake = "_".join(("re", "live", "0123456789abcdef123456"))
+    text = f"Failed with {fake} during send"
+    scrubbed = redact(text)
+    assert fake not in scrubbed
+    assert "re_l…(masked)" in scrubbed
 
 
 def test_handled_browser_failure_reaches_email_worker():
@@ -781,21 +846,29 @@ def test_expected_mcp_get_405_stays_in_access_log_without_warning():
 
 
 def test_operator_email_reads_env_and_falls_back(monkeypatch):
+    import httpx
+
     monkeypatch.delenv("ANTEROOM_OPERATOR_EMAIL", raising=False)
+    monkeypatch.delenv("ANTEROOM_EMAIL_FROM", raising=False)
     assert error_alerts.operator_email() == error_alerts.OPERATOR
+    assert error_alerts.from_address() == error_alerts.DEFAULT_FROM_ADDRESS
 
     monkeypatch.setenv("ANTEROOM_OPERATOR_EMAIL", "ops@example.com")
+    monkeypatch.setenv("ANTEROOM_EMAIL_FROM", "noreply@example.com")
+    monkeypatch.setenv("ANTEROOM_RESEND_API_KEY", FAKE_RESEND_KEY)
     assert error_alerts.operator_email() == "ops@example.com"
+    assert error_alerts.from_address() == "noreply@example.com"
 
-    with patch("aiosmtplib.SMTP", autospec=True) as factory:
-        smtp = factory.return_value
-        smtp.transport = None
-        error_alerts.send_email("Subject", "Body")
-    assert factory.call_args.kwargs["local_hostname"] == "example.com"
-    message = smtp.send_message.await_args.args[0]
-    assert message["To"] == "ops@example.com"
-    assert message["From"] == "Anteroom Errors <ops@example.com>"
-    assert message["Message-ID"].endswith("@example.com>")
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"id": "email_456"})
+
+    monkeypatch.setattr(error_alerts, "_resend_transport", lambda: httpx.MockTransport(handler))
+    error_alerts.send_email("Subject", "Body")
+    assert captured["body"]["to"] == ["ops@example.com"]
+    assert captured["body"]["from"] == "Anteroom Errors <noreply@example.com>"
 
 
 def test_public_app_metadata_uses_myanteroom_and_generic_placeholders():

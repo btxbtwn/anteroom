@@ -37,6 +37,7 @@ _SIDEBAR_TOPICS = {
     'analytics': ('listings', 'sales', 'settings'),
     'overview': ('listings', 'sales', 'settings'),
     'ledger': ('listings', 'sales', 'settings'),
+    'profit': ('listings', 'sales', 'settings'),
 }
 
 # The shortest time between two builds of one seller's snapshot. A burst of

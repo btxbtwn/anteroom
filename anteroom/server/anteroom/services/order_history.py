@@ -23,7 +23,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
@@ -44,6 +44,12 @@ READ_TIMEOUT_S = 20 * 60
 MAX_ORDERS = 2000
 MAX_LINES = 50
 CENT = Decimal("0.01")
+POSHMARK_FEE_PARSER_VERSION = 2
+# Stamped on Poshmark amounts read by a Bridge that reported no fixed parser, so
+# an older Bridge re-reads a doubled order at most once (#2683).
+_POSHMARK_LEGACY_FEE_READ = 1
+_POSHMARK_FIXED_BRIDGE_VERSION = (0, 2, 111)
+_POSHMARK_FEE_TOLERANCE = Decimal("0.02")
 
 _ORDER_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _LISTING_ID = {
@@ -161,14 +167,92 @@ def line_amounts(order: Order) -> list[dict[str, Decimal | None]]:
     return amounts
 
 
-def settled_orders(db: Session, marketplace: str) -> list[str]:
+def _parse_semver(version: str | None) -> tuple[int, ...] | None:
+    if not version:
+        return None
+    parts = version.strip().split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _desktop_bridge_has_fixed_poshmark_fees() -> bool:
+    from anteroom.services.extension_connection import current_extension
+
+    version = getattr(current_extension(), "version", None)
+    parsed = _parse_semver(version if isinstance(version, str) else None)
+    return parsed is None or parsed >= _POSHMARK_FIXED_BRIDGE_VERSION
+
+
+def _poshmark_single_fee(currency: str, revenue: Decimal) -> Decimal:
+    """Poshmark's single selling fee: $2.95 under $15 USD ($3.95 under $20 CAD), else 20%."""
+    if currency == "CAD":
+        return Decimal("3.95") if revenue < Decimal("20") else (revenue * Decimal("0.20")).quantize(CENT, rounding=ROUND_HALF_UP)
+    return Decimal("2.95") if revenue < Decimal("15") else (revenue * Decimal("0.20")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _needs_poshmark_fee_refresh(lines: list[dict]) -> bool:
+    """True for a legacy settled Poshmark order whose stored fees exceed one selling fee.
+
+    Before Bridge 0.2.111, Poshmark's parser summed pm_fee_amount and commission_amount,
+    doubling fees on orders from mid-September 2026 onward. Re-read only affected orders
+    once, without disturbing seller-edited amounts or orders already read by parser v2+.
+    An order an older parser already re-read carries the legacy stamp and waits until a
+    fixed parser's read clears it (``release_legacy_poshmark_reads``).
+    """
+    if not lines or any(line.get("source") == "seller" for line in lines):
+        return False
+    if all(type(line.get("fee_parser_version")) is int for line in lines):
+        return False
+    total_revenue = Decimal(0)
+    total_fees = Decimal(0)
+    currency = "USD"
+    for line in lines:
+        if line.get("currency") == "CAD":
+            currency = "CAD"
+        raw_rev = line.get("item_revenue")
+        raw_fee = line.get("fees")
+        if raw_rev is None or raw_fee is None:
+            return False
+        try:
+            total_revenue += Decimal(str(raw_rev))
+            total_fees += Decimal(str(raw_fee))
+        except InvalidOperation:
+            return False
+    return total_revenue > 0 and total_fees > _poshmark_single_fee(currency, total_revenue) + _POSHMARK_FEE_TOLERANCE
+
+
+def settled_orders(db: Session, marketplace: str, *, refresh_poshmark_fees: bool = True) -> list[str]:
     """Orders read before that the marketplace said would not change, so their detail need not be read again."""
     settled: dict[str, bool] = {}
+    order_lines: dict[str, list[dict]] = {}
     for order_id, financials in db.query(MarketplaceSale.order_id, MarketplaceSale.financials).filter(
             MarketplaceSale.marketplace == marketplace, MarketplaceSale.source == "marketplace").all():
-        final = isinstance(financials, dict) and financials.get("order_final") is True
+        is_dict = isinstance(financials, dict)
+        final = is_dict and financials.get("order_final") is True
         settled[order_id] = settled.get(order_id, True) and final
-    return [order_id for order_id, final in settled.items() if final]
+        if is_dict:
+            order_lines.setdefault(order_id, []).append(financials)
+    return [
+        order_id for order_id, final in settled.items()
+        if final and not (marketplace == "poshmark" and refresh_poshmark_fees
+                          and _needs_poshmark_fee_refresh(order_lines.get(order_id, [])))
+    ]
+
+
+def release_legacy_poshmark_reads(db: Session) -> int:
+    """Drop the legacy stamp once a fixed parser answered, so doubled orders are re-read next sync."""
+    released = 0
+    for sale in db.query(MarketplaceSale).filter(
+            MarketplaceSale.marketplace == "poshmark", MarketplaceSale.source == "marketplace").all():
+        raw = sale.financials if isinstance(sale.financials, dict) else None
+        version = raw.get("fee_parser_version") if raw else None
+        if raw and type(version) is int and version < POSHMARK_FEE_PARSER_VERSION:
+            sale.financials = {key: value for key, value in raw.items() if key != "fee_parser_version"}
+            released += 1
+    if released:
+        db.commit()
+    return released
 
 
 def _placeholders(db: Session, marketplace: str, listing_ids: list[str]) -> list[MarketplaceSale]:
@@ -186,7 +270,14 @@ def _amounts(financials: dict) -> dict:
     return {key: value for key, value in financials.items() if key not in stamps}
 
 
-def save_orders(db: Session, marketplace: str, orders: list[Order], observed: datetime) -> dict:
+def save_orders(
+    db: Session,
+    marketplace: str,
+    orders: list[Order],
+    observed: datetime,
+    *,
+    fee_parser_version: int | None = None,
+) -> dict:
     """Store each order line once, replacing what stood in for it. Returns counts and the sales to announce."""
     from anteroom.services.relay_sales import find_listing
     from anteroom.services.sale_matching import carry_over, replace_stand_in
@@ -203,9 +294,12 @@ def save_orders(db: Session, marketplace: str, orders: list[Order], observed: da
                                                          MarketplaceSale.order_id == order.order_id,
                                                          MarketplaceSale.line_id.in_(keys)).first())
             placeholders = [row for row in _placeholders(db, marketplace, [line.listing_id, *line.alt_ids]) if row is not sale]
-            owner = find_listing(db, marketplace, line.listing_id)
-            conversation_id = (sale.conversation_id if sale else None) or (owner.id if owner else None) \
-                or next((row.conversation_id for row in placeholders if row.conversation_id), None)
+            conversation_id = sale.conversation_id if sale else None
+            if not conversation_id:
+                owner = find_listing(db, marketplace, line.listing_id)
+                conversation_id = (owner.id if owner else None) or next(
+                    (row.conversation_id for row in placeholders if row.conversation_id), None
+                )
             for row in placeholders:
                 db.delete(row)
             db.flush()
@@ -238,11 +332,18 @@ def save_orders(db: Session, marketplace: str, orders: list[Order], observed: da
             counts["replaced"] += replaced
             raw = sale.financials if isinstance(sale.financials, dict) else {}
             if raw.get("source") != "seller":
-                financials = {"currency": order.currency,
-                              **{field: format(value, "f") if value is not None else None for field, value in money.items()},
-                              "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
-                              "updated_at": observed.replace(tzinfo=UTC).isoformat(),
-                              "source": "marketplace", "order_final": order.final}
+                financials: dict[str, object] = {
+                    "currency": order.currency,
+                    **{field: format(value, "f") if value is not None else None for field, value in money.items()},
+                    "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
+                    "updated_at": observed.replace(tzinfo=UTC).isoformat(),
+                    "source": "marketplace", "order_final": order.final,
+                }
+                if marketplace == "poshmark":
+                    # Stamp only what this read's parser verified: amounts from an
+                    # older parser replace a v2 stamp with the legacy one.
+                    financials["fee_parser_version"] = (
+                        fee_parser_version if fee_parser_version is not None else _POSHMARK_LEGACY_FEE_READ)
                 # Every read restamps when it saw an open order. A read that found
                 # the order and its amounts as they were is no new revision, so
                 # a ledger edit open meanwhile still saves.
@@ -312,16 +413,18 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
     use_cloud = await asyncio.to_thread(cloud_sessions.has_active_session, marketplace)
     if not use_cloud and not bridge_can_read():
         return {"ok": False, "error": "Update the Anteroom Chrome extension to read sales from this marketplace."}
+    from anteroom.services.service_context import current
+
+    context = current()
+    refresh_poshmark_fees = use_cloud or context is not None or _desktop_bridge_has_fixed_poshmark_fees()
+
     def read_settled() -> list:
         with session_factory() as db:
-            return settled_orders(db, marketplace)
+            return settled_orders(db, marketplace, refresh_poshmark_fees=refresh_poshmark_fees)
 
     settled = await asyncio.to_thread(read_settled)
     try:
-        from anteroom.services.service_context import current
         from anteroom.services.hosted_browser_relay import relay_for
-
-        context = current()
         from anteroom.services.seller_region import seller_region
 
         payload = {"marketplace": marketplace, "settled": settled}
@@ -371,6 +474,13 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
         return {"ok": False, "error": "The marketplace returned sales Anteroom can't read. Nothing was saved."}
     unreadable = raw.get("unreadable") if type(raw.get("unreadable")) is int else 0
     more = raw.get("more") is True
+    raw_parser_version = raw.get("parser_version")
+    fee_parser_version = (
+        raw_parser_version
+        if marketplace == "poshmark" and type(raw_parser_version) is int
+        and raw_parser_version >= POSHMARK_FEE_PARSER_VERSION
+        else None
+    )
     observed = datetime.now(UTC).replace(tzinfo=None)
 
     def store() -> dict:
@@ -379,7 +489,9 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
         with session_factory() as db:
             with start_gate():
                 ensure_archived(db)
-                result = save_orders(db, marketplace, orders, observed)
+                result = save_orders(db, marketplace, orders, observed, fee_parser_version=fee_parser_version)
+                if fee_parser_version is not None:
+                    release_legacy_poshmark_reads(db)
                 if not more and not unreadable:
                     result["cleared"] = clear_listing_reports(db, marketplace)
             result["matched"] = reconcile_unmatched(db, marketplace=marketplace)

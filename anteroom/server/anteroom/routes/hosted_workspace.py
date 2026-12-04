@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import defer
@@ -175,26 +176,30 @@ def inventory_response(db):
         for line in analytics.paid:
             if line in db:
                 db.expunge(line)
-    with snapshot_step(db, 'reconcile'):
-        # The hosted worker can own a draft on another Machine. Leave its
-        # status to the worker while it still has queued or running work.
+    sidebar = select(Conversation).options(defer(Conversation.notes)).order_by(
+        Conversation.updated_at.desc(), Conversation.id.desc())
+    # The sidebar rows leave notes unloaded. Reuse the compact notes already parsed for Analytics.
+    notes = {identity: parsed for identity, _title, _status, parsed, _box in analytics.conversations}
+    with snapshot_step(db, 'conversations'):
+        # Read the sidebar rows and worker ownership together so reconciliation
+        # can reuse them. The worker can own a draft on another Machine.
         busy = select(BackgroundTask.id).where(
             BackgroundTask.conversation_id == Conversation.id,
             BackgroundTask.user_id == Conversation.user_id,
             BackgroundTask.status.in_(ACTIVE),
         ).exists()
-        ConversationRepo(db).reconcile_item_statuses(
-            [row for row in db.scalars(select(Conversation).options(defer(Conversation.notes)).where(~busy)).all()
-             if row.id in analytics.statuses],
-            {identity: notes for identity, _title, _status, notes, _box in analytics.conversations},
-            analytics.statuses)
+        loaded = db.execute(sidebar.add_columns(busy)).all()
+        rows = [row for row, _busy in loaded]
+    with snapshot_step(db, 'reconcile'):
+        repaired = ConversationRepo(db).reconcile_item_statuses(
+            [row for row, busy_now in loaded if not busy_now and row.id in analytics.statuses],
+            notes, analytics.statuses)
+        if repaired:
+            # The database's UTC values and recency order can change on repair.
+            rows = db.scalars(sidebar.execution_options(populate_existing=True)).all()
     # Keep the existing sidebar's complete-list contract; it filters and
     # virtualizes locally. No historical pointers or fallback file URLs escape.
-    with snapshot_step(db, 'conversations'):
-        rows = db.scalars(select(Conversation).options(defer(Conversation.notes)).order_by(Conversation.updated_at.desc(), Conversation.id.desc())).all()
     reconciled = {row.id: row.status for row in rows}
-    # Parsed once for analytics; the rows themselves leave notes unloaded.
-    notes = {identity: parsed for identity, _title, _status, parsed, _box in analytics.conversations}
     # Another device may create or delete a draft between these committed reads.
     # The inputs are shared with other requests: replace them, never change them.
     analytics = replace(analytics, conversations=[(identity, title, reconciled.get(identity, status), notes, box)
@@ -620,24 +625,55 @@ def photos(identity: str, marketplace: str | None = None, db=Depends(get_seller_
     return [photo_response(row) for row in db.scalars(statement.order_by(Photo.display_order, Photo.id)).all()]
 
 
-@router.get('/conversations/{identity}/photos/{photo_id}/bytes')
+def _wants_signed_url(request: Request) -> bool:
+    from anteroom.services.hosted_photos import SIGNED_URL_CONTENT_TYPE
+
+    accept = request.headers.get('accept', '')
+    return any(
+        part.split(';', 1)[0].strip().lower() == SIGNED_URL_CONTENT_TYPE
+        for part in accept.split(',')
+    )
+
+
+def _signed_url_response(url: str, expires_in: int) -> JSONResponse:
+    from anteroom.services.hosted_photos import SIGNED_URL_CONTENT_TYPE
+
+    body = contract.SignedPhotoUrlResponse(url=url, expires_in=expires_in).model_dump(mode='json')
+    return JSONResponse(
+        body,
+        media_type=SIGNED_URL_CONTENT_TYPE,
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@router.get('/conversations/{identity}/photos/{photo_id}/bytes', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
                 db=Depends(get_seller_db, scope="function")):
-    from anteroom.services.hosted_photos import storage_call
+    from anteroom.services.hosted_photos import PhotoObjectMissing, SignedUrlUnavailable, signed_url, storage_call
     row = owned_photo(db, identity, photo_id)
     key, version = row.stored_filename, row.checksum
     # Ownership was verified above. Storage can be slow, so release this read
     # transaction before its network I/O; retain only the checked object key.
     db.rollback()
-    data = storage_call('GET', key, request.headers['authorization'].partition(' ')[2],
-                        owner=request.state.seller.user_id)
+    token = request.headers['authorization'].partition(' ')[2]
+    owner = request.state.seller.user_id
+    wants_signed = _wants_signed_url(request)
+    if wants_signed:
+        try:
+            url, expires_in = signed_url(key, token, owner=owner)
+            return _signed_url_response(url, expires_in)
+        except PhotoObjectMissing:
+            raise HTTPException(404, 'Photo not found') from None
+        except SignedUrlUnavailable:
+            pass
+    data = storage_call('GET', key, token, owner=owner)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
-    kept = bool(v) and v == (version or '')[:12]
+    kept = not wants_signed and bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
                                                            'Vary': 'Authorization'} if kept else None)
 
 
-@router.get('/photos/{photo_id}')
+@router.get('/photos/{photo_id}', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
@@ -694,10 +730,10 @@ def media_rules():
 
 
 
-@router.get('/photos/{photo_id}/thumb')
+@router.get('/photos/{photo_id}/thumb', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=32, le=512), v: str = '',
                     db=Depends(get_seller_db, scope="function")):
-    from anteroom.services.hosted_photos import check_key, thumbnail
+    from anteroom.services.hosted_photos import check_key, thumbnail, thumbnail_signed_url
     # One row: row security limits it to the seller, and the key must sit under their draft.
     row = db.execute(select(Photo.conversation_id, Photo.stored_filename, Photo.checksum)
                      .where(Photo.id == photo_id)).first()
@@ -707,10 +743,16 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
     key, version = row.stored_filename, row.checksum
     # Release the read transaction before Storage I/O, as photo_bytes does.
     db.rollback()
-    data = thumbnail(key, version, size, request.headers['authorization'].partition(' ')[2],
-                     owner=request.state.seller.user_id)
+    token = request.headers['authorization'].partition(' ')[2]
+    owner = request.state.seller.user_id
+    wants_signed = _wants_signed_url(request)
+    if wants_signed:
+        signed = thumbnail_signed_url(key, size, token, owner=owner)
+        if signed is not None:
+            return _signed_url_response(*signed)
+    data = thumbnail(key, version, size, token, owner=owner)
     # The URL names this version of the photo, so the browser keeps it for this sign-in.
-    kept = bool(v) and v == (version or '')[:12]
+    kept = not wants_signed and bool(v) and v == (version or '')[:12]
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=31536000, immutable',
                                                            'Vary': 'Authorization'} if kept else None)
 

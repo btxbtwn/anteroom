@@ -139,6 +139,63 @@ final class FastLoadingTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.count, 5)
     }
 
+    func testSignedPhotoURLDownloadsDirectlyWithoutAuthorizationAndCachesUnderCanonicalKey() async throws {
+        let signed = "https://proj.supabase.co/storage/v1/object/sign/anteroom-photos/u1/c1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg?token=tok1"
+        StubProtocol.answer([
+            { request in
+                if request.url?.host == "proj.supabase.co" {
+                    return .init(status: 200, body: "cdn-photo-bytes", headers: ["Content-Type": "image/jpeg"])
+                }
+                return .init(
+                    status: 200,
+                    body: #"{"url":"\#(signed)","expires_in":3600}"#,
+                    headers: ["Content-Type": SignedPhotoURL.mediaType]
+                )
+            }
+        ])
+
+        let data = try await api.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        XCTAssertEqual(data, Data("cdn-photo-bytes".utf8))
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+        let apiRequest = StubProtocol.requests[0]
+        XCTAssertTrue(apiRequest.value(forHTTPHeaderField: "Accept")?.contains(SignedPhotoURL.mediaType) == true)
+        XCTAssertEqual(apiRequest.value(forHTTPHeaderField: "Authorization"), "Bearer token-1")
+
+        let cdnRequest = StubProtocol.requests[1]
+        XCTAssertEqual(cdnRequest.url?.absoluteString, signed)
+        XCTAssertNil(cdnRequest.value(forHTTPHeaderField: "Authorization"))
+
+        // Second read hits ImmutableReadCache with zero network calls.
+        let again = try await api.photoData(listingID: "c1", photoID: "p1", version: "v1")
+        XCTAssertEqual(again, data)
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+    }
+
+    func testSignedThumbnailFallsBackToProxyWhenCDNFails() async throws {
+        let signed = "https://proj.supabase.co/storage/v1/object/sign/anteroom-photos/u1/c1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.t192.jpg?token=expired"
+        StubProtocol.answer([
+            { request in
+                if request.url?.host == "proj.supabase.co" {
+                    return .init(status: 400, body: "Invalid signature")
+                }
+                if request.value(forHTTPHeaderField: "Accept")?.contains(SignedPhotoURL.mediaType) == true {
+                    return .init(
+                        status: 200,
+                        body: #"{"url":"\#(signed)","expires_in":60}"#,
+                        headers: ["Content-Type": SignedPhotoURL.mediaType]
+                    )
+                }
+                return .init(status: 200, body: "proxy-thumb", headers: ["Content-Type": "image/jpeg"])
+            }
+        ])
+
+        let data = try await api.photoThumbnailData(photoID: "p1", size: 192, version: "v1")
+        XCTAssertEqual(data, Data("proxy-thumb".utf8))
+        XCTAssertEqual(StubProtocol.requests.count, 3)
+        XCTAssertEqual(StubProtocol.requests[1].url?.absoluteString, signed)
+        XCTAssertFalse(StubProtocol.requests[2].value(forHTTPHeaderField: "Accept")?.contains(SignedPhotoURL.mediaType) == true)
+    }
+
     // MARK: Thumbnail queue
 
     func testUrgentCallersGoAheadOfWaitingOnes() async throws {

@@ -61,8 +61,9 @@ test("Vendoo is opt-in, replaces direct actions, and keeps manually edited draft
     await expect(page.getByRole("link", {name: "Review in Vendoo"})).toHaveAttribute("href", /web\.vendoo\.co\/app\/item\//);
     expect(sends).toBe(1);
     await page.reload();
-    await openListing(page, phone, "Manually edited Vendoo draft");
-    await titleBox(page, phone);
+    // Reload reopens this listing's URL. Wait for its persisted editor rather
+    // than racing WebKit's reload with openListing's second hard navigation.
+    await expect(await titleBox(page, phone)).toHaveValue("Manually edited Vendoo draft");
     await expect(page.getByRole("button", {name: "Save changes to Vendoo"})).toBeVisible();
     await settings();
     await page.getByRole("switch", {name: "Use Vendoo"}).click();

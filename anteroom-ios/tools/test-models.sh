@@ -35,6 +35,10 @@ echo "Test immutable on-disk read cache"
 xcrun swiftc Sources/API/ImmutableReadCache.swift Tests/ImmutableReadCacheTests.swift -o "$RUNNER_TEMP/immutable-read-cache-tests"
 "$RUNNER_TEMP/immutable-read-cache-tests"
 
+echo "Test signed photo URL negotiation and validation"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/SignedPhotoURL.swift Tests/SignedPhotoURLTests.swift -o "$RUNNER_TEMP/signed-photo-url-tests"
+"$RUNNER_TEMP/signed-photo-url-tests"
+
 echo "Test native marketplace forms"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/NativeFormModels.swift Sources/API/EbayFormModels.swift Tests/NativeFormTests.swift -o "$RUNNER_TEMP/native-form-tests"
 "$RUNNER_TEMP/native-form-tests"

@@ -24,6 +24,37 @@ function buildStamp() {
 
 const stamp = buildStamp();
 
+const apiProxy = {
+  "/api": {
+    // Same variable the backend reads, so a second Studio can run beside the
+    // installed one without the dev server talking to the wrong backend.
+    target: `http://127.0.0.1:${process.env.ANTEROOM_PORT || "4318"}`,
+    changeOrigin: true,
+    // The Claude sign-in terminal is a WebSocket.
+    ws: true,
+    timeout: 0,
+    configure(proxy: import("vite").HttpProxy.Server) {
+      proxy.on("proxyRes", (proxyRes, _req, res) => {
+        if (String(proxyRes.headers["content-type"] || "").includes("text/event-stream")) {
+          res.setHeader("Cache-Control", "no-cache, no-transform");
+          res.setHeader("X-Accel-Buffering", "no");
+        }
+      });
+    },
+  },
+};
+
+function attachHostedSandboxMiddleware(middlewares: import("vite").Connect.Server) {
+  if (process.env.VITE_ANTEROOM_SANDBOX !== "1") return;
+  middlewares.use((request, _response, next) => {
+    // Keep the query: sign-in links arrive as `/?code=…`.
+    if (request.url === "/" || request.url?.startsWith("/?")) request.url = `/cloud.html${request.url.slice(1)}`;
+    // Where Supabase sends the seller to approve an app; the hosted API serves cloud.html there too.
+    else if (request.url === "/oauth/consent" || request.url?.startsWith("/oauth/consent?")) request.url = `/cloud.html${request.url.slice("/oauth/consent".length)}`;
+    next();
+  });
+}
+
 export default defineConfig({
   cacheDir: process.env.VITE_CACHE_DIR,
   define: { __STUDIO_BUILD__: JSON.stringify(stamp) },
@@ -31,14 +62,10 @@ export default defineConfig({
     {
       name: "hosted-development-entry",
       configureServer(server) {
-        if (process.env.VITE_ANTEROOM_SANDBOX !== "1") return;
-        server.middlewares.use((request, _response, next) => {
-          // Keep the query: sign-in links arrive as `/?code=…`.
-          if (request.url === "/" || request.url?.startsWith("/?")) request.url = `/cloud.html${request.url.slice(1)}`;
-          // Where Supabase sends the seller to approve an app; the hosted API serves cloud.html there too.
-          else if (request.url === "/oauth/consent" || request.url?.startsWith("/oauth/consent?")) request.url = `/cloud.html${request.url.slice("/oauth/consent".length)}`;
-          next();
-        });
+        attachHostedSandboxMiddleware(server.middlewares);
+      },
+      configurePreviewServer(server) {
+        attachHostedSandboxMiddleware(server.middlewares);
       },
     },
     react(),
@@ -64,25 +91,11 @@ export default defineConfig({
     watch: {
       ignored: ["**/data/**", "**/.venv/**", "**/__pycache__/**", "**/e2e/results/**", "**/e2e/report/**"],
     },
-    proxy: {
-      "/api": {
-        // Same variable the backend reads, so a second Studio can run beside the
-        // installed one without the dev server talking to the wrong backend.
-        target: `http://127.0.0.1:${process.env.ANTEROOM_PORT || "4318"}`,
-        changeOrigin: true,
-        // The Claude sign-in terminal is a WebSocket.
-        ws: true,
-        timeout: 0,
-        configure(proxy) {
-          proxy.on("proxyRes", (proxyRes, _req, res) => {
-            if (String(proxyRes.headers["content-type"] || "").includes("text/event-stream")) {
-              res.setHeader("Cache-Control", "no-cache, no-transform");
-              res.setHeader("X-Accel-Buffering", "no");
-            }
-          });
-        },
-      },
-    },
+    proxy: apiProxy,
+  },
+  preview: {
+    port: Number(process.env.ANTEROOM_WEB_PORT || 5173),
+    proxy: apiProxy,
   },
   test: {
     exclude: ["**/node_modules/**", "server/**"],
