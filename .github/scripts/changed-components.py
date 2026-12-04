@@ -156,7 +156,7 @@ def main() -> int:
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--stdin", action="store_true", help="read changed paths from stdin")
-    parser.add_argument("--workflow", choices=("pull_request", "push", "workflow_dispatch"),
+    parser.add_argument("--workflow", choices=("pull_request", "merge_group", "push", "workflow_dispatch"),
                         help="emit the stage and browser matrix for a GitHub Actions run")
     parser.add_argument("--queued", choices=("true", "false"), default="false",
                         help="the pull request is queued to merge, so it runs the full stage")

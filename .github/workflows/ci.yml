@@ -5,6 +5,7 @@ on:
   pull_request:
     # auto_merge_enabled: queuing a PR runs its full stage (see the changes job).
     types: [opened, synchronize, reopened, auto_merge_enabled]
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -62,6 +63,7 @@ jobs:
       - id: changes
         env:
           BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           FULL_VERIFICATION: ${{ inputs.full_verification }}
           # Set on the auto_merge_enabled event and on pushes to a queued PR.
           QUEUED: ${{ github.event.pull_request.auto_merge != null }}
@@ -70,6 +72,7 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             # checkout tests a merge; its first parent is the actual base.
             pull_request) base="$(git rev-parse --verify HEAD^1 2>/dev/null || true)"; workflow=pull_request ;;
+            merge_group) base="$MERGE_GROUP_BASE"; workflow=merge_group ;;
             push) base="$BEFORE"; workflow=push ;;
             *) base="" ;;
           esac
@@ -91,11 +94,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Require a changelog entry for the version being shipped
+        env:
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             # checkout tests a merge; its first parent is the actual base.
             # The event's base SHA can predate a release already in that merge.
             python anteroom/scripts/check-changelog.py --base "$(git rev-parse HEAD^1)"
+          elif [ "$GITHUB_EVENT_NAME" = "merge_group" ] && [ -n "$MERGE_GROUP_BASE" ]; then
+            python anteroom/scripts/check-changelog.py --base "$MERGE_GROUP_BASE" --branch main
           else
             python anteroom/scripts/check-changelog.py
           fi
@@ -188,9 +195,17 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
             pull_request) range="$(git merge-base HEAD^1 HEAD^2)..HEAD^2" ;;
+            merge_group)
+              if [ -n "$MERGE_GROUP_BASE" ] && git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
+                range="$MERGE_GROUP_BASE..HEAD"
+              else
+                range="HEAD^!"
+              fi
+              ;;
             push)
               if [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
                 range="$BEFORE..$AFTER"
