@@ -44,9 +44,6 @@ function toConnection(data: Record<string, unknown>): CloudConnection {
     extensionVersion: typeof data.extensionVersion === "string" ? data.extensionVersion.slice(0, 30) : "",
     supportedActions: Array.isArray(data.supportedActions) ? data.supportedActions.filter((item): item is string => typeof item === "string" && BRIDGE_ACTIONS.includes(item)) : [] };
 }
-// Brief window so a live newly-injected Bridge beats a bare unavailable reply
-// from an invalidated pre-update content script in the same tab.
-const FALLBACK_GRACE_MS = 250;
 export function cloudExtension(account: BrowserAccount, channel: Window = window) {
   function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect",
     listing?: Record<string, string | number | null>, relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
@@ -54,10 +51,9 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
     if (channel.location.origin !== ORIGIN) return Promise.resolve({ ok: false, state: "unavailable", extensionVersion: "" });
     const requestId = crypto.randomUUID();
     return new Promise(resolve => {
-      let fallbackTimer: number | null = null;
+      let fallback: Record<string, unknown> | null = null;
       const finish = (response: Record<string, unknown>) => {
         channel.clearTimeout(timer);
-        if (fallbackTimer !== null) channel.clearTimeout(fallbackTimer);
         channel.removeEventListener("message", listener);
         resolve(response);
       };
@@ -81,15 +77,15 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
           bareUnavailable = !connection.ok && connection.state === "unavailable" && !connection.extensionVersion;
         }
         if (bareUnavailable) {
-          if (fallbackTimer === null) {
-            fallbackTimer = channel.setTimeout(() => finish(payload), Math.min(FALLBACK_GRACE_MS, timeout));
-          }
+          // Hold bare unavailable replies from an invalidated pre-update content script
+          // until the operation's own deadline so a slower live Bridge reply still wins.
+          fallback = payload;
           return;
         }
         finish(payload);
       };
       const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000 : action === "poshmark_form" ? 35000 : 2000;
-      const timer = channel.setTimeout(() => finish({ ok: false, state: "unavailable", extensionVersion: "" }), timeout);
+      const timer = channel.setTimeout(() => finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" }), timeout);
       channel.addEventListener("message", listener);
       channel.postMessage({ source: "anteroom-cloud", version: 1, requestId, action, accountId: account.id,
         ...(action === "connect" || action === "cloud_session_connect" ? { email: account.email } : {}),

@@ -6,12 +6,13 @@ const ACCOUNT = { id: "11111111-1111-4111-8111-111111111111", email: "alice@exam
 function channel(origin = ORIGIN) {
   const listeners = new Set<(event: MessageEvent) => void>();
   const timers = new Map<number, () => void>();
+  const delays: number[] = [];
   const sent: { data: Record<string, unknown>; origin: string }[] = [];
   const target = {
     location: { origin },
     addEventListener: (_name: string, callback: (event: MessageEvent) => void) => listeners.add(callback),
     removeEventListener: (_name: string, callback: (event: MessageEvent) => void) => listeners.delete(callback),
-    setTimeout: (callback: () => void) => { const id = timers.size + 1; timers.set(id, callback); return id; },
+    setTimeout: (callback: () => void, ms = 0) => { const id = timers.size + 1; timers.set(id, callback); delays.push(ms); return id; },
     clearTimeout: (id: number) => timers.delete(id),
     postMessage: (data: Record<string, unknown>, origin: string) => sent.push({ data, origin }),
   } as unknown as Window;
@@ -20,7 +21,7 @@ function channel(origin = ORIGIN) {
       ok: true, state: "connected", extensionVersion: "0.2.38" }, ...overrides } as unknown as MessageEvent;
     for (const listener of listeners) listener(event);
   };
-  return { target, sent, timers, listeners, reply };
+  return { target, sent, timers, delays, listeners, reply };
 }
 
 describe("cloud extension transport", () => {
@@ -74,22 +75,28 @@ describe("cloud extension transport", () => {
     expect(c.listeners.size).toBe(0);
     expect(c.timers.size).toBe(0);
   });
-  it("falls back to a bare unavailable reply after its short grace window when no live Bridge replies", async () => {
+  it("falls back to a bare unavailable reply at the request deadline when no live Bridge replies", async () => {
     const c = channel();
     const pending = cloudExtension(ACCOUNT, c.target).status();
     c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
+    expect(c.delays).toEqual([2000]);
     for (const timer of c.timers.values()) timer();
     await expect(pending).resolves.toEqual({ ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] });
   });
-  it("lets a live relayed command reply beat a bare unavailable reply from an invalidated script", async () => {
+  it("preserves the full command deadline when a stale pre-update script replies unavailable before a slow live write finishes", async () => {
     const c = channel();
     const pending = cloudExtension(ACCOUNT, c.target).runMarketplaceCommand(
-      { type: "marketplace.sessions", job_id: null, message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
+      { type: "marketplace.execute", job_id: "job-1", message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
       [],
     );
     c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, error_code: "unavailable" } });
-    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, reply: { ok: true, sessions: {} } } });
-    await expect(pending).resolves.toEqual({ ok: true, sessions: {} });
+    // Must not start a shorter grace timer that would cut off a multi-second marketplace write.
+    expect(c.delays).toEqual([290_000]);
+    expect(c.timers.size).toBe(1);
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, reply: { ok: true, listing_id: "live-1" } } });
+    await expect(pending).resolves.toEqual({ ok: true, listing_id: "live-1" });
+    expect(c.timers.size).toBe(0);
+    expect(c.listeners.size).toBe(0);
   });
 });
 
