@@ -146,12 +146,12 @@ else
 fi
 
 echo "==> Ensuring Cloud Monitoring email notification channel (${OPERATOR_EMAIL})"
-CHANNEL_NAME="$(gcloud monitoring channels list \
+CHANNEL_NAME="$(gcloud beta monitoring channels list \
   --project="${GCP_PROJECT_ID}" \
   --filter="type=\"email\" AND labels.email_address=\"${OPERATOR_EMAIL}\"" \
   --format="value(name)" | head -n 1)"
 if [[ -z "${CHANNEL_NAME}" ]]; then
-  CHANNEL_NAME="$(gcloud monitoring channels create \
+  CHANNEL_NAME="$(gcloud beta monitoring channels create \
     --project="${GCP_PROJECT_ID}" \
     --display-name="Anteroom Operator (${OPERATOR_EMAIL})" \
     --type=email \
