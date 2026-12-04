@@ -209,3 +209,35 @@ class DepopFormTest(unittest.TestCase):
             cleared_blocking,
             {"depop_specifics.size", "depop_specifics.condition", "depop_specifics.parcelSize"},
         )
+
+    def test_for_chrome_sends_server_normalized_depop_condition_and_colour(self):
+        from anteroom.services.native_marketplaces import _for_chrome
+
+        listing = {
+            "condition": "Pre-Owned - Excellent",
+            "primaryColor": "Beige",
+            "secondaryColor": "Gray",
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+        }
+        chrome_listing = _for_chrome(listing, "depop")
+        self.assertEqual(chrome_listing["depop_specifics"]["condition"], "used_excellent")
+        self.assertEqual(chrome_listing["depop_specifics"]["colour"], ["tan", "grey"])
+
+        # Raw labels inside depop_specifics are normalized to canonical slugs too.
+        with_raw = {
+            **listing,
+            "depop_specifics": {"condition": "New Without Tags/Box", "colour": ["Multicolored", "Gray", "Black"]},
+        }
+        chrome_raw = _for_chrome(with_raw, "depop")
+        self.assertEqual(chrome_raw["depop_specifics"]["condition"], "used_like_new")
+        self.assertEqual(chrome_raw["depop_specifics"]["colour"], ["multi", "grey"])
+
+        # Explicit seller clears stay empty instead of re-inheriting General values.
+        cleared = {
+            **listing,
+            "depop_specifics": {"condition": "", "colour": []},
+        }
+        chrome_cleared = _for_chrome(cleared, "depop")
+        self.assertEqual(chrome_cleared["depop_specifics"]["condition"], "")
+        self.assertEqual(chrome_cleared["depop_specifics"]["colour"], [])
+

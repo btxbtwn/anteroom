@@ -73,7 +73,10 @@ function shippingRecovery(marketplace: Marketplace, draft: NativeDraft): string 
 /** The words chat gets for a refused List: which marketplace, plain-English explanations, and the fields to fix. */
 export function askChatPrompt(marketplace: Marketplace, draft: NativeDraft): string {
   const name = marketplaceName(marketplace);
-  const primary = humanizeMarketplaceError(draft.error, marketplace) || "the listing was refused.";
+  const primary = humanizeMarketplaceError(draft.error, marketplace, {
+    error_code: draft.error_code,
+    error_fields: draft.error_fields,
+  }) || "the listing was refused.";
   const lines = [`Listing this item on ${name} failed. Anteroom said: ${primary}`];
   const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
   if (detail) lines.push(`${name} said: ${detail}`);
@@ -189,7 +192,10 @@ export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | u
   _revisionId: string | null, etsyEligible: boolean): Status {
   if (live?.sold_here) return { tone: "sold", label: "Sold here", href: live.url ?? undefined, hrefLabel: "View" };
   const name = marketplaceName(marketplace);
-  const draftError = humanizeMarketplaceError(draft?.error, marketplace);
+  const draftError = humanizeMarketplaceError(draft?.error, marketplace, {
+    error_code: draft?.error_code,
+    error_fields: draft?.error_fields,
+  });
   const formatSaid = (raw: string | null | undefined, primary: string | null | undefined) => {
     const clean = humanizeMarketplaceDetail(raw, marketplace, primary);
     if (!clean) return null;
@@ -241,7 +247,7 @@ export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | u
       detail: `Reconnect ${name} in Settings → Connections to check this removal.` };
     if (live.verification === "needs_review") return { tone: "attention", label: "Removal unconfirmed",
       href: live.url ?? undefined, hrefLabel: "View", detail: "Check whether the original listing is still live." };
-    const detail = humanizeMarketplaceError(live.error, marketplace);
+    const detail = humanizeMarketplaceError(live.error, marketplace, { error_code: live.error_code });
     return { tone: "failed", label: "Not delisted", href: live.url ?? undefined, hrefLabel: "View", detail,
       said: formatSaid(live.marketplace_message, detail), hasError: true };
   }
@@ -864,7 +870,10 @@ export function MarketplacesLayout({
           const fieldNames = issue.target?.label
             ?? [...new Set(issue.errorFields.map((item) => marketplaceFieldLabel(item.field)))].join(", ");
           const fieldSummary = issue.errorFields.map((item) => `${item.field} (${item.message})`).join("; ");
-          const primary = humanizeMarketplaceError(draft.error, marketplace);
+          const primary = humanizeMarketplaceError(draft.error, marketplace, {
+            error_code: draft.error_code,
+            error_fields: draft.error_fields,
+          });
           const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
           const lines = [
             `Listing this item on ${name} failed. Fix only ${fieldNames} in this listing so ${name} accepts it; leave other fields unchanged.`,
