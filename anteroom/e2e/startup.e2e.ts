@@ -1,7 +1,12 @@
 import { expect, test } from "./fixtures";
 
 test("a failed startup download offers to reload the workspace", async ({ page }) => {
-  const entryModule = (url: URL) => url.pathname === "/src/main.tsx";
+  // The dev server loads /src/main.tsx; the prebuilt bundle loads a hashed /assets/ module.
+  const html = await (await page.request.get("/")).text();
+  const src = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/)?.[1];
+  expect(src, "the page has an entry module").toBeTruthy();
+  const entryPath = new URL(src!, "http://localhost").pathname;
+  const entryModule = (url: URL) => url.pathname === entryPath;
   await page.route(entryModule, route => route.fulfill({ status: 404 }));
   await page.goto("/");
 
