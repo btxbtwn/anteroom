@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { HOSTED_ORIGIN, useMacApp } from "../lib/macApp";
+import { DISPLAY_NAME_MAX_LENGTH, normalizeDisplayName } from "./accountName";
 import { authErrorMessage, type AuthAction } from "./authMessages";
 
 type Mode = "sign_in" | "create_account" | "reset";
@@ -17,6 +18,7 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
     const params = new URLSearchParams(window.location.search);
     return params.has("forgot-password") ? "reset" : params.has("create-account") ? "create_account" : "sign_in";
   });
+  const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
@@ -47,7 +49,10 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
       void run("sign_in", () => client.auth.signInWithPassword({ email, password }));
     } else if (mode === "create_account") {
       void run("create_account", async () => {
-        const result = await client.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
+        const name = normalizeDisplayName(displayName);
+        const result = await client.auth.signUp({
+          email, password, options: { emailRedirectTo: window.location.origin, data: { display_name: name } },
+        });
         // With email confirmation on, Supabase answers without a session.
         if (!result.error && !result.data.session) {
           setSent(`We sent a confirmation link to ${email}. Open it, then sign in here with your password.`);
@@ -85,6 +90,11 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
         {mode === "create_account" && <p className="hint">Create drafts without Chrome. eBay and Etsy use connected accounts; Poshmark, Mercari and Depop require desktop Chrome with the Bridge extension for marketplace actions.</p>}
         {notice && <p role="status">{notice}</p>}
         <form onSubmit={submit}>
+          {mode === "create_account" && <>
+            <label htmlFor="display-name">Display name (optional)</label>
+            <input id="display-name" autoComplete="nickname" maxLength={DISPLAY_NAME_MAX_LENGTH}
+              value={displayName} onChange={event => setDisplayName(event.target.value)} disabled={pending} />
+          </>}
           <label htmlFor="email">Email address</label>
           <input id="email" type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} disabled={pending} />
           {mode !== "reset" && <>

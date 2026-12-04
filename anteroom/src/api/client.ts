@@ -1194,6 +1194,7 @@ export const api = {
       extension_connected: boolean;
       active_job_id: string | null;
       packaged?: boolean;
+      sandbox?: boolean;
       chrome_available?: boolean;
       conversations?: number;
       setup_guide_dismissed?: boolean;

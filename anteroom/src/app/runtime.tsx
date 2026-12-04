@@ -12,6 +12,7 @@ export interface WorkspaceRuntime {
   actionMarketplaces: ReadonlySet<string>;
   accountControls?: ReactNode;
   account?: BrowserAccount;
+  accountName?: string;
 }
 export const desktopRuntime: WorkspaceRuntime = {
   hosted: false,

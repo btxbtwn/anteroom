@@ -1,0 +1,84 @@
+.sunrise-scene {
+  --sunrise-height: clamp(15rem, 56dvh, 38rem);
+  position: relative;
+  isolation: isolate;
+  height: var(--sunrise-height);
+  overflow: hidden;
+  background: color-mix(in srgb, var(--sunrise-violet) 28%, var(--sunrise-sky));
+  color: var(--sunrise-cream);
+}
+
+.sunrise-sun {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-end: 25%;
+  translate: -50% 0;
+  width: min(84%, 43rem, calc(var(--sunrise-height) * 1.25));
+  aspect-ratio: 2;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  overflow: hidden;
+  background: var(--sunrise-violet);
+}
+
+/* The inset bands keep the same concentric proportions and colors as the app icon. */
+.sunrise-sun span {
+  position: absolute;
+  inset: auto auto 0 50%;
+  translate: -50% 0;
+  aspect-ratio: 2;
+  border-radius: inherit;
+}
+
+.sunrise-sun span:nth-child(1) { width: 80%; background: var(--sunrise-orchid); }
+.sunrise-sun span:nth-child(2) { width: 60%; background: var(--sunrise-coral); }
+.sunrise-sun span:nth-child(3) { width: 40%; background: var(--sunrise-amber); }
+.sunrise-sun span:nth-child(4) { width: 20%; background: var(--sunrise-cream); }
+
+.sunrise-hills {
+  position: absolute;
+  inset: auto 0 23%;
+  height: 32%;
+  background: color-mix(in srgb, var(--sunrise-sky) 75%, var(--sunrise-violet));
+  clip-path: polygon(0 14%, 10% 35%, 17% 31%, 35% 79%, 46% 95%, 55% 100%, 68% 79%, 83% 32%, 91% 41%, 100% 19%, 100% 100%, 0 100%);
+}
+
+.sunrise-water {
+  position: absolute;
+  inset: auto 0 0;
+  height: 25%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(3px, 1dvh, 8px);
+  padding-top: clamp(4px, 1.2dvh, 12px);
+  background: color-mix(in srgb, var(--sunrise-sky) 86%, var(--sunrise-violet));
+}
+
+.sunrise-water span {
+  height: 2px;
+  width: min(28%, 24rem);
+  background: var(--sunrise-coral);
+  opacity: 0.75;
+}
+
+.sunrise-water span:nth-child(1) { width: min(36%, 31rem); background: var(--sunrise-amber); }
+.sunrise-water span:nth-child(3) { width: min(22%, 18rem); background: var(--sunrise-orchid); }
+.sunrise-water span:nth-child(4) { width: min(13%, 12rem); background: var(--sunrise-orchid); }
+.sunrise-water span:nth-child(5) { width: min(7%, 6rem); background: var(--sunrise-violet); }
+
+@media (max-width: 40rem) {
+  .sunrise-scene {
+    --sunrise-height: clamp(14rem, 42dvh, 26rem);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-sunrise-cursor] {
+    --ant-cursor: url("../assets/ant-cursor.png") 16 1;
+    cursor: var(--ant-cursor), auto;
+  }
+
+  [data-sunrise-cursor] :is(button:not(:disabled), a[href], .cursor-pointer) {
+    cursor: var(--ant-cursor), pointer;
+  }
+}

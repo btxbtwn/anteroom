@@ -80,6 +80,7 @@ class LocalSupabase:
         self.verifier.keys = LocalKeys('https://sandbox.invalid/unused')
         self.server_key = secrets.token_urlsafe(32)
         self.refresh_tokens: dict[str, str] = {}
+        self.user_metadata: dict[str, dict[str, str]] = {'alice@sandbox.test': {'display_name': 'Alice'}}
         # Reset links as codes: the sandbox sends no email, so tests open
         # `/?code=recovery-<name>` the way the real link would.
         self.recovery_codes: dict[str, str] = {}
@@ -121,10 +122,9 @@ class LocalSupabase:
         return {'access_token': token, 'refresh_token': refresh, 'token_type': 'bearer', 'expires_in': 3600,
                 'expires_at': now + 3600, 'user': self.user_body(email)}
 
-    @staticmethod
-    def user_body(email: str):
+    def user_body(self, email: str):
         return {'id': ACCOUNTS[email], 'email': email, 'aud': 'authenticated', 'role': 'authenticated',
-                'app_metadata': {'provider': 'email', 'providers': ['email']}, 'user_metadata': {},
+                'app_metadata': {'provider': 'email', 'providers': ['email']}, 'user_metadata': self.user_metadata.get(email, {}),
                 'identities': [], 'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-01-01T00:00:00Z'}
 
     async def token(self, request: Request):
@@ -155,9 +155,14 @@ class LocalSupabase:
 
     async def update_user(self, request: Request):
         owner = self.owner(request)
-        if len((await request.json()).get('password', '')) < 8:
+        email = next(email for email, user_id in ACCOUNTS.items() if user_id == owner)
+        body = await request.json()
+        if 'password' in body and len(body['password']) < 8:
             return auth_error(422, 'weak_password', 'Password should be at least 8 characters.')
-        return self.user_body(next(email for email, user_id in ACCOUNTS.items() if user_id == owner))
+        name = body.get('data', {}).get('display_name')
+        if isinstance(name, str):
+            self.user_metadata.setdefault(email, {})['display_name'] = name
+        return self.user_body(email)
 
     def owner(self, request: Request):
         try:

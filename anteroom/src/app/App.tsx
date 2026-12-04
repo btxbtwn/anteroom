@@ -1,4 +1,5 @@
 import { useWorkspaceRuntime } from "./runtime";
+import { markWelcomeSeen, showWelcomeOnEntry } from "./welcome";
 import { useMobileLayout } from "../lib/useMobileLayout";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer, type CSSProperties } from "react";
 import { discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
@@ -76,6 +77,7 @@ import { prefetchPageReads } from "../api/pageQueries";
 // A page's code is fetched the first time it is opened. Fetching it once the
 // app has settled means a tap does not wait on the network for it.
 const PAGE_LOADERS = [...Object.values(pageLoaders), loadListingEditor, loadChatPanel];
+const SunriseWelcome = lazy(() => import("./SunriseWelcome"));
 const FirstRunGuide = lazy(() =>
   import("../components/FirstRunGuide").then((module) => ({ default: module.FirstRunGuide })),
 );
@@ -95,6 +97,8 @@ export function App() {
   const runtime = useWorkspaceRuntime();
   const queryClient = useQueryClient();
   const isMobile = useMobileLayout();
+  const sellerId = runtime.account?.id;
+  const [welcomeOpen, setWelcomeOpen] = useState(() => showWelcomeOnEntry(window.location.search, sellerId));
   const [openListingState, dispatchOpenListing] = useReducer(
     openListingReducer,
     new URLSearchParams(window.location.search).get("listing") || null,
@@ -159,7 +163,7 @@ export function App() {
     ...(threadsWidth ? { "--threads-width": `${threadsWidth}px` } : {}),
   } as CSSProperties;
 
-  const { data: status } = useQuery({
+  const { data: status, isPending: statusPending } = useQuery({
     queryKey: ["status"],
     queryFn: ({ signal }) => api.status({ signal }),
     // Not on the feed's timer rule: a deploy writes no change, and this read
@@ -815,6 +819,31 @@ export function App() {
       <DraftScheduleTag publishAt={selectedListing.scheduled_publish_at} />
     </div>
   ) : null;
+
+  if (welcomeOpen && !sellerId && statusPending) {
+    return <div className="min-h-dvh bg-background" />;
+  }
+
+  if (welcomeOpen && (sellerId || status?.sandbox)) {
+    return (
+      <>
+        <ThemeSync />
+        <Suspense fallback={<div className="min-h-dvh bg-background" />}>
+          <SunriseWelcome
+            name={runtime.accountName}
+            onInventory={openInventory}
+            onCreateDraft={createListing}
+            onAnalytics={openAnalytics}
+            onSettings={openSettings}
+            onContinue={() => {
+              if (sellerId) markWelcomeSeen(sellerId);
+              setWelcomeOpen(false);
+            }}
+          />
+        </Suspense>
+      </>
+    );
+  }
 
   return (
     <div className={`app-shell${phoneInventory ? " phone-inventory" : ""}`} style={panelWidthStyle}>

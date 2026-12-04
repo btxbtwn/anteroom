@@ -1,0 +1,1 @@
+- Start with Anteroom’s sunrise welcome and jump straight to Inventory, Create draft, Analytics, or Settings. Set your display name in the account menu.

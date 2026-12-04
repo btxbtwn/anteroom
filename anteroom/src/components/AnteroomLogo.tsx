@@ -6,12 +6,21 @@ const FLOOR = 768;
 const ARCH_TOP = 488;
 // The arches fade out over their lowest stretch instead of ending on a hard line.
 const FADE_TOP = 560;
+export const anteroomLogoPalette = {
+  sky: "#090909",
+  violet: "#431084",
+  orchid: "#9e3081",
+  coral: "#e8605b",
+  amber: "#feb251",
+  cream: "#fefaf0",
+} as const;
+
 const ARCHES: ReadonlyArray<readonly [number, number, string]> = [
-  [192, 832, "#431084"],
-  [256, 768, "#9e3081"],
-  [320, 704, "#e8605b"],
-  [384, 640, "#feb251"],
-  [448, 576, "#fefaf0"],
+  [192, 832, anteroomLogoPalette.violet],
+  [256, 768, anteroomLogoPalette.orchid],
+  [320, 704, anteroomLogoPalette.coral],
+  [384, 640, anteroomLogoPalette.amber],
+  [448, 576, anteroomLogoPalette.cream],
 ];
 
 function archPath(left: number, right: number) {
@@ -35,7 +44,7 @@ export function AnteroomLogo({ className }: { className?: string }) {
           <rect x="100" y="100" width="824" height="824" fill={`url(#${fade})`} />
         </mask>
       </defs>
-      <rect x="100" y="100" width="824" height="824" rx="185.4" fill="#090909" />
+      <rect x="100" y="100" width="824" height="824" rx="185.4" fill={anteroomLogoPalette.sky} />
       <g mask={`url(#${mask})`}>
         {ARCHES.map(([left, right, fill]) => (
           <path key={left} d={archPath(left, right)} fill={fill} />

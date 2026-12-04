@@ -13,6 +13,7 @@ import { WorkspaceRuntimeProvider } from "../app/runtime";
 import type { WorkspaceRuntime as HostedRuntime } from "../api/types";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { AccountMenu } from "./AccountMenu";
+import { accountDisplayName } from "./accountName";
 import { ChromeBridgeProvider } from "./ChromeBridgeProvider";
 import { cloudExtension } from "../api/cloudExtension";
 import { applyTheme } from "../theme";
@@ -37,7 +38,18 @@ import "./workspace.css";
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 if (!url || !key) throw new Error("The cloud build requires Supabase public configuration.");
-const supabase = createClient(url, key, { auth: { flowType: "pkce" } });
+const supabase = createClient(url, key, {
+  auth: { flowType: "pkce" },
+  global: {
+    fetch(input, init) {
+      // Auth's updateUser call does not accept an abort signal.
+      if (init?.method === "PUT" && new URL(input instanceof Request ? input.url : input, window.location.origin).pathname.endsWith("/auth/v1/user")) {
+        return fetch(input, { ...init, signal: init.signal ?? AbortSignal.timeout(15_000) });
+      }
+      return fetch(input, init);
+    },
+  },
+});
 const connectorMode = new URLSearchParams(window.location.search).has("connector");
 // A reset link signs in while the client starts, before React subscribes, so
 // listen now: the seller must choose a new password before the workspace opens.
@@ -190,12 +202,28 @@ function HostedWorkspace({ session }: { session: Session }) {
   useEffect(() => followSellerChanges(supabase, session.user.id, liveToken, queryClient),
     [session.user.id, liveToken, queryClient]);
   const account = { id: session.user.id, email: session.user.email || "" };
-  const controls = <div className="cloud-account"><AccountMenu account={account} canDelete={!!runtime?.features.includes("account_deletion")} onSignOut={() => void supabase.auth.signOut({ scope: "local" }).then(({ error }) => { if (error) setError("Could not sign out. Please try again."); })}/></div>;
+  const accountName = accountDisplayName(session.user.user_metadata);
+  const controls = (
+    <div className="cloud-account">
+      <AccountMenu
+        account={account}
+        displayName={accountName}
+        onSaveDisplayName={async (name) => {
+          const { error } = await supabase.auth.updateUser({ data: { display_name: name } });
+          if (error) throw error;
+        }}
+        canDelete={!!runtime?.features.includes("account_deletion")}
+        onSignOut={() => void supabase.auth.signOut({ scope: "local" }).then(({ error }) => {
+          if (error) setError("Could not sign out. Please try again.");
+        })}
+      />
+    </div>
+  );
   if (!runtime) return <><DatabaseUnreachableBanner/><StartupScreen error={error}/></>;
   const workspace = <PersistQueryClientProvider client={queryClient} persistOptions={persistOptions}><ToastProvider><AnchoredToastProvider>
     {error && <div role="alert">{error}</div>}<DatabaseUnreachableBanner/><App/>
   </AnchoredToastProvider></ToastProvider></PersistQueryClientProvider>;
-  return <WorkspaceRuntimeProvider value={{ hosted: true, features: new Set(runtime.features), views: new Set(runtime.views), marketplaceForms: new Set(runtime.marketplace_forms), actionMarketplaces: new Set(runtime.action_marketplaces), accountControls: controls, account }}>
+  return <WorkspaceRuntimeProvider value={{ hosted: true, features: new Set(runtime.features), views: new Set(runtime.views), marketplaceForms: new Set(runtime.marketplace_forms), actionMarketplaces: new Set(runtime.action_marketplaces), accountControls: controls, account, accountName }}>
     {/* One Bridge connection for the whole workspace: every page reads it, and its relay runs whichever page is open.
         The Mac app's window has no Chrome extension; its own Chrome connection stays with this Mac's listings. */}
     {isMacApp() ? workspace : <ChromeBridgeProvider account={account}>{workspace}</ChromeBridgeProvider>}

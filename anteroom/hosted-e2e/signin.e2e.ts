@@ -24,7 +24,10 @@ test("a new seller creates an account and is asked to confirm their email", asyn
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("alert")).toContainText("Sign in instead");
   await page.getByLabel("Email address").fill(`new-${Date.now()}@example.com`);
+  await page.getByLabel("Display name (optional)").fill("  Riley  ");
+  const signup = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith("/auth/v1/signup"));
   await page.getByRole("button", { name: "Create account" }).click();
+  expect((await signup).postDataJSON().data).toEqual({ display_name: "Riley" });
   await expect(page.getByRole("status")).toContainText("sent a confirmation link");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
