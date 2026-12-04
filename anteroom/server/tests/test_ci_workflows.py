@@ -1029,3 +1029,16 @@ def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
     assert "--require-hashes" in installer
     assert "--no-deps" in installer
     assert "--no-build-isolation" in installer
+
+
+def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
+    hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
+    run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "--project=desktop" in run_step and "--project=phone" in run_step
+    assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
+    assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone" in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
+    assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step

@@ -199,7 +199,12 @@ test("stable gates depend on single-VM execution and preserve all project diagno
   const hosted = text.split("\n  studio-browser-hosted:\n")[1].split("\n  studio-browser:\n")[0];
   assert.match(hosted, /needs: changes/);
   assert.doesNotMatch(hosted, /needs:.*studio-browser-projects/);
-  assert.match(hosted, /run: npm run e2e:hosted/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=desktop/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=phone/);
+  const hostedApiPorts = [...hosted.matchAll(/ANTEROOM_PORT=(\d+)/g)].map((m) => m[1]);
+  const hostedWebPorts = [...hosted.matchAll(/ANTEROOM_WEB_PORT=(\d+)/g)].map((m) => m[1]);
+  assert.equal(new Set(hostedApiPorts).size, 2);
+  assert.equal(new Set(hostedWebPorts).size, 2);
 });
 
 test("rejects missing, duplicated, foreign or relabeled cases", () => {
