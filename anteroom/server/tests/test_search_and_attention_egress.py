@@ -23,7 +23,6 @@ from anteroom.services import (  # noqa: F401
     similar_items,
 )
 from anteroom.services.marketplace_delist import DELIST_INCOMPLETE
-from test_seller_ownership import migration_engine  # noqa: F401
 
 
 def _heavy_listing_json(index: int, *, title: str, brand: str, size: str, price: float,
@@ -87,8 +86,8 @@ def _capture_orm_reads(db: Session):
     return records, measure
 
 
-def test_search_inventory_reads_compact_fields_on_1400_item_shop(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_search_inventory_reads_compact_fields_on_1400_item_shop(migrated_engine):  # noqa: F811
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC).replace(tzinfo=None)
     item_count = 1400
@@ -312,8 +311,8 @@ def test_search_inventory_reads_compact_fields_on_1400_item_shop(migration_engin
             _run_checks(db)
 
 
-def test_attention_reads_latest_failed_jobs_and_avoids_photo_table_sort(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_attention_reads_latest_failed_jobs_and_avoids_photo_table_sort(migrated_engine):  # noqa: F811
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC).replace(tzinfo=None)
     item_count = 1400

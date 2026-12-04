@@ -12,7 +12,6 @@ from sqlalchemy import event, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.models.user_secret import UserSecretReference
 from anteroom.services import schema_migrations
 from anteroom.services.hosted_context import CredentialStorageUnavailable, HostedSettingsStore, VaultSecretStore
@@ -22,8 +21,8 @@ ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
 
 
 @pytest.fixture
-def storage(migration_engine):  # noqa: F811
-    engine = migration_engine
+def storage(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != 'postgresql':
         pytest.skip('Hosted storage requires Postgres')
     schema_migrations.ensure_schema(engine)

@@ -6,7 +6,6 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.database import json_value
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import ListingRevision
@@ -16,8 +15,8 @@ NOW = datetime(2026, 11, 14, tzinfo=UTC)
 OWNERS = ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002')
 
 
-def test_price_history_uses_compact_inputs_and_keeps_every_change(migration_engine, monkeypatch):  # noqa: F811
-    engine = migration_engine
+def test_price_history_uses_compact_inputs_and_keeps_every_change(migrated_engine, monkeypatch):  # noqa: F811
+    engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     with Session(engine) as db:
         db.add_all([Conversation(id=name, title=name) for name in ('coat', 'tee', 'unchanged')])
@@ -101,12 +100,12 @@ def _plan(db, statement):
     return report['Execution Time'], plan.get('Shared Hit Blocks', 0) + plan.get('Shared Read Blocks', 0)
 
 
-def test_postgres_price_history_avoids_toast_work_and_remains_seller_scoped(migration_engine, monkeypatch):  # noqa: F811
+def test_postgres_price_history_avoids_toast_work_and_remains_seller_scoped(migrated_engine, monkeypatch):  # noqa: F811
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from anteroom.services.hosted_database import SellerDatabaseSession
 
-    engine = migration_engine
+    engine = migrated_engine
     if engine.dialect.name != 'postgresql':
         pytest.skip('TOAST and hosted RLS require Postgres')
     schema_migrations.ensure_schema(engine)
