@@ -142,7 +142,8 @@ what it covered.
 ## Smoke
 
 The Mac has 8 GB of memory and other sessions share it, so the full suites
-can't run every day. Every day is a **light pass**: steps 0, 5 and 6, plus
+can't run every day. Every day is a **light pass**: steps 0, 5 and 6, the
+hosted deploy check from step 1 (one `gh run list`, no suite), plus
 the iPhone core flow (`ANTEROOM_TEST_ONLY=AnteroomUITests/CoreFlowSandboxTests`
 with step 4's script) and the test files the merged PRs changed. Sunday is the
 **deep pass**: steps 1 to 4 too, one suite at a time, in about 90 minutes.
@@ -214,7 +215,7 @@ In this order:
    to fail in a full run while passing alone (2026-11-16). The cause was
    verified with private test clusters. Preserve the API access and
    seller-denial assertions when diagnosing a recurrence.
-   Then check the hosted deploy: `gh run list --workflow deploy-hosted.yml --branch main --limit 5`.
+   Then check the hosted deploy (every day, in the light pass too): `gh run list --workflow deploy-hosted.yml --branch main --limit 5`.
    CI never builds the hosted image, so a base-image bump can pass CI and
    fail every deploy (2026-11-16: Python 3.15 from Dependabot's #1547 broke
    deploys for five hours). Report a failed latest run with its log line.
