@@ -2,15 +2,13 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.services import schema_migrations
 
 
-def test_migration_owner_can_advance_but_runtime_cannot_read_metadata(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_migration_owner_can_advance_but_runtime_cannot_read_metadata(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != 'postgresql':
         pytest.skip('Postgres protects hosted metadata')
-    schema_migrations.ensure_schema(engine)
     assert schema_migrations.recorded_revision(engine) == schema_migrations.head_revision()
     with engine.begin() as connection:
         assert connection.execute(text("SELECT relrowsecurity FROM pg_class WHERE oid='public.alembic_version'::regclass")).scalar_one()
