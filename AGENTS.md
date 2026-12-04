@@ -341,18 +341,25 @@ When a check fails, read its log (`gh run view <run-id> --log-failed`), reproduc
 Do not update a PR or restart CI solely because another PR merged. Update only
 for real conflicts, failed checks or a needed dependency.
 
-The release coordinator queues a PR through protected auto-merge only when all of these hold
-for its current head commit: `./check.sh` passed for the components it
+For deploy-sensitive PRs and held PRs carrying `hold-merge`, the release
+coordinator queues the PR through protected auto-merge only when all of these
+hold for its current head commit: `./check.sh` passed for the components it
 changes (and the native checks for Mac or iPhone changes), the **Quick checks**
-are green, an independent review found no blocker, and every review finding,
-human or bot, is fixed or answered on the PR. Until a PR is queued, CI runs only
-its quick stage and leaves the backend and browser suites for later; queuing it
-runs the full stage, which reports the required `CI` check (see
-[docs/ci.md](docs/ci.md)). Stay with it: if `CI` fails, disable auto-merge
-(`gh pr merge <n> --disable-auto`), fix it and queue again. Before pushing to a
-queued PR, disable auto-merge. After the push, queue again only when the new
-head meets the same bar. GitHub merges a queued PR as soon as the required `CI`
-check passes and checks nothing else.
+and **Linked issue** checks are green, an independent review found no blocker,
+and every review finding, human or bot, is fixed or answered on the PR. For
+ordinary PRs without `hold-merge`, the author must have run `./check.sh` for
+the changed components (plus native checks for Mac or iPhone changes),
+confirmed a valid `Closes #<n>` link and passing **Linked issue** check, and
+answered every review finding before leaving the PR ready for review without
+`hold-merge`, because **Queue ready pull requests** queues it automatically as
+soon as **Quick checks**, **Claude review**, and review threads pass. Until a
+PR is queued, CI runs only its quick stage and leaves the backend and browser
+suites for later; queuing it runs the full stage, which reports the required
+`CI` check (see [docs/ci.md](docs/ci.md)). Stay with it: if `CI` fails, disable
+auto-merge (`gh pr merge <n> --disable-auto`), fix it and queue again. Before
+pushing to a queued PR, disable auto-merge. After the push, queue again only
+when the new head meets the same bar. GitHub merges a queued PR as soon as the
+required `CI` check passes and checks nothing else.
 
 Keep the merge lane moving:
 
