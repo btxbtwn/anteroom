@@ -75,7 +75,7 @@ def normalized_jpeg(
 ) -> tuple[bytes, int, int]:
     """An optimized progressive JPEG at most ``max_side`` px on a side, flattened onto white, without EXIF or location data."""
     image, _size = decode(data, max_side=max_side)
-    if image.mode == 'RGB':
+    if image.mode == 'RGB' and 'transparency' not in image.info:
         result = image
     else:
         rgba = image.convert('RGBA')

@@ -107,6 +107,23 @@ def test_normalized_jpeg_flattens_transparency_onto_white():
         assert isinstance(corner, tuple) and all(channel >= 250 for channel in corner)
 
 
+def test_normalized_jpeg_flattens_rgb_color_key_transparency_onto_white():
+    rgb = Image.new('RGB', (200, 100), (0, 0, 0))
+    rgb.paste((10, 20, 30), (50, 25, 150, 75))
+    buf = io.BytesIO()
+    rgb.save(buf, format='PNG', transparency=(0, 0, 0))
+    with Image.open(io.BytesIO(buf.getvalue())) as source:
+        assert source.mode == 'RGB' and 'transparency' in source.info
+
+    data, width, height = hosted_photos.normalize(buf.getvalue())
+    assert (width, height) == (200, 100)
+    with Image.open(io.BytesIO(data)) as stored:
+        corner = stored.getpixel((5, 5))
+        assert isinstance(corner, tuple) and all(channel >= 250 for channel in corner)
+        center = stored.getpixel((100, 50))
+        assert isinstance(center, tuple) and all(channel <= 60 for channel in center)
+
+
 def test_oversized_images_are_still_refused():
     with pytest.raises(HTTPException) as refused:
         hosted_photos.normalize(jpeg(8000, 7000))
