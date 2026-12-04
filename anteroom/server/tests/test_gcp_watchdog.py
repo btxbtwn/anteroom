@@ -293,13 +293,19 @@ def test_oom_event_is_retried_on_github_after_transient_github_failure(tmp_path)
 
     first = watchdog.run_once(net.client(), cfg, now=NOW)
     assert first["github_failed"] == "HTTP 401"
+    assert first["email_sent"] is True
+    assert len(net.emails) == 1
     assert net.issues == []
     saved = json.loads(state_file.read_text())
-    assert "oom_kill:worker" not in saved["known"]
+    assert saved["known"]["oom_kill:worker"]["github_pending"] is True
 
-    # Once GitHub recovers, the same OOM event is still fresh and opens the issue.
+    # Once GitHub recovers, the same OOM event opens the GitHub issue WITHOUT re-sending email.
     net.github_status = 200
     second = watchdog.run_once(net.client(), cfg, now=NOW + 300)
     assert second["github_failed"] is None
+    assert second["email_sent"] is False
+    assert len(net.emails) == 1
     assert len(net.issues) == 1
     assert "oom_kill:worker" in net.issues[0]["body"]
+    saved_after = json.loads(state_file.read_text())
+    assert "github_pending" not in saved_after["known"]["oom_kill:worker"]

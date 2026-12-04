@@ -592,9 +592,35 @@ def run_once(
             except Exception as exc:  # noqa: BLE001
                 email_failed_reason = str(exc) or type(exc).__name__
 
-        # Second route: deduplicated GitHub issues for watch + act_now signals.
-        # Catch GitHub failures so state (known, probes, last_email_ok_at) is always saved.
-        for row in acting:
+        # Second route: deduplicated GitHub issues for acting signals plus any
+        # fingerprints whose previous GitHub call failed (tracked via github_pending
+        # so email deduplication via next_known[fp].last_at is never rolled back).
+        acting_fps = {row["fingerprint"] for row in acting}
+        github_rows: list[tuple[dict[str, Any], str]] = [
+            (row, probe_details.get(row["fingerprint"], "")) for row in acting
+        ]
+        for fp, entry in known.items():
+            if not isinstance(entry, dict) or not entry.get("github_pending") or fp in acting_fps:
+                continue
+            kind, _, role = fp.partition(":")
+            github_rows.append((
+                {
+                    "fingerprint": fp,
+                    "kind": kind,
+                    "role": role or "other",
+                    "level": entry.get("level") or signal.WATCH,
+                    "action": entry.get("github_action") or "open",
+                    "summary": all_summaries.get(kind, kind),
+                    "new": 0,
+                    "count": int(entry.get("count") or 1),
+                    "release": str(entry.get("release") or ""),
+                    "first_at": str(entry.get("first_at") or signal.iso(ts)),
+                    "last_at": str(entry.get("last_at") or signal.iso(ts)),
+                },
+                str(entry.get("github_detail") or ""),
+            ))
+
+        for row, detail in github_rows:
             fp = row["fingerprint"]
             prior_release = str((known.get(fp) or {}).get("release") or "")
             try:
@@ -604,20 +630,25 @@ def run_once(
                     token=cfg["github_token"],
                     row=row,
                     prior_release=prior_release,
-                    extra_detail=probe_details.get(fp, ""),
+                    extra_detail=detail,
                 )
             except Exception as exc:  # noqa: BLE001
                 github_failed_reason = _safe_error(exc)
-                # Keep this fingerprint unacknowledged so the next run retries GitHub once it recovers.
-                if fp in known:
-                    next_known[fp] = dict(known[fp])
-                else:
-                    next_known.pop(fp, None)
+                # Keep next_known[fp]'s watermark so ACT NOW emails are never re-sent;
+                # mark github_pending so later runs retry GitHub once it recovers.
+                if fp in next_known:
+                    next_known[fp]["github_pending"] = True
+                    next_known[fp]["github_action"] = row["action"]
+                    if detail:
+                        next_known[fp]["github_detail"] = detail
                 continue
             if res:
                 issues_acted.append({"fingerprint": fp, **res})
                 if fp in next_known:
                     next_known[fp]["open"] = res["op"] != "kept_closed"
+                    next_known[fp].pop("github_pending", None)
+                    next_known[fp].pop("github_action", None)
+                    next_known[fp].pop("github_detail", None)
 
         # Second route alarm when alert mail could not be delivered.
         if email_failed_reason is not None:
@@ -635,6 +666,14 @@ def run_once(
                 "first_at": (next_known.get(broken_fp) or {}).get("first_at") or signal.iso(ts),
                 "last_at": signal.iso(ts),
             }
+            next_known[broken_fp] = {
+                "open": True,
+                "level": signal.ACT_NOW,
+                "release": release,
+                "count": broken_row["count"],
+                "first_at": broken_row["first_at"],
+                "last_at": broken_row["last_at"],
+            }
             try:
                 res = upsert_github_issue(
                     client,
@@ -645,16 +684,15 @@ def run_once(
                 )
             except Exception as exc:  # noqa: BLE001
                 github_failed_reason = _safe_error(exc)
+                next_known[broken_fp]["github_pending"] = True
+                next_known[broken_fp]["github_action"] = broken_row["action"]
+                next_known[broken_fp]["github_detail"] = email_failed_reason
                 res = None
             if res:
-                next_known[broken_fp] = {
-                    "open": res["op"] != "kept_closed",
-                    "level": signal.ACT_NOW,
-                    "release": release,
-                    "count": broken_row["count"],
-                    "first_at": broken_row["first_at"],
-                    "last_at": broken_row["last_at"],
-                }
+                next_known[broken_fp]["open"] = res["op"] != "kept_closed"
+                next_known[broken_fp].pop("github_pending", None)
+                next_known[broken_fp].pop("github_action", None)
+                next_known[broken_fp].pop("github_detail", None)
                 issues_acted.append({"fingerprint": broken_fp, **res})
 
     # 5. Persist next state.
