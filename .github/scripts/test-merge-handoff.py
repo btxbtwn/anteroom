@@ -248,6 +248,15 @@ class HandoffTests(unittest.TestCase):
         self.state["machines"] = "FAIL"
         self.blocked("flyctl read failed")
 
+    def test_merge_queue_mode_requires_ci_and_blocks_occupied_queue(self):
+        self.env["MERGE_QUEUE_ENABLED"] = "true"
+        self.blocked("CI is missing")
+        self.contexts[1] = check("CI")
+        ok = self.run_handoff()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.contender["mergeQueueEntry"] = {"id": "MQE_1", "position": 1, "state": "QUEUED"}
+        self.blocked("slot occupied by #20")
+
     def test_fixtures_match_the_normal_deploy_steps(self):
         workflow = SCRIPT.parents[1] / "workflows" / "deploy-hosted.yml"
         steps = re.findall(r"^\s*- name: (.*)$", workflow.read_text(), re.MULTILINE)

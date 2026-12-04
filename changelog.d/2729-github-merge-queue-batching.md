@@ -1,0 +1,1 @@
+- Support GitHub Merge Queue batching so ordinary changes can verify and ship together instead of waiting one by one.

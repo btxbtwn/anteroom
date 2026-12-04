@@ -57,4 +57,5 @@ jobs:
           # stage and the merge's own CI and release would never run.
           GH_TOKEN: ${{ github.token }}
           MERGE_LANE_TOKEN: ${{ secrets.MERGE_LANE_TOKEN }}
+          MERGE_QUEUE_ENABLED: ${{ vars.MERGE_QUEUE_ENABLED }}
         run: python3 .github/scripts/queue-ready-prs.py --repo "$GITHUB_REPOSITORY"

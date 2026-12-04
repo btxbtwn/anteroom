@@ -30,6 +30,23 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+When **GitHub Merge Queue** is active on `main`'s ruleset together with the
+repository variable `MERGE_QUEUE_ENABLED=true`, direct merges are blocked by
+GitHub and every PR must pass through the merge queue. In that mode:
+
+- each `pull_request` push runs only the quick stage (~1.5 minutes) and reports
+  `CI` so ready PRs can enter the merge queue without running full CI twice;
+- `merge_group` runs the full stage once per batch of up to 5 PRs combined onto
+  `main`, merging the whole batch together if green (and evicting only a
+  failing PR under `ALLGREEN`);
+- `queue-ready-prs.py` enqueues ordinary unheld PRs directly into the merge
+  queue via `enqueuePullRequest` (pinned to `expectedHeadOid`), skips PRs
+  already in `mergeQueueEntry` or evicted from the queue since their last
+  commit, and continues to serialize Alembic migrations one at a time;
+- deploy-sensitive PRs keep `hold-merge` so they roll out solo while ordinary
+  PRs batch through the merge queue and ship together in a single `Deploy hosted`
+  rollout.
+
 Independent PRs can run useful checks concurrently. A manual CI run against
 one held branch provides evidence for its exact head without enabling merge
 or deployment. Use the protected PR run as the merge gate. CI cancels
