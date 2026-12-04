@@ -79,11 +79,12 @@ def _cfg(state_file: Path, **overrides) -> dict:
 
 
 class _FakeNet:
-    def __init__(self, *, machines=None, health_status=200, ready_status=200, resend_status=200):
+    def __init__(self, *, machines=None, health_status=200, ready_status=200, resend_status=200, github_status=200):
         self.machines = machines if machines is not None else [_machine(role="app", machine_id="app1"), _machine(role="worker", machine_id="wrk1")]
         self.health_status = health_status
         self.ready_status = ready_status
         self.resend_status = resend_status
+        self.github_status = github_status
         self.emails: list[dict] = []
         self.issues: list[dict] = []
         self.comments: list[tuple[int, str]] = []
@@ -102,6 +103,8 @@ class _FakeNet:
             self.emails.append(payload)
             return httpx.Response(self.resend_status, json={"id": "msg_1"} if self.resend_status < 300 else {"name": "daily_quota_exceeded"})
         if url.startswith("https://api.github.com/repos/btxbtwn/anteroom/issues"):
+            if self.github_status >= 400:
+                return httpx.Response(self.github_status, json={"message": "Bad credentials"})
             if request.method == "GET":
                 state = request.url.params.get("state", "open")
                 return httpx.Response(200, json=[i for i in self.issues if i["state"] == state])
@@ -249,3 +252,29 @@ def test_load_config_merges_single_json_secret_with_env_overrides():
     assert cfg["resend_api_key"] == FAKE_RESEND_KEY
     assert cfg["github_token"] == FAKE_GH_TOKEN
     assert cfg["state_gcs_bucket"] == "my-proj-anteroom-watchdog"
+
+
+def test_github_failure_still_persists_state_and_escalates_readiness_without_duplicate_heartbeat(tmp_path):
+    state_file = tmp_path / "state.json"
+    cfg = _cfg(state_file)
+    net = _FakeNet(ready_status=503, github_status=401)
+
+    first = watchdog.run_once(net.client(), cfg, now=NOW)
+    assert first["status"] == "act_now"
+    assert first["github_failed"] == "HTTP 401"
+    assert first["email_sent"] is True  # initial daily heartbeat still succeeded
+    assert len(net.emails) == 1
+    assert state_file.exists()
+
+    saved = json.loads(state_file.read_text())
+    assert saved["last_email_ok_at"] is not None
+    assert "readiness_failing" in saved["probes"]
+
+    # Five minutes later, /api/ready is still failing -> escalates to act_now email,
+    # and the heartbeat is NOT re-sent because last_email_ok_at was persisted.
+    second = watchdog.run_once(net.client(), cfg, now=NOW + 300)
+    assert second["status"] == "act_now"
+    assert second["email_sent"] is True
+    assert len(net.emails) == 2
+    assert "ACT NOW" in net.emails[1]["subject"]
+    assert "heartbeat" not in net.emails[1]["subject"].lower()

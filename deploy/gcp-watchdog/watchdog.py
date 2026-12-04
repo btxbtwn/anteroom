@@ -447,6 +447,13 @@ def _latest_release(machines: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _safe_error(exc: Exception) -> str:
+    """Safe error label without tokens, URLs, or provider response bodies."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
+
+
 def _render_alert_email(rows: list[dict[str, Any]], checked_at: str) -> tuple[str, str]:
     if len(rows) == 1:
         row = rows[0]
@@ -541,6 +548,7 @@ def run_once(
     # 4. Notifications: Resend email for act_now + daily heartbeat proof.
     email_sent = False
     email_failed_reason: str | None = None
+    github_failed_reason: str | None = None
     heartbeat_due = last_email_ok is None or (ts - last_email_ok) >= cfg["heartbeat_interval_s"]
     issues_acted: list[dict[str, Any]] = []
 
@@ -585,16 +593,21 @@ def run_once(
                 email_failed_reason = str(exc) or type(exc).__name__
 
         # Second route: deduplicated GitHub issues for watch + act_now signals.
+        # Catch GitHub failures so state (known, probes, last_email_ok_at) is always saved.
         for row in acting:
             prior_release = str((known.get(row["fingerprint"]) or {}).get("release") or "")
-            res = upsert_github_issue(
-                client,
-                repo=cfg["github_repo"],
-                token=cfg["github_token"],
-                row=row,
-                prior_release=prior_release,
-                extra_detail=probe_details.get(row["fingerprint"], ""),
-            )
+            try:
+                res = upsert_github_issue(
+                    client,
+                    repo=cfg["github_repo"],
+                    token=cfg["github_token"],
+                    row=row,
+                    prior_release=prior_release,
+                    extra_detail=probe_details.get(row["fingerprint"], ""),
+                )
+            except Exception as exc:  # noqa: BLE001
+                github_failed_reason = _safe_error(exc)
+                continue
             if res:
                 issues_acted.append({"fingerprint": row["fingerprint"], **res})
                 if row["fingerprint"] in next_known:
@@ -623,13 +636,17 @@ def run_once(
                 "first_at": broken_row["first_at"],
                 "last_at": broken_row["last_at"],
             }
-            res = upsert_github_issue(
-                client,
-                repo=cfg["github_repo"],
-                token=cfg["github_token"],
-                row=broken_row,
-                extra_detail=email_failed_reason,
-            )
+            try:
+                res = upsert_github_issue(
+                    client,
+                    repo=cfg["github_repo"],
+                    token=cfg["github_token"],
+                    row=broken_row,
+                    extra_detail=email_failed_reason,
+                )
+            except Exception as exc:  # noqa: BLE001
+                github_failed_reason = _safe_error(exc)
+                res = None
             if res:
                 issues_acted.append({"fingerprint": broken_row["fingerprint"], **res})
 
@@ -649,7 +666,7 @@ def run_once(
 
     status = (
         signal.ACT_NOW
-        if act_now_rows or email_failed_reason is not None
+        if act_now_rows or email_failed_reason is not None or github_failed_reason is not None
         else signal.WATCH
         if acting
         else "ok"
@@ -667,6 +684,7 @@ def run_once(
         "signals": rows,
         "email_sent": email_sent,
         "email_failed": email_failed_reason,
+        "github_failed": github_failed_reason,
         "heartbeat_due": heartbeat_due,
         "issues": issues_acted,
     }
