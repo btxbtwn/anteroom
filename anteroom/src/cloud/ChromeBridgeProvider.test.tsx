@@ -69,3 +69,33 @@ it("reads as no Bridge outside the signed-in web workspace", async () => {
   await act(async () => { root.render(<Reader name="mac" />); });
   expect(container.querySelector('[data-reader="mac"]')?.textContent).toBe("waiting");
 });
+
+it("rechecks Chrome immediately when a newly injected Bridge announces ready on the hosted origin", async () => {
+  status
+    .mockResolvedValueOnce({ ok: false, state: "unavailable", extensionVersion: "" })
+    .mockResolvedValueOnce({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
+  await render(["account-menu"]);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("waiting");
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://evil.example",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://myanteroom.com",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
+});

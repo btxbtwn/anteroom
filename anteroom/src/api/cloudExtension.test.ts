@@ -65,6 +65,32 @@ describe("cloud extension transport", () => {
     await expect(cloudExtension(ACCOUNT, c.target).connect()).resolves.toMatchObject({ state: "unavailable" });
     expect(c.sent).toHaveLength(0);
   });
+  it("lets a live Bridge reply beat a bare unavailable reply from an invalidated pre-update script", async () => {
+    const c = channel();
+    const pending = cloudExtension(ACCOUNT, c.target).status();
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] } });
+    await expect(pending).resolves.toEqual({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
+    expect(c.listeners.size).toBe(0);
+    expect(c.timers.size).toBe(0);
+  });
+  it("falls back to a bare unavailable reply after its short grace window when no live Bridge replies", async () => {
+    const c = channel();
+    const pending = cloudExtension(ACCOUNT, c.target).status();
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
+    for (const timer of c.timers.values()) timer();
+    await expect(pending).resolves.toEqual({ ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] });
+  });
+  it("lets a live relayed command reply beat a bare unavailable reply from an invalidated script", async () => {
+    const c = channel();
+    const pending = cloudExtension(ACCOUNT, c.target).runMarketplaceCommand(
+      { type: "marketplace.sessions", job_id: null, message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
+      [],
+    );
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, error_code: "unavailable" } });
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, reply: { ok: true, sessions: {} } } });
+    await expect(pending).resolves.toEqual({ ok: true, sessions: {} });
+  });
 });
 
 describe("Poshmark form capability", () => {

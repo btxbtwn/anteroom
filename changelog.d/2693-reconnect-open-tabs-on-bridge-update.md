@@ -1,0 +1,1 @@
+- Open `myanteroom.com` tabs now reconnect automatically when Anteroom Bridge installs or updates in Chrome, without needing a manual page refresh.

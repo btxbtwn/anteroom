@@ -44,6 +44,9 @@ function toConnection(data: Record<string, unknown>): CloudConnection {
     extensionVersion: typeof data.extensionVersion === "string" ? data.extensionVersion.slice(0, 30) : "",
     supportedActions: Array.isArray(data.supportedActions) ? data.supportedActions.filter((item): item is string => typeof item === "string" && BRIDGE_ACTIONS.includes(item)) : [] };
 }
+// Brief window so a live newly-injected Bridge beats a bare unavailable reply
+// from an invalidated pre-update content script in the same tab.
+const FALLBACK_GRACE_MS = 250;
 export function cloudExtension(account: BrowserAccount, channel: Window = window) {
   function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect",
     listing?: Record<string, string | number | null>, relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
@@ -51,22 +54,39 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
     if (channel.location.origin !== ORIGIN) return Promise.resolve({ ok: false, state: "unavailable", extensionVersion: "" });
     const requestId = crypto.randomUUID();
     return new Promise(resolve => {
+      let fallbackTimer: number | null = null;
       const finish = (response: Record<string, unknown>) => {
-        channel.clearTimeout(timer); channel.removeEventListener("message", listener); resolve(response);
+        channel.clearTimeout(timer);
+        if (fallbackTimer !== null) channel.clearTimeout(fallbackTimer);
+        channel.removeEventListener("message", listener);
+        resolve(response);
       };
       const listener = (event: MessageEvent) => {
         const data = event.data;
         if (event.source !== channel || event.origin !== ORIGIN || data?.source !== "anteroom-extension" || data.version !== 1 || data.requestId !== requestId) return;
+        let payload: Record<string, unknown>;
+        let bareUnavailable = false;
         if (action === "cloud_session_connect") {
-          finish({ ok: data.ok === true, state: data.state === "pending" ? "pending" : "unavailable", error: typeof data.error === "string" ? data.error : undefined }); return;
+          payload = { ok: data.ok === true, state: data.state === "pending" ? "pending" : "unavailable", error: typeof data.error === "string" ? data.error : undefined };
+          bareUnavailable = data.ok !== true && data.state !== "pending" && typeof data.error !== "string";
+        } else if (action === "poshmark_form") {
+          payload = { ok: data.ok === true, form: data.form, error_code: data.error_code };
+          bareUnavailable = data.ok !== true && data.error_code === "unavailable";
+        } else if (action === "marketplace_command") {
+          payload = { ok: data.ok === true, reply: data.reply, error_code: data.error_code };
+          bareUnavailable = data.ok !== true && data.error_code === "unavailable";
+        } else {
+          const connection = toConnection(data);
+          payload = { ...connection };
+          bareUnavailable = !connection.ok && connection.state === "unavailable" && !connection.extensionVersion;
         }
-        if (action === "poshmark_form") {
-          finish({ ok: data.ok === true, form: data.form, error_code: data.error_code }); return;
+        if (bareUnavailable) {
+          if (fallbackTimer === null) {
+            fallbackTimer = channel.setTimeout(() => finish(payload), Math.min(FALLBACK_GRACE_MS, timeout));
+          }
+          return;
         }
-        if (action === "marketplace_command") {
-          finish({ ok: data.ok === true, reply: data.reply, error_code: data.error_code }); return;
-        }
-        finish({ ...toConnection(data) });
+        finish(payload);
       };
       const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000 : action === "poshmark_form" ? 35000 : 2000;
       const timer = channel.setTimeout(() => finish({ ok: false, state: "unavailable", extensionVersion: "" }), timeout);

@@ -2,9 +2,23 @@
 (function () {
   const ORIGIN = 'https://myanteroom.com';
   if (window !== window.top || location.origin !== ORIGIN) return;
+  const RUNTIME_ID = typeof chrome !== 'undefined' && chrome.runtime?.id;
+  if (!RUNTIME_ID || globalThis.__anteroomCloudConnectionId === RUNTIME_ID) return;
+  globalThis.__anteroomCloudConnectionId = RUNTIME_ID;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   let accountId = null;
-  window.addEventListener('message', event => {
+  let tornDown = false;
+  function isContextInvalidated(err) {
+    return !chrome.runtime?.id || /Extension context invalidated/i.test(String(err?.message || err || ''));
+  }
+  function teardown() {
+    if (tornDown) return;
+    tornDown = true;
+    window.removeEventListener?.('message', onWindowMessage);
+    chrome.runtime?.onMessage?.removeListener?.(onRuntimeMessage);
+  }
+  function onWindowMessage(event) {
+    if (tornDown || !chrome.runtime?.id) { teardown(); return; }
     const data = event.data;
     if (event.source !== window || event.origin !== ORIGIN || !data || data.source !== 'anteroom-cloud' || data.version !== 1
         || !UUID.test(data.requestId || '') || !UUID.test(data.accountId || '')
@@ -63,12 +77,23 @@
         ok: result?.ok === true, state: ['connected', 'disconnected', 'pending'].includes(result?.state) ? result.state : 'unavailable',
         extensionVersion: typeof result?.extensionVersion === 'string' ? result.extensionVersion.slice(0, 30) : '', supportedActions: Array.isArray(result?.supportedActions) ? result.supportedActions.filter(action => ['poshmark.form.read', 'marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts', 'marketplace.signed_commands', 'marketplace.cloud_connect'].includes(action)) : [] }, ORIGIN);
     }
-    try { chrome.runtime.sendMessage(message).then(respond).catch(() => respond(null)); }
-    catch { respond(null); }
-  });
-  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    try {
+      chrome.runtime.sendMessage(message).then(respond).catch(err => {
+        if (isContextInvalidated(err)) teardown();
+        else respond(null);
+      });
+    } catch (err) {
+      if (isContextInvalidated(err)) teardown();
+      else respond(null);
+    }
+  }
+  function onRuntimeMessage(message, sender, respond) {
+    if (tornDown || !chrome.runtime?.id) { teardown(); return; }
     if (sender.id === chrome.runtime.id && message?.type === 'cloud.connection.probe') {
       respond({ current: accountId !== null && message.accountId === accountId });
     }
-  });
+  }
+  window.addEventListener('message', onWindowMessage);
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  window.postMessage({ source: 'anteroom-extension', version: 1, event: 'ready' }, ORIGIN);
 })();
