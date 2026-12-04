@@ -2,7 +2,7 @@
 import asyncio
 import hashlib
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from typing import Literal
 from sqlalchemy import func, select
 
@@ -74,7 +74,7 @@ def save_photo(db, draft_id, key, data, width, height, marketplace=None):
 
 
 @router.post('', response_model=contract.ListingPhoto, status_code=201)
-async def upload_photo(draft_id: str, request: Request, marketplace: Literal['poshmark', 'mercari', 'depop', 'ebay', 'etsy'] | None = None):
+async def upload_photo(draft_id: str, request: Request, background: BackgroundTasks, marketplace: Literal['poshmark', 'mercari', 'depop', 'ebay', 'etsy'] | None = None):
     # Check ownership before reading bytes. Hold one per-seller upload slot
     # across body receive and Pillow normalization so concurrent uploads cannot
     # exhaust Machine RAM or starve other sellers, then release before Storage I/O.
@@ -99,8 +99,10 @@ async def upload_photo(draft_id: str, request: Request, marketplace: Literal['po
         except HTTPException:
             pass
         raise
-    # Pre-generate kept thumbnails while the normalized bytes are already in memory (#2710).
-    await asyncio.to_thread(photos.store_thumbnails, key, image, token, version=hashlib.sha256(image).hexdigest())
+    # Pre-generate kept thumbnails from the normalized bytes already in memory
+    # (#2710), after the response: the photo is saved, so the seller must not
+    # wait on thumbnail encoding or Storage writes. store_thumbnails never raises.
+    background.add_task(photos.store_thumbnails, key, image, token, version=hashlib.sha256(image).hexdigest())
     return saved
 
 

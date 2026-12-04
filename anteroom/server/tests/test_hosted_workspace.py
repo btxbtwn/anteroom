@@ -405,7 +405,9 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     rotated = client.post(path + '/rotate', headers=alice, json={'degrees': 90})
     assert rotated.status_code == 200, rotated.text
     assert (rotated.json()['width'], rotated.json()['height']) == (100, 200)
-    assert len(stored) == 2
+    # Uploading also keeps the original's thumbnails (#2710); count the photos.
+    thumbnails = set(hosted_photos.with_renditions(original_key)) - {original_key}
+    assert len(set(stored) - thumbnails) == 2
     assert original_key in stored
     url = client.get(f'/api/conversations/{identity}/photos', headers=alice).json()[0]['url']
     assert '?v=' in url
@@ -418,7 +420,7 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     reset = client.delete(path + '/edits', headers=alice)
     assert reset.status_code == 200, reset.text
     assert (reset.json()['width'], reset.json()['height']) == (200, 100)
-    assert list(stored) == [original_key]
+    assert [key for key in stored if key not in thumbnails] == [original_key]
     with Session(engine) as db:
         photo = db.get(Photo, photo_id)
         assert photo.source_filename is None
@@ -532,6 +534,53 @@ def test_upload_succeeds_even_if_thumbnail_pregeneration_fails(cloud, signing_ke
     assert len(stored) == 1
     thumb = client.get('/api/photos/' + photo + '/thumb?size=96', headers=alice)
     assert thumb.status_code == 200
+
+
+def test_upload_answers_before_thumbnails_reach_storage(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    """The saved photo is answered without waiting for thumbnail writes to Storage (#2710)."""
+    import threading
+
+    from fastapi.testclient import TestClient
+    from test_hosted_drafts import PROJECT_URL
+    from anteroom.hosted import create_app
+    from anteroom.services import schema_migrations
+
+    if migration_engine.dialect.name != 'postgresql':
+        pytest.skip('Hosted data routes require PostgreSQL')
+    schema_migrations.ensure_schema(migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    app = create_app(PROJECT_URL)
+    answered = threading.Event()
+
+    async def watch_upload(scope, receive, send):
+        upload = scope['type'] == 'http' and scope['method'] == 'POST' and scope['path'].endswith('/photos')
+
+        async def watched(message):
+            await send(message)
+            if upload and message['type'] == 'http.response.body' and not message.get('more_body'):
+                answered.set()
+        await app(scope, receive, watched)
+
+    stored, answered_first = {}, []
+
+    def storage(method, key, _token, data=None, **_kw):
+        if method == 'POST':
+            if '.t' in key.rsplit('/', 1)[-1]:
+                # A thumbnail write: the seller must already have the 201 by now.
+                answered_first.append(answered.wait(5))
+            stored[key] = data
+        return stored.get(key, b'')
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (400, 200), 'green').save(image, 'JPEG')
+    with TestClient(watch_upload) as client:
+        alice = headers(signing_keys)
+        identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+        uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+
+    assert uploaded.status_code == 201
+    assert answered_first == [True] * len(hosted_photos.KEPT_THUMB_SIZES)
 
 
 

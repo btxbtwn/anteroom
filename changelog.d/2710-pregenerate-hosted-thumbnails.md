@@ -1,1 +1,1 @@
-- Pre-generate kept hosted photo thumbnails (96px, 192px, 384px) on upload and serve disk-cached thumbnails in `_stored_thumbnail` to eliminate redundant full-photo Storage downloads.
+- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.
