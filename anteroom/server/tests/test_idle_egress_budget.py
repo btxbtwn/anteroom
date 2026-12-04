@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,6 +38,9 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.models.seller_change import SellerChange
+from anteroom.models.seller_email import SellerEmailPreference
+from anteroom.services import hosted_seller_email
+from anteroom.services.seller_email_sender import ResendEmailSender
 from test_hosted_drafts import cloud, headers  # noqa: F401
 from test_hosted_marketplaces import _fake_vault
 from test_seller_ownership import migration_engine  # noqa: F401
@@ -742,6 +746,13 @@ def _run_sales_idle(ctx: IdleContext) -> None:
             assert sale_delist_followup._sweep(db, act=True) == []
 
 
+def _run_seller_email_idle(ctx: IdleContext) -> None:
+    sender = ResendEmailSender("stub", "alerts@example.test", None, 25)
+    owners = hosted_seller_email._due_owners(ctx.engine, ctx.now)
+    assert owners == [USER_ID]
+    asyncio.run(hosted_seller_email.check_owner(USER_ID, sender, ctx.now))
+
+
 def _run_revision_retention_idle(ctx: IdleContext) -> None:
     from anteroom.services import hosted_revision_retention
 
@@ -852,6 +863,7 @@ COVERED_SCHEDULERS: dict[str, Callable[[IdleContext], None]] = {
     "anteroom-offers": _run_offers_idle,
     "anteroom-watchdog": _run_watchdog_idle,
     "anteroom-sales": _run_sales_idle,
+    "anteroom-seller-email": _run_seller_email_idle,
     "anteroom-revision-retention": _run_revision_retention_idle,
     "anteroom-plaid": _run_plaid_idle,
     "anteroom-cloud-sales": _run_cloud_sales_idle,
@@ -902,6 +914,11 @@ def _assert_schedulers_covered(source: str, runtime_loops: set[str] | None = Non
 def test_every_hosted_scheduler_is_registered_in_idle_egress_budget(monkeypatch):
     """Fail CI if any new background scheduler or daemon thread is added to hosted.py without coverage."""
     source = HOSTED_PATH.read_text(encoding="utf-8")
+    with monkeypatch.context() as disabled:
+        disabled.delenv("ANTEROOM_SELLER_EMAIL_DAILY_LIMIT", raising=False)
+        assert "anteroom-seller-email" not in _discover_runtime_background_loops(disabled)
+    sender = ResendEmailSender("stub", "alerts@example.test", None, 25)
+    monkeypatch.setattr(hosted_seller_email, "available_sender", lambda: sender)
     runtime_loops = _discover_runtime_background_loops(monkeypatch)
     _assert_schedulers_covered(source, runtime_loops=runtime_loops)
 
@@ -961,6 +978,15 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
     auth = headers(signing_keys)
     now = datetime.now(UTC).replace(tzinfo=None)
     _seed_realistic_shop(engine, now)
+    with Session(engine) as db:
+        db.add(SellerEmailPreference(
+            user_id=USER_ID, enabled=True, kinds={"item_sold": "instant"},
+            sales_started_at=now, next_check_at=now, updated_at=now,
+        ))
+        db.commit()
+    monkeypatch.setenv("ANTEROOM_SELLER_EMAIL_UNSUBSCRIBE_SECRET", "disposable-unsubscribe-key-for-idle-guard")
+    send_email = AsyncMock(side_effect=AssertionError("An idle cycle must not send seller email"))
+    monkeypatch.setattr(ResendEmailSender, "send", send_email)
     vault = _fake_vault(monkeypatch)
     vault[(USER_ID, "marketplace-accounts")] = json.dumps({
         "ebay": {
@@ -1062,6 +1088,11 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
                 assert response.status_code == 200, (path, response.status_code, response.text)
 
     print(guard.summary())
+    send_email.assert_not_awaited()
+    with Session(engine) as db:
+        assert db.scalar(select(SellerEmailPreference.next_check_at).where(
+            SellerEmailPreference.user_id == USER_ID,
+        )) == now + hosted_seller_email.CHECK_INTERVAL
 
     # Confirm cloud schedulers and handoff actually exercised Postgres (not skipped on unset env).
     for active_phase in (

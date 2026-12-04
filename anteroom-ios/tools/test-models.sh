@@ -79,6 +79,10 @@ echo "Test listing assistant JSON display"
 xcrun swiftc Sources/Assistant/AssistantDisplay.swift Tests/AssistantDisplayTests.swift -o "$RUNNER_TEMP/assistant-display-tests"
 "$RUNNER_TEMP/assistant-display-tests"
 
+echo "Test seller email preferences and preview"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Tests/SellerEmailTests.swift -o "$RUNNER_TEMP/seller-email-tests"
+"$RUNNER_TEMP/seller-email-tests"
+
 echo "Test appearance preference contract"
 xcrun swiftc Sources/API/AppearancePreferences.swift Tests/AppearancePreferencesTests.swift -o "$RUNNER_TEMP/appearance-tests"
 "$RUNNER_TEMP/appearance-tests"

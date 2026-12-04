@@ -249,6 +249,7 @@ def load_models() -> None:
     from anteroom.models.background_task import BackgroundTask, BackgroundTaskEvent  # noqa: F401
     from anteroom.models.user_secret import UserSecretReference  # noqa: F401
     from anteroom.models.user_preference import UserPreference  # noqa: F401
+    from anteroom.models.seller_email import SellerEmailDelivery, SellerEmailPreference  # noqa: F401
     from anteroom.models.seller_change import SellerChange  # noqa: F401
     from anteroom.models.listing_video import ListingVideo  # noqa: F401
     from anteroom.models.conversation import Conversation  # noqa: F401

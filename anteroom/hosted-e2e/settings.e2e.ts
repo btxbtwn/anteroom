@@ -41,3 +41,50 @@ test("on the web, Settings → Connections shows the marketplace accounts", asyn
   await page.locator("#chrome-poshmark").scrollIntoViewIfNeeded();
   await page.screenshot({ path: "e2e/results/hosted/connections-desktop.png" });
 });
+
+test("seller email settings are opt-in and previews reflect unsaved appearance", async ({ page }, info) => {
+  await page.goto("/?sign-in");
+  await page.getByLabel("Email address").fill("alice@sandbox.test");
+  await page.getByLabel("Password").fill("sandbox");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  if (info.project.name === "phone") await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Notifications" }).click();
+
+  const optIn = page.getByRole("switch", { name: "Email alerts", exact: true });
+  const sold = page.getByLabel("Item sold delivery");
+  const format = page.getByLabel("Email format");
+  const save = page.getByRole("button", { name: "Save preferences" });
+  await expect(optIn).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Send test email" })).toBeDisabled();
+  await expect(page.frameLocator("iframe[title='Email preview']").getByText("Vintage denim jacket")).toBeVisible();
+
+  await optIn.click();
+  await sold.click();
+  await page.getByRole("option", { name: "Instant", exact: true }).click();
+  await format.click();
+  await page.getByRole("option", { name: "Plain text", exact: true }).click();
+  await expect(page.locator("pre")).toContainText("Vintage denim jacket");
+  await expect(page.locator("iframe[title='Email preview']")).toHaveCount(0);
+  await save.click();
+  await expect(page.getByText("Preferences saved.")).toBeVisible();
+
+  await page.goto("/?settings=notifications");
+  await expect(optIn).toBeChecked();
+  await expect(sold).toHaveText("Instant");
+  await expect(format).toHaveText("Plain text");
+  await page.screenshot({ path: `e2e/results/hosted/notifications-${info.project.name}.png` });
+
+  await format.click();
+  await page.getByRole("option", { name: "HTML", exact: true }).click();
+  await expect(page.frameLocator("iframe[title='Email preview']").getByText("Vintage denim jacket")).toBeVisible();
+  await page.locator("iframe[title='Email preview']").screenshot({
+    path: `e2e/results/hosted/notifications-preview-${info.project.name}.png`,
+  });
+
+  await optIn.click();
+  await sold.click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+  await save.click();
+  await expect(page.getByText("Preferences saved.")).toBeVisible();
+});

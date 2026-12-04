@@ -1,0 +1,1 @@
+- Get optional email alerts for sales, sold items still listed, marketplace sign-ins, and Auto-Relist problems. Choose instant alerts or a daily digest and preview your email in Settings → Notifications on the web and iPhone.
