@@ -67,7 +67,7 @@ def upgrade() -> None:
 
     if bind.dialect.name != 'postgresql':
         return
-    owner = ("user_id = (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')"
+    owner = ("user_id = (SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')"
              " AND user_id <> '00000000-0000-0000-0000-000000000000'")
     for table in ('seller_email_preferences', 'seller_email_deliveries'):
         op.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
