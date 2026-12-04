@@ -36,7 +36,11 @@ export PYTHONPATH="$ROOT/server"
 .venv/bin/python -m anteroom.main &
 BACKEND_PID=$!
 
-npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort &
+if [[ "${ANTEROOM_SANDBOX_PREBUILT:-0}" == "1" && -f "$ROOT/dist/index.html" ]]; then
+  ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort &
+else
+  npm run dev -- --host 127.0.0.1 --port "$WEB_PORT" --strictPort &
+fi
 FRONTEND_PID=$!
 
 echo "Anteroom backend  http://127.0.0.1:$API_PORT"

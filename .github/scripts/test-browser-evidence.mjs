@@ -184,6 +184,13 @@ test("stable gates depend on single-VM execution and preserve all project diagno
     assert.ok(matrix.includes(`studio-browser-report-sandbox-${project}`));
   }
   assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
+  assert.match(matrix, /vite build/);
+  assert.match(matrix, /ANTEROOM_SANDBOX_PREBUILT:\s*"1"/);
+  const runnerScript = readFileSync(new URL("./run-browser-project.mjs", import.meta.url), "utf8");
+  const apiPorts = [...runnerScript.matchAll(/api:\s*"(\d+)"/g)].map((m) => m[1]);
+  const webPorts = [...runnerScript.matchAll(/web:\s*"(\d+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(apiPorts).size, 3);
+  assert.equal(new Set(webPorts).size, 3);
   assert.match(gate, /verify-single-vm/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
