@@ -31,7 +31,6 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from test_hosted_drafts import cloud  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 # 1,400 items, 730 sold; 300 live on Poshmark: 250 listed by Anteroom, 50 imported from Vendoo.
@@ -278,13 +277,13 @@ def test_a_sales_history_pass_reads_only_the_orders_it_was_sent(cloud, monkeypat
     assert size <= 250_000, (rows, size)
 
 
-def test_a_publish_date_counts_only_a_confirmed_native_result(migration_engine):  # noqa: F811
+def test_a_publish_date_counts_only_a_confirmed_native_result(migrated_engine):  # noqa: F811
     """Postgres reads four keys of each result; SQLite reads it whole. Both count only ``"ok": true``."""
     from anteroom.models.job import Job, JobEvent
     from anteroom.services import schema_migrations
     from anteroom.services.automation_age import ListedIndex
 
-    schema_migrations.ensure_schema(migration_engine)
+    schema_migrations.ensure_schema(migrated_engine)
     at = datetime(2026, 9, 1)
     payloads = {
         'confirmed': {'ok': True, 'action': 'list', 'state': 'published', 'marketplace': 'poshmark', 'log': 'x' * 999},
@@ -295,7 +294,7 @@ def test_a_publish_date_counts_only_a_confirmed_native_result(migration_engine):
         'saved': {'ok': True, 'action': 'save_draft', 'state': 'draft', 'marketplace': 'poshmark'},
         'list': ['ok', True], 'empty': None,
     }
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         db.add_all(Conversation(user_id=USER_ID, id=name, title=name) for name in payloads)
         db.flush()
         db.add_all(Job(user_id=USER_ID, id=f'job-{name}', conversation_id=name, approved_revision_id='r',

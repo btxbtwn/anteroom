@@ -158,7 +158,7 @@ async function mercariSales(ids) {
 
 async function poshmarkPost(id, origin) {
   await ensureMarketplaceRequestContext();
-  return (await saleJson(`${origin}/vm-rest/posts/${id}?app_version=2.55`, { credentials: 'include' }))?.data;
+  return (await saleJson(`${origin}/vm-rest/posts/${id}?app_version=${poshmarkVersionConfig().app_version}`, { credentials: 'include' }))?.data;
 }
 
 async function poshmarkSales(ids, region) {
@@ -175,7 +175,7 @@ async function poshmarkSales(ids, region) {
     if (page > 0) await salePause(true);
     const request = { filters: { department: 'All', inventory_status: ['available'] }, sort_by: 'added_desc',
       experience: 'all', count: 200, ...(maxId ? { max_id: maxId } : {}) };
-    const body = await saleJson(`${origin}/vm-rest/users/${seller}/posts/filtered?request=${encodeURIComponent(JSON.stringify(request))}&summarize=true&app_version=2.55`, { credentials: 'include' });
+    const body = await saleJson(`${origin}/vm-rest/users/${seller}/posts/filtered?request=${encodeURIComponent(JSON.stringify(request))}&summarize=true&app_version=${poshmarkVersionConfig().app_version}`, { credentials: 'include' });
     if (!Array.isArray(body?.data)) throw new Error('Poshmark closet missing');
     body.data.forEach(post => {
       const id = String(post?.id ?? '');

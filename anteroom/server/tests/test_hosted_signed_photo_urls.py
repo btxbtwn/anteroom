@@ -11,7 +11,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
-from anteroom.services import hosted_photos, hosted_storage, service_context
+from anteroom.services import hosted_photo_cache, hosted_photos, hosted_storage, service_context
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
@@ -316,8 +316,13 @@ def test_hosted_photo_and_thumbnail_routes_issue_reused_signed_urls_and_fallback
     assert legacy.headers['cache-control'] == 'private, max-age=31536000, immutable'
     assert legacy.headers.get('vary') == 'Authorization'
 
-    # Thumbnail rendition (.t96.jpg) does not exist yet: first call generates + uploads it and returns JPEG bytes.
+    # Upload pre-generates kept renditions (#2710). Remove .t96.jpg to model a photo stored before
+    # that: the first call generates + uploads it and returns JPEG bytes.
     thumb_key = hosted_photos.rendition_key(stored_key, 96)
+    fake_storage.objects.pop(thumb_key, None)
+    hosted_photos._thumbs.clear()
+    hosted_photo_cache.cache().drop([thumb_key])
+    hosted_photos.signed_url_cache().drop([thumb_key])
     first_thumb = client.get(f'/api/photos/{photo_id}/thumb?size=96', headers=alice_signed)
     assert first_thumb.status_code == 200
     assert first_thumb.headers['content-type'] == 'image/jpeg'

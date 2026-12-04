@@ -38,7 +38,8 @@ def test_hosted_ai_studio_keeps_the_private_original_and_resets(cloud, signing_k
 
     def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/{identity}/')
-        if method == 'POST':
+        # Uploads also keep thumbnails (#2710); this test follows the photos only.
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
             stored[key] = data
         if method == 'DELETE':
             stored.pop(key, None)
@@ -85,7 +86,8 @@ def test_hosted_ai_studio_result_is_deleted_with_its_photo(cloud, signing_keys, 
     stored = {}
 
     def storage(method, key, token, data=None, **_kw):
-        if method == 'POST':
+        # Uploads also keep thumbnails (#2710); this test follows the photos only.
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
             stored[key] = data
         if method == 'DELETE':
             stored.pop(key, None)

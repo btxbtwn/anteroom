@@ -78,7 +78,7 @@ def pull(number, head):
     }
 
 
-RELEASES = "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=1"
+RELEASES = "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=100"
 JOBS = "actions/runs/17/attempts/1/jobs?per_page=100"
 NOTES = "check-runs/18/annotations?per_page=100"
 
@@ -125,19 +125,19 @@ class HandoffTests(unittest.TestCase):
             ],
         }
 
-    def run_handoff(self, expected=HEAD):
+    def run_handoff(self, expected=HEAD, *, timeout=8):
         self.fixture_file.write_text(json.dumps(self.state))
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--repo", "btxbtwn/anteroom", "--handoff", "10",
              "--expected-head", expected, "--release-run", "17"],
-            cwd=SCRIPT.parents[2], env=self.env, capture_output=True, text=True, timeout=8,
+            cwd=SCRIPT.parents[2], env=self.env, capture_output=True, text=True, timeout=timeout,
         )
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("fixture-canary", result.stdout + result.stderr)
         return result
 
-    def blocked(self, reason, expected=HEAD):
-        result = self.run_handoff(expected)
+    def blocked(self, reason, expected=HEAD, *, timeout=8):
+        result = self.run_handoff(expected, timeout=timeout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(reason, result.stderr)
         self.assertNotIn("meets the checked conditions", result.stdout)
@@ -227,6 +227,63 @@ class HandoffTests(unittest.TestCase):
         steps[-2]["conclusion"] = "success"
         run["id"] = 19
         self.blocked("a newer hosted run exists")
+        run["id"] = 17
+        run["event"] = "workflow_dispatch"
+        self.blocked("normal hosted rollout has not succeeded")
+        run["event"] = "schedule"
+        self.assertEqual(self.run_handoff().returncode, 0)
+
+    def test_skipped_scheduled_sweep_does_not_supersede_verified_release(self):
+        skipped_sweep = {
+            "id": 19, "head_branch": "main", "event": "schedule", "status": "completed",
+            "conclusion": "success", "run_attempt": 1,
+        }
+        skipped_jobs = "actions/runs/19/attempts/1/jobs?per_page=100"
+        self.state[RELEASES]["workflow_runs"].insert(0, skipped_sweep)
+        self.state[skipped_jobs] = {"total_count": 1, "jobs": [
+            {"name": "Migrate and deploy", "id": 20, "conclusion": "success",
+             "steps": [{"name": step, "conclusion": "skipped"} for step in STEPS]},
+        ]}
+        self.assertEqual(self.run_handoff().returncode, 0)
+
+        # A newer sweep that is still in progress, failed, or actually ran a rollout step still blocks.
+        self.state[RELEASES]["workflow_runs"][0]["status"] = "in_progress"
+        self.blocked("a newer hosted run exists")
+        self.state[RELEASES]["workflow_runs"][0]["status"] = "completed"
+        self.state[RELEASES]["workflow_runs"][0]["conclusion"] = "failure"
+        self.blocked("a newer hosted run exists")
+        self.state[RELEASES]["workflow_runs"][0]["conclusion"] = "success"
+        self.state[skipped_jobs]["jobs"][0]["steps"][1]["conclusion"] = "success"
+        self.blocked("a newer hosted run exists")
+
+    def test_long_quiet_window_of_skipped_sweeps_paginates_and_still_fails_closed(self):
+        # 105 skipped scheduled sweeps (~52.5 quiet hours at 17,47 * * * *) span two 100-run pages.
+        skipped_steps = [{"name": step, "conclusion": "skipped"} for step in STEPS]
+        sweeps = []
+        for idx in range(105):
+            run_id = 1000 - idx
+            sweeps.append({
+                "id": run_id, "head_branch": "main", "event": "schedule", "status": "completed",
+                "conclusion": "success", "run_attempt": 1,
+            })
+            self.state[f"actions/runs/{run_id}/attempts/1/jobs?per_page=100"] = {"total_count": 1, "jobs": [
+                {"name": "Migrate and deploy", "id": 2000 + idx, "conclusion": "success", "steps": skipped_steps},
+            ]}
+        verified = self.state[RELEASES]["workflow_runs"][0]
+        self.state[RELEASES] = {"workflow_runs": sweeps[:100]}
+        self.state[RELEASES + "&page=2"] = {"workflow_runs": [*sweeps[100:], verified]}
+        self.assertEqual(self.run_handoff(timeout=30).returncode, 0)
+
+        # A single failed sweep even on page 2 still blocks handoff.
+        self.state[RELEASES + "&page=2"]["workflow_runs"][2]["conclusion"] = "failure"
+        self.blocked("a newer hosted run exists", timeout=30)
+        self.state[RELEASES + "&page=2"]["workflow_runs"][2]["conclusion"] = "success"
+
+        # If the verified release falls past the bounded 6-page window (600 runs), fail closed.
+        self.state[RELEASES + "&page=2"] = {"workflow_runs": sweeps[:100]}
+        for page_num in range(3, 7):
+            self.state[f"{RELEASES}&page={page_num}"] = {"workflow_runs": sweeps[:100]}
+        self.blocked("a newer hosted run exists", timeout=30)
 
     def test_rollback_missing_readiness_and_production_hold(self):
         original = copy.deepcopy(self.state)
