@@ -1,3 +1,4 @@
+import type { SignedPhotoUrlResponse } from "./contract.gen";
 import { noteDatabaseResponse } from "./databaseReachability";
 import { scheduleRequest } from "./requestScheduler";
 
@@ -331,7 +332,7 @@ export function studioImage(input: string, signal: AbortSignal, session: HostedA
       : { signal };
     const response = await executeStudioFetch(input, options, session);
     if (negotiateSigned && session && response.ok && isSignedPhotoUrlResponse(response)) {
-      const payload = await response.json().catch(() => null) as { url?: unknown } | null;
+      const payload = await response.json().catch(() => null) as Partial<SignedPhotoUrlResponse> | null;
       if (isTrustedSignedPhotoUrl(payload?.url, session.origin)) {
         // A stalled CDN connection or body must not hold the scheduler slot:
         // abort it at the deadline and fall back to the authenticated proxy.

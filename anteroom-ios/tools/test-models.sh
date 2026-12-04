@@ -36,7 +36,7 @@ xcrun swiftc Sources/API/ImmutableReadCache.swift Tests/ImmutableReadCacheTests.
 "$RUNNER_TEMP/immutable-read-cache-tests"
 
 echo "Test signed photo URL negotiation and validation"
-xcrun swiftc Sources/API/SignedPhotoURL.swift Tests/SignedPhotoURLTests.swift -o "$RUNNER_TEMP/signed-photo-url-tests"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/SignedPhotoURL.swift Tests/SignedPhotoURLTests.swift -o "$RUNNER_TEMP/signed-photo-url-tests"
 "$RUNNER_TEMP/signed-photo-url-tests"
 
 echo "Test native marketplace forms"

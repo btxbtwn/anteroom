@@ -638,14 +638,15 @@ def _wants_signed_url(request: Request) -> bool:
 def _signed_url_response(url: str, expires_in: int) -> JSONResponse:
     from anteroom.services.hosted_photos import SIGNED_URL_CONTENT_TYPE
 
+    body = contract.SignedPhotoUrlResponse(url=url, expires_in=expires_in).model_dump(mode='json')
     return JSONResponse(
-        {'url': url, 'expires_in': expires_in},
+        body,
         media_type=SIGNED_URL_CONTENT_TYPE,
         headers={'Cache-Control': 'no-store'},
     )
 
 
-@router.get('/conversations/{identity}/photos/{photo_id}/bytes')
+@router.get('/conversations/{identity}/photos/{photo_id}/bytes', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
                 db=Depends(get_seller_db, scope="function")):
     from anteroom.services.hosted_photos import PhotoObjectMissing, SignedUrlUnavailable, signed_url, storage_call
@@ -672,7 +673,7 @@ def photo_bytes(identity: str, photo_id: str, request: Request, v: str = '',
                                                            'Vary': 'Authorization'} if kept else None)
 
 
-@router.get('/photos/{photo_id}')
+@router.get('/photos/{photo_id}', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_by_id(photo_id: str, request: Request, v: str = '', db=Depends(get_seller_db, scope="function")):
     row = db.get(Photo, photo_id)
     if row is None:
@@ -729,7 +730,7 @@ def media_rules():
 
 
 
-@router.get('/photos/{photo_id}/thumb')
+@router.get('/photos/{photo_id}/thumb', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=32, le=512), v: str = '',
                     db=Depends(get_seller_db, scope="function")):
     from anteroom.services.hosted_photos import check_key, thumbnail, thumbnail_signed_url

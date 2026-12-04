@@ -7,10 +7,6 @@ enum SignedPhotoURL {
     static let acceptHeader = "\(mediaType), image/jpeg, image/*;q=0.8"
     static let directAcceptHeader = "image/jpeg, image/*;q=0.8"
 
-    private struct Payload: Decodable {
-        let url: String
-    }
-
     static func isSignedURLResponse(_ response: HTTPURLResponse) -> Bool {
         guard let contentType = response.value(forHTTPHeaderField: "Content-Type") else { return false }
         let mime = contentType.split(separator: ";", maxSplits: 1).first?
@@ -22,7 +18,7 @@ enum SignedPhotoURL {
     /// Parses and validates a signed Storage URL payload, returning nil for
     /// anything outside the private photo bucket's signed URL path.
     static func parse(_ data: Data, apiBaseURL: URL? = nil) -> URL? {
-        guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
+        guard let payload = try? JSONDecoder().decode(SignedPhotoUrlResponse.self, from: data),
               let url = URL(string: payload.url),
               isTrusted(url, apiBaseURL: apiBaseURL)
         else { return nil }
