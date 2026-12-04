@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1417 — 2026-12-04
+
+- Open `myanteroom.com` tabs now reconnect automatically when Anteroom Bridge installs or updates in Chrome, without needing a manual page refresh.
+
 ## 0.1.1416 — 2026-12-04
 
 - Added an external Google Cloud hosted watchdog (`deploy/gcp-watchdog/`) and Cloud Monitoring uptime alert setup for `#2373` so Fly OOM kills, Machine exits, failing health/readiness checks, and broken alert mail reach the operator from outside Fly.io.
