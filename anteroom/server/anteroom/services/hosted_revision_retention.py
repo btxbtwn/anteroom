@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
+from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.seller_change import SellerChange
 from anteroom.repositories.revision_retention import KEEP_UNREFERENCED, prune_listing
@@ -60,6 +61,14 @@ def _step_with_outcome(engine: Engine, owner: str, after: str) -> tuple[str | No
         deleted = 0
         failed = False
         try:
+            # prune_listing also returns 0 when another transaction holds the
+            # listing. Take the lock here first so a skipped listing counts as
+            # unfinished and the seller is not cached as clean.
+            locked = db.scalar(select(Conversation.id).where(
+                Conversation.id == identity, Conversation.user_id == owner,
+            ).with_for_update(skip_locked=True))
+            if locked is None:
+                return identity, 0, True
             deleted = prune_listing(db, owner, identity)
             if deleted:
                 db.commit()

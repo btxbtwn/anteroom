@@ -1132,6 +1132,41 @@ def test_hosted_revision_retention_skips_pinned_chains_and_unchanged_sellers(clo
     repeat.assert_within_budget(max_queries=10, max_rows=8, max_bytes=1_000)
 
 
+def test_hosted_revision_retention_does_not_cache_lock_skipped_seller(cloud):  # noqa: F811
+    """A listing locked during the sweep keeps its seller uncached so the next sweep retries it."""
+    from anteroom.models.listing import Listing, ListingRevision
+    from anteroom.services import hosted_revision_retention
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    _, engine = cloud
+    base = datetime(2026, 9, 1)
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        db.add(Conversation(id="locked-item", title="Locked"))
+        db.flush()
+        for i in range(DEEP_HISTORY_REVISIONS):
+            db.add(ListingRevision(
+                id=f"locked-rev-{i:02d}",
+                conversation_id="locked-item",
+                source="user_form",
+                created_at=base + timedelta(minutes=i),
+                listing_json={"title": "Locked", "price": 30},
+            ))
+        db.add(Listing(conversation_id="locked-item", current_revision_id=f"locked-rev-{DEEP_HISTORY_REVISIONS - 1:02d}"))
+        db.commit()
+
+    clean_versions: dict[str, datetime | None] = {}
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as holder:
+        holder.execute(select(Conversation.id).where(Conversation.id == "locked-item").with_for_update())
+        asyncio.run(hosted_revision_retention.sweep_once(engine, clean_versions=clean_versions, step_interval=0))
+        holder.rollback()
+    assert USER_ID not in clean_versions
+
+    asyncio.run(hosted_revision_retention.sweep_once(engine, clean_versions=clean_versions, step_interval=0))
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        remaining = db.scalars(select(ListingRevision.id).where(ListingRevision.conversation_id == "locked-item")).all()
+    assert len(remaining) < DEEP_HISTORY_REVISIONS
+
+
 def test_guard_catches_noop_seller_changes_write(cloud):  # noqa: F811
     """Meta-test: prove the guard fails if an idle step triggers a no-op seller_changes write."""
     from anteroom.services.hosted_database import SellerDatabaseSession
