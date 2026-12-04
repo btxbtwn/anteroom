@@ -323,11 +323,29 @@ def verify_handoff_release(repo: str, main_sha: str, run_id: int) -> tuple[str, 
     return version, run["run_attempt"]
 
 
+def _is_skipped_gate_run(repo: str, run: dict) -> bool:
+    """Whether a newer completed automatic run skipped at the gate without touching production."""
+    if run.get("event") not in {"workflow_run", "schedule"} or (
+        run.get("head_branch"), run.get("status"), run.get("conclusion"),
+    ) != ("main", "completed", "success"):
+        return False
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]
+    if jobs["total_count"] != len(jobs["jobs"]) or len(deploys) != 1 or deploys[0]["conclusion"] != "success":
+        return False
+    conclusions = {step["name"]: step["conclusion"] for step in deploys[0].get("steps") or []}
+    return all(conclusions.get(step) == "skipped" for step in RELEASE_STEPS)
+
+
 def latest_hosted_run(repo: str, run_id: int) -> dict:
-    runs = api(repo, "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=1")["workflow_runs"]
-    if len(runs) != 1 or runs[0]["id"] != run_id:
+    runs = api(repo, "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=20")["workflow_runs"]
+    target_index = next((idx for idx, run in enumerate(runs) if run["id"] == run_id), None)
+    if target_index is None:
         raise ValueError("selected release is missing or a newer hosted run exists")
-    return runs[0]
+    for newer in runs[:target_index]:
+        if not _is_skipped_gate_run(repo, newer):
+            raise ValueError("selected release is missing or a newer hosted run exists")
+    return runs[target_index]
 
 
 def dry_run_handoff(args, revision_parents) -> int:

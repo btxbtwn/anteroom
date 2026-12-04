@@ -45,6 +45,10 @@ DEPLOY_RUNS_PAGE = 50
 DEPLOY_RUNS_PAGES = 6
 
 
+class DeployedCommitUnknown(RuntimeError):
+    """Raised when the bounded run history is full and contains no Recorded deployed commit."""
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -107,7 +111,9 @@ def last_deployed(
                             return sha, ts
         if len(runs) < limit:
             return None, None
-    return None, None
+    raise DeployedCommitUnknown(
+        f"No '{DEPLOYED_TITLE}' annotation found across the newest {limit * pages} successful Deploy hosted runs."
+    )
 
 
 def has_pending_notes(sha: str) -> bool:
@@ -218,26 +224,38 @@ def main() -> int:
     if target and (args.skip_if_deployed or args.cooldown_minutes > 0):
         now = datetime.now(UTC)
         max_age = None if args.skip_if_deployed else timedelta(minutes=args.cooldown_minutes)
-        deployed_sha, deployed_at = last_deployed(args.repo, max_age=max_age, now=now)
-        if args.skip_if_deployed and deployed_sha and is_ancestor(target, deployed_sha):
-            skip_notice = (
-                "Already deployed",
-                f"Production already runs {deployed_sha[:8]} (includes {target[:8]}); nothing new to deploy.",
-            )
-            target = None
-        elif args.cooldown_minutes > 0 and deployed_sha and deployed_at is not None:
-            cooldown = timedelta(minutes=args.cooldown_minutes)
-            elapsed = now - deployed_at
-            if elapsed < cooldown:
-                elapsed_min = max(0, int(elapsed.total_seconds() // 60))
-                remaining_min = max(1, (int((cooldown - elapsed).total_seconds()) + 59) // 60)
+        try:
+            deployed_sha, deployed_at = last_deployed(args.repo, max_age=max_age, now=now)
+        except DeployedCommitUnknown as exc:
+            if args.skip_if_deployed:
                 skip_notice = (
-                    "Deploy batched",
-                    f"Production deployed {elapsed_min}m ago ({deployed_sha[:8]}); deferring {target[:8]} "
-                    f"for ~{remaining_min}m ({args.cooldown_minutes}m cooldown). The next scheduled sweep "
-                    "or a manual workflow_dispatch ships the accumulated batch.",
+                    "Deployed commit unknown",
+                    f"{exc} Skipping automatic run to avoid redeploying the live commit; "
+                    "trigger Deploy hosted manually if a rollout is needed.",
                 )
                 target = None
+            else:
+                deployed_sha, deployed_at = None, None
+        else:
+            if args.skip_if_deployed and deployed_sha and is_ancestor(target, deployed_sha):
+                skip_notice = (
+                    "Already deployed",
+                    f"Production already runs {deployed_sha[:8]} (includes {target[:8]}); nothing new to deploy.",
+                )
+                target = None
+            elif args.cooldown_minutes > 0 and deployed_sha and deployed_at is not None:
+                cooldown = timedelta(minutes=args.cooldown_minutes)
+                elapsed = now - deployed_at
+                if elapsed < cooldown:
+                    elapsed_min = max(0, int(elapsed.total_seconds() // 60))
+                    remaining_min = max(1, (int((cooldown - elapsed).total_seconds()) + 59) // 60)
+                    skip_notice = (
+                        "Deploy batched",
+                        f"Production deployed {elapsed_min}m ago ({deployed_sha[:8]}); deferring {target[:8]} "
+                        f"for ~{remaining_min}m ({args.cooldown_minutes}m cooldown). The next scheduled sweep "
+                        "or a manual workflow_dispatch ships the accumulated batch.",
+                    )
+                    target = None
     lines = [f"skip={'false' if target else 'true'}"]
     if holds:
         shown = ", ".join(f"#{number}" for number in holds)

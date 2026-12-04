@@ -78,7 +78,7 @@ def pull(number, head):
     }
 
 
-RELEASES = "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=1"
+RELEASES = "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=20"
 JOBS = "actions/runs/17/attempts/1/jobs?per_page=100"
 NOTES = "check-runs/18/annotations?per_page=100"
 
@@ -232,6 +232,26 @@ class HandoffTests(unittest.TestCase):
         self.blocked("normal hosted rollout has not succeeded")
         run["event"] = "schedule"
         self.assertEqual(self.run_handoff().returncode, 0)
+
+    def test_skipped_scheduled_sweep_does_not_supersede_verified_release(self):
+        skipped_sweep = {
+            "id": 19, "head_branch": "main", "event": "schedule", "status": "completed",
+            "conclusion": "success", "run_attempt": 1,
+        }
+        skipped_jobs = "actions/runs/19/attempts/1/jobs?per_page=100"
+        self.state[RELEASES]["workflow_runs"].insert(0, skipped_sweep)
+        self.state[skipped_jobs] = {"total_count": 1, "jobs": [
+            {"name": "Migrate and deploy", "id": 20, "conclusion": "success",
+             "steps": [{"name": step, "conclusion": "skipped"} for step in STEPS]},
+        ]}
+        self.assertEqual(self.run_handoff().returncode, 0)
+
+        # A newer sweep that is still in progress or actually ran a rollout step still blocks.
+        self.state[RELEASES]["workflow_runs"][0]["status"] = "in_progress"
+        self.blocked("a newer hosted run exists")
+        self.state[RELEASES]["workflow_runs"][0]["status"] = "completed"
+        self.state[skipped_jobs]["jobs"][0]["steps"][1]["conclusion"] = "success"
+        self.blocked("a newer hosted run exists")
 
     def test_rollback_missing_readiness_and_production_hold(self):
         original = copy.deepcopy(self.state)

@@ -895,6 +895,23 @@ def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_di
     assert out == "skip=true\n"
     assert "::warning title=Production hold::" in stdout
 
+    # 7. Exhausted 300-run history (6 full pages of skipped runs) is treated as unknown, not never-deployed.
+    full_page = [{"id": 500 + idx, "updated_at": old_ts} for idx in range(50)]
+    full_jobs = {str(500 + idx): skipped_jobs for idx in range(50)}
+    out, stdout = run_gate(
+        newer, "--cooldown-minutes", "45", "--skip-if-deployed",
+        runs=full_page, jobs=full_jobs, annotations={},
+    )
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    # Manual workflow_dispatch still deploys even when run history is exhausted.
+    out, stdout = run_gate(
+        newer,
+        runs=full_page, jobs=full_jobs, annotations={},
+    )
+    assert out == "skip=false\nversion=1.0.1\n"
+
 
 def test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu() -> None:
     """Fly refuses a bigger one at rollout ("cannot exceed 2048 MiB", #2396); `fly config validate` does not."""
