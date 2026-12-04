@@ -154,12 +154,31 @@ These lines hold only fixed names and numbers: no seller, listing, cookie,
 photo or error text. Reading them costs one `/proc` scan a minute and no
 database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
 
-### Health signal from Fly data and these lines
+### External hosted watchdog (GCP, #2373)
 
-`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) reads saved
-files and prints one JSON report. It is detection only: it calls nothing, sends
-nothing and writes nothing, and **nothing runs it on a schedule yet**, so today
-still nobody is told. An operator can run it by hand on files they saved:
+`deploy/gcp-watchdog/watchdog.py` runs outside Fly.io as a Google Cloud Run Job
+triggered every 5 minutes by Cloud Scheduler (`deploy/gcp-watchdog/deploy.sh`),
+paired with a Google Cloud Monitoring external HTTPS uptime check on
+`https://myanteroom.com/api/ready` and a Cloud Monitoring alert policy on job
+failures. It is strictly read-only against production: it uses a read-only Fly
+token (`GET /v1/apps/peaceful-meadowstone-6944/machines`), public `/api/health`
+and `/api/ready` probes, Resend send-only mail, and a GitHub `issues:write`
+token. No credential in the job can change capacity, restart Machines, read
+Postgres, or act on listings.
+
+- **Verified Fly capture (2026-12-03):** live `GET /v1/apps/peaceful-meadowstone-6944/machines`
+  confirmed `state`, `config.metadata.fly_process_group` (`app`, `worker`),
+  `image_ref.tag`, `checks` (`servicecheck-00-http-8080`, `worker_alive`), and
+  integer millisecond `events[].timestamp` match `.github/scripts/hosted-health-signal.py`.
+- **Watched signals and thresholds:**
+  - `oom_kill`, `unexpected_exit`: immediate `act_now` email (Resend) + deduplicated GitHub issue (`hosted-watchdog` label).
+  - `health_check_failing`, `not_running`, `endpoint_unhealthy` (`/api/health`), `readiness_failing` (`/api/ready`), `fly_api_unreachable`: `watch` GitHub issue on first snapshot (capped at 3 new watch issues per run), escalating to `act_now` email once persisting for 2 minutes (`120 s`) across snapshots.
+  - **Daily proof that alerts arrive:** sends one daily Resend heartbeat if no alert email succeeded in the last 24 hours; if Resend fails on any alert or heartbeat, opens/updates `alert_delivery_broken:watchdog` on GitHub and exits non-zero so GCP Cloud Monitoring also alerts by email.
+  - Closed GitHub issues stay closed on the same release and reopen only when the signal recurs on a newer release.
+- **Still not watched by this job:** live `fly logs` stream parsing (`work_stalled`, `restart_without_stop` — Machine `exit` events cover OOM kills and crashes instead), memory pressure before a kill, Supabase plan limits, and monthly restore drills (tracked as follow-ups in #2373).
+
+`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) remains usable
+as a standalone read-only CLI on saved captures:
 
 ```bash
 python3 .github/scripts/hosted-health-signal.py \

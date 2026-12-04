@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -326,3 +328,81 @@ def _fresh_category_leaves():
     agent_categories._leaves.clear()
     yield
     agent_categories._leaves.clear()
+
+
+@pytest.fixture(scope="session")
+def _migrated_template_db(tmp_path_factory):
+    """Migrate one template database per xdist worker so hosted tests clone instead of re-running Alembic."""
+    import sqlalchemy as sa
+
+    from anteroom.database import engine as application_engine, make_engine
+    from anteroom.services import schema_migrations
+
+    if application_engine.dialect.name == "sqlite":
+        template_path = tmp_path_factory.mktemp("migrated-sqlite-template") / "template.db"
+        engine = make_engine(f"sqlite:///{template_path}")
+        try:
+            schema_migrations.ensure_schema(engine)
+        finally:
+            engine.dispose()
+        yield ("sqlite", template_path)
+        return
+
+    worker = os.environ.get("PYTEST_XDIST_WORKER") or "main"
+    template_name = f"anteroom_migrated_template_{worker}_{uuid.uuid4().hex[:8]}"
+    admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{template_name}" WITH (FORCE)'))
+        connection.execute(sa.text(f'CREATE DATABASE "{template_name}"'))
+    template_engine = make_engine(
+        application_engine.url.set(database=template_name).render_as_string(hide_password=False)
+    )
+    try:
+        schema_migrations.ensure_schema(template_engine)
+    finally:
+        template_engine.dispose()
+    # Ensure no lingering session blocks CREATE DATABASE ... TEMPLATE in this worker.
+    with admin.connect() as connection:
+        connection.execute(
+            sa.text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :name AND pid <> pg_backend_pid()"
+            ),
+            {"name": template_name},
+        )
+    try:
+        yield ("postgresql", template_name)
+    finally:
+        with admin.connect() as connection:
+            connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{template_name}" WITH (FORCE)'))
+
+
+@pytest.fixture
+def migrated_engine(tmp_path, monkeypatch, _migrated_template_db):
+    """Isolated database already migrated to Alembic head (cloned from this worker's template)."""
+    import sqlalchemy as sa
+
+    from anteroom.database import engine as application_engine, make_engine
+    from anteroom.services import backups
+
+    monkeypatch.setattr(backups, "BACKUPS_DIR", str(tmp_path / "backups"))
+    dialect, template = _migrated_template_db
+    if dialect == "sqlite":
+        target = tmp_path / "migrated.db"
+        shutil.copyfile(template, target)
+        engine = make_engine(f"sqlite:///{target}")
+        yield engine
+        engine.dispose()
+        return
+
+    name = "hosted_migrated_" + uuid.uuid4().hex
+    admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(sa.text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
+    engine = make_engine(application_engine.url.set(database=name).render_as_string(hide_password=False))
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
