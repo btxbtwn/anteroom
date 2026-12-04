@@ -692,6 +692,24 @@ the API with the new secret first, then release the Bridge promptly. Without the
 secret the API logs a warning for each command and sends it unsigned, which a
 current Bridge refuses.
 
+### Bridge remote config key
+
+Safe, non-executable Bridge parameters (Poshmark query version strings and
+emergency marketplace kill-switches, served from `GET /api/bridge-config`) use a
+**separate** ECDSA P-256 keypair (`ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY` on Fly
+and `BRIDGE_CONFIG_PUBLIC_KEY` in `anteroom-extension/background/bridge-config.js`)
+so config publishing never carries command-approval authority:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out bridge-config-signing.pem
+fly secrets set ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY="$(cat bridge-config-signing.pem)" --stage
+openssl pkey -in bridge-config-signing.pem -pubout | sed '1d;$d' | tr -d '\n'; echo
+```
+
+Keep the private key off the Mac; when unset or offline, the Bridge safely runs
+with its bundled defaults. Optional overrides live in `ANTEROOM_BRIDGE_CONFIG_JSON`
+(with a required monotonic integer `rev` of 2 or more, or `ANTEROOM_BRIDGE_CONFIG_REV`; optional `min_bridge`/`max_bridge`, and `cfg`).
+
 ## 7. App sign-in for MCP (Claude, ChatGPT, Gemini)
 
 Apps connect to `https://myanteroom.com/api/mcp` by signing in through Supabase

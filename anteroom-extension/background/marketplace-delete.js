@@ -153,7 +153,7 @@ async function runMarketplaceDelete(payload) {
 }
 
 async function handleMarketplaceDelete(msg, reply = result => sendBrowserResult(msg, result)) {
-  const operation = claimNativeOperation('*', `delete-${msg.payload?.request_id || ''}`);
+  const operation = await claimNativeOperationReady('*', `delete-${msg.payload?.request_id || ''}`);
   if (!operation) {
     reply(marketplaceFailure(marketplaceError('Another automation job is running.'), true));
     return;

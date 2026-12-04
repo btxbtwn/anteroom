@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1431 — 2026-12-04
+
+- Added a server-signed remote config endpoint (`/api/bridge-config`) and dedicated extension verifier for safe, non-executable Anteroom Bridge parameters (Poshmark query version tokens and emergency marketplace kill-switches) with bundled offline defaults and per-operation pinning.
+
 ## 0.1.1430 — 2026-12-04
 
 - Moved Depop condition and color normalization to the Anteroom server and seller-facing marketplace error copy to the web app so future mapping or wording updates no longer require an Anteroom Bridge extension release.

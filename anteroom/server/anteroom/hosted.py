@@ -241,7 +241,7 @@ class SellerSessionMiddleware:
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
         if scope["type"] != "http" or (
-            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config", "/api/bridge-config"} and scope["method"] == "GET")
             # The seller email link authorizes only opt-out with its signed token.
             or (scope["method"] in {"GET", "POST"} and scope["path"].startswith(UNSUBSCRIBE_PATH)
                 and scope["path"].count("/") == 4)
@@ -814,6 +814,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # app sign in to the same project when it moves its listings.
         return {"supabase_url": os.environ.get("SUPABASE_URL", ""),
                 "publishable_key": os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")}
+
+    @app.get("/api/bridge-config")
+    def bridge_config_route():
+        from anteroom.services import bridge_config
+
+        return JSONResponse(
+            {"token": bridge_config.signed_token()},
+            headers={"Cache-Control": "public, max-age=300"},
+        )
 
     @app.get("/api/health")
     def health():
