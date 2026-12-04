@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when frontend code adds a pattern DESIGN.md rules out.
+"""Fail when frontend code adds a disallowed UI pattern.
 
     python scripts/check-design.py                  # check
     python scripts/check-design.py --write-baseline # rewrite the baseline
@@ -8,8 +8,8 @@ Counts each rule's matches per file under src/ (tests excluded). design_baseline
 records the counts that were already there when the check was added. A file may not
 go above its recorded count, and a new file starts at zero. The record only shrinks:
 when you fix a recorded case, run --write-baseline and commit the smaller record.
-Never raise a count to make the check pass; use the shared component or theme
-token DESIGN.md names instead.
+Never raise a count to make the check pass; use the shared UI components and theme
+tokens from src/styles/t3-theme.css instead.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ SRC = ROOT / "src"
 BASELINE = ROOT / "design_baseline.json"
 # Where the theme defines its tokens. Colors and weights belong here.
 TOKEN_FILES = {"src/styles/t3-theme.css"}
-# Logos draw a brand's own colors, which DESIGN.md allows in logos only.
+# Logos draw a brand's own colors, which are allowed in logos only.
 LOGO_FILES = {
     "src/components/AnteroomLogo.tsx",
     "src/components/marketplaceLogos.ts",
@@ -147,7 +147,7 @@ def main() -> int:
                 fixed.append(f"  {rel}: {rule} {before} → {now}")
 
     if added:
-        print("New design-rule violations (see DESIGN.md):")
+        print("New design-rule violations (use shared UI components and t3-theme.css tokens):")
         print("\n".join(added))
     if fixed:
         print("Recorded cases were fixed. Shrink the record with `python scripts/check-design.py --write-baseline`:")

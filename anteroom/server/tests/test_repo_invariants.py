@@ -189,10 +189,17 @@ def test_publish_update_delist_and_opt_in_automations_default_safe(tmp_path: Pat
     from anteroom.services import mcp_marketplace_tools, mcp_tokens, subscriptions, user_settings
     from anteroom.services.native_marketplaces import ListRequest
 
-    # Ad-hoc routes require explicit confirmation and named marketplaces.
+    # Ad-hoc routes require explicit confirmation (strict boolean, never coerced) and named marketplaces.
     assert ListRequest(revision_id="rev-1").confirm is False
     assert DelistRequest(marketplaces=["ebay"]).confirm is False
     assert ResetRequest().confirm is False
+    for coerced in ("true", "yes", 1):
+        with pytest.raises(ValidationError):
+            ListRequest(revision_id="rev-1", confirm=coerced)  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            DelistRequest(marketplaces=["ebay"], confirm=coerced)  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            ResetRequest(confirm=coerced)  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         DelistRequest(marketplaces=[], confirm=True)
 
@@ -219,3 +226,44 @@ def test_publish_update_delist_and_opt_in_automations_default_safe(tmp_path: Pat
         assert "marketplaces" in schema["required"], f"MCP tool {name} must require explicit marketplaces"
         enum = schema["properties"]["marketplaces"]["items"]["enum"]
         assert "all" not in enum, f"MCP tool {name} must never accept 'all'"
+
+
+def test_desktop_validation_errors_reject_non_finite_floats_without_500() -> None:
+    """Raw JSON NaN/Infinity inputs return 422 on the desktop app, never a 500 JSON encoding crash."""
+    from fastapi.testclient import TestClient
+
+    from anteroom.main import app
+
+    client = TestClient(app, base_url="http://127.0.0.1:4318", raise_server_exceptions=False)
+    headers = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:4318"}
+    for bad_number in ("NaN", "Infinity", "-Infinity"):
+        raw = (
+            '{"revision_id":"rev-1","confirm":true,"etsy_package":'
+            f'{{"item_weight":{bad_number},"item_length":1,"item_width":1,"item_height":1,'
+            '"item_weight_unit":"oz","item_dimensions_unit":"in"}}'
+        )
+        resp = client.post(
+            "/api/conversations/conv-invalid/native-marketplaces/etsy/list",
+            content=raw,
+            headers=headers,
+        )
+        assert resp.status_code == 422, f"Expected 422 for {bad_number}, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert isinstance(body.get("detail"), list) and body["detail"]
+
+
+def test_agents_md_stays_concise() -> None:
+    """Keep root AGENTS.md concise (<= 2048 bytes) and avoid nested component AGENTS.md files."""
+    root_agents = ROOT / "AGENTS.md"
+    assert root_agents.is_file(), "Root AGENTS.md must exist"
+    size = root_agents.stat().st_size
+    assert size <= 2048, (
+        f"Root AGENTS.md grew to {size} bytes (limit 2048). Enforce rules in tests/lints instead of adding prose."
+    )
+    ignored_parts = {".git", ".venv", "node_modules", "dist", "build", ".pytest_cache"}
+    nested = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(ROOT.rglob("AGENTS.md"))
+        if path != root_agents and not (set(path.parts) & ignored_parts)
+    ]
+    assert not nested, f"Nested AGENTS.md files are disallowed (keep instructions minimal at root): {nested}"

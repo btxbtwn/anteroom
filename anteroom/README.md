@@ -360,8 +360,7 @@ errors, generation acknowledgement, database connections and transactions per
 second, process CPU and the host's load average. Check the sandbox's own log
 for pool or statement timeouts. Leave out `ANTEROOM_HOSTED=1` and the sandbox
 uses a new database connection per checkout, as the plain `./sandbox.sh
---hosted` does. Results and their caveats are recorded in
-[docs/responsiveness.md](../docs/responsiveness.md).
+--hosted` does.
 
 The extension connects to `ws://127.0.0.1:4318/api/extension/ws`. **Connect Chrome** opens everyday Chrome and reloads Anteroom's listing extension. Load unpacked from the folder shown in Settings → Connections (`data/anteroom-extension/` in development).
 
