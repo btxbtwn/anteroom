@@ -9,7 +9,6 @@ from fastapi import HTTPException
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_service_context import runtime
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation
@@ -20,12 +19,12 @@ ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
 
 
 @pytest.fixture
-def hosted(migration_engine, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+def hosted(migrated_engine, monkeypatch):
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Task notices need Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
-    yield migration_engine
+    schema_migrations.ensure_schema(migrated_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
+    yield migrated_engine
     task_signals.stop()
 
 
