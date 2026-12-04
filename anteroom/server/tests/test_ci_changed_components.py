@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github" / "scripts" / "changed-components.py"
-GROUPS = ("frontend", "backend", "browser", "health", "audit", "extension", "relay")
+GROUPS = ("frontend", "backend", "browser", "health", "audit", "extension", "relay", "source_contracts")
 
 
 def flags(*enabled: str) -> dict[str, str]:
@@ -108,25 +108,25 @@ def test_without_a_known_base_everything_runs(repository: tuple[Path, str]) -> N
         # The shared API contract and the Swift generated from it are checked by Studio's suite.
         ("contracts/anteroom-api.json\n", flags("backend", "health")),
         ("anteroom-ios/Sources/API/Generated/APIContract.swift\n", flags("backend", "health")),
-        # Backend tests read the extension and skills.
-        ("anteroom-extension/background.js\n", flags("backend", "browser", "health", "extension")),
+        # Cross-component backend contract tests cover extension files without full DB suites.
+        ("anteroom-extension/background.js\n", flags("browser", "health", "extension", "source_contracts")),
         ("skills/list-this/SKILL.md\n", flags("backend", "browser", "health")),
         # The editor imports the field list; the extension's value matrix reads the option lists.
         ("skills/list-this/references/listing-editor-fields.json\n",
          flags("frontend", "backend", "browser", "health", "extension")),
         # The web app shows the extension's version from its manifest.
-        ("anteroom-extension/manifest.json\n", flags("frontend", "backend", "browser", "health", "extension")),
+        ("anteroom-extension/manifest.json\n", flags("frontend", "browser", "health", "extension", "source_contracts")),
         # test_xcodegen_installer.py reads the installer and the iPhone workflow.
         ("anteroom-ios/tools/install-xcodegen.sh\n", flags("backend", "health")),
         ("anteroom-ios/ci_scripts/ci_post_clone.sh\n", flags("backend", "health")),
-        (".github/workflows/ci.yml\n", flags(*GROUPS)),
-        (".github/workflows/dependency-audit.yml\n", flags(*GROUPS)),
-        ("check.sh\n", flags(*GROUPS)),
-        ("anteroom/src/App.tsx\n", flags("frontend", "backend", "browser", "health")),
-        ("anteroom/src/App.test.tsx\n", flags("frontend", "backend", "health")),
-        ("anteroom/e2e/editor.e2e.ts\n", flags("frontend", "backend", "browser", "health")),
-        ("anteroom/vite.config.ts\n", flags(*GROUPS)),
-        ("unknown-input.json\n", flags(*GROUPS)),
+        (".github/workflows/ci.yml\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
+        (".github/workflows/dependency-audit.yml\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
+        ("check.sh\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
+        ("anteroom/src/App.tsx\n", flags("frontend", "browser", "health", "source_contracts")),
+        ("anteroom/src/App.test.tsx\n", flags("frontend", "health", "source_contracts")),
+        ("anteroom/e2e/editor.e2e.ts\n", flags("frontend", "browser", "health")),
+        ("anteroom/vite.config.ts\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
+        ("unknown-input.json\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
         ("anteroom/pyproject.toml\n", flags("backend", "browser", "health", "audit")),
         ("anteroom/scripts/install-locked.sh\n", flags("backend", "browser", "health", "audit")),
     ],
@@ -199,7 +199,41 @@ def test_a_rename_runs_both_components(repository: tuple[Path, str]) -> None:
     destination.parent.mkdir()
     git(root, "mv", str(source), str(destination))
     git(root, "commit", "-qm", "Move source to relay")
-    assert components(root, "--base", base) == flags("frontend", "backend", "browser", "health", "relay")
+    assert components(root, "--base", base) == flags("frontend", "browser", "health", "relay", "source_contracts")
+
+
+def test_every_backend_test_reading_frontend_e2e_or_extension_is_in_source_contracts() -> None:
+    """Self-enforcing guard: any backend test reading src/, public/, e2e/, or anteroom-extension/ must be listed."""
+    import importlib.util
+    import re
+
+    spec = importlib.util.spec_from_file_location(
+        "source_contract_tests", ROOT / ".github" / "scripts" / "source-contract-tests.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    listed = set(module.SOURCE_CONTRACT_TESTS)
+    for rel in listed:
+        assert (ROOT / "anteroom" / rel).is_file(), f"Missing listed source contract test: {rel}"
+
+    # Match real repository path traversals into frontend/public/e2e/extension directories.
+    repo_read = re.compile(
+        r"""(?:parents\[[23]\]|ROOT|REPO|resource_root\(\))\s*/\s*["'](?:src|public|e2e|hosted-e2e|anteroom-extension)["'/]"""
+    )
+    unlisted: list[str] = []
+    for path in sorted((ROOT / "anteroom" / "server" / "tests").glob("test_*.py")):
+        if path.name == "test_ci_changed_components.py":
+            continue
+        rel = f"server/tests/{path.name}"
+        if rel in listed:
+            continue
+        if repo_read.search(path.read_text(encoding="utf-8")):
+            unlisted.append(rel)
+    assert not unlisted, (
+        "Backend tests reading frontend/public/e2e/extension files must be added to "
+        f".github/scripts/source-contract-tests.py: {unlisted}"
+    )
 
 
 @pytest.mark.parametrize(
