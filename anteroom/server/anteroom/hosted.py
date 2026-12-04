@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from sqlalchemy import event
 from starlette.datastructures import Headers, MutableHeaders
 from anteroom import app_module_path
-from anteroom.services import mcp_oauth
+from anteroom.services import mcp_oauth, process_handoff
 from anteroom.services.request_timing import RequestTimingMiddleware
 
 from anteroom.services.seller_sessions import (
@@ -210,6 +210,10 @@ class ResponseHeadersMiddleware:
                 # Browsers honor this only over HTTPS, so local HTTP sandboxes are unaffected.
                 headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
                 headers["Content-Security-Policy"] = self._csp()
+                if process_handoff.draining():
+                    # Tell Fly's HTTP/1.1 edge proxy to close keep-alive sockets after this
+                    # response so subsequent requests route to the replacement Machine.
+                    headers["Connection"] = "close"
             await send(message)
 
         await self.app(scope, receive, with_headers)

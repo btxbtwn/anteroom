@@ -6,6 +6,38 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1430 — 2026-12-04
+
+- Moved Depop condition and color normalization to the Anteroom server and seller-facing marketplace error copy to the web app so future mapping or wording updates no longer require an Anteroom Bridge extension release.
+
+## 0.1.1429 — 2026-12-04
+
+- Guard hosted background loops and open-tab refreshes against unexpected database egress, and avoid unnecessary background database work on idle accounts.
+
+## 0.1.1428 — 2026-12-04
+
+- Reduce stored hosted photo file sizes using optimized progressive JPEG encoding and a 2048px maximum dimension.
+
+## 0.1.1427 — 2026-12-04
+
+- Prevent brief 503 errors during hosted updates by keeping the old server open for a short drain window while traffic shifts to the new one, and batch rapid consecutive hosted deploys into fewer updates.
+
+## 0.1.1426 — 2026-12-04
+
+- Stabilize the hosted assistant shop-snapshot idle-deadline test so CI runner pauses no longer trip its timeout.
+
+## 0.1.1425 — 2026-12-04
+
+- Speed up sandbox browser verification during releases by running desktop, phone, and WebKit checks across parallel runners with two shards each.
+
+## 0.1.1424 — 2026-12-04
+
+- Speed up database verification during releases by reusing the pre-migrated test template across the remaining hosted test suites.
+
+## 0.1.1423 — 2026-12-04
+
+- Verify saved Vendoo edits survive a reload without competing navigation.
+
 ## 0.1.1422 — 2026-12-04
 
 - Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
