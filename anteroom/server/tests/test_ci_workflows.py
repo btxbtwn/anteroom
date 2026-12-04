@@ -221,23 +221,28 @@ def test_queue_ready_prs_always_passes_boolean_handoff_variable(monkeypatch) -> 
 
 
 @pytest.mark.parametrize(
-    ("event", "queued", "stage", "check"),
+    ("event", "queued", "merge_queue", "stage", "check"),
     [
-        ("pull_request", "false", "quick", "Quick checks"),
-        ("pull_request", "true", "full", "CI"),
-        ("merge_group", "false", "full", "CI"),
-        ("push", "false", "full", "CI"),
-        ("workflow_dispatch", "false", "full", "CI"),
+        ("pull_request", "false", "", "quick", "Quick checks"),
+        ("pull_request", "true", "", "full", "CI"),
+        ("merge_group", "false", "", "full", "CI"),
+        ("push", "false", "", "full", "CI"),
+        ("workflow_dispatch", "false", "", "full", "CI"),
+        ("pull_request", "false", "true", "quick", "CI"),
+        ("pull_request", "true", "true", "quick", "CI"),
+        ("merge_group", "false", "true", "full", "CI"),
+        ("push", "false", "true", "full", "CI"),
     ],
 )
 def test_only_a_full_run_reports_the_required_check(
-    tmp_path: Path, event: str, queued: str, stage: str, check: str
+    tmp_path: Path, event: str, queued: str, merge_queue: str, stage: str, check: str
 ) -> None:
-    """Main's ruleset requires a check named CI: an unqueued PR never reports one, so it cannot merge."""
+    """Main's ruleset requires a check named CI: without Merge Queue only full runs report it; with Merge Queue active on main, quick PR runs report CI to enter the queue and merge_group runs full CI."""
     jobs = workflow("ci.yml")["jobs"]
     changes = jobs["changes"]
     step = next(step for step in changes["steps"] if step.get("id") == "changes")
     assert step["env"]["QUEUED"] == "${{ github.event.pull_request.auto_merge != null }}"
+    assert step["env"]["MERGE_QUEUE_ENABLED"] == "${{ vars.MERGE_QUEUE_ENABLED }}"
     assert changes["outputs"]["stage"] == "${{ steps.changes.outputs.stage }}"
     scripts = tmp_path / ".github" / "scripts"
     scripts.mkdir(parents=True)
@@ -247,15 +252,16 @@ def test_only_a_full_run_reports_the_required_check(
         ["bash", "-e", "-c", step["run"]],
         cwd=tmp_path,
         env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "QUEUED": queued,
-             "BEFORE": "", "FULL_VERIFICATION": ""},
+             "MERGE_QUEUE_ENABLED": merge_queue, "BEFORE": "", "FULL_VERIFICATION": ""},
         check=True,
         capture_output=True,
     )
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert outputs["stage"] == stage
     name = jobs["ci"]["name"]
-    assert name == "${{ needs.changes.outputs.stage == 'quick' && 'Quick checks' || 'CI' }}"
-    assert ("Quick checks" if outputs["stage"] == "quick" else "CI") == check
+    assert name == "${{ (needs.changes.outputs.stage == 'quick' && vars.MERGE_QUEUE_ENABLED != 'true') && 'Quick checks' || 'CI' }}"
+    reported = "Quick checks" if outputs["stage"] == "quick" and merge_queue != "true" else "CI"
+    assert reported == check
 
 
 def test_deploy_builds_and_waits_for_tested_code_before_migrating() -> None:
@@ -1002,12 +1008,110 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     )
     checkout, queue = job["steps"]
     assert checkout["with"] == {"ref": "main", "persist-credentials": "false"}
-    assert queue["env"] == {"GH_TOKEN": "${{ github.token }}", "MERGE_LANE_TOKEN": "${{ secrets.MERGE_LANE_TOKEN }}"}
+    assert queue["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "MERGE_LANE_TOKEN": "${{ secrets.MERGE_LANE_TOKEN }}",
+        "MERGE_QUEUE_ENABLED": "${{ vars.MERGE_QUEUE_ENABLED }}",
+    }
     script = (ROOT / ".github" / "scripts" / "queue-ready-prs.py").read_text()
     # main's Alembic head counts only if main did not move after the checkout.
     assert 'head_revision(Path(args.versions)) if main_now == checkout_commit() else None' in script
-    assert '"--auto", "--merge"' in script and "--match-head-commit" in script
+    assert '"--auto"' in script and '"--merge"' in script and "--match-head-commit" in script
     assert "--admin" not in script and "--squash" not in script and "--rebase" not in script
+
+
+def test_queue_ready_prs_merge_queue_mode_batches_ordinary_prs_and_blocks_evicted_loops() -> None:
+    lane = _load_script("queue-ready-prs")
+    ci_ok = [_check("CI", "SUCCESS"), _check("Claude review", "SUCCESS")]
+    ci_only = _pull(1, id="PR_1", checks=ci_ok)
+    in_queue = _pull(2, id="PR_2", mergeQueueEntry={"id": "MQE_1", "position": 1, "state": "QUEUED"})
+    evicted = _pull(
+        3,
+        id="PR_3",
+        checks=ci_ok,
+        timelineItems={"nodes": [{
+            "createdAt": "2026-11-29T10:05:00Z",
+            "reason": "BUILD_FAILED",
+            "beforeCommit": {"oid": f"{3:040x}"},
+        }]},
+    )
+    # Replacement commit created locally before the old head was evicted still qualifies
+    # because beforeCommit.oid points at the evicted SHA, not the current head.
+    re_pushed = _pull(
+        4,
+        id="PR_4",
+        checks=ci_ok,
+        timelineItems={"nodes": [{
+            "createdAt": "2026-11-29T10:05:00Z",
+            "reason": "BUILD_FAILED",
+            "beforeCommit": {"oid": "f" * 40},
+        }]},
+    )
+    mig_waiting = _with_revision(6, id="PR_6", checks=ci_ok)
+    stale_quick_only = _pull(7, id="PR_7")
+
+    queue, skipped = lane.plan(
+        [ci_only, in_queue, evicted, re_pushed, mig_waiting, stale_quick_only],
+        "head",
+        lambda _pr, _path: ["head"],
+        merge_queue=True,
+    )
+    assert [pr["number"] for pr in queue] == [1, 4]
+    assert dict(skipped) == {
+        2: "already in merge queue",
+        3: "removed from merge queue (BUILD_FAILED) on this head",
+        6: "waiting for the merge queue to drain before a deploy-sensitive pull request",
+        7: "CI is missing",
+    }
+
+    # A held or deploy-sensitive PR already in the merge queue keeps ordinary PRs out so it rolls out solo.
+    held_in_queue = _pull(
+        8,
+        id="PR_8",
+        labels={"nodes": [{"name": "hold-merge"}]},
+        mergeQueueEntry={"id": "MQE_3", "position": 1, "state": "QUEUED"},
+    )
+    q_held, skip_held = lane.plan([held_in_queue, ci_only], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert q_held == []
+    assert dict(skip_held) == {
+        8: "already in merge queue",
+        1: "a deploy-sensitive pull request is in the merge queue",
+    }
+
+    fly_in_queue = _pull(
+        9,
+        id="PR_9",
+        files={"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "deploy/fly/fly.toml", "changeType": "MODIFIED"}]},
+        mergeQueueEntry={"id": "MQE_4", "position": 1, "state": "QUEUED"},
+    )
+    q_fly, skip_fly = lane.plan([fly_in_queue, ci_only], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert q_fly == []
+    assert dict(skip_fly) == {
+        9: "already in merge queue",
+        1: "a deploy-sensitive pull request is in the merge queue",
+    }
+
+    # When the queue is empty and a deploy-sensitive PR goes first, ordinary PRs wait for it to land solo.
+    mig_first = _with_revision(1, id="PR_10", checks=ci_ok)
+    ordinary_after = _pull(2, id="PR_11", checks=ci_ok)
+    q_solo, skip_solo = lane.plan([mig_first, ordinary_after], "head", lambda _pr, _path: ["head"], merge_queue=True)
+    assert [pr["number"] for pr in q_solo] == [1]
+    assert dict(skip_solo) == {2: "a deploy-sensitive pull request is in the merge queue"}
+
+    calls: list[tuple[tuple[str, ...], str | None]] = []
+    lane.gh = lambda *args, token=None, stdin=None: (calls.append((args, token)), "")[1]
+    lane.queue_pull_request("btxbtwn/anteroom", ci_only, token="tok", merge_queue=True)
+    lane.queue_pull_request("btxbtwn/anteroom", ci_only, token="tok", merge_queue=False)
+    assert calls[0][0][:2] == ("api", "graphql")
+    assert "enqueuePullRequest" in calls[0][0][3]
+    assert f"prId={ci_only['id']}" in calls[0][0]
+    assert f"head={ci_only['headRefOid']}" in calls[0][0]
+    assert calls[0][1] == "tok"
+    assert calls[1] == (
+        ("pr", "merge", "1", "--repo", "btxbtwn/anteroom", "--auto", "--merge",
+         "--match-head-commit", ci_only["headRefOid"]),
+        "tok",
+    )
 
 
 def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:

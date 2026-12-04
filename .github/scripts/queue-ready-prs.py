@@ -46,6 +46,18 @@ from pathlib import Path
 
 VERSIONS = "anteroom/server/anteroom/migrations/versions"
 HOLD_LABEL = "hold-merge"
+DEPLOY_SENSITIVE_PREFIXES = (
+    "anteroom/server/anteroom/migrations/",
+    "deploy/fly/",
+    ".github/scripts/",
+)
+DEPLOY_SENSITIVE_FILES = {
+    ".dockerignore",
+    ".github/workflows/deploy-hosted.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/version.yml",
+    ".github/workflows/queue-ready-prs.yml",
+}
 QUICK, REVIEW, FULL = "Quick checks", "Claude review", "CI"
 BOTS = {"dependabot", "dependabot[bot]", "renovate", "renovate[bot]"}
 HOSTED_REPO = "btxbtwn/anteroom"
@@ -66,10 +78,14 @@ query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = fal
     pullRequests(states: OPEN, first: 30, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number isDraft mergeable headRefOid baseRefName isCrossRepository
+        id number isDraft mergeable headRefOid baseRefName isCrossRepository
         reviewDecision @include(if: $handoff)
         author { login }
         autoMergeRequest { enabledAt }
+        mergeQueueEntry { id position state }
+        timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+          nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
+        }
         labels(first: 30) { pageInfo @include(if: $handoff) { hasNextPage } nodes { name } }
         closingIssuesReferences(first: 1) @include(if: $handoff) { nodes { number } }
         files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
@@ -88,6 +104,14 @@ query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = fal
         } } }
       }
     }
+  }
+}
+"""
+
+ENQUEUE_MUTATION = """
+mutation($prId: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: {pullRequestId: $prId, expectedHeadOid: $head}) {
+    mergeQueueEntry { id position state }
   }
 }
 """
@@ -112,6 +136,18 @@ def latest_checks(contexts: list[dict]) -> dict[str, str]:
     }
 
 
+def is_deploy_sensitive(pr: dict) -> bool:
+    """Touches migrations, Fly deploy config, release workflows/scripts, or carries hold-merge."""
+    if HOLD_LABEL in {label["name"] for label in pr["labels"]["nodes"]}:
+        return True
+    if pr["files"]["pageInfo"]["hasNextPage"]:
+        return True
+    return any(
+        item["path"] in DEPLOY_SENSITIVE_FILES or item["path"].startswith(DEPLOY_SENSITIVE_PREFIXES)
+        for item in pr["files"]["nodes"]
+    )
+
+
 def may_add_revision(pr: dict) -> bool:
     """Adds an Alembic revision, or has more files than were read and so might."""
     return bool(added_revisions(pr)) or pr["files"]["pageInfo"]["hasNextPage"]
@@ -125,8 +161,10 @@ def added_revisions(pr: dict) -> list[str]:
     ]
 
 
-def blocker(pr: dict) -> str | None:
+def blocker(pr: dict, *, merge_queue: bool = False) -> str | None:
     """Why this pull request is not queued, or None when it is ready (migrations aside)."""
+    if pr.get("mergeQueueEntry"):
+        return "already in merge queue"
     if pr["autoMergeRequest"]:
         return "already queued"
     if pr["isDraft"]:
@@ -148,7 +186,8 @@ def blocker(pr: dict) -> str | None:
         if page["pageInfo"]["hasNextPage"]:
             return f"too many {name} to read in one page"
     checks = latest_checks(rollup["contexts"]["nodes"])
-    for name in (QUICK, REVIEW):
+    required_ci = FULL if merge_queue else QUICK
+    for name in (required_ci, REVIEW):
         if checks.get(name) != "SUCCESS":
             return f"{name} is {checks.get(name, 'missing')}"
     if checks.get(FULL) not in (None, "SUCCESS"):
@@ -156,6 +195,16 @@ def blocker(pr: dict) -> str | None:
     open_threads = sum(1 for thread in pr["reviewThreads"]["nodes"] if not thread["isResolved"])
     if open_threads:
         return f"{open_threads} open review thread(s)"
+    removals = (pr.get("timelineItems") or {}).get("nodes") or []
+    for removal in removals:
+        if not removal:
+            continue
+        evicted_oid = (removal.get("beforeCommit") or {}).get("oid")
+        if evicted_oid == pr["headRefOid"] or (
+            not evicted_oid and (removal.get("createdAt") or "") > commit["committedDate"]
+        ):
+            reason = removal.get("reason") or "evicted"
+            return f"removed from merge queue ({reason}) on this head"
     comments = pr["comments"]["nodes"]
     for comment in comments:
         if comment["body"].lstrip().startswith("Disarmed") and comment["createdAt"] > commit["committedDate"]:
@@ -187,7 +236,9 @@ def parents_of(text: str) -> list[str]:
     return re.findall(r"[\"']([0-9A-Za-z_]+)[\"']", line.group(1)) if line else []
 
 
-def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list[dict], list[tuple[int, str]]]:
+def plan(
+    prs: list[dict], main_head: str | None, revision_parents, *, merge_queue: bool = False,
+) -> tuple[list[dict], list[tuple[int, str]]]:
     """(pull requests to queue, [(number, why not)]) in ascending number order.
 
     revision_parents(pr, path) returns the down_revision values of a revision
@@ -195,10 +246,19 @@ def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list
     """
     queue: list[dict] = []
     skipped: list[tuple[int, str]] = []
-    migration_queued = any(pr["autoMergeRequest"] and may_add_revision(pr) for pr in prs)
+    any_in_queue = any(pr["autoMergeRequest"] or pr.get("mergeQueueEntry") for pr in prs)
+    solo_in_queue = merge_queue and any(
+        (pr["autoMergeRequest"] or pr.get("mergeQueueEntry")) and is_deploy_sensitive(pr) for pr in prs
+    )
+    migration_queued = any((pr["autoMergeRequest"] or pr.get("mergeQueueEntry")) and may_add_revision(pr) for pr in prs)
     for pr in sorted(prs, key=lambda item: item["number"]):
-        why = blocker(pr)
+        why = blocker(pr, merge_queue=merge_queue)
         revisions = added_revisions(pr)
+        deploy_sensitive = merge_queue and is_deploy_sensitive(pr)
+        if why is None and solo_in_queue:
+            why = "a deploy-sensitive pull request is in the merge queue"
+        if why is None and deploy_sensitive and (any_in_queue or queue):
+            why = "waiting for the merge queue to drain before a deploy-sensitive pull request"
         if why is None and revisions:
             if migration_queued:
                 why = "another queued pull request adds an Alembic revision"
@@ -212,6 +272,8 @@ def plan(prs: list[dict], main_head: str | None, revision_parents) -> tuple[list
                 migration_queued = True
         if why is None:
             queue.append(pr)
+            if deploy_sensitive:
+                solo_in_queue = True
         else:
             skipped.append((pr["number"], why))
     return queue, skipped
@@ -246,8 +308,10 @@ def api(repo: str, path: str):
     return json.loads(gh("api", "--method", "GET", f"repos/{repo}/{path}"))
 
 
-def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head, revision_parents) -> None:
-    armed = sorted(pr["number"] for pr in prs if pr["autoMergeRequest"])
+def verify_handoff_candidate(
+    prs: list[dict], number: int, head: str, main_head, revision_parents, *, merge_queue: bool = False,
+) -> None:
+    armed = sorted(pr["number"] for pr in prs if pr["autoMergeRequest"] or pr.get("mergeQueueEntry"))
     if armed:
         raise ValueError("protected slot occupied by " + ", ".join(f"#{number}" for number in armed))
     pr = next((pr for pr in prs if pr["number"] == number), None)
@@ -260,7 +324,7 @@ def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head,
         raise ValueError("PR labels could not be read in full")
     if pr["reviewDecision"] in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
         raise ValueError(f"review decision is {pr['reviewDecision']}")
-    queue, skipped = plan([pr], main_head, revision_parents)
+    queue, skipped = plan([pr], main_head, revision_parents, merge_queue=merge_queue)
     if not queue:
         raise ValueError(skipped[0][1])
     contexts = commit["statusCheckRollup"]["contexts"]["nodes"]
@@ -274,8 +338,9 @@ def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head,
     actions_checks = latest_checks(actions_runs)
     if not pr["closingIssuesReferences"]["nodes"] or actions_checks.get("Linked issue") != "SUCCESS":
         raise ValueError("a closing issue and its passing Linked issue check are required")
-    if any(actions_checks.get(name) != "SUCCESS" for name in (QUICK, REVIEW)):
-        raise ValueError("Quick checks and Claude review must come from GitHub Actions")
+    required_ci = FULL if merge_queue else QUICK
+    if any(actions_checks.get(name) != "SUCCESS" for name in (required_ci, REVIEW)):
+        raise ValueError(f"{required_ci} and {REVIEW} must come from GitHub Actions")
     if actions_checks.get(FULL) not in (None, "SUCCESS"):
         raise ValueError(f"{FULL} is {actions_checks[FULL]} in GitHub Actions")
 
@@ -330,14 +395,15 @@ def latest_hosted_run(repo: str, run_id: int) -> dict:
 
 
 def dry_run_handoff(args, revision_parents) -> int:
+    merge_queue = os.environ.get("MERGE_QUEUE_ENABLED", "").strip().lower() == "true"
     try:
         main_sha = api(args.repo, "commits/main")["sha"]
         main_head = head_revision(Path(args.versions)) if main_sha == checkout_commit() else None
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
-                                 main_head, revision_parents)
+                                 main_head, revision_parents, merge_queue=merge_queue)
         version, attempt = verify_handoff_release(args.repo, main_sha, args.release_run)
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
-                                 main_head, revision_parents)
+                                 main_head, revision_parents, merge_queue=merge_queue)
         if api(args.repo, "commits/main")["sha"] != main_sha:
             raise ValueError("main moved during the check")
         live_run = latest_hosted_run(args.repo, args.release_run)
@@ -356,6 +422,21 @@ def dry_run_handoff(args, revision_parents) -> int:
     print(f"Dry run: #{args.handoff} at {args.expected_head} meets the checked conditions. "
           f"Hosted {version}, main {main_sha}, release run {args.release_run}.")
     return 0
+
+
+def queue_pull_request(repo: str, pr: dict, *, token: str, merge_queue: bool) -> None:
+    """Queue one ready pull request at its pinned head SHA."""
+    if merge_queue:
+        gh(
+            "api", "graphql",
+            "-f", f"query={ENQUEUE_MUTATION}",
+            "-f", f"prId={pr['id']}",
+            "-f", f"head={pr['headRefOid']}",
+            token=token,
+        )
+        return
+    gh("pr", "merge", str(pr["number"]), "--repo", repo, "--auto", "--merge",
+       "--match-head-commit", pr["headRefOid"], token=token)
 
 
 def main() -> int:
@@ -378,13 +459,14 @@ def main() -> int:
             parser.error("handoff needs btxbtwn/anteroom, a positive PR and run ID, and a full head SHA")
         return dry_run_handoff(args, revision_parents)
 
+    merge_queue = os.environ.get("MERGE_QUEUE_ENABLED", "").strip().lower() == "true"
     token = os.environ.get("MERGE_LANE_TOKEN", "").strip()
     prs = open_pull_requests(args.repo)
     # Read after the list: a queued revision that merged in between is no longer
     # open, and this checkout would still show the head from before it landed.
     main_now = gh("api", f"repos/{args.repo}/commits/main", "--jq", ".sha").strip()
     main_head = head_revision(Path(args.versions)) if main_now == checkout_commit() else None
-    queue, skipped = plan(prs, main_head, revision_parents)
+    queue, skipped = plan(prs, main_head, revision_parents, merge_queue=merge_queue)
     lines = [f"#{number}: not queued ({why})." for number, why in skipped]
     failed = False
     for pr in queue:
@@ -394,8 +476,7 @@ def main() -> int:
             continue
         try:
             # The head is pinned: a push after the read above must be checked again first.
-            gh("pr", "merge", str(number), "--repo", args.repo, "--auto", "--merge",
-               "--match-head-commit", pr["headRefOid"], token=token)
+            queue_pull_request(args.repo, pr, token=token, merge_queue=merge_queue)
             lines.append(f"#{number}: queued at {pr['headRefOid'][:9]}.")
         except subprocess.CalledProcessError as error:
             failed = True
