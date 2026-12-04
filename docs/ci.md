@@ -78,8 +78,14 @@ pinned to the head it read) when all of these hold:
 It never merges directly, pushes, edits a PR or resolves a thread, and its run
 summary gives the reason for every PR it left alone. The Claude auto-fix bot
 still pauses auto-merge before it pushes a fix and leaves it off; this workflow
-can queue the PR again once the fixed head passes the same checks. Keep
-`hold-merge` on every waiting PR until the coordinator selects its head.
+can queue the PR again once the fixed head passes the same checks. Its automatic
+`plan()` enforces **Quick checks**, **Claude review**, and open review threads
+(it does not check **Linked issue** itself; `verify_handoff_candidate` verifies
+**Linked issue** during coordinator checks). Leave ordinary PRs without
+`hold-merge` only when they already have a valid closing issue, a passing
+exact-head **Linked issue** check, and no unmet dependency or approval hold;
+keep `hold-merge` on deploy-sensitive PRs, dependency-ordered PRs, and
+intentional/approval holds until the release coordinator clears them.
 
 It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
 (pull requests and contents: read and write) kept in the `merge-lane`
@@ -119,12 +125,23 @@ migrated or rolled out:
 
 ## Protected merge and release handoff
 
-Keep one protected auto-merge request active. Apply `hold-merge` to
-every PR targeting `main` before it is ready for review, including ordinary
-product and docs PRs. If the opening tool cannot set labels, apply the hold
-while the PR is a draft and then mark it ready. Owners can validate held PRs
-in parallel. The existing queue workflow can arm multiple eligible, unheld
-PRs. Only the release coordinator clears the single selected PR's hold.
+Apply `hold-merge` before marking ready for review on **deploy-sensitive PRs**
+(listed above), PRs ordered behind a prerequisite or conflict resolution, and
+intentional or approval holds (for example, unapproved preview work,
+seller-only policy updates, or an active `production-hold`), and keep one
+protected auto-merge handoff active for deploy-sensitive PRs at a time.
+Ordinary product, UI, extension, test, and docs PRs do **not** need
+`hold-merge` once they have a valid `Closes #<n>` link, a passing exact-head
+**Linked issue** check, and no dependency, conflict, or approval hold: **Queue
+ready pull requests** then queues them automatically once **Quick checks**,
+**Claude review**, and review threads pass (because the automatic queue does
+not check **Linked issue** itself, confirm a valid closing issue and passing
+exact-head **Linked issue** check before admitting an existing held ordinary
+PR). Dependency/conflict ordering and real approval holds stay in force
+regardless of ordinary classification. If the opening tool cannot set labels on
+a held PR, apply `hold-merge` while it is a draft and then mark it ready.
+Owners can validate held PRs in parallel; only the release coordinator clears
+`hold-merge` on held PRs.
 
 1. Name one owning person or thread, a linked issue, and any dependency or
    rollout risk on each PR. Send new failures to that owner. Prefer a small,
