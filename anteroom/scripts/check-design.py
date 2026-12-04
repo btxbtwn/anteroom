@@ -35,6 +35,8 @@ LOGO_FILES = {
 # Colours a seller paints into a photo (annotations, a frame, an AI Studio backdrop)
 # are image content, not interface chrome.
 PHOTO_CONTENT_COLOR_FILES = {"src/photoColors.ts"}
+# Seller-assigned inventory label dots intentionally include a blue swatch.
+LABEL_COLOR_FILES = {"src/labelColors.ts"}
 # NativeSelect: the one native <select>, kept on purpose for long marketplace option
 # lists so phones show their own picker. Other code uses it instead of a raw <select>.
 NATIVE_SELECT_FILES = {"src/components/ListingFormControls.tsx"}
@@ -43,6 +45,11 @@ RULES: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
     "hardcoded-color": (
         "a hex or rgb() color; use a theme token (text-muted-foreground, var(--border), …)",
         re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b(?![\w-])|\brgba?\(\s*\d"),
+        (".css", ".tsx", ".ts"),
+    ),
+    "brand-blue-accent": (
+        "a blue/sky/indigo Tailwind accent; primary actions and chrome stay neutral (bg-primary, bg-accent, var(--ring))",
+        re.compile(r"(?<![\w-])(?:bg|text|border|ring|outline|accent|fill|stroke|from|via|to)-(?:blue|sky|indigo)-\d{2,3}\b"),
         (".css", ".tsx", ".ts"),
     ),
     "uppercase-label": (
@@ -96,6 +103,8 @@ def measure() -> dict[str, dict[str, int]]:
             if rel in LOGO_FILES and rule == "hardcoded-color":
                 continue
             if rel in PHOTO_CONTENT_COLOR_FILES and rule == "hardcoded-color":
+                continue
+            if rel in LABEL_COLOR_FILES and rule == "brand-blue-accent":
                 continue
             if rel in NATIVE_SELECT_FILES and rule == "native-control":
                 continue

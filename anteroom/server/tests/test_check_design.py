@@ -54,3 +54,11 @@ def test_gradients_are_flagged():
     assert matches("gradient", "background: linear-gradient(red, blue);") == 1
     assert matches("gradient", 'className="bg-linear-to-r"') == 1
 
+
+def test_brand_blue_accents_are_flagged_but_semantic_tokens_pass():
+    assert matches("brand-blue-accent", 'className="bg-blue-600 text-white"') == 1
+    assert matches("brand-blue-accent", 'className="ring-indigo-500 border-sky-400"') == 2
+    assert matches("brand-blue-accent", 'className="bg-primary text-info-foreground ring-ring"') == 0
+    assert matches("brand-blue-accent", "blue-500-helper") == 0
+
+

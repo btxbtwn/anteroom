@@ -21,6 +21,7 @@ SOURCE_CONTRACT_TESTS: tuple[str, ...] = (
     "server/tests/test_listing_sheet.py",
     "server/tests/test_marketplace_value_matrix.py",
     "server/tests/test_mcp_feedback_tools.py",
+    "server/tests/test_repo_invariants.py",
 )
 
 if __name__ == "__main__":
