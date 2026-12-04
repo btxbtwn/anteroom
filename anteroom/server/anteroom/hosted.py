@@ -83,6 +83,9 @@ def _skip_client_warning(scope, route, status: int, *, fly_replay: bool) -> bool
         return True
     if template == "/api/marketplaces/sessions" and status == 409:
         return True
+    if template == "/internal/photo-cache/{key:path}" and scope["method"] == "GET" and status == 404:
+        # Routine cache miss (or refused internal request) on a peer Machine.
+        return True
     if status == 402:
         return True
     return False
