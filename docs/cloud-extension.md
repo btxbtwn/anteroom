@@ -82,7 +82,7 @@ and frontend suites before shipping.
 `node anteroom/scripts/check-bridge-connection.mjs` uses real Chromium, the
 actual extension popup and a disposable profile. Network access is blocked and
 the trusted site is served from memory. It verifies approval survives tab/page
-reloads, browser restarts and a Bridge version update across restart, and
+reloads, browser restarts, and both restart and live in-place Bridge version updates without refreshing open tabs, and
 Disconnect revokes every tab. Hosted
 desktop/phone browser tests also exercise recovery after a temporarily missing
 Bridge and wait for sign-out revocation before navigating. Pending-approval and

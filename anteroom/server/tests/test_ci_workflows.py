@@ -96,23 +96,24 @@ def test_selector_failure_cannot_be_hidden_by_output_capture(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    ("changed", "frontend", "backend", "browser", "audit"),
+    ("changed", "frontend", "backend", "browser", "audit", "source_contracts"),
     [
-        ("anteroom/server/anteroom/routes/example.py", False, True, True, False),
-        ("anteroom/server/tests/test_example.py", False, True, False, False),
-        ("anteroom/src/App.tsx", True, True, True, False),
-        ("anteroom/uv.lock", False, True, True, True),
-        ("docs/example.md", False, False, False, False),
+        ("anteroom/server/anteroom/routes/example.py", False, True, True, False, False),
+        ("anteroom/server/tests/test_example.py", False, True, False, False, False),
+        ("anteroom/src/App.tsx", True, False, True, False, True),
+        ("anteroom/uv.lock", False, True, True, True, False),
+        ("docs/example.md", False, False, False, False, False),
     ],
 )
 def test_local_check_driver_uses_selected_groups(
-    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool,
+    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool, source_contracts: bool,
 ) -> None:
     repo = tmp_path / "repo"
     scripts = repo / ".github" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(ROOT / "check.sh", repo)
     shutil.copy(ROOT / ".github" / "scripts" / "changed-components.py", scripts)
+    shutil.copy(ROOT / ".github" / "scripts" / "source-contract-tests.py", scripts)
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
@@ -155,7 +156,8 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest" in invoked) == backend
+    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
     assert ("-m pip_audit" in invoked) == audit
@@ -193,6 +195,29 @@ def test_pushes_to_main_never_cancel_each_others_ci() -> None:
 def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     triggers = workflow("ci.yml")["on"]["pull_request"]["types"]
     assert set(triggers) == {"opened", "synchronize", "reopened", "auto_merge_enabled"}
+    assert "merge_group" in workflow("ci.yml")["on"]
+    changelog_step = workflow("ci.yml")["jobs"]["changelog"]["steps"][-1]["run"]
+    assert '--base "$MERGE_GROUP_BASE" --branch main' in changelog_step
+
+
+def test_conflict_autofix_skips_version_release_commits() -> None:
+    dispatch = workflow("claude-conflict-autofix.yml")["jobs"]["dispatch"]
+    assert "!startsWith(github.event.head_commit.message, 'Release Anteroom ')" in dispatch["if"]
+
+
+def test_queue_ready_prs_always_passes_boolean_handoff_variable(monkeypatch) -> None:
+    lane = _load_script("queue-ready-prs")
+    seen: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, **_kwargs):
+        seen.append(args)
+        return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}})
+
+    monkeypatch.setattr(lane, "gh", fake_gh)
+    assert lane.open_pull_requests("btxbtwn/anteroom") == []
+    assert lane.open_pull_requests("btxbtwn/anteroom", handoff=True) == []
+    assert "handoff=false" in seen[0]
+    assert "handoff=true" in seen[1]
 
 
 @pytest.mark.parametrize(
@@ -200,6 +225,7 @@ def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     [
         ("pull_request", "false", "quick", "Quick checks"),
         ("pull_request", "true", "full", "CI"),
+        ("merge_group", "false", "full", "CI"),
         ("push", "false", "full", "CI"),
         ("workflow_dispatch", "false", "full", "CI"),
     ],
@@ -982,3 +1008,37 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     assert 'head_revision(Path(args.versions)) if main_now == checkout_commit() else None' in script
     assert '"--auto", "--merge"' in script and "--match-head-commit" in script
     assert "--admin" not in script and "--squash" not in script and "--rebase" not in script
+
+
+def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    pg_options = jobs["studio-backend-postgres"]["services"]["postgres"]["options"]
+    assert "--tmpfs /var/lib/postgresql/data:" in pg_options
+    uv_steps = [
+        step
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert uv_steps
+    for step in uv_steps:
+        assert step["with"]["enable-cache"] == "true"
+        assert step["with"]["cache-dependency-glob"] == "anteroom/uv.lock"
+    installer = (ROOT / "anteroom" / "scripts" / "install-locked.sh").read_text()
+    assert "uv pip install" in installer
+    assert "--require-hashes" in installer
+    assert "--no-deps" in installer
+    assert "--no-build-isolation" in installer
+
+
+def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
+    hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
+    run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "--project=desktop" in run_step and "--project=phone" in run_step
+    assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
+    assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone" in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
+    assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step
