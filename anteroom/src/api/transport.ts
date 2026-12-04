@@ -281,6 +281,8 @@ export function studioUpload(input: string, body: FormData, options: StudioUploa
 const SIGNED_PHOTO_URL_MEDIA_TYPE = "application/vnd.anteroom.signed-url+json";
 const SIGNED_PHOTO_ACCEPT = `${SIGNED_PHOTO_URL_MEDIA_TYPE}, image/jpeg, image/*;q=0.8`;
 const DIRECT_PHOTO_ACCEPT = "image/jpeg, image/*;q=0.8";
+/** Overall deadline for one signed CDN photo download (headers and body). */
+export const SIGNED_PHOTO_CDN_TIMEOUT_MS = 30_000;
 
 function isSignablePhotoPath(input: string, origin: string): boolean {
   try {
@@ -331,21 +333,30 @@ export function studioImage(input: string, signal: AbortSignal, session: HostedA
     if (negotiateSigned && session && response.ok && isSignedPhotoUrlResponse(response)) {
       const payload = await response.json().catch(() => null) as { url?: unknown } | null;
       if (isTrustedSignedPhotoUrl(payload?.url, session.origin)) {
+        // A stalled CDN connection or body must not hold the scheduler slot:
+        // abort it at the deadline and fall back to the authenticated proxy.
+        const cdnController = new AbortController();
+        const abortCdn = () => cdnController.abort();
+        signal.addEventListener("abort", abortCdn, { once: true });
+        const cdnTimer = setTimeout(abortCdn, SIGNED_PHOTO_CDN_TIMEOUT_MS);
         try {
-          const cdn = await fetch(payload.url, {
-            signal,
+          const cdn = await raceAbort(fetch(payload.url, {
+            signal: cdnController.signal,
             cache: "no-store",
             credentials: "omit",
             referrerPolicy: "no-referrer",
-          });
+          }), cdnController.signal);
           if (hostedSession !== session) throw new Error("Your account changed.");
           if (cdn.ok) {
-            const blob = await cdn.blob();
+            const blob = await raceAbort(cdn.blob(), cdnController.signal);
             if (hostedSession !== session) throw new Error("Your account changed.");
             if (blob.size > 0) return { status: cdn.status, blob };
           }
         } catch (error) {
           if (signal.aborted || hostedSession !== session) throw error;
+        } finally {
+          clearTimeout(cdnTimer);
+          signal.removeEventListener("abort", abortCdn);
         }
       }
       // Signed URL expired, rejected, or unreadable: fall back once to proxying bytes.
