@@ -181,7 +181,7 @@ UPTIME_ID="${UPTIME_NAME##*/}"
 echo "    Uptime check: ${UPTIME_NAME}"
 
 echo "==> Ensuring Cloud Monitoring alert policy for /api/ready uptime"
-if [[ -z "$(gcloud monitoring policies list --project="${GCP_PROJECT_ID}" \
+if [[ -z "$(gcloud beta monitoring policies list --project="${GCP_PROJECT_ID}" \
   --filter="displayName=\"Anteroom /api/ready down\"" --format="value(name)")" ]]; then
   POLICY_JSON="$(mktemp)"
   cat >"${POLICY_JSON}" <<EOF
@@ -214,12 +214,12 @@ if [[ -z "$(gcloud monitoring policies list --project="${GCP_PROJECT_ID}" \
   }
 }
 EOF
-  gcloud monitoring policies create --project="${GCP_PROJECT_ID}" --policy-from-file="${POLICY_JSON}" >/dev/null
+  gcloud beta monitoring policies create --project="${GCP_PROJECT_ID}" --policy-from-file="${POLICY_JSON}" >/dev/null
   rm -f "${POLICY_JSON}"
 fi
 
 echo "==> Ensuring Cloud Monitoring alert policy for watchdog job failures"
-if [[ -z "$(gcloud monitoring policies list --project="${GCP_PROJECT_ID}" \
+if [[ -z "$(gcloud beta monitoring policies list --project="${GCP_PROJECT_ID}" \
   --filter="displayName=\"Anteroom hosted watchdog failed or flagged act-now\"" --format="value(name)")" ]]; then
   JOB_POLICY_JSON="$(mktemp)"
   cat >"${JOB_POLICY_JSON}" <<EOF
@@ -250,7 +250,7 @@ if [[ -z "$(gcloud monitoring policies list --project="${GCP_PROJECT_ID}" \
   }
 }
 EOF
-  gcloud monitoring policies create --project="${GCP_PROJECT_ID}" --policy-from-file="${JOB_POLICY_JSON}" >/dev/null
+  gcloud beta monitoring policies create --project="${GCP_PROJECT_ID}" --policy-from-file="${JOB_POLICY_JSON}" >/dev/null
   rm -f "${JOB_POLICY_JSON}"
 fi
 

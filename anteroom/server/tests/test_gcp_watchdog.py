@@ -278,3 +278,28 @@ def test_github_failure_still_persists_state_and_escalates_readiness_without_dup
     assert len(net.emails) == 2
     assert "ACT NOW" in net.emails[1]["subject"]
     assert "heartbeat" not in net.emails[1]["subject"].lower()
+
+
+def test_oom_event_is_retried_on_github_after_transient_github_failure(tmp_path):
+    state_file = tmp_path / "state.json"
+    cfg = _cfg(state_file)
+    net = _FakeNet(
+        machines=[
+            _machine(role="app", machine_id="app1"),
+            _machine(role="worker", machine_id="wrk1", events=[_exit_event(NOW - 60, event_id="e1", oom_killed=True)]),
+        ],
+        github_status=401,
+    )
+
+    first = watchdog.run_once(net.client(), cfg, now=NOW)
+    assert first["github_failed"] == "HTTP 401"
+    assert net.issues == []
+    saved = json.loads(state_file.read_text())
+    assert "oom_kill:worker" not in saved["known"]
+
+    # Once GitHub recovers, the same OOM event is still fresh and opens the issue.
+    net.github_status = 200
+    second = watchdog.run_once(net.client(), cfg, now=NOW + 300)
+    assert second["github_failed"] is None
+    assert len(net.issues) == 1
+    assert "oom_kill:worker" in net.issues[0]["body"]

@@ -595,7 +595,8 @@ def run_once(
         # Second route: deduplicated GitHub issues for watch + act_now signals.
         # Catch GitHub failures so state (known, probes, last_email_ok_at) is always saved.
         for row in acting:
-            prior_release = str((known.get(row["fingerprint"]) or {}).get("release") or "")
+            fp = row["fingerprint"]
+            prior_release = str((known.get(fp) or {}).get("release") or "")
             try:
                 res = upsert_github_issue(
                     client,
@@ -603,38 +604,36 @@ def run_once(
                     token=cfg["github_token"],
                     row=row,
                     prior_release=prior_release,
-                    extra_detail=probe_details.get(row["fingerprint"], ""),
+                    extra_detail=probe_details.get(fp, ""),
                 )
             except Exception as exc:  # noqa: BLE001
                 github_failed_reason = _safe_error(exc)
+                # Keep this fingerprint unacknowledged so the next run retries GitHub once it recovers.
+                if fp in known:
+                    next_known[fp] = dict(known[fp])
+                else:
+                    next_known.pop(fp, None)
                 continue
             if res:
-                issues_acted.append({"fingerprint": row["fingerprint"], **res})
-                if row["fingerprint"] in next_known:
-                    next_known[row["fingerprint"]]["open"] = res["op"] != "kept_closed"
+                issues_acted.append({"fingerprint": fp, **res})
+                if fp in next_known:
+                    next_known[fp]["open"] = res["op"] != "kept_closed"
 
         # Second route alarm when alert mail could not be delivered.
         if email_failed_reason is not None:
+            broken_fp = "alert_delivery_broken:watchdog"
             broken_row = {
-                "fingerprint": "alert_delivery_broken:watchdog",
+                "fingerprint": broken_fp,
                 "kind": "alert_delivery_broken",
                 "role": "watchdog",
                 "level": signal.ACT_NOW,
-                "action": "open" if "alert_delivery_broken:watchdog" not in next_known else "update",
+                "action": "open" if broken_fp not in next_known else "update",
                 "summary": EXTRA_SUMMARIES["alert_delivery_broken"],
                 "new": 1,
-                "count": int((next_known.get("alert_delivery_broken:watchdog") or {}).get("count", 0)) + 1,
+                "count": int((next_known.get(broken_fp) or {}).get("count", 0)) + 1,
                 "release": release,
-                "first_at": (next_known.get("alert_delivery_broken:watchdog") or {}).get("first_at") or signal.iso(ts),
+                "first_at": (next_known.get(broken_fp) or {}).get("first_at") or signal.iso(ts),
                 "last_at": signal.iso(ts),
-            }
-            next_known["alert_delivery_broken:watchdog"] = {
-                "open": True,
-                "level": signal.ACT_NOW,
-                "release": release,
-                "count": broken_row["count"],
-                "first_at": broken_row["first_at"],
-                "last_at": broken_row["last_at"],
             }
             try:
                 res = upsert_github_issue(
@@ -648,7 +647,15 @@ def run_once(
                 github_failed_reason = _safe_error(exc)
                 res = None
             if res:
-                issues_acted.append({"fingerprint": broken_row["fingerprint"], **res})
+                next_known[broken_fp] = {
+                    "open": res["op"] != "kept_closed",
+                    "level": signal.ACT_NOW,
+                    "release": release,
+                    "count": broken_row["count"],
+                    "first_at": broken_row["first_at"],
+                    "last_at": broken_row["last_at"],
+                }
+                issues_acted.append({"fingerprint": broken_fp, **res})
 
     # 5. Persist next state.
     next_state = {
