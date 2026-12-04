@@ -69,9 +69,8 @@ def seed_parents(engine):
                 connection.execute(table.insert().values(**values_for(table, seller, id=f"{parent}-{seller}")))
 
 
-def test_every_existing_reference_requires_a_matching_owner(migration_engine, subtests):  # noqa: F811
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+def test_every_existing_reference_requires_a_matching_owner(migrated_engine, subtests):
+    engine = migrated_engine
     seed_parents(engine)
     for table, column, parent in references():
         with subtests.test(table=table.name, reference=column):
@@ -90,9 +89,8 @@ def test_every_existing_reference_requires_a_matching_owner(migration_engine, su
                     *(key == good[key.name] for key in table.primary_key.columns))))
 
 
-def test_parent_owner_change_cannot_strand_children(migration_engine):  # noqa: F811
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+def test_parent_owner_change_cannot_strand_children(migrated_engine):
+    engine = migrated_engine
     with engine.begin() as connection:
         connection.execute(sa.text("INSERT INTO conversations (id, user_id) VALUES ('item', :owner)"), {"owner": ALICE})
         connection.execute(sa.text("INSERT INTO messages (id, conversation_id, user_id, role, text) "
@@ -106,9 +104,8 @@ def test_parent_owner_change_cannot_strand_children(migration_engine):  # noqa: 
         connection.execute(sa.text("UPDATE messages SET user_id = :owner WHERE id = 'message'"), {"owner": BOB})
 
 
-def test_optional_links_clear_and_cascades_keep_their_original_behavior(migration_engine):  # noqa: F811
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+def test_optional_links_clear_and_cascades_keep_their_original_behavior(migrated_engine):
+    engine = migrated_engine
     seed_parents(engine)
     sales = Base.metadata.tables["marketplace_sales"]
     copies = Base.metadata.tables["listing_copy_receipts"]
@@ -129,9 +126,8 @@ def test_optional_links_clear_and_cascades_keep_their_original_behavior(migratio
         assert connection.scalar(sa.select(sa.func.count()).select_from(baselines)) == 0
 
 
-def test_relationship_loads_and_deletes_do_not_reassign_owners(migration_engine):  # noqa: F811
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+def test_relationship_loads_and_deletes_do_not_reassign_owners(migrated_engine):
+    engine = migrated_engine
     with Session(engine) as db:
         item = Conversation(id="item", user_id=ALICE)
         item.messages.append(Message(id="message", user_id=ALICE, role="user", text="Keep"))
@@ -206,11 +202,10 @@ def test_mismatched_old_records_refuse_upgrade_without_rewriting_them(migration_
     assert read_rows(engine, before) == before
 
 
-def test_hosted_raw_writes_cannot_link_to_another_seller(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_hosted_raw_writes_cannot_link_to_another_seller(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("Hosted sessions require PostgreSQL")
-    schema_migrations.ensure_schema(engine)
     seed_parents(engine)
     for table, column, parent in references():
         bad = values_for(table, ALICE, **{column: f"{parent.name}-{BOB}"})

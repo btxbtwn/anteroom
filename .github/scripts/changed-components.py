@@ -114,15 +114,15 @@ def components(files: list[str]) -> dict[str, bool]:
         elif path.startswith("anteroom/server/"):
             selected.update(("backend", "browser", "health"))
         elif path.startswith(("anteroom/src/", "anteroom/public/")):
-            # Backend tests inspect frontend source; retain both suites.
-            selected.update(("frontend", "backend", "health"))
+            # Cross-component backend tests reading frontend/public files run via source_contracts.
+            selected.update(("frontend", "health"))
             if not path.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
                 selected.add("browser")
         elif path.startswith(("anteroom/e2e/", "anteroom/hosted-e2e/", "anteroom/playwright")):
             # knip also scans e2e imports as part of the frontend job.
-            selected.update(("frontend", "backend", "browser", "health"))
+            selected.update(("frontend", "browser", "health"))
         elif path.startswith("anteroom-extension/"):
-            selected.update(("extension", "backend", "browser", "health"))
+            selected.update(("extension", "browser", "health"))
             if path == "anteroom-extension/manifest.json":
                 # The web app shows the extension's version from it.
                 selected.add("frontend")
@@ -137,6 +137,14 @@ def components(files: list[str]) -> dict[str, bool]:
             # consumers or tools depend on them.
             selected.update(COMPONENTS)
     return {name: name in selected for name in COMPONENTS}
+
+
+def needs_source_contracts(files: list[str]) -> bool:
+    """True when changed frontend/public/extension paths need the fast cross-component backend contract subset."""
+    return any(
+        path.startswith(("anteroom/src/", "anteroom/public/", "anteroom-extension/"))
+        for path in files
+    )
 
 
 def browser_suites(files: list[str]) -> list[str]:
@@ -156,7 +164,7 @@ def main() -> int:
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--stdin", action="store_true", help="read changed paths from stdin")
-    parser.add_argument("--workflow", choices=("pull_request", "push", "workflow_dispatch"),
+    parser.add_argument("--workflow", choices=("pull_request", "merge_group", "push", "workflow_dispatch"),
                         help="emit the stage and browser matrix for a GitHub Actions run")
     parser.add_argument("--queued", choices=("true", "false"), default="false",
                         help="the pull request is queued to merge, so it runs the full stage")
@@ -187,6 +195,8 @@ def main() -> int:
         result.update(dict.fromkeys(LONG_SUITES, False))
     for name in COMPONENTS:
         print(f"{name}={'true' if result[name] else 'false'}")
+    contracts = (not args.stdin and not known) or needs_source_contracts(files)
+    print(f"source_contracts={'true' if contracts else 'false'}")
     if args.workflow:
         print(f"stage={stage}")
         suites = browser_suites(files) if args.workflow == "pull_request" else []

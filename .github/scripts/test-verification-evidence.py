@@ -273,10 +273,10 @@ class VerificationEvidence(unittest.TestCase):
                     evidence.validate_jobs(value, 'f' * 40, lambda *args: text)
 
     def test_single_vm_and_three_vm_contracts_are_selected_only_by_workflow_identity(self):
-        old = [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
-               for i, name in enumerate(sorted(evidence.THREE_PROJECT_CHECKS), 1)]
-        for contract, valid, invalid in [('browser-projects-v1', old, jobs()),
-                                         ('browser-single-vm-v2', jobs(), old)]:
+        single_vm = [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
+                     for i, name in enumerate(sorted(evidence.SINGLE_VM_CHECKS), 1)]
+        for contract, valid, invalid in [('browser-projects-v1', jobs(), single_vm),
+                                         ('browser-single-vm-v2', single_vm, jobs())]:
             read = lambda *args: '# verification-job-contract: ' + contract
             evidence.validate_jobs(valid, 'f' * 40, read)
             for value in (invalid, valid[:-1], valid + [valid[0]],

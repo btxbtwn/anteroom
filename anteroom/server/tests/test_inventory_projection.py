@@ -10,14 +10,12 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.repositories.queries import ListingRepo
 from anteroom.routes.hosted_workspace import inventory_response
-from anteroom.services import schema_migrations
 from anteroom.services.account_import import _row
 from anteroom.services.inventory_analytics import load_rows
 
 
-def test_inventory_reads_do_not_extract_large_marketplace_forms(migration_engine):  # noqa: F811
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+def test_inventory_reads_do_not_extract_large_marketplace_forms(migrated_engine):
+    engine = migrated_engine
     with Session(engine) as db:
         db.add(Conversation(id="item", title="Coat"))
         db.flush()
@@ -121,12 +119,11 @@ def test_upgrade_computes_existing_fields_and_sql_writes_keep_them_current(migra
     assert prepared["listing_json"] == payload
 
 
-def test_hosted_inventory_reports_where_imported_listings_are_live(migration_engine):  # noqa: F811
+def test_hosted_inventory_reports_where_imported_listings_are_live(migrated_engine):
     """The web table and sidebar read the same import fields the Mac list sends."""
     import json
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     notes = {
         "vendooMarketplaces": ["ebay", "poshmark", "mercari"],
         "vendooListingUrls": {"ebay": "https://www.ebay.com/itm/123456789012",
@@ -149,14 +146,13 @@ def test_hosted_inventory_reports_where_imported_listings_are_live(migration_eng
     assert summary["vendoo_labels"] == ["Tees", "Summer"]
 
 
-def test_hosted_inventory_carries_the_sale_date_the_sold_tab_sorts_by(migration_engine):  # noqa: F811
+def test_hosted_inventory_carries_the_sale_date_the_sold_tab_sorts_by(migrated_engine):
     """Date Sold (Newest) on the web sorts by each row's sale date, as the Mac list sends it."""
     from datetime import datetime
 
     from anteroom.models.marketplace_sale import MarketplaceSale
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         db.add_all([Conversation(id="coat", title="Coat"), Conversation(id="tee", title="Tee")])
         db.flush()
@@ -172,15 +168,14 @@ def test_hosted_inventory_carries_the_sale_date_the_sold_tab_sorts_by(migration_
     assert rows["tee"]["units_sold"] == 0
 
 
-def test_hosted_inventory_names_the_marketplace_a_sold_item_sold_on(migration_engine):  # noqa: F811
+def test_hosted_inventory_names_the_marketplace_a_sold_item_sold_on(migrated_engine):
     """The sidebar must not say Listed on a marketplace the item sold on (detail says Sold here)."""
     from datetime import datetime
 
     from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services import listing_persistence
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         db.add_all([Conversation(id="top", title="Crop top"), Conversation(id="tees", title="Two tees")])
         db.commit()
@@ -205,11 +200,10 @@ def test_hosted_inventory_names_the_marketplace_a_sold_item_sold_on(migration_en
     assert rows["tees"]["sold_marketplaces"] == []
 
 
-def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(migration_engine):  # noqa: F811
+def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(migrated_engine):
     from anteroom.services import listing_persistence, unsent_edits as unsent_module
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         db.add(Conversation(id="item", title="Coat"))
         db.commit()
@@ -317,11 +311,10 @@ def test_upgrade_adds_normalized_hash_to_existing_revisions(migration_engine):  
         }
 
 
-def test_analytics_reads_paid_lines_once(migration_engine, monkeypatch):  # noqa: F811
+def test_analytics_reads_paid_lines_once(migrated_engine, monkeypatch):
     from anteroom.services import inventory_analytics, item_status
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         db.add(Conversation(id="item", title="Coat"))
         db.commit()
@@ -338,12 +331,11 @@ def test_analytics_reads_paid_lines_once(migration_engine, monkeypatch):  # noqa
         assert calls == 1
 
 
-def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_cache(migration_engine):  # noqa: F811
+def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_cache(migrated_engine):
     from anteroom.models.marketplace_listing import MarketplaceListing
     from anteroom.services import chrome_catalog, listing_persistence, unsent_edits as unsent_module
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         db.add(Conversation(id="item", title="Coat"))
         db.commit()
@@ -401,12 +393,11 @@ def test_remember_direct_categories_refreshes_normalized_hash_and_clears_match_c
         assert (rev3.id, rev1.id) not in unsent_module._REVISIONS_MATCH
 
 
-def test_legacy_hash_backfill_batches_updates_into_one_statement(migration_engine):  # noqa: F811
+def test_legacy_hash_backfill_batches_updates_into_one_statement(migrated_engine):
     from anteroom.models.marketplace_listing import MarketplaceListing
     from anteroom.services import unsent_edits as unsent_module
 
-    engine = migration_engine
-    schema_migrations.ensure_schema(engine)
+    engine = migrated_engine
     with Session(engine) as db:
         revisions: dict[str, str] = {}
         for idx in range(10):

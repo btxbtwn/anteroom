@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
 import { executionNode, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
+import { mergeShardEvidence, PROJECT_PORTS } from "./run-browser-project.mjs";
 import { spawnSync } from "node:child_process";
 import {
   BROWSER_REGRESSIONS,
@@ -163,28 +164,40 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
   }
 });
 
-test("stable gates depend on single-VM execution and preserve all project diagnostics", () => {
+test("stable gates depend on three-project execution and preserve all project diagnostics", () => {
   const text = readFileSync(new URL("../workflows/ci.yml", import.meta.url), "utf8");
   const gate = text.split("\n  studio-browser:\n")[1].split("\n  studio-code-health:")[0];
   assert.match(gate, /name: Studio browser tests \(\$\{\{ matrix.suite.name \}\}\)/);
-  assert.match(gate, /needs: \[changes, studio-browser-sandbox, studio-browser-hosted\]/);
+  assert.match(gate, /needs: \[changes, studio-browser-projects, studio-browser-hosted\]/);
   assert.match(gate, /if: always\(\) && needs.changes.result == 'success'/);
-  assert.match(gate, /PROJECTS_RESULT: \$\{\{ needs.studio-browser-sandbox.result \}\}/);
+  assert.match(gate, /PROJECTS_RESULT: \$\{\{ needs.studio-browser-projects.result \}\}/);
   assert.match(gate, /HOSTED_RESULT: \$\{\{ needs.studio-browser-hosted.result \}\}/);
   assert.match(gate, /test "\$HOSTED_RESULT" = success/);
   assert.match(gate, /pattern: sandbox-browser-project-\*-attempt-\$\{\{ github.run_attempt \}\}/);
   assert.doesNotMatch(gate, /^\s+(token|repository|run-id):/m);
-  const matrix = text.split("\n  studio-browser-sandbox:\n")[1].split("\n  studio-browser-hosted:\n")[0];
-  assert.doesNotMatch(matrix, /matrix:|continue-on-error:/);
+  const matrix = text.split("\n  studio-browser-projects:\n")[1].split("\n  studio-browser-hosted:\n")[0];
+  assert.match(matrix, /name: Studio browser project \(\$\{\{ matrix.project \}\}\)/);
+  assert.match(matrix, /project: \[desktop, phone, phone-webkit\]/);
+  assert.doesNotMatch(matrix, /continue-on-error:/);
   assert.ok(matrix.includes(`node-version: "${executionNode.slice(1)}"`));
   assert.match(matrix, /timeout-minutes: 40/);
-  for (const project of ["desktop", "phone", "phone-webkit"]) {
-    assert.ok(matrix.includes(`run-browser-project.mjs ${project} `));
-    assert.ok(matrix.includes(`sandbox-browser-project-${project}-attempt-`));
-    assert.ok(matrix.includes(`studio-browser-report-sandbox-${project}`));
-  }
+  assert.match(matrix, /run-browser-project\.mjs "\$\{\{ matrix\.project \}\}" /);
+  assert.match(matrix, /sandbox-browser-project-\$\{\{ matrix\.project \}\}-attempt-/);
+  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix\.project \}\}/);
   assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
-  assert.match(gate, /verify-single-vm/);
+  assert.match(matrix, /vite build/);
+  assert.match(matrix, /ANTEROOM_SANDBOX_PREBUILT:\s*"1"/);
+  const runnerScript = readFileSync(new URL("./run-browser-project.mjs", import.meta.url), "utf8");
+  const apiPorts = [...runnerScript.matchAll(/api:\s*"(\d+)"/g)].map((m) => m[1]);
+  const webPorts = [...runnerScript.matchAll(/web:\s*"(\d+)"/g)].map((m) => m[1]);
+  assert.equal(apiPorts.length, 6);
+  assert.equal(new Set(apiPorts).size, 6);
+  assert.equal(webPorts.length, 6);
+  assert.equal(new Set(webPorts).size, 6);
+  for (const project of ["desktop", "phone", "phone-webkit"]) {
+    assert.equal(PROJECT_PORTS[project].length, 2);
+  }
+  assert.match(gate, /browser-project-evidence\.mjs verify "/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
   assert.match(matrix, /if: always\(\)/);
@@ -192,7 +205,12 @@ test("stable gates depend on single-VM execution and preserve all project diagno
   const hosted = text.split("\n  studio-browser-hosted:\n")[1].split("\n  studio-browser:\n")[0];
   assert.match(hosted, /needs: changes/);
   assert.doesNotMatch(hosted, /needs:.*studio-browser-projects/);
-  assert.match(hosted, /run: npm run e2e:hosted/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=desktop/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=phone/);
+  const hostedApiPorts = [...hosted.matchAll(/ANTEROOM_PORT=(\d+)/g)].map((m) => m[1]);
+  const hostedWebPorts = [...hosted.matchAll(/ANTEROOM_WEB_PORT=(\d+)/g)].map((m) => m[1]);
+  assert.equal(new Set(hostedApiPorts).size, 2);
+  assert.equal(new Set(hostedWebPorts).size, 2);
 });
 
 test("rejects missing, duplicated, foreign or relabeled cases", () => {
@@ -333,4 +351,39 @@ test("verification inventory proves every corrected incident case passed first t
   assert.throws(() => regressionIdentities(Buffer.alloc(16, 1), "phone"));
   assert.throws(() => regressionIdentities(key, "tablet"));
   assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, target: "short" }));
+});
+
+test("mergeShardEvidence combines disjoint shard files into executed.json and removes temporary shard files", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-shards-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const s1 = join(dir, "executed-shard-1.json");
+  const s2 = join(dir, "executed-shard-2.json");
+  writeFileSync(s1, JSON.stringify([actual[0]]));
+  writeFileSync(s2, JSON.stringify([actual[1], actual[2]]));
+  const merged = mergeShardEvidence(dir, [s1, s2]);
+  assert.deepEqual(merged, actual);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "executed.json"), "utf8")), actual);
+  assert.equal(existsSync(s1), false);
+  assert.equal(existsSync(s2), false);
+
+  const dupDir = mkdtempSync(join(tmpdir(), "merge-shards-dup-"));
+  t.after(() => rmSync(dupDir, { recursive: true, force: true }));
+  const d1 = join(dupDir, "executed-shard-1.json");
+  const d2 = join(dupDir, "executed-shard-2.json");
+  writeFileSync(d1, JSON.stringify([actual[0]]));
+  writeFileSync(d2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(dupDir, [d1, d2]), /Duplicate or invalid case/);
+  assert.equal(existsSync(join(dupDir, "executed.json")), false);
+  assert.equal(existsSync(d1), false);
+  assert.equal(existsSync(d2), false);
+
+  const emptyDir = mkdtempSync(join(tmpdir(), "merge-shards-empty-"));
+  t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
+  const e1 = join(emptyDir, "executed-shard-1.json");
+  const e2 = join(emptyDir, "executed-shard-2.json");
+  writeFileSync(e1, JSON.stringify([]));
+  writeFileSync(e2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(emptyDir, [e1, e2]), /Empty or invalid shard evidence/);
+  assert.equal(existsSync(e1), false);
+  assert.equal(existsSync(e2), false);
 });

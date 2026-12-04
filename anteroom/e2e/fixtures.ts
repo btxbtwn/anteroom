@@ -104,9 +104,31 @@ export async function openListing(page: Page, phone: boolean, title: string, exp
   await expect(activeTab).toHaveAttribute("title", expectedActiveCount === undefined ? /^Active · \d+$/ : `Active · ${expectedActiveCount}`, { timeout: 30_000 });
   await page.getByRole("searchbox", { name: /^Search listings/ }).fill(title);
   const link = page.getByRole("list", { name: "Listings" }).getByRole("link", { name: title, exact: true });
-  for (const tab of ["Draft", "Active", "Sold"] as const) {
+  const defaultTabs = ["Draft", "Active", "Sold"] as const;
+  let tabs: Array<"Draft" | "Active" | "Sold"> = [...defaultTabs];
+  const listResponse = await page.request.get("/api/conversations").catch(() => null);
+  if (listResponse?.ok()) {
+    const items = await listResponse.json().catch(() => []);
+    const match = Array.isArray(items)
+      ? items.find((item: { title?: string }) => item?.title === title)
+      : null;
+    const preferred: "Draft" | "Active" | "Sold" | null = match
+      ? match.status === "sold"
+        ? "Sold"
+        : match.status === "active" || match.status === "listed"
+            || (Array.isArray(match.direct_marketplaces) && match.direct_marketplaces.length > 0)
+            || (Array.isArray(match.vendoo_marketplaces) && match.vendoo_marketplaces.length > 0)
+          ? "Active"
+          : "Draft"
+      : null;
+    if (preferred) {
+      tabs = [preferred, ...defaultTabs.filter((tab) => tab !== preferred)];
+    }
+  }
+  for (let index = 0; index < tabs.length; index++) {
+    const tab = tabs[index];
     await showStatusTab(page, tab);
-    if (await link.waitFor({ timeout: tab === "Sold" ? 15_000 : 3_000 }).then(() => true, () => false)) break;
+    if (await link.waitFor({ timeout: index === tabs.length - 1 ? 15_000 : 3_000 }).then(() => true, () => false)) break;
   }
   await link.click();
 }
