@@ -564,13 +564,15 @@ durations fell from 152.6 to 81.5 seconds. The baseline also needed two retries,
 and the updated run passed on its first attempts. Compare job timestamps again
 on GitHub-hosted runners to measure the effect on CI.
 
-The local #2348 single-VM pilot runs desktop Chromium, phone Chromium and phone
-WebKit as three sequential one-worker steps in one `ubuntu-latest` execution
-job. Locked dependencies install once. Each project uses a fresh disposable
-sandbox, data folder, Vite cache and report paths. Hosted browser execution starts
-independently. The stable `Studio browser tests (sandbox)` and `(hosted)`
-checks gate their execution results; required `CI` still requires that matrix
-to succeed. No branch-protection or repository settings change is needed.
+The local #2348 single-VM runner runs desktop Chromium, phone Chromium and phone
+WebKit concurrently as three isolated one-worker projects in one `ubuntu-latest`
+execution job. Locked dependencies install once and the frontend bundle is built
+once and served via `vite preview` (`ANTEROOM_SANDBOX_PREBUILT=1`). Each project
+uses its own API/web ports, disposable sandbox, data folder, Vite cache and
+report paths. Hosted browser execution starts independently. The stable
+`Studio browser tests (sandbox)` and `(hosted)` checks gate their execution
+results; required `CI` still requires that matrix to succeed. No
+branch-protection or repository settings change is needed.
 
 Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact

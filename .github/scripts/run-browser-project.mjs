@@ -38,8 +38,16 @@ function localSource() {
       .map((path) => ({ path, hash: hash(readFileSync(join("..", path))) })) };
 }
 const source = local ? localSource() : null;
+const PROJECT_PORTS = {
+  desktop: { api: "4329", web: "5184" },
+  phone: { api: "4331", web: "5186" },
+  "phone-webkit": { api: "4333", web: "5188" },
+};
+const ports = PROJECT_PORTS[project];
 const started = Date.now();
 const env = { ...process.env, CI: "true", PROJECT: project,
+  ANTEROOM_PORT: process.env.ANTEROOM_PORT || ports.api,
+  ANTEROOM_WEB_PORT: process.env.ANTEROOM_WEB_PORT || ports.web,
   ANTEROOM_SANDBOX_DIR: join(directory, "sandbox-data"), VITE_CACHE_DIR: join(directory, "vite"),
   PLAYWRIGHT_HTML_OUTPUT_DIR: join(directory, "report") };
 function run(args, extra = {}) {

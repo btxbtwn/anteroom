@@ -283,12 +283,35 @@ jobs:
         run: node scripts/check-bridge-network.mjs
       - name: Verify remembered Bridge approval in Chromium
         run: node scripts/check-bridge-connection.mjs
+      - name: Build frontend bundle for sandbox browser projects
+        run: ./node_modules/.bin/vite build
       - name: Record single-VM execution identity
         run: node ../.github/scripts/browser-project-evidence.mjs start-single-vm "$RUNNER_TEMP/sandbox-browser"
-      - name: Sandbox project desktop
+      - name: Run sandbox projects concurrently (desktop, phone, phone-webkit)
         if: ${{ !cancelled() }}
         timeout-minutes: 40
-        run: node ../.github/scripts/run-browser-project.mjs desktop "$RUNNER_TEMP/sandbox-browser"
+        env:
+          ANTEROOM_SANDBOX_PREBUILT: "1"
+        run: |
+          set +e
+          node ../.github/scripts/run-browser-project.mjs desktop "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/desktop.log" 2>&1 &
+          pid_desktop=$!
+          node ../.github/scripts/run-browser-project.mjs phone "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/phone.log" 2>&1 &
+          pid_phone=$!
+          node ../.github/scripts/run-browser-project.mjs phone-webkit "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/phone-webkit.log" 2>&1 &
+          pid_webkit=$!
+          wait "$pid_desktop"; rc_desktop=$?
+          wait "$pid_phone"; rc_phone=$?
+          wait "$pid_webkit"; rc_webkit=$?
+          for project in desktop phone phone-webkit; do
+            echo "::group::Sandbox project ${project}"
+            cat "$RUNNER_TEMP/sandbox-browser/${project}.log" || true
+            echo "::endgroup::"
+          done
+          if [ "$rc_desktop" -ne 0 ] || [ "$rc_phone" -ne 0 ] || [ "$rc_webkit" -ne 0 ]; then
+            echo "Sandbox browser project exit codes: desktop=$rc_desktop phone=$rc_phone phone-webkit=$rc_webkit" >&2
+            exit 1
+          fi
       - name: Retain desktop collection and execution
         if: always()
         timeout-minutes: 10
@@ -308,10 +331,6 @@ jobs:
             ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}/report
             ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}/results
           retention-days: 7
-      - name: Sandbox project phone
-        if: ${{ !cancelled() }}
-        timeout-minutes: 40
-        run: node ../.github/scripts/run-browser-project.mjs phone "$RUNNER_TEMP/sandbox-browser"
       - name: Retain phone collection and execution
         if: always()
         timeout-minutes: 10
@@ -331,10 +350,6 @@ jobs:
             ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-attempt-${{ github.run_attempt }}/report
             ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-attempt-${{ github.run_attempt }}/results
           retention-days: 7
-      - name: Sandbox project phone-webkit
-        if: ${{ !cancelled() }}
-        timeout-minutes: 40
-        run: node ../.github/scripts/run-browser-project.mjs phone-webkit "$RUNNER_TEMP/sandbox-browser"
       - name: Retain phone-webkit collection and execution
         if: always()
         timeout-minutes: 10
