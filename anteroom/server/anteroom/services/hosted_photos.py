@@ -4,9 +4,12 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterable
 
 import httpx
 from fastapi import HTTPException
@@ -21,6 +24,15 @@ BUCKET = 'anteroom-photos'
 # Every stored object key is UUID-immutable (edits write a new key and delete the old one).
 # Set a 1-year max-age on upload so Supabase Smart CDN serves cache hits instead of origin misses (#2652).
 IMMUTABLE_CACHE_CONTROL = 'max-age=31536000'
+# Content-Type negotiated by web and iOS clients that fetch photo bytes directly
+# from reused Supabase Smart CDN signed URLs instead of proxying through Fly (#2654).
+SIGNED_URL_CONTENT_TYPE = 'application/vnd.anteroom.signed-url+json'
+# Mint for 1 hour and reuse while at least 15 minutes remain so Cloudflare Smart CDN
+# sees identical signed URLs (warm cache keys) across renders, tabs, and devices.
+SIGNED_URL_TTL_SECONDS = 60 * 60
+SIGNED_URL_MIN_REMAINING_SECONDS = 15 * 60
+SIGNED_URL_CACHE_MAX = 50_000
+SIGN_WAIT_SECONDS = 25.0
 MAX_BYTES = MAX_PHOTO_SIZE_MB * 1024 * 1024
 MAX_PHOTOS = MAX_PHOTO_COUNT
 MAX_SIDE = 2400
@@ -28,6 +40,8 @@ MAX_SIDE = 2400
 # Storage beside the photo, so a restart or deploy never has to remake them.
 # 384 is the iPhone's photo tiles (about 136 pt at 3x).
 KEPT_THUMB_SIZES = (96, 192, 384)
+_DRAFT_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,100}')
+_RENDITION_RE = re.compile(r'[0-9a-f]{32}\.t(96|192|384)\.jpg')
 # A reused keepalive to Supabase can drop between calls; one immediate retry
 # recovers AI Studio Apply and other photo saves without a second Photoroom charge.
 # Match providers/http_retry: only errors before an answer starts, never a spent read.
@@ -114,7 +128,9 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
                'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
                **({'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'true'} if method == 'POST' else {})}
     if method == 'DELETE':
-        hosted_photo_cache.cache().drop(with_renditions(key))
+        renditions = with_renditions(key)
+        hosted_photo_cache.cache().drop(renditions)
+        signed_url_cache().drop(renditions)
     try:
         response = _request(method, url, headers=headers, timeout=timeout,
                             json={'prefixes': with_renditions(key)} if method == 'DELETE' else None,
@@ -122,8 +138,10 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
     except httpx.HTTPError:
         raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
     if method == 'DELETE':
-        # Again after the answer, in case a GET in flight kept it meanwhile.
-        hosted_photo_cache.cache().drop(with_renditions(key))
+        # Again after the answer, in case a GET or sign in flight kept it meanwhile.
+        renditions = with_renditions(key)
+        hosted_photo_cache.cache().drop(renditions)
+        signed_url_cache().drop(renditions)
         if response.status_code == 404:
             return b''
     if method == 'HEAD' and response.status_code in {400, 404}:
@@ -136,6 +154,15 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
     return response.content
 
 
+def _expand_for_drop(keys: list[str]) -> list[str]:
+    expanded: list[str] = []
+    for key in keys:
+        expanded.append(key)
+        if key.endswith('.jpg') and not _RENDITION_RE.fullmatch(key.rsplit('/', 1)[-1]):
+            expanded.extend(rendition_key(key, size) for size in KEPT_THUMB_SIZES)
+    return expanded
+
+
 def remove_objects(keys: list[str], token: str) -> None:
     """Delete many objects with the seller's JWT; Storage takes up to 1,000 names per call."""
     public_key = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
@@ -143,14 +170,18 @@ def remove_objects(keys: list[str], token: str) -> None:
     if not public_key or not origin:
         raise HTTPException(503, 'Photo storage is not configured')
     for start in range(0, len(keys), 1000):
+        batch = keys[start:start + 1000]
+        drop_keys = _expand_for_drop(batch)
+        signed_url_cache().drop(drop_keys)
         try:
             response = _request(
                 'DELETE', f'{origin}/storage/v1/object/{BUCKET}',
                 headers={'Authorization': f'Bearer {token}', 'apikey': public_key, 'Cache-Control': 'no-store'},
-                timeout=60, json={'prefixes': keys[start:start + 1000]})
+                timeout=60, json={'prefixes': batch})
         except httpx.HTTPError:
             raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
-        hosted_photo_cache.cache().drop(keys[start:start + 1000])
+        hosted_photo_cache.cache().drop(batch)
+        signed_url_cache().drop(drop_keys)
         if not response.is_success and response.status_code != 404:
             raise HTTPException(503, 'Could not delete your photos. Please try again.')
 
@@ -270,3 +301,214 @@ def _keep(entry: tuple[str, str, int], made: bytes) -> None:
         while _thumbs_bytes > THUMB_CACHE_BYTES:
             _old, dropped = _thumbs.popitem(last=False)
             _thumbs_bytes -= len(dropped)
+
+
+class SignedUrlUnavailable(Exception):
+    """Storage could not mint a signed URL right now; callers may fall back to proxying bytes."""
+
+
+class PhotoObjectMissing(Exception):
+    """Storage reported the object does not exist (e.g., an ungenerated thumbnail rendition or deleted photo)."""
+
+
+def _check_signed_key(key: str, owner: str) -> None:
+    """Verify ``key`` names a photo or kept thumbnail rendition inside ``owner``'s namespace."""
+    parts = key.split('/')
+    if not owner or len(parts) != 3 or parts[0] != owner or not _DRAFT_ID_RE.fullmatch(parts[1]):
+        raise HTTPException(404, 'Photo not found')
+    name = parts[2]
+    is_photo = len(name) == 36 and name.endswith('.jpg') and all(c in '0123456789abcdef' for c in name[:-4])
+    if not is_photo and not _RENDITION_RE.fullmatch(name):
+        raise HTTPException(404, 'Photo not found')
+
+
+def _is_missing_storage_object(response: httpx.Response) -> bool:
+    if response.status_code == 404:
+        return True
+    if response.status_code != 400:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    return str(body.get('statusCode') or '') == '404' or str(body.get('error') or '').lower() == 'not_found'
+
+
+def _mint_signed_url(key: str, token: str, *, ttl_seconds: int) -> tuple[str, float]:
+    """Call Supabase Storage's sign endpoint using the seller's own JWT."""
+    public_key = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
+    origin = os.environ.get('SUPABASE_URL', '').rstrip('/')
+    if not public_key or not origin:
+        raise SignedUrlUnavailable('Photo storage is not configured')
+    started = time.monotonic()
+    try:
+        response = _request(
+            'POST',
+            f'{origin}/storage/v1/object/sign/{BUCKET}/{key}',
+            headers={'Authorization': f'Bearer {token}', 'apikey': public_key, 'Content-Type': 'application/json'},
+            json={'expiresIn': ttl_seconds},
+            timeout=20,
+        )
+    except httpx.HTTPError:
+        raise SignedUrlUnavailable('Photo storage sign endpoint did not answer') from None
+    if _is_missing_storage_object(response):
+        raise PhotoObjectMissing()
+    if not response.is_success:
+        log.warning('Photo storage sign returned status %s', response.status_code)
+        raise SignedUrlUnavailable('Photo storage sign failed')
+    try:
+        payload = response.json()
+    except ValueError:
+        raise SignedUrlUnavailable('Photo storage sign returned invalid JSON') from None
+    path = str((payload if isinstance(payload, dict) else {}).get('signedURL') or '')
+    if not path.startswith(f'/object/sign/{BUCKET}/{key}?'):
+        raise SignedUrlUnavailable('Photo storage sign returned an unexpected path')
+    return f'{origin}/storage/v1{path}', started + ttl_seconds
+
+
+class _Sign:
+    """One in-flight Storage sign call; concurrent callers for the same photo wait here."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: tuple[str, float] | None = None
+        self.error: BaseException | None = None
+
+
+class SignedUrlCache:
+    """Bounded per-process cache of reusable signed Storage URLs, keyed by ``(owner, key)``.
+
+    Reusing the same signed URL across renders, tabs and devices keeps Cloudflare Smart CDN
+    cache keys warm instead of minting a fresh token per request. Entries are evicted on
+    delete and account deletion; a generation counter prevents an in-flight sign from
+    re-populating a key that was dropped concurrently.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = SIGNED_URL_CACHE_MAX,
+        ttl_seconds: int = SIGNED_URL_TTL_SECONDS,
+        min_remaining_seconds: int = SIGNED_URL_MIN_REMAINING_SECONDS,
+    ) -> None:
+        self.max_entries = max(1, max_entries)
+        self.ttl_seconds = max(60, ttl_seconds)
+        self.min_remaining_seconds = max(0, min_remaining_seconds)
+        self._entries: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+        self._signing: dict[tuple[str, str], _Sign] = {}
+        self._drop_epoch = 0
+        self._lock = threading.Lock()
+
+    def get_or_mint(self, owner: str, key: str, token: str) -> tuple[str, int]:
+        _check_signed_key(key, owner)
+        cache_key = (owner, key)
+        now = time.monotonic()
+        with self._lock:
+            kept = self._entries.get(cache_key)
+            if kept is not None:
+                url, expires_at = kept
+                remaining = expires_at - now
+                if remaining >= self.min_remaining_seconds:
+                    self._entries.move_to_end(cache_key)
+                    return url, max(1, int(remaining))
+                self._entries.pop(cache_key, None)
+            op = self._signing.get(cache_key)
+            leader = op is None
+            if op is None:
+                op = self._signing[cache_key] = _Sign()
+            epoch = self._drop_epoch
+        if not leader:
+            if not op.done.wait(SIGN_WAIT_SECONDS):
+                raise SignedUrlUnavailable('Timed out waiting for signed photo URL')
+            if op.error is not None:
+                raise op.error
+            if op.result is None:
+                raise SignedUrlUnavailable('Signed photo URL unavailable')
+            url, expires_at = op.result
+            return url, max(1, int(expires_at - time.monotonic()))
+        try:
+            url, expires_at = _mint_signed_url(key, token, ttl_seconds=self.ttl_seconds)
+            op.result = (url, expires_at)
+            with self._lock:
+                if self._drop_epoch == epoch:
+                    self._entries[cache_key] = (url, expires_at)
+                    self._entries.move_to_end(cache_key)
+                    while len(self._entries) > self.max_entries:
+                        self._entries.popitem(last=False)
+            return url, max(1, int(expires_at - time.monotonic()))
+        except BaseException as exc:
+            op.error = exc
+            raise
+        finally:
+            with self._lock:
+                self._signing.pop(cache_key, None)
+            op.done.set()
+
+    def drop(self, keys: Iterable[str]) -> None:
+        key_list = list(keys)
+        if not key_list:
+            return
+        with self._lock:
+            self._drop_epoch += 1
+            for key in key_list:
+                owner = key.split('/', 1)[0]
+                self._entries.pop((owner, key), None)
+
+    def drop_seller(self, owner: str) -> None:
+        if not owner:
+            return
+        with self._lock:
+            self._drop_epoch += 1
+            for cache_key in [entry for entry in self._entries if entry[0] == owner]:
+                self._entries.pop(cache_key, None)
+
+    def has(self, owner: str, key: str) -> bool:
+        _check_signed_key(key, owner)
+        now = time.monotonic()
+        with self._lock:
+            kept = self._entries.get((owner, key))
+            return kept is not None and (kept[1] - now) >= self.min_remaining_seconds
+
+
+_signed_urls = SignedUrlCache()
+
+
+def signed_url_cache() -> SignedUrlCache:
+    return _signed_urls
+
+
+def reset_signed_url_cache(
+    *,
+    max_entries: int = SIGNED_URL_CACHE_MAX,
+    ttl_seconds: int = SIGNED_URL_TTL_SECONDS,
+    min_remaining_seconds: int = SIGNED_URL_MIN_REMAINING_SECONDS,
+) -> SignedUrlCache:
+    """Replace the process signed-URL cache; tests use this to isolate runs and tune TTL/bounds."""
+    global _signed_urls
+    _signed_urls = SignedUrlCache(
+        max_entries=max_entries,
+        ttl_seconds=ttl_seconds,
+        min_remaining_seconds=min_remaining_seconds,
+    )
+    return _signed_urls
+
+
+def signed_url(key: str, token: str, *, owner: str) -> tuple[str, int]:
+    """Return a reused short-lived signed Storage URL for ``owner``'s photo or rendition."""
+    return signed_url_cache().get_or_mint(owner, key, token)
+
+
+def thumbnail_signed_url(key: str, size: int, token: str, *, owner: str) -> tuple[str, int] | None:
+    """Return a reused signed Storage URL for a kept thumbnail rendition if it exists in Storage.
+
+    Returns ``None`` for non-kept sizes, renditions not yet written to Storage, or when
+    Storage signing is temporarily unavailable, so the caller can fall back cleanly.
+    """
+    if size not in KEPT_THUMB_SIZES:
+        return None
+    try:
+        return signed_url(rendition_key(key, size), token, owner=owner)
+    except (PhotoObjectMissing, SignedUrlUnavailable):
+        return None
