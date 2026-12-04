@@ -1,1 +1,0 @@
-- Reduce stored hosted photo file sizes using optimized progressive JPEG encoding and a 2048px maximum dimension.
