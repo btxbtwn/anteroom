@@ -1,0 +1,1 @@
+- Added an external Google Cloud hosted watchdog (`deploy/gcp-watchdog/`) and Cloud Monitoring uptime alert setup for `#2373` so Fly OOM kills, Machine exits, failing health/readiness checks, and broken alert mail reach the operator from outside Fly.io.
