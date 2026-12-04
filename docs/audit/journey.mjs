@@ -5,6 +5,9 @@
 // Run against a sandbox only, after `cd anteroom && npm ci`:
 //   node docs/audit/journey.mjs local desktop <out-dir>     # ./sandbox.sh (UI 5174, API 4319)
 //   node docs/audit/journey.mjs hosted phone <out-dir>      # ./sandbox.sh --hosted (UI 5175, API 4320)
+// Sandboxes on other ports: set AUDIT_LOCAL_API, AUDIT_LOCAL_UI, AUDIT_HOSTED_API or
+// AUDIT_HOSTED_UI to a port number (always on 127.0.0.1; 4318, the real app, is refused).
+// AUDIT_BROWSER=webkit runs it in WebKit instead of Chromium.
 // It prints one JSON line with the result, timings and any page errors, and
 // saves a screenshot per step in <out-dir>. It lives outside e2e/ so the
 // browser suites never pick it up.
@@ -12,25 +15,33 @@ import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 
 const require = createRequire(new URL("../../anteroom/package.json", import.meta.url));
-const { chromium, devices } = require("@playwright/test");
+const playwright = require("@playwright/test");
 
 const [surface = "local", size = "desktop", out = "audit-shots"] = process.argv.slice(2);
 const hosted = surface === "hosted";
 const phone = size === "phone";
-const ui = hosted ? "http://127.0.0.1:5175" : "http://127.0.0.1:5174";
-const api = hosted ? "http://127.0.0.1:4320" : "http://127.0.0.1:4319";
+function port(name, fallback) {
+  const value = process.env[name] || fallback;
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) throw new Error(`${name} must be a port number, not ${value}`);
+  if (value === "4318") throw new Error(`${name} is 4318, the real Anteroom app; refusing to run`);
+  return `http://127.0.0.1:${value}`;
+}
+const ui = hosted ? port("AUDIT_HOSTED_UI", "5175") : port("AUDIT_LOCAL_UI", "5174");
+const api = hosted ? port("AUDIT_HOSTED_API", "4320") : port("AUDIT_LOCAL_API", "4319");
+const browserName = process.env.AUDIT_BROWSER || "chromium";
+if (!["chromium", "webkit"].includes(browserName)) throw new Error(`AUDIT_BROWSER must be chromium or webkit, not ${browserName}`);
 mkdirSync(out, { recursive: true });
 
 // Three solid-colour 1x1 PNGs: enough for an upload; the sandbox model never reads photos.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
 const photos = ["A", "B", "C"].map(name => ({ name: `${name}.png`, mimeType: "image/png", buffer: Buffer.from(PNG, "base64") }));
 
-const result = { surface: `${surface} ${size}`, timings: {}, errors: [] };
-const browser = await chromium.launch();
-const context = await browser.newContext(phone ? { ...devices["iPhone 13"] } : { viewport: { width: 1440, height: 900 } });
+const result = { surface: `${surface} ${size}`, browser: browserName, timings: {}, errors: [] };
+const browser = await playwright[browserName].launch();
+const context = await browser.newContext(phone ? { ...playwright.devices["iPhone 13"] } : { viewport: { width: 1440, height: 900 } });
 const page = await context.newPage();
 page.on("pageerror", error => result.errors.push(error.message));
-const shot = name => page.screenshot({ path: `${out}/${surface}-${size}-${name}.png` });
+const shot = name => page.screenshot({ path: `${out}/${surface}-${size}-${browserName}-${name}.png` });
 const since = start => Math.round(performance.now() - start);
 
 async function token(email) {
@@ -42,7 +53,7 @@ async function token(email) {
 
 try {
   const status = await (await fetch(`${api}/api/${hosted ? "health" : "status"}`)).json().catch(() => ({}));
-  if (!hosted && status.sandbox !== true) throw new Error(`${api} is not a sandbox; refusing to run`);
+  if (status.sandbox !== true) throw new Error(`${api} is not a sandbox; refusing to run`);
   if (hosted) {
     await page.goto(`${ui}/?sign-in`);
     await page.getByLabel("Email address").fill("alice@sandbox.test");
