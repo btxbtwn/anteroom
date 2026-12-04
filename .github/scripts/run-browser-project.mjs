@@ -33,9 +33,12 @@ export function mergeShardEvidence(directory, shardFiles) {
   }
 }
 
+const activeShardPids = new Set();
+
 function runAsync(args, env, timeoutMs = 40 * 60 * 1000) {
   return new Promise((resolvePromise) => {
     const child = spawn(args[0], args.slice(1), { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    if (child.pid) activeShardPids.add(child.pid);
     const chunks = [];
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
@@ -47,10 +50,12 @@ function runAsync(args, env, timeoutMs = 40 * 60 * 1000) {
     }, timeoutMs);
     child.on("error", (error) => {
       clearTimeout(timer);
+      if (child.pid) activeShardPids.delete(child.pid);
       resolvePromise({ status: null, signal: null, error, output: Buffer.concat(chunks).toString("utf8") });
     });
     child.on("close", (status, signal) => {
       clearTimeout(timer);
+      if (child.pid) activeShardPids.delete(child.pid);
       resolvePromise({
         status,
         signal: timedOut ? "TIMEOUT" : signal,
@@ -134,22 +139,37 @@ async function main() {
       { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "executed.json") });
   } else {
     const shardFiles = Array.from({ length: shardCount }, (_, index) => join(directory, `executed-shard-${index + 1}.json`));
-    const results = await Promise.all(shardFiles.map((shardFile, index) => {
-      const shard = index + 1;
-      return runAsync(
-        ["npm", "run", "e2e", "--", `--project=${project}`, `--shard=${shard}/${shardCount}`, "--workers=1",
-          `--output=${join(directory, "results", `shard-${shard}`)}`],
-        {
-          ...env,
-          ANTEROOM_PORT: ports[index].api,
-          ANTEROOM_WEB_PORT: ports[index].web,
-          ANTEROOM_SANDBOX_DIR: join(directory, `sandbox-data-${shard}`),
-          VITE_CACHE_DIR: join(directory, `vite-${shard}`),
-          PLAYWRIGHT_HTML_OUTPUT_DIR: join(directory, "report", `shard-${shard}`),
-          SANDBOX_BROWSER_EVIDENCE_FILE: shardFile,
-        },
-      );
-    }));
+    const stopActiveShards = (signal) => {
+      for (const pid of activeShardPids) {
+        try { process.kill(-pid, "SIGTERM"); }
+        catch { /* shard already exited */ }
+      }
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    };
+    process.once("SIGINT", stopActiveShards);
+    process.once("SIGTERM", stopActiveShards);
+    let results;
+    try {
+      results = await Promise.all(shardFiles.map((shardFile, index) => {
+        const shard = index + 1;
+        return runAsync(
+          ["npm", "run", "e2e", "--", `--project=${project}`, `--shard=${shard}/${shardCount}`, "--workers=1",
+            `--output=${join(directory, "results", `shard-${shard}`)}`],
+          {
+            ...env,
+            ANTEROOM_PORT: ports[index].api,
+            ANTEROOM_WEB_PORT: ports[index].web,
+            ANTEROOM_SANDBOX_DIR: join(directory, `sandbox-data-${shard}`),
+            VITE_CACHE_DIR: join(directory, `vite-${shard}`),
+            PLAYWRIGHT_HTML_OUTPUT_DIR: join(directory, "report", `shard-${shard}`),
+            SANDBOX_BROWSER_EVIDENCE_FILE: shardFile,
+          },
+        );
+      }));
+    } finally {
+      process.off("SIGINT", stopActiveShards);
+      process.off("SIGTERM", stopActiveShards);
+    }
     for (const [index, result] of results.entries()) {
       console.log(`--- ${project} shard ${index + 1}/${shardCount} ---`);
       if (result.output) process.stdout.write(result.output);
