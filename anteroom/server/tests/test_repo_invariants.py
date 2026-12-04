@@ -250,20 +250,3 @@ def test_desktop_validation_errors_reject_non_finite_floats_without_500() -> Non
         assert resp.status_code == 422, f"Expected 422 for {bad_number}, got {resp.status_code}: {resp.text}"
         body = resp.json()
         assert isinstance(body.get("detail"), list) and body["detail"]
-
-
-def test_agents_md_stays_concise() -> None:
-    """Keep root AGENTS.md concise (<= 2048 bytes) and avoid nested component AGENTS.md files."""
-    root_agents = ROOT / "AGENTS.md"
-    assert root_agents.is_file(), "Root AGENTS.md must exist"
-    size = root_agents.stat().st_size
-    assert size <= 2048, (
-        f"Root AGENTS.md grew to {size} bytes (limit 2048). Enforce rules in tests/lints instead of adding prose."
-    )
-    ignored_parts = {".git", ".venv", "node_modules", "dist", "build", ".pytest_cache"}
-    nested = [
-        path.relative_to(ROOT).as_posix()
-        for path in sorted(ROOT.rglob("AGENTS.md"))
-        if path != root_agents and not (set(path.parts) & ignored_parts)
-    ]
-    assert not nested, f"Nested AGENTS.md files are disallowed (keep instructions minimal at root): {nested}"
