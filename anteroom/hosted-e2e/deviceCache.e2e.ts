@@ -97,8 +97,14 @@ test("erases a previous seller's caches when their session ends while closed and
   }, login.user.id);
   expect(await thumbnailCaches(page)).toEqual([`anteroom-thumbnails:${login.user.id}`]);
 
-  // Simulate Alice's session expiring while the tab was closed: clear auth storage and reload fresh.
-  await page.evaluate(() => localStorage.clear());
+  // Simulate Alice's session expiring while the tab was closed. Keep browser preferences.
+  const clearedSession = await page.evaluate(() => {
+    const authKey = Object.keys(localStorage).find((key) => key.startsWith("sb-") && key.endsWith("-auth-token"));
+    if (!authKey) return false;
+    localStorage.removeItem(authKey);
+    return true;
+  });
+  expect(clearedSession).toBe(true);
   await page.goto("/?sign-in");
   await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await expect.poll(() => keptKeys(page)).toEqual([]);
