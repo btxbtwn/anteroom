@@ -6,6 +6,34 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1422 — 2026-12-04
+
+- Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
+
+## 0.1.1421 — 2026-12-04
+
+- Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
+
+## 0.1.1420 — 2026-12-04
+
+- Faster, more reliable internal releases and update checks; no change to how Anteroom works.
+
+## 0.1.1419 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1418 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1417 — 2026-12-04
+
+- Open `myanteroom.com` tabs now reconnect automatically when Anteroom Bridge installs or updates in Chrome, without needing a manual page refresh.
+
+## 0.1.1416 — 2026-12-04
+
+- Added an external Google Cloud hosted watchdog (`deploy/gcp-watchdog/`) and Cloud Monitoring uptime alert setup for `#2373` so Fly OOM kills, Machine exits, failing health/readiness checks, and broken alert mail reach the operator from outside Fly.io.
+
 ## 0.1.1415 — 2026-12-03
 
 - Cut repeated hosted shop refreshes during draft generation, marketplace jobs, and automated promotion rounds so open tabs stay responsive and use much less database bandwidth.

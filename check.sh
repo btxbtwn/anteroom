@@ -133,6 +133,9 @@ fi
 if component health; then
   run "Anteroom code health" bash -c "cd anteroom && '$PY' -m ruff check server && '$BIN/lint-imports' && '$PY' scripts/check-dead-code.py && '$PY' scripts/check-design.py"
   run "Anteroom types" bash -c "cd anteroom && CI=true '$PY' -m basedpyright"
+  if component source_contracts && ! component backend; then
+    run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
+  fi
 fi
 
 if component audit; then

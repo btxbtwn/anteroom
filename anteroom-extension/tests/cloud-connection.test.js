@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createCloudConnection, ORIGIN } = require('../background/cloud-connection');
+const { createCloudConnection, reinjectCloudTabs, ORIGIN } = require('../background/cloud-connection');
 const ALICE = '11111111-1111-4111-8111-111111111111';
 const BOB = '22222222-2222-4222-8222-222222222222';
 const REQUEST = '33333333-3333-4333-8333-333333333333';
@@ -150,4 +150,34 @@ test('an approval remembered before approvals expired must be given again', asyn
   await s.api.storage.local.set({ anteroom_cloud_approvals: { [ALICE]: { connectionId: REQUEST } } });
   assert.equal((await s.page('status')).state, 'disconnected');
   assert.equal((await s.page('connect')).state, 'pending');
+});
+
+test('reinjectCloudTabs injects top-frame hosted tabs in manifest order and tolerates closed tabs', async () => {
+  const calls = [];
+  const api = {
+    tabs: {
+      query: async filter => {
+        assert.deepEqual(filter, { url: `${ORIGIN}/*` });
+        return [
+          { id: 10, url: `${ORIGIN}/listings` },
+          { id: 11, url: 'https://evil.example/' },
+          { id: 12, url: `${ORIGIN}/settings` },
+          { id: 13, url: `${ORIGIN}/inventory` },
+        ];
+      },
+    },
+    scripting: {
+      executeScript: async opts => {
+        calls.push(opts);
+        if (opts.target.tabId === 12) throw new Error('No tab with id: 12');
+      },
+    },
+  };
+  const injected = await reinjectCloudTabs(api);
+  assert.equal(injected, 2);
+  assert.deepEqual(calls, [
+    { target: { tabId: 10, allFrames: false }, files: ['cloud-marketplace-protocol.js', 'content-scripts/cloud-connection.js'] },
+    { target: { tabId: 12, allFrames: false }, files: ['cloud-marketplace-protocol.js', 'content-scripts/cloud-connection.js'] },
+    { target: { tabId: 13, allFrames: false }, files: ['cloud-marketplace-protocol.js', 'content-scripts/cloud-connection.js'] },
+  ]);
 });
