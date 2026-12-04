@@ -11,6 +11,9 @@ from PIL import Image, ImageOps
 MAX_PIXELS = 50_000_000
 FORMATS = frozenset({'JPEG', 'MPO', 'PNG', 'WEBP', 'HEIF', 'HEIC'})
 DEFAULT_DECODE_CONCURRENCY = 2
+# Balanced stored JPEG quality for hosted photos: visually lossless while
+# keeping headroom for downstream marketplace re-compression and cutting byte size ~40-60%.
+NORMALIZED_JPEG_QUALITY = 84
 
 
 def _decode_concurrency() -> int:
@@ -64,14 +67,22 @@ def decode(data: bytes, *, max_side: int | None = None) -> tuple[Image.Image, tu
             raise ValueError('not a valid image') from exc
 
 
-def normalized_jpeg(data: bytes, *, max_side: int) -> tuple[bytes, int, int]:
-    """A JPEG at most ``max_side`` px on a side, flattened onto white, without EXIF or location data."""
+def normalized_jpeg(
+    data: bytes,
+    *,
+    max_side: int,
+    quality: int = NORMALIZED_JPEG_QUALITY,
+) -> tuple[bytes, int, int]:
+    """An optimized progressive JPEG at most ``max_side`` px on a side, flattened onto white, without EXIF or location data."""
     image, _size = decode(data, max_side=max_side)
-    rgba = image.convert('RGBA')
-    result = Image.new('RGB', rgba.size, 'white')
-    result.paste(rgba, mask=rgba.getchannel('A'))
+    if image.mode == 'RGB':
+        result = image
+    else:
+        rgba = image.convert('RGBA')
+        result = Image.new('RGB', rgba.size, 'white')
+        result.paste(rgba, mask=rgba.getchannel('A'))
     output = io.BytesIO()
-    result.save(output, format='JPEG', quality=90)
+    result.save(output, format='JPEG', quality=quality, optimize=True, progressive=True)
     return output.getvalue(), result.width, result.height
 
 

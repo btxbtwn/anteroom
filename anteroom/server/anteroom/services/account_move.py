@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.config import DATA_DIR, HOSTED_URL
 from anteroom.services.hosted_limits import BODY_RECEIVE_SECONDS
+from anteroom.services.hosted_photos import MAX_SIDE as HOSTED_PHOTO_SIDE
 
 BATCH_ROWS = 200
 BATCH_BYTES = 2 * 1024 * 1024
@@ -333,7 +334,7 @@ def local_secrets(slots) -> dict:
 
 
 PHOTO_UPLOADS = 4
-PHOTO_SIDE = 2400
+PHOTO_SIDE = HOSTED_PHOTO_SIDE
 
 
 def shrink(data: bytes) -> bytes:

@@ -11,7 +11,7 @@ import warnings
 import pytest
 from PIL import Image
 
-from anteroom.services import ebay_actions, photos, safe_fetch
+from anteroom.services import ebay_actions, hosted_photos, photos, safe_fetch
 from anteroom.services.photo_store import LocalPhotoStore
 
 
@@ -57,10 +57,10 @@ def test_a_hosted_upload_is_stored_as_a_bounded_jpeg(monkeypatch):
     monkeypatch.setattr("anteroom.services.service_context.current", lambda: object())
     meta = photos.process_bytes(_png(4000, 3000, "RGBA"), "big.png", "image/png", collection_id="c1")
     assert meta["mime_type"] == "image/jpeg"
-    assert max(meta["width"], meta["height"]) == 2400
+    assert max(meta["width"], meta["height"]) == hosted_photos.MAX_SIDE
     with Image.open(io.BytesIO(kept[meta["stored_filename"]])) as image:
         assert image.format == "JPEG"
-        assert max(image.size) == 2400
+        assert max(image.size) == hosted_photos.MAX_SIDE
 
 
 def test_an_ebay_decompression_bomb_is_a_422(monkeypatch):
