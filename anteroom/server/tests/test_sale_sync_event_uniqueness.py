@@ -23,9 +23,8 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 PREVIOUS_HEAD = "c4ae31f62b90"
 
 
-def test_two_sessions_record_one_delist_outcome(migration_engine):  # noqa: F811
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "head")
+def test_two_sessions_record_one_delist_outcome(migrated_engine):
+    engine = migrated_engine
     ready_to_insert = Barrier(2, timeout=10)
     hosted = engine.dialect.name == "postgresql"
     owner = "a3fdd683-638b-4e6e-8a05-8358ac2f2bc4" if hosted else LOCAL_USER_ID
@@ -54,9 +53,8 @@ def test_two_sessions_record_one_delist_outcome(migration_engine):  # noqa: F811
         assert rows[0].user_id == owner
 
 
-def test_two_initial_quantity_plans_dispatch_once(migration_engine, monkeypatch):  # noqa: F811
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "head")
+def test_two_initial_quantity_plans_dispatch_once(migrated_engine, monkeypatch):
+    engine = migrated_engine
     with Session(engine) as db:
         db.add(Conversation(id="draft", title="In stock"))
         db.flush()

@@ -1,0 +1,1 @@
+- Speed up database verification during releases by reusing the pre-migrated test template across the remaining hosted test suites.
