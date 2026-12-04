@@ -35,6 +35,13 @@ function claimNativeOperation(scope, id) {
   return operation;
 }
 
+// Claims after the stored Bridge config is read, so a restarted worker pins the
+// seller's current config (kill-switches, versions) rather than bundled defaults.
+async function claimNativeOperationReady(scope, id) {
+  if (typeof hydrateBridgeConfig === 'function') await hydrateBridgeConfig();
+  return claimNativeOperation(scope, id);
+}
+
 function releaseNativeOperation(operation) {
   if (operation && nativeOperations.get(operation.scope) === operation) nativeOperations.delete(operation.scope);
 }
@@ -246,7 +253,7 @@ async function handleNativeMarketplaceMessage(msg, reply = result => sendBrowser
     if (!stored && msg.payload.context?.draft_url) stored = { finished: false, context: msg.payload.context };
     if (stored && !stored.context && msg.payload.context) stored = { ...stored, context: msg.payload.context };
     const recovery = stored?.context && (!stored.finished || (!stored.result?.ok && !stored.result?.safe_to_retry))
-      ? claimNativeOperation(stored.context.marketplace, operationId) : null;
+      ? await claimNativeOperationReady(stored.context.marketplace, operationId) : null;
     if (recovery) {
       try {
         const recovered = await recoverNativeMarketplace({ ...stored.context, ...msg.payload.context,
@@ -265,7 +272,7 @@ async function handleNativeMarketplaceMessage(msg, reply = result => sendBrowser
     // A finished Depop publish used to keep only the draft link. Read the public product before answering.
     if (stored?.finished && stored.result?.ok && stored.result.state === 'published' && stored.context?.marketplace === 'depop'
         && !stored.result.listing_url && stored.publish_job_id) {
-      const reading = claimNativeOperation('depop', operationId);
+      const reading = await claimNativeOperationReady('depop', operationId);
       if (reading) try {
         const status = await depopApiAction('publish_status', {
           ...stored.context, ...msg.payload.context, publish_job_id: stored.publish_job_id,
@@ -286,7 +293,7 @@ async function handleNativeMarketplaceMessage(msg, reply = result => sendBrowser
     return;
   }
   const marketplace = msg.payload.marketplace;
-  const operation = claimNativeOperation(msg.payload.action === 'delete_for_relist' ? '*' : marketplace, operationId);
+  const operation = await claimNativeOperationReady(msg.payload.action === 'delete_for_relist' ? '*' : marketplace, operationId);
   if (!operation) {
     reply(nativeRefusal(nativeOperations.has('*')
       ? 'Another automation job is running.' : `Another ${marketplaceLabel(marketplace)} action is running.`));

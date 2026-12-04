@@ -581,7 +581,7 @@ async function handleMarketplacePromotion(msg, respond = result => sendBrowserRe
     respond(await checkMarketplacePromotion(payload));
     return;
   }
-  const operation = claimNativeOperation('*', `promotion-${payload.action_id || payload.request_id || ''}`);
+  const operation = await claimNativeOperationReady('*', `promotion-${payload.action_id || payload.request_id || ''}`);
   if (!operation) {
     respond(marketplaceFailure(marketplaceError('Another automation job is running.'), true));
     return;

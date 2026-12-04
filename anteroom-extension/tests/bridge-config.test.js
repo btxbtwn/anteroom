@@ -185,6 +185,37 @@ test('worker pins config per operation, enforces kill-switches before fetch, and
   assert.equal(fetchCalled, false);
 });
 
+test('a restarted worker reads the stored config before pinning an operation, even for concurrent claims', async () => {
+  const c = loadWorker();
+  const nowS = Math.floor(Date.now() / 1000);
+  const stored = {
+    rev: 5, exp: nowS + 3600, min_bridge: null, max_bridge: null,
+    cfg: { ...baseClaims(nowS).cfg, disabled_marketplaces: ['depop'] },
+  };
+  let reads = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  c.chrome.storage.local.get = async key => {
+    reads += 1;
+    await gate;
+    return key === 'anteroom_bridge_config' ? { [key]: stored } : {};
+  };
+  let fetchCalled = false;
+  c.fetch = async () => { fetchCalled = true; return reply(200, {}); };
+
+  const claims = [c.claimNativeOperationReady('depop', 'op-cold'), c.claimNativeOperationReady('poshmark', 'op-cold-2')];
+  release();
+  const [depop, poshmark] = await Promise.all(claims);
+  assert.equal(reads, 1);
+  assert.deepEqual([...depop.config.disabled_marketplaces], ['depop']);
+  assert.equal(poshmark.config.poshmark.pm_version, '2026.44.00');
+  await assert.rejects(
+    () => c.marketplaceFetch('https://webapi.depop.com/api/v2/test', { marketplace: 'depop', step: 'test', deadline: Date.now() + 5000 }),
+    error => error.code === 'rejected' && /paused/i.test(error.message),
+  );
+  assert.equal(fetchCalled, false);
+});
+
 test('refresh() fetches signed token, tolerates offline errors, and expired rev still blocks downgrade', async () => {
   const signer = await configSigner();
   let nowMs = 1_800_000_000_000;

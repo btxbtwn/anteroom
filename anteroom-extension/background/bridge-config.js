@@ -111,7 +111,7 @@
     let importedKey = null;
     let cachedRecord = null;
     let highestRev = 0;
-    let hydrated = false;
+    let hydrated = null;
     let tail = Promise.resolve();
 
     function currentVersion() {
@@ -126,9 +126,13 @@
       return Boolean(validateConfigObject(record.cfg));
     }
 
-    async function hydrate() {
-      if (hydrated) return cachedRecord;
-      hydrated = true;
+    // One shared read: concurrent cold-start callers all wait for the stored record.
+    function hydrate() {
+      hydrated ||= load();
+      return hydrated;
+    }
+
+    async function load() {
       try {
         const stored = (await api?.storage?.local?.get?.(STORAGE_KEY))?.[STORAGE_KEY];
         if (stored && Number.isSafeInteger(stored.rev) && stored.rev > highestRev) {
@@ -244,7 +248,7 @@
       const cfg = validateConfigObject(raw);
       if (!cfg) throw new Error('Invalid test Bridge config');
       cachedRecord = { rev: 999999, exp: Math.floor(now() / 1000) + 3600, min_bridge: null, max_bridge: null, cfg };
-      hydrated = true;
+      hydrated = Promise.resolve(cachedRecord);
       return cfg;
     }
 
