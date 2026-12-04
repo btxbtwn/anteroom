@@ -4,13 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChromeBridge } from "../app/chromeBridge";
 
-const { status, startChromeRelay, stopRelay } = vi.hoisted(() => ({
+const { status, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
   status: vi.fn(),
+  markLiveBridge: vi.fn(),
   startChromeRelay: vi.fn(),
   stopRelay: vi.fn(),
 }));
 vi.mock("../api/cloudExtension", () => ({
   cloudExtension: () => ({ status, connect: vi.fn(), disconnect: vi.fn() }),
+  markLiveBridge,
 }));
 vi.mock("./chromeRelay", async (original) => ({
   ...await original<typeof import("./chromeRelay")>(),
@@ -96,6 +98,7 @@ it("rechecks Chrome immediately when a newly injected Bridge announces ready on 
     }));
     await Promise.resolve();
   });
+  expect(markLiveBridge).toHaveBeenCalledTimes(1);
   expect(status).toHaveBeenCalledTimes(2);
   expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
 });

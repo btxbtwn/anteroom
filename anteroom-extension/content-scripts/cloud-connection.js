@@ -52,7 +52,7 @@
     }
     function respond(result) {
       if (cloudSession) {
-        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId,
+        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
           ok: result?.ok === true, state: result?.state === 'pending' ? 'pending' : 'unavailable',
           ...(typeof result?.error === 'string' ? { error: result.error.slice(0, 200) } : {}) }, ORIGIN);
         return;
@@ -61,7 +61,7 @@
         // The Bridge's reply goes to the hosted API, which records what the marketplace did.
         const reply = result?.ok ? CloudMarketplaceProtocol.reply(result.reply) : null;
         const code = ['not_connected', 'invalid_input', 'account_changed'].includes(result?.error_code) ? result.error_code : 'unavailable';
-        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId,
+        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
           ok: Boolean(reply), ...(reply ? { reply } : { error_code: code }) }, ORIGIN);
         return;
       }
@@ -69,11 +69,11 @@
         const changed = accountId !== data.accountId;
         const form = !changed && result?.ok ? CloudMarketplaceProtocol.form(result.form) : null;
         const code = changed ? 'account_changed' : ['not_connected', 'invalid_input', 'account_changed', 'busy', 'signed_out', 'challenge', 'rate_limited', 'schema_drift', 'network'].includes(result?.error_code) ? result.error_code : 'unavailable';
-        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId,
+        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
           ok: Boolean(form), ...(form ? { form } : { error_code: code }) }, ORIGIN);
         return;
       }
-      window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId,
+      window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
         ok: result?.ok === true, state: ['connected', 'disconnected', 'pending'].includes(result?.state) ? result.state : 'unavailable',
         extensionVersion: typeof result?.extensionVersion === 'string' ? result.extensionVersion.slice(0, 30) : '', supportedActions: Array.isArray(result?.supportedActions) ? result.supportedActions.filter(action => ['poshmark.form.read', 'marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts', 'marketplace.signed_commands', 'marketplace.cloud_connect'].includes(action)) : [] }, ORIGIN);
     }

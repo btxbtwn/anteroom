@@ -163,6 +163,7 @@ test('a relayed command the Bridge will not take is refused at once instead of l
   assert.equal(s.sent.length, 1);
   const [reply] = s.replies.at(-1);
   assert.equal(reply.requestId, relay.requestId);
+  assert.equal(reply.live, true);
   assert.equal(reply.ok, false);
   assert.equal(reply.error_code, 'invalid_input');
 });

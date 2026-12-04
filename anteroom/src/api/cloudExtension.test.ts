@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RELAY_CAPABILITIES } from "../cloud/chromeRelay";
-import { cloudExtension } from "./cloudExtension";
+import { cloudExtension, markLiveBridge } from "./cloudExtension";
 const ORIGIN = "https://myanteroom.com";
 const ACCOUNT = { id: "11111111-1111-4111-8111-111111111111", email: "alice@example.com", access_token: "never-forward-this" };
 function channel(origin = ORIGIN) {
@@ -68,23 +68,48 @@ describe("cloud extension transport", () => {
   });
   it("lets a live Bridge reply beat a bare unavailable reply from an invalidated pre-update script", async () => {
     const c = channel();
+    markLiveBridge(c.target);
     const pending = cloudExtension(ACCOUNT, c.target).status();
     c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
-    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] } });
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, live: true, ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] } });
     await expect(pending).resolves.toEqual({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
     expect(c.listeners.size).toBe(0);
     expect(c.timers.size).toBe(0);
   });
-  it("falls back to a bare unavailable reply at the request deadline when no live Bridge replies", async () => {
+  it("falls back to a bare unavailable reply at the request deadline when a previously live Bridge disappears", async () => {
     const c = channel();
+    markLiveBridge(c.target);
     const pending = cloudExtension(ACCOUNT, c.target).status();
     c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] } });
     expect(c.delays).toEqual([2000]);
     for (const timer of c.timers.values()) timer();
     await expect(pending).resolves.toEqual({ ok: false, state: "unavailable", extensionVersion: "", supportedActions: [] });
   });
+  it("resolves immediately when a live Bridge itself reports unavailable on a long marketplace command", async () => {
+    const c = channel();
+    markLiveBridge(c.target);
+    const pending = cloudExtension(ACCOUNT, c.target).runMarketplaceCommand(
+      { type: "marketplace.sales_history", job_id: null, message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
+      [],
+    );
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, live: true, ok: false, error_code: "unavailable" } });
+    await expect(pending).resolves.toEqual({ ok: false, error: "Chrome did not finish this action.", error_code: "uncertain" });
+    expect(c.timers.size).toBe(0);
+    expect(c.listeners.size).toBe(0);
+  });
+  it("resolves immediately when no live Bridge is marked on the window", async () => {
+    const c = channel();
+    const pending = cloudExtension(ACCOUNT, c.target).runMarketplaceCommand(
+      { type: "marketplace.execute", job_id: "job-1", message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
+      [],
+    );
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: false, error_code: "unavailable" } });
+    await expect(pending).resolves.toEqual({ ok: false, error: "Chrome did not finish this action.", error_code: "uncertain" });
+    expect(c.timers.size).toBe(0);
+  });
   it("preserves the full command deadline when a stale pre-update script replies unavailable before a slow live write finishes", async () => {
     const c = channel();
+    markLiveBridge(c.target);
     const pending = cloudExtension(ACCOUNT, c.target).runMarketplaceCommand(
       { type: "marketplace.execute", job_id: "job-1", message_id: "a".repeat(32), payload: { request_id: "a".repeat(32) } },
       [],
@@ -93,7 +118,7 @@ describe("cloud extension transport", () => {
     // Must not start a shorter grace timer that would cut off a multi-second marketplace write.
     expect(c.delays).toEqual([290_000]);
     expect(c.timers.size).toBe(1);
-    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, ok: true, reply: { ok: true, listing_id: "live-1" } } });
+    c.reply({ data: { source: "anteroom-extension", version: 1, requestId: c.sent[0].data.requestId, live: true, ok: true, reply: { ok: true, listing_id: "live-1" } } });
     await expect(pending).resolves.toEqual({ ok: true, listing_id: "live-1" });
     expect(c.timers.size).toBe(0);
     expect(c.listeners.size).toBe(0);

@@ -44,6 +44,13 @@ function toConnection(data: Record<string, unknown>): CloudConnection {
     extensionVersion: typeof data.extensionVersion === "string" ? data.extensionVersion.slice(0, 30) : "",
     supportedActions: Array.isArray(data.supportedActions) ? data.supportedActions.filter((item): item is string => typeof item === "string" && BRIDGE_ACTIONS.includes(item)) : [] };
 }
+// Windows where a 0.2.112+ Bridge content script is active (either via its
+// `ready` announcement or a `live: true` reply). Only on those windows can a
+// bare `unavailable` without `live: true` come from a stale pre-0.2.112 script.
+const liveBridgeChannels = new WeakSet<Window>();
+export function markLiveBridge(channel: Window = window): void {
+  liveBridgeChannels.add(channel);
+}
 export function cloudExtension(account: BrowserAccount, channel: Window = window) {
   function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect",
     listing?: Record<string, string | number | null>, relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
@@ -60,6 +67,8 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
       const listener = (event: MessageEvent) => {
         const data = event.data;
         if (event.source !== channel || event.origin !== ORIGIN || data?.source !== "anteroom-extension" || data.version !== 1 || data.requestId !== requestId) return;
+        const fromLiveBridge = data.live === true;
+        if (fromLiveBridge) liveBridgeChannels.add(channel);
         let payload: Record<string, unknown>;
         let bareUnavailable = false;
         if (action === "cloud_session_connect") {
@@ -76,16 +85,19 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
           payload = { ...connection };
           bareUnavailable = !connection.ok && connection.state === "unavailable" && !connection.extensionVersion;
         }
-        if (bareUnavailable) {
-          // Hold bare unavailable replies from an invalidated pre-update content script
-          // until the operation's own deadline so a slower live Bridge reply still wins.
+        if (bareUnavailable && !fromLiveBridge && liveBridgeChannels.has(channel)) {
+          // Ignore bare unavailable replies from an invalidated pre-0.2.112 content script
+          // while a live 0.2.112+ Bridge is active on this window, preserving the operation deadline.
           fallback = payload;
           return;
         }
         finish(payload);
       };
       const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000 : action === "poshmark_form" ? 35000 : 2000;
-      const timer = channel.setTimeout(() => finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" }), timeout);
+      const timer = channel.setTimeout(() => {
+        liveBridgeChannels.delete(channel);
+        finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" });
+      }, timeout);
       channel.addEventListener("message", listener);
       channel.postMessage({ source: "anteroom-cloud", version: 1, requestId, action, accountId: account.id,
         ...(action === "connect" || action === "cloud_session_connect" ? { email: account.email } : {}),

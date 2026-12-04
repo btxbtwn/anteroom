@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { cloudExtension, type BrowserAccount, type CloudConnection } from "../api/cloudExtension";
+import { cloudExtension, markLiveBridge, type BrowserAccount, type CloudConnection } from "../api/cloudExtension";
 import { ChromeBridgeContextProvider, type ChromeBridge } from "../app/chromeBridge";
 import { HOSTED_ORIGIN as ORIGIN } from "../lib/macApp";
 import { chromeNotice } from "./chromeNotice";
@@ -33,6 +33,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { source?: unknown; version?: unknown; event?: unknown } | null;
       if (event.source === window && event.origin === ORIGIN && data?.source === "anteroom-extension" && data.version === 1 && data.event === "ready") {
+        markLiveBridge(window);
         check();
       }
     };
