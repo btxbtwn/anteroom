@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1421 — 2026-12-04
+
+- Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
+
 ## 0.1.1420 — 2026-12-04
 
 - Faster, more reliable internal releases and update checks; no change to how Anteroom works.

@@ -1,1 +1,0 @@
-- Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
