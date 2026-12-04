@@ -147,6 +147,9 @@ interface EditorField {
   optionHelp?: Record<string, string>;
 }
 
+const INVENTORY_FIELDS = ["sku", "cost", "quantity"];
+const isInventoryField = (field: EditorField) => INVENTORY_FIELDS.includes(field.key);
+
 function reloadFailureMessage(market: string, error: unknown): string {
   const detail = error instanceof Error ? error.message.trim() : "";
   const name = marketplaceName(market);
@@ -313,6 +316,19 @@ export function ListingEditor({
           ? vendooRail({ convId, conversation, title: String(listing.title || conversation?.title || "Listing"),
             generation: runtime.features.has("generation"), saving: editState.saving, generating, onCleared })
           : {
+            railInventory: <StructuredEditor
+              convId={convId}
+              listing={listing}
+              revisionId={data?.current_revision_id}
+              tab="general"
+              generating={generating}
+              target={reviewTab === "forms" && editTab !== "general" ? null : fieldTarget}
+              onAskChat={askChat}
+              saving={unsaved}
+              agentLocks={activity?.locked_fields}
+              onChange={edits.save}
+              inventoryLabels={<ItemDetails convId={convId} part="labels" garmentHint={garmentHint} manualCost={listing.cost} />}
+            />,
             railActions: runtime.features.has("generation") ? <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} /> : undefined,
             railFavorite: conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined,
             railMenuItems: <MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
@@ -358,9 +374,10 @@ export function ListingEditor({
             saving={unsaved}
             agentLocks={activity?.locked_fields}
             onChange={edits.save}
+            inventoryInRail={!vendoo}
             generalSections={{
               measurements: <ItemDetails convId={convId} part="measurements" garmentHint={garmentHint} />,
-              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} manualCost={listing.cost} />,
+              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} manualCost={listing.cost} labelsInRail={!vendoo} />,
             }}
           />
           {/* Past versions are a look-back, so they close the form instead of crowding its header. */}
@@ -541,6 +558,8 @@ export function StructuredEditor({
   onAskChat,
   agentLocks = NO_AGENT_LOCKS,
   generalSections,
+  inventoryLabels,
+  inventoryInRail = false,
 }: {
   convId: string;
   listing: ListingData;
@@ -555,6 +574,8 @@ export function StructuredEditor({
   agentLocks?: string[];
   /** The seller's own General sections: measurements after the item's details, notes last. */
   generalSections?: { measurements: React.ReactNode; notes: React.ReactNode };
+  inventoryLabels?: React.ReactNode;
+  inventoryInRail?: boolean;
 }) {
   const runtime = useWorkspaceRuntime();
   const formRef = React.useRef<HTMLFieldSetElement>(null);
@@ -565,6 +586,10 @@ export function StructuredEditor({
   };
   const vendoo = useListingMode().data?.listing_mode === "vendoo";
   const nativeTab = !vendoo && DIRECT_FORM_MARKETS.has(tab);
+  const inventoryOnly = Boolean(inventoryLabels);
+  // Native marketplace forms can use the same key, including a bare "quantity".
+  const fieldIdPrefix = inventoryOnly ? "inventory-field" : "listing-field";
+  const showsCost = tab === "general" && !inventoryInRail;
   const { data: pricingRules } = useQuery({
     queryKey: ["settings-pricing-rules"],
     queryFn: api.settings.pricingRules,
@@ -612,7 +637,7 @@ export function StructuredEditor({
   const formsQuery = useQuery({
     queryKey: ["listing-fields", convId],
     queryFn: ({ signal }) => api.listings.fields(convId, { signal }),
-    enabled: !nativeTab,
+    enabled: !nativeTab && !inventoryOnly,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     placeholderData: (previous) => previous,
@@ -621,34 +646,35 @@ export function StructuredEditor({
   const dropdownQuery = useQuery({
     queryKey: ["catalog-dropdown-options"],
     queryFn: api.catalog.dropdownOptions,
-    enabled: !nativeTab,
+    enabled: !nativeTab && !inventoryOnly,
     staleTime: Infinity,
   });
   const { data: dropdownOptions } = dropdownQuery;
   const { data: inventoryLocation } = useQuery({
     queryKey: ["settings-ebay-inventory-location"],
     queryFn: api.settings.ebayInventoryLocation,
+    enabled: !inventoryOnly,
     staleTime: 30_000,
   });
   const { data: packageDefault } = useQuery({
     queryKey: ["settings-package-dimensions"],
     queryFn: api.settings.packageDimensions,
-    enabled: tab === "general",
+    enabled: tab === "general" && !inventoryOnly,
   });
   const { data: labelCostData } = useQuery({
     queryKey: LABEL_COSTS_QUERY_KEY,
     queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
-    enabled: tab === "general",
+    enabled: showsCost,
   });
   const { data: itemConv } = useQuery({
     queryKey: ["conversation", convId],
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
-    enabled: tab === "general",
+    enabled: showsCost,
   });
   const { data: boxData } = useQuery({
     queryKey: BOXES_QUERY_KEY,
     queryFn: api.boxes.list,
-    enabled: tab === "general",
+    enabled: showsCost,
   });
   const { data: savedDefaults } = useQuery({
     queryKey: ["settings-listing-defaults"],
@@ -703,9 +729,12 @@ export function StructuredEditor({
       if (nativeTab && !nativeQuery.data) return [];
       const source = nativeTab ? (nativeQuery.data ? [nativeQuery.data] : []) : forms?.forms;
       const built = fieldsForMarketplaceForm(listing, tab, source);
+      const visible = tab === "general" && (inventoryOnly || inventoryInRail)
+        ? built.filter((field) => isInventoryField(field) === inventoryOnly)
+        : built;
       const rows = nativeTab
-        ? nativeEditorDependencies(built, listing)
-        : withDropdownOptions(built, tab, dropdownOptions?.forms);
+        ? nativeEditorDependencies(visible, listing)
+        : withDropdownOptions(visible, tab, dropdownOptions?.forms);
       const fallback = inventoryLocation?.location || "";
       const packageHint = tab === "general" && packageDefault
         ? `${packageDefault.length}x${packageDefault.width}x${packageDefault.height}` : "";
@@ -724,7 +753,7 @@ export function StructuredEditor({
         return field;
       });
     },
-    [nativeTab, nativeQuery.data, forms, listing, tab, dropdownOptions?.forms, inventoryLocation?.location, packageDefault, savedDefaults?.defaults],
+    [nativeTab, nativeQuery.data, forms, listing, tab, dropdownOptions?.forms, inventoryLocation?.location, packageDefault, savedDefaults?.defaults, inventoryOnly, inventoryInRail],
   );
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});
   // The seller's open or closed choice for "Show more" and "See … options". A saved value starts open.
@@ -750,11 +779,11 @@ export function StructuredEditor({
   // until the seller folds it again.
   const [moreToggle, setMoreToggle] = React.useState<{ open: boolean; sequence?: number }>({ open: false });
   const targetFolded = React.useMemo(() => {
-    if (!target || tab !== "general") return false;
+    if (!target || tab !== "general" || inventoryOnly) return false;
     const key = matchingEditorField(fields, target.field) ?? rowForField(tab, target.field, fields);
     return Boolean(key && generalFormSections(fields).find((section) => section.id === GENERAL_FOLDED_SECTION)
       ?.fields.some((field) => field.key === key));
-  }, [target, tab, fields]);
+  }, [target, tab, fields, inventoryOnly]);
   const moreOpen = targetFolded && moreToggle.sequence !== target?.sequence ? true : moreToggle.open;
   const setMoreOpen = (open: boolean) => setMoreToggle({ open, sequence: target?.sequence });
 
@@ -776,11 +805,11 @@ export function StructuredEditor({
   }, [listing, tab, fields, drafts, rulesEnabled]);
 
   const itemCostInfo = React.useMemo(() => {
-    if (tab !== "general") return null;
+    if (!showsCost) return null;
     const noteLabels = splitLabels(parseItemNotes(itemConv?.notes ?? null).vendooLabels);
     const box = (boxData?.boxes ?? []).find((row) => row.id === itemConv?.box_id);
     return resolveItemLabelCost(noteLabels, formFieldText(local["cost"]), box?.cost_per_piece, labelCostData?.pools ?? []);
-  }, [tab, itemConv?.notes, itemConv?.box_id, boxData?.boxes, labelCostData?.pools, local]);
+  }, [showsCost, itemConv?.notes, itemConv?.box_id, boxData?.boxes, labelCostData?.pools, local]);
 
   const fieldDefault = (field: EditorField) => {
     if (!field.saveAsDefault || field.locked) return null;
@@ -1015,8 +1044,14 @@ export function StructuredEditor({
   const staleRulePrice = nativeTab && rulesEnabled && nativeQuery.isError && renderedFields.some(
     (field) => field.native && field.defaultValue !== undefined && marketplacePriceFollowsGeneral(listing, field, tab),
   );
-  const sections = React.useMemo(() => pageLayout ? nativeFormSections(renderedFields)
-    : tab === "general" ? generalFormSections(renderedFields) : groupFieldsIntoSections(renderedFields), [pageLayout, tab, renderedFields]);
+  const sections = React.useMemo(() => {
+    if (inventoryOnly) {
+      const stockFields = INVENTORY_FIELDS.flatMap((key) => renderedFields.filter((field) => field.key === key));
+      return [{ id: "inventory-details", title: "", fields: stockFields }];
+    }
+    return pageLayout ? nativeFormSections(renderedFields)
+      : tab === "general" ? generalFormSections(renderedFields) : groupFieldsIntoSections(renderedFields);
+  }, [inventoryOnly, pageLayout, tab, renderedFields]);
   const targetKey = target && (matchingEditorField(renderedFields, target.field) ?? rowForField(tab, target.field, renderedFields));
   const targetReveal = targetKey && renderedFields.find((field) => field.key === targetKey)?.reveal;
   const targetSection = targetReveal
@@ -1093,7 +1128,7 @@ export function StructuredEditor({
     && !["inventory", "variations", "boolean", "textarea"].includes(String(f.type))
     && fieldLeaf(f.key) !== "description";
   const control = (f: EditorField, tools: React.ReactNode) => {
-    const id = `listing-field-${f.key}`;
+    const id = `${fieldIdPrefix}-${f.key}`;
     const locked = Boolean(disabled || f.locked || agentFieldLocked(f.key, agentLocks));
     // A format or shipping change narrows the choices. Show the choice that fits
     // now when the typed value belonged to the previous set.
@@ -1287,7 +1322,7 @@ export function StructuredEditor({
   return (
     // Keyed by tab so switching marketplaces rebuilds the form instead of reusing rows.
     <fieldset ref={formRef} key={tab} disabled={disabled} aria-busy={disabled || undefined}
-      aria-label={`${marketplaceName(tab)} listing fields`} className="@container flex min-w-0 flex-col border-0 p-0">
+      aria-label={inventoryLabels ? "Inventory details" : `${marketplaceName(tab)} listing fields`} className="@container flex min-w-0 flex-col border-0 p-0">
       {showReload && <div className="flex justify-end py-2">
         <Button size="xs" variant="ghost" disabled={disabled || saving || hasDrafts || !revisionId || reloadFields.isPending || autoReloadingMarket !== null}
           onClick={() => { if (revisionId) reloadFields.mutate({ market: tab, revision: revisionId }); }}>
@@ -1332,6 +1367,8 @@ export function StructuredEditor({
             {/* Pair short fields when the editor itself has room, including beside a sidebar. */}
             <div className={cn("grid min-w-0 grid-cols-1 gap-x-4 gap-y-3", nativeTab ? "@xl:grid-cols-12" : "@xl:grid-cols-2")}>
               {pageLayout && section.fields[0]?.sectionHelp && <p className="col-span-full text-muted-foreground text-xs">{section.fields[0].sectionHelp}</p>}
+              {inventoryLabels && !visible.some((field) => field.key === "sku")
+                && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
               {visible.map((f, index) => {
                 const badge = section.fields.find((row) => row.type === "badge" && (f.key === "price" || f.key === "poshmark_specifics.poshmarkPrice"));
                 const badgeOn = badge ? formFieldText(local[badge.key] ?? badge.defaultValue) === "true" : false;
@@ -1362,7 +1399,7 @@ export function StructuredEditor({
                   {labelRow && (f.hashtagMax != null ? (
                     <div className="mb-1.5 flex items-baseline justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <FieldLabel htmlFor={`listing-field-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{f.label}</FieldLabel>
+                        <FieldLabel htmlFor={`${fieldIdPrefix}-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{f.label}</FieldLabel>
                         {fieldDefault(f)}
                       </span>
                       {tools}
@@ -1374,7 +1411,7 @@ export function StructuredEditor({
                   ) : f.counter && f.maxLength != null ? (
                     <div className="mb-1.5 flex items-baseline justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <FieldLabel htmlFor={`listing-field-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{f.label}</FieldLabel>
+                        <FieldLabel htmlFor={`${fieldIdPrefix}-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{f.label}</FieldLabel>
                         {fieldDefault(f)}
                       </span>
                       {tools}
@@ -1382,7 +1419,7 @@ export function StructuredEditor({
                     </div>
                   ) : (
                     <div className="mb-1.5 flex items-center gap-2">
-                      <FieldLabel htmlFor={`listing-field-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{f.label}</FieldLabel>
+                      <FieldLabel htmlFor={`${fieldIdPrefix}-${f.key}`} className={cn("mb-0", f.labelHidden && "sr-only")}>{inventoryLabels && f.key === "cost" ? "Cost of goods" : f.label}</FieldLabel>
                       {fieldDefault(f)}
                       {badge && <label className="ms-2 flex min-h-6 items-center gap-2 text-muted-foreground text-xs max-[900px]:min-h-11">
                         <Switch size="sm" disabled={disabled || badge.locked} checked={badgeOn}
@@ -1430,6 +1467,7 @@ export function StructuredEditor({
                       onClick={reloadChoices}>{reloadingThisTab ? "Reloading…" : "Reload"}</InlineButton>
                   </p>)}
                 </fieldset>
+                {f.key === "sku" && inventoryLabels && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
                 </React.Fragment>
                 );
               })}
@@ -1438,6 +1476,7 @@ export function StructuredEditor({
           </>
         );
         // A part of the page with no heading (Mercari's photos) has none here either.
+        if (inventoryLabels) return <React.Fragment key={section.id}>{rows}</React.Fragment>;
         if (!section.title) return <section key={section.id} className="min-w-0 border-b py-4 first:pt-1 last:border-b-0">{rows}</section>;
         return (
           <React.Fragment key={`${tab}-${section.id}`}>
