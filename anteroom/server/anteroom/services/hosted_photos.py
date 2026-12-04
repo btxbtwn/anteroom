@@ -7,6 +7,8 @@ import os
 import threading
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from fastapi import HTTPException
@@ -117,6 +119,7 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
                'Content-Type': 'application/json' if method == 'DELETE' else 'image/jpeg',
                **({'Cache-Control': IMMUTABLE_CACHE_CONTROL, 'x-upsert': 'true'} if method == 'POST' else {})}
     if method == 'DELETE':
+        _drop_thumbnails(key)
         hosted_photo_cache.cache().drop(with_renditions(key))
     try:
         response = _request(method, url, headers=headers, timeout=timeout,
@@ -126,6 +129,7 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
         raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
     if method == 'DELETE':
         # Again after the answer, in case a GET in flight kept it meanwhile.
+        _drop_thumbnails(key)
         hosted_photo_cache.cache().drop(with_renditions(key))
         if response.status_code == 404:
             return b''
@@ -195,7 +199,7 @@ def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: st
     keep_in_storage = False
     try:
         stored = size in KEPT_THUMB_SIZES
-        made = _stored_thumbnail(rendition_key(key, size), token) if stored else None
+        made = _stored_thumbnail(rendition_key(key, size), token, owner=owner) if stored else None
         if made is None:
             made = _make_thumbnail(storage_call('GET', key, token, owner=owner), size)
             keep_in_storage = stored
@@ -238,9 +242,9 @@ class _Build:
 _building: dict[tuple[str, str, int], _Build] = {}
 
 
-def _stored_thumbnail(name: str, token: str) -> bytes | None:
+def _stored_thumbnail(name: str, token: str, *, owner: str | None = None) -> bytes | None:
     try:
-        return storage_call('GET', name, token) or None
+        return storage_call('GET', name, token, owner=owner) or None
     except HTTPException:
         # Not made yet, or Storage is slow to say so: make it from the photo.
         return None
@@ -252,6 +256,79 @@ def _store_thumbnail(name: str, data: bytes, token: str) -> None:
     except HTTPException:
         # Another request stored it first, or Storage is busy; the next ask makes it again.
         pass
+
+
+def _drop_thumbnails(key: str) -> None:
+    """Evict all in-memory cached thumbnails for ``key``."""
+    global _thumbs_bytes
+    with _thumbs_lock:
+        for entry in [k for k in _thumbs if k[0] == key]:
+            dropped = _thumbs.pop(entry)
+            _thumbs_bytes -= len(dropped)
+
+
+def _delete_renditions(key: str, token: str) -> None:
+    """Best-effort delete of rendition objects only (never the parent photo key)."""
+    renditions = [rendition_key(key, size) for size in KEPT_THUMB_SIZES]
+    _drop_thumbnails(key)
+    hosted_photo_cache.cache().drop(renditions)
+    try:
+        remove_objects(renditions, token)
+    except HTTPException:
+        pass
+
+
+def store_thumbnails(
+    key: str,
+    data: bytes,
+    token: str,
+    *,
+    version: str | None = None,
+    still_live: Callable[[], bool] | None = None,
+) -> None:
+    """Pre-generate and store all kept thumbnails for a newly uploaded photo (#2710).
+
+    Never raises: a failed thumbnail upload falls back to on-demand generation later.
+    When ``still_live`` is provided, checks that the photo still references ``key``
+    before encoding, before writing to Storage, and again after writing (removing only
+    the newly written rendition objects if the photo was deleted or replaced mid-flight).
+    """
+    if still_live is not None and not still_live():
+        return
+    try:
+        made_by_size = _make_thumbnails(data, KEPT_THUMB_SIZES)
+    except (OSError, ValueError):
+        return
+    if still_live is not None and not still_live():
+        return
+    with ThreadPoolExecutor(max_workers=len(made_by_size)) as pool:
+        futures = [
+            pool.submit(_store_thumbnail, rendition_key(key, size), made, token)
+            for size, made in made_by_size.items()
+        ]
+        for future in futures:
+            future.result()
+    if still_live is not None and not still_live():
+        _delete_renditions(key, token)
+        return
+    ver = version or ''
+    for size, made in made_by_size.items():
+        _keep((key, ver, size), made)
+
+
+def _make_thumbnails(data: bytes, sizes: tuple[int, ...]) -> dict[int, bytes]:
+    descending = sorted(sizes, reverse=True)
+    largest = descending[0]
+    results: dict[int, bytes] = {}
+    with _thumb_slot, Image.open(io.BytesIO(data)) as image:
+        image.draft('RGB', (largest, largest))
+        rgb = image.convert('RGB')
+        for size in descending:
+            rgb.thumbnail((size, size))
+            output = io.BytesIO()
+            rgb.save(output, 'JPEG', quality=82)
+            results[size] = output.getvalue()
+    return results
 
 
 def _make_thumbnail(data: bytes, size: int) -> bytes:
