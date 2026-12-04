@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1429 — 2026-12-04
+
+- Guard hosted background loops and open-tab refreshes against unexpected database egress, and avoid unnecessary background database work on idle accounts.
+
 ## 0.1.1428 — 2026-12-04
 
 - Reduce stored hosted photo file sizes using optimized progressive JPEG encoding and a 2048px maximum dimension.

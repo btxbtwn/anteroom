@@ -1,1 +1,0 @@
-- Guard hosted background loops and open-tab refreshes against unexpected database egress, and avoid unnecessary background database work on idle accounts.
