@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1427 — 2026-12-04
+
+- Prevent brief 503 errors during hosted updates by keeping the old server open for a short drain window while traffic shifts to the new one, and batch rapid consecutive hosted deploys into fewer updates.
+
 ## 0.1.1426 — 2026-12-04
 
 - Stabilize the hosted assistant shop-snapshot idle-deadline test so CI runner pauses no longer trip its timeout.
