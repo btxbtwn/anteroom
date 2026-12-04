@@ -768,7 +768,9 @@ def test_deploy_can_read_issues_for_the_production_hold() -> None:
     assert workflow("deploy-hosted.yml")["permissions"]["issues"] == "read"
 
 
-def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_dispatch(tmp_path: Path) -> None:
+def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     from datetime import UTC, datetime, timedelta
 
     repo = tmp_path / "repo"
@@ -821,11 +823,13 @@ def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_di
         state_file.write_text(json.dumps({"holds": list(holds), "runs": runs, "jobs": jobs, "annotations": annotations}))
         output = tmp_path / "output"
         output.write_text("")
+        env = {**os.environ, "GITHUB_OUTPUT": str(output), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("HEALTH_URL", None)
         res = subprocess.run(
             [sys.executable, str(ROOT / ".github" / "scripts" / "deploy-gate.py"),
              "--repo", "o/r", "--trigger", trigger, *extra],
             cwd=repo, check=True, capture_output=True, text=True,
-            env={**os.environ, "GITHUB_OUTPUT": str(output), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+            env=env,
         )
         return output.read_text(), res.stdout
 
@@ -895,7 +899,8 @@ def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_di
     assert out == "skip=true\n"
     assert "::warning title=Production hold::" in stdout
 
-    # 7. Exhausted 300-run history (6 full pages of skipped runs) is treated as unknown, not never-deployed.
+    # 7. Exhausted 300-run history (6 full pages of skipped runs) falls back to live /api/health.
+    # Without a reachable HTTPS HEALTH_URL, automatic runs still skip safely with a notice.
     full_page = [{"id": 500 + idx, "updated_at": old_ts} for idx in range(50)]
     full_jobs = {str(500 + idx): skipped_jobs for idx in range(50)}
     out, stdout = run_gate(
@@ -905,7 +910,62 @@ def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_di
     assert out == "skip=true\n"
     assert "::notice title=Deployed commit unknown::" in stdout
 
-    # Manual workflow_dispatch still deploys even when run history is exhausted.
+    # When /api/health reports the live version, automatic runs recover without manual intervention.
+    gate = _load_script("deploy-gate")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gate, "open_holds", lambda repo_name, label: [])
+    monkeypatch.setattr(gate, "ci_state", lambda repo_name, sha: ("completed", "success"))
+
+    def _unknown_history(*_args, **_kwargs):
+        raise gate.DeployedCommitUnknown("No 'Deployed commit' annotation found across 300 runs.")
+
+    monkeypatch.setattr(gate, "last_deployed", _unknown_history)
+
+    def run_inprocess(health_fn) -> tuple[str, str]:
+        git("checkout", "-q", "--detach", newer)
+        output = tmp_path / "inproc-output"
+        output.write_text("")
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        monkeypatch.setattr(gate, "live_health_version", health_fn)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "deploy-gate",
+                "--repo", "o/r",
+                "--trigger", newer,
+                "--cooldown-minutes", "45",
+                "--skip-if-deployed",
+                "--health-url", "https://example.test/api/health",
+            ],
+        )
+        capsys.readouterr()
+        assert gate.main() == 0
+        return output.read_text(), capsys.readouterr().out
+
+    # 7a. Live reports 1.0.0 while target is 1.0.1: automatic run deploys (cooldown skipped).
+    out, stdout = run_inprocess(lambda url: "1.0.0")
+    assert out == "skip=false\nversion=1.0.1\n"
+    assert "proceeding to deploy newer commit" in stdout
+
+    # 7b. Live already reports 1.0.1 (covers target): automatic run skips as Already deployed.
+    out, stdout = run_inprocess(lambda url: "1.0.1")
+    assert out == "skip=true\n"
+    assert "::notice title=Already deployed::" in stdout
+
+    # 7c. Health endpoint errors or returns an unknown version: automatic run keeps the safe skip.
+    def _health_error(_url: str) -> str:
+        raise ValueError("Live health endpoint could not be read.")
+
+    out, stdout = run_inprocess(_health_error)
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    out, stdout = run_inprocess(lambda url: "9.9.9")
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    # Manual workflow_dispatch still deploys even when run history is exhausted and health is unavailable.
     out, stdout = run_gate(
         newer,
         runs=full_page, jobs=full_jobs, annotations={},

@@ -30,10 +30,14 @@ from __future__ import annotations
 
 import argparse
 from datetime import UTC, datetime, timedelta
+import http.client
 import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -43,6 +47,7 @@ DEPLOYED_TITLE = "Deployed commit"
 RECORD_STEP_NAME = "Record the deployed commit"
 DEPLOY_RUNS_PAGE = 50
 DEPLOY_RUNS_PAGES = 6
+MAX_HEALTH_BYTES = 64 * 1024
 
 
 class DeployedCommitUnknown(RuntimeError):
@@ -62,6 +67,66 @@ def is_ancestor(older: str, newer: str) -> bool:
     if older == newer:
         return True
     return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], capture_output=True).returncode == 0
+
+
+def _version_at(sha: str) -> str:
+    """Read VERSION at a commit, falling back to the pre-rename path for historical commits."""
+    for path in ("anteroom/VERSION", "vendoo-studio/VERSION"):
+        try:
+            version = git("show", f"{sha}:{path}")
+        except subprocess.CalledProcessError:
+            continue
+        if version:
+            return version
+    return ""
+
+
+def oldest_commit_at_version(head: str, version: str, limit: int = 5000) -> str | None:
+    """The oldest first-parent commit at or below head whose VERSION is version, or None."""
+    revs = git("rev-list", "--first-parent", f"--max-count={limit}", head).splitlines()
+    found: str | None = None
+    for sha in revs:
+        at = _version_at(sha)
+        if at == version:
+            found = sha
+        elif found:
+            return found
+    if found and len(revs) < limit:
+        return found
+    return None
+
+
+def live_health_version(url: str) -> str:
+    """Read the live hosted web version from HTTPS HEALTH_URL; fail closed on any mismatch."""
+    parsed = urllib.parse.urlparse(url) if isinstance(url, str) else None
+    if not parsed or parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("An explicit HTTPS HEALTH_URL is required to corroborate live production.")
+    request = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "User-Agent": "anteroom-deploy-gate"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            final = urllib.parse.urlparse(response.geturl())
+            if final.scheme != "https" or final.netloc != parsed.netloc:
+                raise ValueError("Live health endpoint redirected off its expected HTTPS host.")
+            if response.status != 200:
+                raise ValueError(f"Live health endpoint returned HTTP {response.status}.")
+            raw = response.read(MAX_HEALTH_BYTES + 1)
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
+        raise ValueError("Live health endpoint could not be read.") from error
+    if len(raw) > MAX_HEALTH_BYTES:
+        raise ValueError("Live health response exceeded its size bound.")
+    payload = json.loads(raw)
+    if (
+        not isinstance(payload, dict)
+        or payload.get("status") != "ok"
+        or payload.get("service") != "anteroom-hosted"
+        or not isinstance(payload.get("version"), str)
+        or not payload["version"].strip()
+    ):
+        raise ValueError("Live health payload did not report a healthy anteroom-hosted version.")
+    return payload["version"].strip()
 
 
 def _parse_utc(timestamp: str | None) -> datetime | None:
@@ -208,6 +273,11 @@ def main() -> int:
         action="store_true",
         help="Skip when production already runs the chosen commit (or a descendant of it).",
     )
+    parser.add_argument(
+        "--health-url",
+        default=os.environ.get("HEALTH_URL", ""),
+        help="Hosted /api/health URL used to corroborate the live version when run history is exhausted.",
+    )
     args = parser.parse_args()
     if args.cooldown_minutes < 0:
         parser.error("--cooldown-minutes must be >= 0")
@@ -228,12 +298,35 @@ def main() -> int:
             deployed_sha, deployed_at = last_deployed(args.repo, max_age=max_age, now=now)
         except DeployedCommitUnknown as exc:
             if args.skip_if_deployed:
-                skip_notice = (
-                    "Deployed commit unknown",
-                    f"{exc} Skipping automatic run to avoid redeploying the live commit; "
-                    "trigger Deploy hosted manually if a rollout is needed.",
-                )
-                target = None
+                live_sha: str | None = None
+                live_version: str | None = None
+                health_error: str | None = None
+                try:
+                    live_version = live_health_version(args.health_url)
+                    live_sha = oldest_commit_at_version("HEAD", live_version)
+                except (ValueError, json.JSONDecodeError) as err:
+                    health_error = str(err)
+                if live_sha and is_ancestor(target, live_sha):
+                    skip_notice = (
+                        "Already deployed",
+                        f"{exc} Production reports version {live_version} ({live_sha[:8]}, "
+                        f"which includes {target[:8]}); nothing new to deploy.",
+                    )
+                    target = None
+                elif live_sha:
+                    print(
+                        f"{exc} Production reports version {live_version} ({live_sha[:8]}); "
+                        f"proceeding to deploy newer commit {target[:8]} (cooldown skipped because "
+                        "last deploy time is unknown)."
+                    )
+                else:
+                    detail = health_error or f"Production reports version {live_version}, which no commit on main carries."
+                    skip_notice = (
+                        "Deployed commit unknown",
+                        f"{exc} {detail} Skipping automatic run to avoid redeploying the live commit; "
+                        "trigger Deploy hosted manually if a rollout is needed.",
+                    )
+                    target = None
             else:
                 deployed_sha, deployed_at = None, None
         else:
