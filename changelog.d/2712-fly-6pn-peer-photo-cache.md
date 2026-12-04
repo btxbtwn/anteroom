@@ -1,0 +1,1 @@
+- Read freshly uploaded photos from the web Machine's local cache over Fly's private network before downloading them from cloud storage in background jobs.
