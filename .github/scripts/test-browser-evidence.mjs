@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
 import { executionNode, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
+import { mergeShardEvidence, PROJECT_PORTS } from "./run-browser-project.mjs";
 import { spawnSync } from "node:child_process";
 import {
   BROWSER_REGRESSIONS,
@@ -189,8 +190,13 @@ test("stable gates depend on single-VM execution and preserve all project diagno
   const runnerScript = readFileSync(new URL("./run-browser-project.mjs", import.meta.url), "utf8");
   const apiPorts = [...runnerScript.matchAll(/api:\s*"(\d+)"/g)].map((m) => m[1]);
   const webPorts = [...runnerScript.matchAll(/web:\s*"(\d+)"/g)].map((m) => m[1]);
-  assert.equal(new Set(apiPorts).size, 3);
-  assert.equal(new Set(webPorts).size, 3);
+  assert.equal(apiPorts.length, 6);
+  assert.equal(new Set(apiPorts).size, 6);
+  assert.equal(webPorts.length, 6);
+  assert.equal(new Set(webPorts).size, 6);
+  for (const project of ["desktop", "phone", "phone-webkit"]) {
+    assert.equal(PROJECT_PORTS[project].length, 2);
+  }
   assert.match(gate, /verify-single-vm/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
@@ -340,4 +346,39 @@ test("verification inventory proves every corrected incident case passed first t
   assert.throws(() => regressionIdentities(Buffer.alloc(16, 1), "phone"));
   assert.throws(() => regressionIdentities(key, "tablet"));
   assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, target: "short" }));
+});
+
+test("mergeShardEvidence combines disjoint shard files into executed.json and removes temporary shard files", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-shards-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const s1 = join(dir, "executed-shard-1.json");
+  const s2 = join(dir, "executed-shard-2.json");
+  writeFileSync(s1, JSON.stringify([actual[0]]));
+  writeFileSync(s2, JSON.stringify([actual[1], actual[2]]));
+  const merged = mergeShardEvidence(dir, [s1, s2]);
+  assert.deepEqual(merged, actual);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "executed.json"), "utf8")), actual);
+  assert.equal(existsSync(s1), false);
+  assert.equal(existsSync(s2), false);
+
+  const dupDir = mkdtempSync(join(tmpdir(), "merge-shards-dup-"));
+  t.after(() => rmSync(dupDir, { recursive: true, force: true }));
+  const d1 = join(dupDir, "executed-shard-1.json");
+  const d2 = join(dupDir, "executed-shard-2.json");
+  writeFileSync(d1, JSON.stringify([actual[0]]));
+  writeFileSync(d2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(dupDir, [d1, d2]), /Duplicate or invalid case/);
+  assert.equal(existsSync(join(dupDir, "executed.json")), false);
+  assert.equal(existsSync(d1), false);
+  assert.equal(existsSync(d2), false);
+
+  const emptyDir = mkdtempSync(join(tmpdir(), "merge-shards-empty-"));
+  t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
+  const e1 = join(emptyDir, "executed-shard-1.json");
+  const e2 = join(emptyDir, "executed-shard-2.json");
+  writeFileSync(e1, JSON.stringify([]));
+  writeFileSync(e2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(emptyDir, [e1, e2]), /Empty or invalid shard evidence/);
+  assert.equal(existsSync(e1), false);
+  assert.equal(existsSync(e2), false);
 });
