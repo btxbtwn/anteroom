@@ -1,1 +1,0 @@
-- Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.
