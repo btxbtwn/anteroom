@@ -12,15 +12,19 @@ hosted API to Fly.io. The hosted deploy skips its rollout while an open issue
 carries the `production-hold` label (see [docs/ci.md](docs/ci.md)); nothing
 else waits. Opening or closing a hold is the owner's call: an agent opens one
 only for a deploy it has seen fail or a production incident, says why in the
-issue, and never closes one it did not open. Agents open ordinary PRs ready for review without `hold-merge` so the **Queue
-ready pull requests** workflow queues them automatically once **Quick checks**,
-**Claude review**, and review threads are clear. **Deploy-sensitive PRs** (see
-[docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)) and intentional holds
-carry `hold-merge`, and one release coordinator owns their protected auto-merge
-handoff through hosted release verification in
+issue, and never closes one it did not open. Agents open ordinary PRs ready for review without `hold-merge` once they have
+a valid `Closes #<n>` link, a passing **Linked issue** check, and no
+unmet prerequisite or approval hold, so the **Queue ready pull requests**
+workflow queues them automatically once **Quick checks**, **Claude review**, and
+review threads are clear (`queue-ready-prs` checks those three, not **Linked
+issue**). **Deploy-sensitive PRs** (see
+[docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)), PRs waiting on a
+dependency or conflict resolution, and intentional or approval holds carry
+`hold-merge`; one release coordinator owns releasing `hold-merge` and running
+the protected auto-merge handoff through hosted release verification in
 [docs/ci.md](docs/ci.md#protected-merge-and-release-handoff). GitHub checks
-only CI before merging a queued PR, so checks, review findings, and holds must
-be clean before a PR is queued.
+only CI before merging a queued PR, so checks, review findings, linked-issue
+requirements, dependencies, and holds must be clean before a PR is queued.
 
 **Invariant:** Automation must never publish listings by default. Generation, category
 resolution and draft creation run unattended and stop at a saved draft.
@@ -172,13 +176,15 @@ Every bug fix, feature and refactor follows the same loop. Component details
    a visible change, look at it in the sandbox at desktop and phone sizes,
    put screenshots in the PR and show them to the seller in your reply.
 7. **Open a PR linked to its issue.** The description starts with
-   `Closes #<n>` for the issue it completes. Ordinary PRs open without
-   `hold-merge` so **Queue ready pull requests** can queue them once **Quick
-   checks**, **Claude review**, and review threads pass. For deploy-sensitive
-   PRs (see [docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)) or
-   intentional holds, apply `hold-merge` before making the PR ready for review,
-   stay with its checks and findings, and give the release coordinator the
-   exact head and evidence for the handoff.
+   `Closes #<n>` for the issue it completes and must pass the **Linked issue**
+   check on the exact head. Ordinary PRs with no unmet dependency or approval
+   hold open without `hold-merge` so **Queue ready pull requests** can queue
+   them once **Quick checks**, **Claude review**, and review threads pass. For
+   deploy-sensitive PRs (see [docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)),
+   PRs ordered behind another PR, or intentional/approval holds, apply
+   `hold-merge` before making the PR ready for review, stay with its checks and
+   findings, and give the release coordinator the exact head and evidence for
+   the handoff.
 
 The type check in `./check.sh` uses CI's locked baseline mode. After fixing a
 recorded type error, regenerate the baseline with `basedpyright --writebaseline`,
@@ -327,7 +333,7 @@ description or push a commit to refresh the check. A sidebar change alone
 does not trigger the workflow. An issue found while working on another one
 gets its own issue and PR, not a line in this one.
 
-**Pull requests:** Leave ordinary PRs targeting `main` without `hold-merge` so **Queue ready pull requests** queues them automatically once **Quick checks**, **Claude review**, and review threads are clear. Apply `hold-merge` before marking ready for review only on **deploy-sensitive PRs** ([docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)) or intentional holds (preview/unapproved work). If the tool cannot apply the label on creation for a held PR, create it as a draft, label it `hold-merge`, then mark it ready. Keep unfinished drafts as drafts. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`, part of **Quick checks**) fails when a PR changes `VERSION` or `CHANGELOG.md`, when a note is malformed, or when a PR that changes `anteroom/` does not add `changelog.d/<branch-slug>.md` (the branch name lowercased, with every run of other characters turned into `-`; dependency-bot PRs are exempt). `./check.sh` runs the same rule first and stops there; run it alone with `python3 anteroom/scripts/check-changelog.py --base origin/main` before starting the long suites.
+**Pull requests:** Leave ordinary PRs targeting `main` without `hold-merge` once they have a valid `Closes #<n>` link, a passing **Linked issue** check on the exact head, and no unmet dependency or approval hold, so **Queue ready pull requests** queues them automatically once **Quick checks**, **Claude review**, and review threads are clear (note that automatic queuing does not check **Linked issue** itself, so confirm it before leaving a PR unheld or admitting an existing held PR). Apply `hold-merge` before marking ready for review on **deploy-sensitive PRs** ([docs/ci.md](docs/ci.md#deploy-sensitive-pull-requests)), PRs ordered behind a prerequisite or conflict resolution, and intentional/approval holds (preview work, seller-only policy updates, or active `production-hold`). If the tool cannot apply the label on creation for a held PR, create it as a draft, label it `hold-merge`, then mark it ready; only the release coordinator clears `hold-merge` on held PRs. Keep unfinished drafts as drafts. After creating or updating a PR, always check CI (`gh pr checks`) and fix failures before considering the work done. Do not stop while checks are pending or red. The required `CI` check appears only once the PR is queued; before that, the **Quick checks** gate stands for it. PRs never bump the version or edit `CHANGELOG.md`; do not run `bump-version.sh` in a PR. A PR that changes `anteroom/` adds one note file, `changelog.d/<branch-slug>.md`, holding `- ` bullets in the seller's words (`<slug>.minor.md` or `<slug>.major.md` only when the seller asks for that bump; see `changelog.d/README.md`). After merge, the **Version** workflow turns each merged PR's notes into one patch bump and a `## <version> — <YYYY-MM-DD>` section at the top of `CHANGELOG.md`, which the app shows under Settings → General → About → What's new, and then starts the macOS release build. The UI reads the version from the API; never hardcode it. CI's **Changelog** job (`anteroom/scripts/check-changelog.py`, part of **Quick checks**) fails when a PR changes `VERSION` or `CHANGELOG.md`, when a note is malformed, or when a PR that changes `anteroom/` does not add `changelog.d/<branch-slug>.md` (the branch name lowercased, with every run of other characters turned into `-`; dependency-bot PRs are exempt). `./check.sh` runs the same rule first and stops there; run it alone with `python3 anteroom/scripts/check-changelog.py --base origin/main` before starting the long suites.
 
 When a check fails, read its log (`gh run view <run-id> --log-failed`), reproduce the failure locally with the same command or `./check.sh`, and fix the cause before pushing again. Do not push guesses at CI. Several Anteroom PRs are often open at once. Because none of them touch `VERSION` or `CHANGELOG.md`, they do not conflict over versions.
 
