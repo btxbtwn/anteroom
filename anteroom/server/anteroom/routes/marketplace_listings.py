@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db, in_worker_session
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/conversations/{conv_id}/marketplace-listings", t
 class DelistRequest(BaseModel):
     """Marketplaces must be named, and the seller must confirm in the same call."""
     marketplaces: list[str] = Field(min_length=1, max_length=6)
-    confirm: bool = False
+    confirm: StrictBool = False
 
 
 class MarkRequest(BaseModel):
