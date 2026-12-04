@@ -23,8 +23,8 @@ const phone = size === "phone";
 function port(name, fallback) {
   const value = process.env[name] || fallback;
   if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) throw new Error(`${name} must be a port number, not ${value}`);
-  if (value === "4318") throw new Error(`${name} is 4318, the real Anteroom app; refusing to run`);
-  return `http://127.0.0.1:${value}`;
+  if (Number(value) === 4318) throw new Error(`${name} is 4318, the real Anteroom app; refusing to run`);
+  return `http://127.0.0.1:${Number(value)}`;
 }
 const ui = hosted ? port("AUDIT_HOSTED_UI", "5175") : port("AUDIT_LOCAL_UI", "5174");
 const api = hosted ? port("AUDIT_HOSTED_API", "4320") : port("AUDIT_LOCAL_API", "4319");
@@ -52,8 +52,11 @@ async function token(email) {
 }
 
 try {
-  const status = await (await fetch(`${api}/api/${hosted ? "health" : "status"}`)).json().catch(() => ({}));
-  if (status.sandbox !== true) throw new Error(`${api} is not a sandbox; refusing to run`);
+  // Check the API and the UI's own /api proxy: the UI may front a different backend.
+  for (const base of [api, ui]) {
+    const status = await fetch(`${base}/api/${hosted ? "health" : "status"}`).then(response => response.json()).catch(() => ({}));
+    if (status.sandbox !== true) throw new Error(`${base} is not a sandbox; refusing to run`);
+  }
   if (hosted) {
     await page.goto(`${ui}/?sign-in`);
     await page.getByLabel("Email address").fill("alice@sandbox.test");
