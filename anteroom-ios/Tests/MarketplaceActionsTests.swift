@@ -1,6 +1,6 @@
 import Foundation
 
-/// List, Update, Save draft and Delist rows follow the web's rules (MarketplacesSection.tsx), and
+/// List, Update and Delist rows follow the web's rules (MarketplacesSection.tsx), and
 /// each confirmation names every marketplace it acts on.
 @main
 struct MarketplaceActionsTests {
@@ -26,8 +26,8 @@ struct MarketplaceActionsTests {
         precondition(ebay.label == "Listed" && ebay.tone == .live && ebay.canDelist && !ebay.canList)
         precondition(ebay.detail == "Your latest edits aren't on eBay yet.")
         precondition(ebay.link?.absoluteString == "https://www.ebay.com/itm/1")
-        // A live listing behind the saved version offers Update, not Save draft.
-        precondition(ebay.canUpdate && ebay.outdated && !ebay.canSaveDraft)
+        // A live listing behind the saved version offers Update.
+        precondition(ebay.canUpdate && ebay.outdated)
         let current = MarketplaceActions.rows(actionable: ["ebay"], drafts: drafts, live: live, revisionID: "r1")[0]
         precondition(current.canUpdate && !current.outdated)
 
@@ -68,8 +68,8 @@ struct MarketplaceActionsTests {
         """#.utf8))
         precondition(MarketplaceActions.status("depop", live: nil, draft: address, revisionID: nil).chatPrompt == nil)
         precondition(rows["etsy"]!.label == "Not listed" && rows["etsy"]!.canList && !rows["etsy"]!.canDelist)
-        precondition(rows["etsy"]!.canSaveDraft && !rows["etsy"]!.canUpdate)
-        precondition(!poshmark.canUpdate && !poshmark.canSaveDraft && !mercari.canUpdate)
+        precondition(!rows["etsy"]!.canUpdate)
+        precondition(!poshmark.canUpdate && !mercari.canUpdate)
 
         // Only the marketplaces the server can act on get a row, in the web's order.
         let some = MarketplaceActions.rows(actionable: ["depop", "ebay"], drafts: drafts, live: live, revisionID: "r2")

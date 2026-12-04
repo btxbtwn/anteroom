@@ -6,10 +6,8 @@ describe("workspaceCrumbs", () => {
     expect(workspaceCrumbs("home", "", null)).toEqual({ context: "Today", title: null });
   });
 
-  it("names the marketplace hub and its selected channel", () => {
-    expect(workspaceCrumbs("marketplaces", "", null)).toEqual({ context: "Marketplaces", title: null });
+  it("names Automations", () => {
     expect(workspaceCrumbs("automations", "", null)).toEqual({ context: "Automations", title: null });
-    expect(workspaceCrumbs("marketplaces", "", null, "Etsy")).toEqual({ context: "Marketplaces", title: "Etsy" });
   });
 
   it("stops at the context when no listing is open", () => {
@@ -42,13 +40,6 @@ describe("workspaceCrumbs", () => {
   it("reads Analytics with nothing open under it", () => {
     expect(workspaceCrumbs("analytics", "Providers", { title: "REI XL" })).toEqual({
       context: "Analytics",
-      title: null,
-    });
-  });
-
-  it("reads Marketplaces with nothing open under it", () => {
-    expect(workspaceCrumbs("marketplaces", "Providers", { title: "REI XL" })).toEqual({
-      context: "Marketplaces",
       title: null,
     });
   });

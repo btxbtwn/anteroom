@@ -30,16 +30,22 @@ merges the PR when that `CI` check passes. If it fails, disable auto-merge, fix
 the PR and queue it again. Pushes to `main`, manual runs and Descendant
 verification always run the full stage.
 
+Independent PRs can run useful checks concurrently. A manual CI run against
+one held branch provides evidence for its exact head without enabling merge
+or deployment. Use the protected PR run as the merge gate. CI cancels
+superseded runs of the same PR only. Push CI on `main` runs to completion
+for each commit.
+
 Merging and releasing to production are separate steps. `Deploy hosted` ships
 the newest commit on `main` that passed CI, and its first step
 (`.github/scripts/deploy-gate.py`) skips the run while an open issue carries
 the `production-hold` label: nothing is built, migrated or rolled out, and the
 run's summary names the issue. To hold production, open an issue with that
-label and say why; do not disable auto-merge on PRs for it. Closing the issue
-lifts the hold. The run that found the hold has already finished, so the next
-merge's CI deploys, or run **Deploy hosted** by hand to ship at once. If the
-hold cannot be read, the run fails instead of deploying. A label on a pull
-request is not a hold.
+label and say why. The coordinator keeps the next PR held until there is a
+verified rollout. Closing the issue lifts the deploy hold. For a release
+already waiting on `main`, the release owner follows the hosted runbook to
+resume it. If the hold cannot be read, the run fails instead of deploying.
+`hold-merge` on a pull request controls queuing for that PR.
 
 The hold covers the hosted deploy only. The Chrome Web Store upload, the
 Version workflow and the macOS release build still start on merge. The
@@ -55,8 +61,9 @@ rollout: `test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu` checks
 
 The **Queue ready pull requests** workflow (`.github/workflows/queue-ready-prs.yml`,
 `.github/scripts/queue-ready-prs.py`) queues open PRs so that nobody has to
-remember to. It runs when CI or the Claude review finishes and every 15
-minutes, always from `main`. It queues a PR (`gh pr merge <n> --auto --merge`,
+remember to. It runs when a pull request's CI or Claude review passes and
+every 15 minutes, always from `main`. A run on `main`, a failed run and a
+cancelled run cannot make a PR ready, so they start no pass. It queues a PR (`gh pr merge <n> --auto --merge`,
 pinned to the head it read) when all of these hold:
 
 - it is open, not a draft, from this repository, based on `main`, with no
@@ -71,8 +78,8 @@ pinned to the head it read) when all of these hold:
 It never merges directly, pushes, edits a PR or resolves a thread, and its run
 summary gives the reason for every PR it left alone. The Claude auto-fix bot
 still pauses auto-merge before it pushes a fix and leaves it off; this workflow
-queues the PR again once the fixed head passes the same checks. Put
-`hold-merge` on a PR that must wait for the owner.
+can queue the PR again once the fixed head passes the same checks. Keep
+`hold-merge` on every waiting PR until the coordinator selects its head.
 
 It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
 (pull requests and contents: read and write) kept in the `merge-lane`
@@ -88,13 +95,73 @@ leaves two migration heads and stops the hosted deploy. The workflow queues
 one only when no queued PR adds a revision and its `down_revision` is `main`'s
 head, lowest PR number first. A queued PR with more files than one page counts
 as adding one, and if `main` moved while the pass was running, revision PRs
-wait for the next pass. Agents follow the same rule when queuing by hand.
+wait for the next pass. The coordinator follows the same rule for a manual handoff.
 
 Before this split, 46% of PR CI runs (172 of 371 from November 22 to 24) were
 cancelled by a newer push after a median of nine minutes, and a PR got about
 2.7 runs. Choosing backend tests from the changed files would not help:
 `server/tests/conftest.py` imports the whole app, so every test file depends on
 every backend module.
+
+## Deploy-sensitive pull requests
+
+Independent PRs can be prepared and tested in parallel. A PR is
+**deploy-sensitive** when merging it changes how production is tested, built,
+migrated or rolled out:
+
+- an Alembic revision (`anteroom/server/anteroom/migrations/`);
+- `deploy/fly/` (the Dockerfile, `fly.toml`, the release smoke check) or
+  `.dockerignore`;
+- `.github/workflows/deploy-hosted.yml`, `ci.yml`, `version.yml` or
+  `queue-ready-prs.yml`, and the `.github/scripts/` those workflows run;
+- hosted capacity, connections, workers or storage
+  ([docs/hosted-production.md](hosted-production.md)).
+
+## Protected merge and release handoff
+
+Keep one protected auto-merge request active. Apply `hold-merge` to
+every PR targeting `main` before it is ready for review, including ordinary
+product and docs PRs. If the opening tool cannot set labels, apply the hold
+while the PR is a draft and then mark it ready. Owners can validate held PRs
+in parallel. The existing queue workflow can arm multiple eligible, unheld
+PRs. Only the release coordinator clears the single selected PR's hold.
+
+1. Name one owning person or thread, a linked issue, and any dependency or
+   rollout risk on each PR. Send new failures to that owner. Prefer a small,
+   self-contained PR and a squash merge through protected auto-merge when
+   selected by the coordinator. The existing queue workflow uses merge
+   commits. Both methods put one first-parent commit per PR on `main`.
+2. Before handing off, confirm the next PR's exact head, Quick and Linked
+   issue checks, independent review and open findings, mergeability,
+   dependencies and local or branch CI evidence. Update its branch for
+   a conflict, failed check or needed dependency. Keep substantive holds
+   until resolved. Release only the operational hold for the selected PR.
+3. Record the actual merge SHA and time. For the prior handoff, verify push
+   CI on the merge, then verify the normal hosted deploy from its
+   `Deployed commit` notice. Confirm the live app version and `/api/ready`,
+   check the app and worker groups are started on the expected image, and
+   confirm the isolated synthetic seller saved and reopened its draft. These
+   are existing steps in [Deploy hosted](../.github/workflows/deploy-hosted.yml).
+   Use [the hosted release runbook](../deploy/fly/README.md#hosted-release-owner)
+   for role checks, rollout failures, and rollback. A skipped deploy or a
+   healthy older version leaves the handoff pending.
+4. Keep the next PR held while a required check fails, production is held,
+   or the rollout fails or rolls back. Record the blocker and the existing
+   owner's next action. If the waiting PR is already armed, disable its
+   auto-merge and record why. Once the normal rollout is verified, hand off
+   to the next eligible PR.
+
+Record these intervals with the PR head, run/attempt IDs and deployed commit:
+
+| Interval | Start and end |
+| --- | --- |
+| Required CI elapsed | Protected PR CI run created to the successful required `CI` check completed. Record runner queue time separately where available. |
+| Green to merge | Required `CI` check completed to GitHub's merge timestamp. |
+| Merge to healthy | GitHub's merge timestamp to verified app and worker rollout and successful draft save/reopen. |
+
+Compare these intervals across a small batch and record retries, holds and
+gaps in ownership. Leave unfinished intervals open. A PR can be merged
+while its hosted release is still pending.
 
 ## Job selection
 
@@ -107,9 +174,10 @@ the old and new paths. An unavailable base runs every check group.
 | --- | --- |
 | Backend runtime | Backend on SQLite and Postgres, code health, both browser suites |
 | Backend tests only | Backend on SQLite and Postgres, code health |
-| Frontend runtime | Frontend tests and both builds, backend, code health, both browser suites |
-| Frontend tests only | Frontend tests and both builds, backend, code health |
-| Extension or listing skills | Backend, code health, browser suites; extension checks for extension changes |
+| Frontend runtime | Frontend tests and both builds, code health (with cross-component backend contract tests), both browser suites |
+| Frontend tests only | Frontend tests and both builds, code health (with cross-component backend contract tests) |
+| Extension | Extension checks, code health (with cross-component backend contract tests), browser suites |
+| Listing skills | Backend, code health, browser suites |
 | Skill references (`skills/list-this/references/`) or the extension manifest | Also frontend and extension checks: the editor imports the field list and the manifest's version, and the extension's value matrix reads the option lists |
 | iPhone tool installer or `ios.yml` | Backend, code health (a backend test reads them) |
 | Python dependencies or their installer | Backend, code health, browser suites, dependency audit |
@@ -117,8 +185,10 @@ the old and new paths. An unavailable base runs every check group.
 | Relay | Relay checks |
 | CI workflow, selector or local check driver | All check groups |
 
-Backend tests inspect frontend, extension and skill sources, so those changes
-must keep backend coverage. Browser-test inputs also run frontend checks because
+Cross-component backend tests that inspect frontend, public, or extension
+sources live in `.github/scripts/source-contract-tests.py` (enforced by
+`test_ci_changed_components.py`) and run inside `Studio code health` when full
+backend suites are skipped. Browser-test inputs also run frontend checks because
 knip scans e2e imports. Generated API contracts keep their backend verification.
 Unknown inputs conservatively run every Studio suite. Repo checks and changelog
 validation always run. The changelog check fails a pull request that changes
@@ -145,11 +215,24 @@ auto-fix follows that rule: it runs only when GitHub reports a real conflict
 (`mergeable_state=dirty`), merging `origin/main` into the PR — it does not
 refresh merely-behind branches. A passing PR can still interact badly with
 another change; the checks on `main` verify the merged result. Pushes to
-`main` never cancel each other's CI, and the hosted deploy waits for CI to
-pass on every merge since the commit production runs
+`main` never cancel each other's CI, and the hosted deploy ships only once CI
+passed on every merge since the commit production runs
 (`.github/scripts/wait-for-tested-code.py`), so a broken combination stops
 before production even when a later merge's narrower checks pass. The
 automatic branch-update workflow stays disabled.
+
+`Deploy hosted` starts only for a passed CI run of a push to this repository's
+`main`; the event starts the run and nothing more. The run reads `main` and
+GitHub's CI results itself to choose the commit and check the span. It does
+not hold a runner while CI is queued or running on a merge it would ship: it
+ends as **deferred** with a notice naming those commits, having built,
+migrated and rolled out nothing, and the CI run that passes last starts the
+deploy that ships. A failed or cancelled CI run in the span still fails the
+deploy and opens the alert issue. That alert comes from the next deploy run a
+passing CI starts (normally the failed merge's own release commit); a failed
+run starts no deploy itself, so **Claude release auto-fix** is the first
+signal for it. A merge with no CI run at all still fails after ten minutes.
+A manual run waits up to 40 minutes, as before.
 
 ## Corrected-descendant verification (evidence only)
 
@@ -159,25 +242,21 @@ Linux CI component runs, even for a release-only or narrowly selected target.
 Ordinary PR/push CI selection is unchanged. The opt-in pytest collector captures
 full collection before pytest-split and selected items afterward, hashes test
 IDs, and validates both shard unions against full collection for SQLite and
-Postgres (requiring the historical Postgres assistant regression to pass).
+Postgres (requiring every corrected backend test of the active incident to pass, not skip).
 When `full_verification: true`, `Studio browser tests (sandbox)` also retains
 a 30-day `verification-browser-<run_id>-<attempt>` inventory that proves exact
-three-project (`desktop`, `phone`, `phone-webkit`) shard parity, binds the
-unchanged Git blob of `anteroom/e2e/chatStreaming.e2e.ts`
-(`0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9`), and proves that `[phone-webkit] ›
-e2e/chatStreaming.e2e.ts:158` (`a reply delivered in large chunks is revealed
-word by word`) passed on its first attempt (`retry=0`, no skip or retry),
-without publishing raw test titles. Other declared skips/expected failures
-remain visible in the evidence.
+three-project (`desktop`, `phone`, `phone-webkit`) shard parity and that each
+corrected browser case of the active incident ran in its project and passed on
+its first attempt (`retry=0`, no skip or retry), without publishing raw test
+titles. Other declared skips/expected failures remain visible in the evidence.
 
 The operator must provide full `expected_target` and `production_base` SHAs.
-Target must equal the workflow event SHA and checkout, contain the active
-historical failure (`cc22db3fae820d52c3e1b61af209e19221fa9502`, PR `#2257`) and
-correcting merge (`9c5df2f6d655f46313ba7218036deca1a75bf0c4`, PR `#2291`), keep
-`anteroom/e2e/chatStreaming.e2e.ts` byte-identical to the failed commit, and
-follow the base on `main`'s first-parent line. Select a `main` ref resolving to
-that exact SHA; moving `main` causes a mismatch and failure, not an implicit
-update to a newer target.
+Target must equal the workflow event SHA and checkout and follow the base on
+`main`'s first-parent line, and the active incident manifest
+(`.github/recovery/incident-2617.json`) must match Git at that target: see
+[Hosted deploy gate recovery checkpoint](#hosted-deploy-gate-recovery-checkpoint).
+Select a `main` ref resolving to that exact SHA; moving `main` causes a
+mismatch and failure, not an implicit update to a newer target.
 
 Artifacts retained for 30 days bind repository, target/tree, declared production
 base, workflow/CI blobs, unchanged browser regression test blob, run/attempt,
@@ -249,7 +328,12 @@ receipts), checks each archive's provenance/digest and bounded single-file
 structure, recomputes both database shard unions (requiring the historical
 Postgres regression to pass), and for schema-2 pins recomputes the 3-project
 sandbox browser shard union and requires the unchanged `phone-webkit`
-`chatStreaming.e2e.ts` regression test to pass on its first attempt (`retry=0`). It compares the receipt with
+`chatStreaming.e2e.ts` regression test to pass on its first attempt (`retry=0`).
+For schema-3 incident pins (`--incident-blob`) it instead rebuilds the source
+from the incident manifest in Git at the target, requires every corrected
+backend and browser case to pass (browser cases on the first attempt), and
+reads each failed commit's push CI again, refusing a re-run or any change to
+its non-passing jobs. It compares the receipt with
 those independent observations and rechecks the latest run after downloads.
 Missing/expired artifacts, unknown extra evidence artifacts, incomplete
 pagination, later reruns, wrong IDs/blobs/trees or altered receipt/archives
@@ -282,8 +366,8 @@ python3 .github/scripts/recovery_evidence.py \
 
 The pin carries its own `historical_failure` / `correcting_merge` pair (here the
 spent `fa824f9a` / `#1653` pair). Module-level `verification_evidence.HISTORICAL`
-/ `CORRECTED` name the next recovery (`cc22db3f` / `9c5df2f6`) and must not
-replace the archived pair when inspecting an older receipt.
+/ `CORRECTED` name the active incident (#2617: `0818154e` / `82e9e90f`) and
+must not replace the archived pair when inspecting an older receipt.
 
 A successful standalone inspection explicitly returns `deployment_authorized: false`,
 `runtime_authority: disabled` and `live_reconciliation: not performed`. On its
@@ -305,63 +389,160 @@ repository.
 
 ## Hosted deploy gate recovery checkpoint
 
-Push CI run `46036588227` on [#2257](https://github.com/btxbtwn/anteroom/pull/2257)
-(`cc22db3fae820d52c3e1b61af209e19221fa9502`) failed `Studio browser tests
-(sandbox)` on `[phone-webkit] › e2e/chatStreaming.e2e.ts:158:1` (`a reply
-delivered in large chunks is revealed word by word`), blocking deployments past
-production `0.1.1286` (`2334fe2f33b97ff6a9ec8aba6e256d71c86743c9`).
-[#2291](https://github.com/btxbtwn/anteroom/pull/2291)
-(`9c5df2f6d655f46313ba7218036deca1a75bf0c4`) fixed WebKit streaming pacing
-without changing `anteroom/e2e/chatStreaming.e2e.ts` (Git blob
-`0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9`).
+**Incident #2617 (1 December 2026).** Sixteen merges on `main` failed push CI
+between production `3804f48e` (`0.1.1371`) and `82e9e90f`
+([#2614](https://github.com/btxbtwn/anteroom/pull/2614)), so `Deploy hosted`
+stops at the first of them, `0818154e`. Re-running them cannot pass: the
+failing tests are in each commit's own tree.
+`.github/recovery/incident-2617.json` is the reviewed record:
 
-The pinned [Descendant verification run](https://github.com/btxbtwn/anteroom/actions/runs/46093755351)
-passed all 17 jobs on `be0144a0f218d359c73ed33281f7ff9e5ef32a70` (`0.1.1289`,
-tree `513a02d462217033f72b262b9df47263b8cf549b`). Its schema-2 attempt 1
-receipt (artifact `15243004283`,
-`sha256:2a98eb5e6a9efd67a9c1ca20a5925b134c84390f0bce1415109d4d19762a095d`) is
-pinned in `HISTORICAL_RECOVERY_CHECKPOINT` in
-`.github/scripts/wait-for-tested-code.py` (replacing the spent `23f8ab01` /
-`0.1.1211` pin) and covers the full source span from `2334fe2f` through
-`be0144a0`, proving the unchanged `phone-webkit` `chatStreaming` regression
-passed on its first attempt (`retry=0`, `attempts=1`). Recovery requires all
-of the following inside `Deploy hosted`'s serialized `deploy-hosted`
-concurrency group:
+- every failed commit with its push CI run, attempt, non-passing job IDs and
+  cause;
+- the causes: a stale Depop Cloud expectation (5 commits, corrected by
+  [#2571](https://github.com/btxbtwn/anteroom/pull/2571)); the women's jeans
+  size expectations and an unused variable after #2560 (11 commits) and the
+  phone accessibility fixture (4 of those), corrected by #2614; one desktop
+  browser install failure;
+- every file that was edited to go green, with its blob at a failed commit and
+  at the correction, and a sentence saying what changed;
+- the corrected tests that must pass at the verified target: four backend
+  tests on Postgres and one on SQLite, and five browser cases across Chromium
+  (`desktop`, `phone`) and WebKit (`phone-webkit`), each on its first attempt;
+- `supplemental_browser`: one case that was not a failed job of its own. On
+  `ed0eba34` the `phone-webkit` project retried `reloadMarketplaceFields.e2e.ts`
+  ("…by returning to the tab") and it passed on the retry. The spec is
+  unchanged, and the target must pass it on the first attempt too;
+- `not_evidenced`: what this evidence does not show. In particular, the earlier
+  assertion that General size L against eBay size 12 is refused **has not
+  passed on any commit**; the corrected test asserts 10 against 12
+  ([#2609](https://github.com/btxbtwn/anteroom/issues/2609)).
 
-- Recorded `production_commit` equals `2334fe2f33b97ff6a9ec8aba6e256d71c86743c9`,
-  corroborated by HTTPS `HEALTH_URL` reporting `status: ok`,
-  `service: anteroom-hosted`, and version `0.1.1286`.
-- Only `cc22db3fae820d52c3e1b61af209e19221fa9502` is eligible for supersession
-  when its push CI conclusion is `failure`, and it must precede `9c5df2f6` and
-  the exact verified schema-2 checkpoint (binding unchanged
-  `anteroom/e2e/chatStreaming.e2e.ts` blob
-  `0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9` and proving the `phone-webkit`
-  regression passed on its first attempt without skip or retry) on `origin/main` first-parent history at or before `HEAD`.
-- Every other non-release commit in `production..HEAD` — including every commit
-  merged after the checkpoint — passes its own push `CI` first; the receipt is
-  never applied to any other SHA.
-- Before any build push, migration, category-tree write, or Fly rollout,
-  `Reconcile live production base for recovery` (`--reconcile-live-base`)
-  re-verifies that recorded `production_commit` is still `2334fe2f`, live
-  `HEALTH_URL` still reports `0.1.1286`, **both** Fly `app` (web) and `worker`
-  Machines are `started` on exact image tag `v0.1.1286-2334fe2f` and digest
-  `sha256:169925b25de2919256f7bb23e7dec2495b727daecb6b60417929cb69de4d241c`, and
-  the live Postgres Alembic revision (`python -m alembic current` over
-  `verify-full` TLS) is still `f1b4c8d2e930`.
-- Workflow permissions stay read-only (`contents: read`, `actions: read`,
-  `checks: read`, and `issues: read` for the production hold); no new
-  environments, rulesets, or tokens are added.
+**Pinned receipt.** `HISTORICAL_RECOVERY_CHECKPOINT` in
+`.github/scripts/wait-for-tested-code.py` pins the schema-3 receipt of
+[Descendant verification run 46705397635](https://github.com/btxbtwn/anteroom/actions/runs/46705397635),
+attempt 1, on `3cd0f188aa6d0511f08fc3aedc86b4885a71183d` (the merge of the
+evidence change, #2621; tree `c93efcfca5e95377c4ecd5a29b613e1f59237690`):
 
-Once a deploy mutates the database past `f1b4c8d2e930`, moves either
-Fly `app` or `worker` Machine off `v0.1.1286-2334fe2f`, or records a newer
-`Deployed commit` notice, the pinned checkpoint fails closed on any subsequent
-run and cannot be reused against partially mutated state. Post-rollout,
-`Confirm every Machine runs the new image` passes `--require-group app
---require-group worker` to `check-fly-machines.py`, so both web and worker
-Machines must be `started` on the new image before `Deployed commit` is
-recorded. Remove `HISTORICAL_RECOVERY_CHECKPOINT` in a cleanup PR once
-production is verified past `2334fe2f`. The offline gate-recovery tests live in
-`.github/scripts/test_wait_for_tested_code.py` and run in `Repo checks`.
+- 21 of 21 jobs passed; receipt artifact `15519472549`, archive digest
+  `sha256:3f30949c5fd9d7e8bbcf354682ca7d25ecb7f74d40b98ec475033e353c1ab3e4`;
+  incident manifest blob `f0c9c4369f3c34754b2045ccac0df4104b009780`;
+- SQLite and Postgres each collected 6,863 tests with both shard unions
+  complete, and the five corrected backend tests passed;
+- 417 browser cases across `desktop`, `phone` and `phone-webkit` with none
+  retried; the six named cases each passed on the first attempt (jeans size on
+  all three projects, the phone accessibility case on `phone` and
+  `phone-webkit`, the supplemental reload case on `phone-webkit`);
+- the sixteen failed push CI runs were read again and matched the manifest.
+
+`recovery_evidence.py` verified every binding from GitHub and Git before the
+pin was written. `3cd0f188`'s own push CI (run 46696519358) failed its first
+attempt on a Postgres test unrelated to the incident
+(`test_hosted_account_import_photo_slots_do_not_starve_other_sellers`,
+`429 == 200`) and passed on one re-run of the failed job; the first attempt
+stays on the run as evidence, and the cause is suspected timing, not proven.
+
+**Merging the pin is the release decision.** Once it is on `main` and its push
+CI passes, the next `Deploy hosted` run can ship. The artifacts expire on 31
+December 2026; after that the pin fails closed.
+
+With a pin, `Deploy hosted` supersedes those sixteen failures only when all of
+the following hold inside its serialized `deploy-hosted` group:
+
+- Recorded `production_commit` equals `3804f48e`, corroborated by HTTPS
+  `HEALTH_URL` reporting `status: ok`, `service: anteroom-hosted` and version
+  `0.1.1371`.
+- Only commits in `HISTORICAL_RECOVERY_FAILURES` are eligible, each with push
+  CI conclusion `failure`, all before `82e9e90f` and the verified target on
+  `origin/main`'s first-parent line. A test holds that list to the manifest.
+- Every other non-release commit in `production..HEAD`, including every commit
+  merged after the verified target, passes its own push `CI` first.
+- The receipt is re-verified live: run and attempt finally successful, every
+  job passed, all seven artifacts match their digests, the source document is
+  rebuilt from Git, both database shard unions and the three-project browser
+  union are recomputed, every corrected case passed (browser cases on the first
+  attempt), and the sixteen failed runs are read again and must be unchanged.
+  The receipt must list exactly the gate's sixteen failures.
+- Before any build push, migration, category-tree write or Fly rollout,
+  `Reconcile live production base for recovery` re-verifies that recorded
+  `production_commit` is still `3804f48e`, live `HEALTH_URL` still reports
+  `0.1.1371`, **both** Fly `app` and `worker` Machines are `started` on image
+  tag `v0.1.1371-3804f48e` with digest
+  `sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381`,
+  and the live Postgres Alembic revision is still `d2a6c81f3e57`.
+- Workflow permissions stay read-only; no environment, ruleset or token is
+  added.
+
+Once a deploy migrates the database past `d2a6c81f3e57`, moves either Machine
+off that image, or records a newer `Deployed commit`, the pin fails closed on
+every later run. Remove it in a cleanup PR once production is verified past
+`3804f48e`.
+
+**If the recovery deploy rolled out and then failed its seller check.** This
+happened on 1 December 2026: run 46719796281 built, migrated and rolled out
+`02c66928` (`0.1.1399`), then "Verify seller inventory and draft save" failed
+because the release seller's account had been deleted, so "Record the
+deployed commit" never ran. Production serves the new release while the
+recorded commit is still `3804f48e`, and the pin above then rejects every
+deploy (the live version is no longer `0.1.1371`). `LIVE_RELEASE_RECONCILE` in
+`wait-for-tested-code.py` pins that one release, and the **reconcile** job in
+`deploy-hosted.yml` records it. Start **Deploy hosted** by hand from `main`
+with `reconcile_live_release` ticked. In the deploy slot and the `production`
+environment it:
+
+1. proves, read-only, that the recorded commit is still `3804f48e`; that run
+   46719796281 is still its original attempt 1 and shows the gate, build,
+   migration, rollout and both rollout checks passed, the seller check
+   failed and nothing was recorded; that health reports `0.1.1399`; that
+   **both** Fly `app` and `worker` Machines are `started` on
+   `v0.1.1399-02c66928` with digest `sha256:1400a386…8178aa`; and that the
+   database is at `5d83c1a9f4e2`;
+2. runs that release's own seller check (inventory read, draft save and
+   reopen);
+3. proves all of step 1 again, so nothing moved while the seller check ran;
+4. writes the `Deployed commit` notice for `02c66928`.
+
+It has no build, migration, category-tree or rollout step. The ordinary
+deploy job in the same run chooses nothing and finishes first; the reconcile
+job then takes the deploy slot. If a deploy queued by another run replaces it
+while it waits, the run ends cancelled with nothing recorded: start it again. Only the seller check
+and the Fly configuration it reads are taken from `02c66928`, each verified
+against Git's object for that commit; everything else runs from the commit
+the run was started on, not from a `main` that moved while it waited. Any
+mismatch stops it before the notice. If the commit is already recorded it succeeds without
+running the seller check or writing a second notice, so running it twice is
+safe; if a re-run of 46719796281 is ever started, its evidence is gone and the
+job refuses. While the pin is unrecorded, open a `production-hold` issue
+before merging anything, so ordinary deploy runs skip instead of failing at
+the gate; the reconcile job does not read the hold. Remove
+`LIVE_RELEASE_RECONCILE` together with the checkpoint once a later deploy has
+recorded a newer commit.
+
+**If the recovery deploy fails after "Apply pending migrations".** The
+database is then at `5d83c1a9f4e2` while no `Deployed commit` was recorded, so
+every later run fails `Reconcile live production base for recovery` and the
+sixteen failures block again. Do not re-run the deploy and do not edit
+production by hand to get past it. Check what sellers see first: the migration
+changes no table or column, so the old image keeps serving, with saved Depop
+Cloud sign-ins gone. Then the release owner chooses one reviewed step: a small
+PR that sets `HISTORICAL_BASE_DB_REVISION` to `5d83c1a9f4e2` after confirming
+the live revision and that both Machines are still on `v0.1.1371-3804f48e`,
+so the next deploy passes through this same gate; or the manual release in
+[deploy/fly/README.md](../deploy/fly/README.md#hosted-release-owner). A
+failure before that step changes nothing and the next deploy run starts
+clean.
+
+The span's one migration, `5d83c1a9f4e2`, deletes saved Depop Cloud sign-ins
+and their operation records and has a no-op downgrade: rolling the image back
+does not restore them.
+
+The receipt is Linux evidence. Native iPhone checks, the Mac release build,
+backups and load are separate (see
+[Corrected-descendant verification](#corrected-descendant-verification-evidence-only)).
+The offline tests live in `.github/scripts/test-verification-evidence.py`,
+`test_wait_for_tested_code.py`, `test_recovery_evidence.py` and
+`test-browser-evidence.mjs`, and run in `Repo checks`. The earlier WebKit
+incident (`cc22db3f` / #2291, receipt run 46093755351) is spent; its schema-2
+receipt can still be inspected with `recovery_evidence.py`.
 
 ## CI timing and coverage
 
@@ -386,20 +567,28 @@ durations fell from 152.6 to 81.5 seconds. The baseline also needed two retries,
 and the updated run passed on its first attempts. Compare job timestamps again
 on GitHub-hosted runners to measure the effect on CI.
 
-Sandbox CI runs desktop Chromium, phone Chromium and phone WebKit as three
-independent one-worker jobs on the existing `ubuntu-latest` runner class.
-Each installs the same locked dependencies and uses a disposable sandbox,
-data folder, Vite cache and report paths. Hosted browser execution starts
-independently. The stable `Studio browser tests (sandbox)` and `(hosted)`
-checks gate their execution results; required `CI` still requires that matrix
-to succeed. No branch-protection or repository settings change is needed.
+The local #2348 single-VM runner runs desktop Chromium, phone Chromium and phone
+WebKit concurrently as three isolated one-worker projects in one `ubuntu-latest`
+execution job. Locked dependencies install once and the frontend bundle is built
+once and served via `vite preview` (`ANTEROOM_SANDBOX_PREBUILT=1`). Each project
+uses its own API/web ports, disposable sandbox, data folder, Vite cache and
+report paths. Hosted browser execution starts independently. The stable
+`Studio browser tests (sandbox)` and `(hosted)` checks gate their execution
+results; required `CI` still requires that matrix to succeed. No
+branch-protection or repository settings change is needed.
 
-Each sandbox runner records an unfiltered full collection and its project
+Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact
 expected cases and rejects missing, duplicate, foreign or incomplete cases,
 failed/cancelled/skipped project jobs, missing artifacts and mismatched source,
 workflow, lockfiles, execution runtime, runner image, run or attempt. Execution
-runners use vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on image identity.
+runs use vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on image identity.
+The `browser-single-vm-v2` contract also requires the same random execution
+identity, hashed runner name, job, Python version and measured Chromium/WebKit
+versions across all three records. Source and installed package identity are
+checked again after execution. `browser-projects-v1` receipts retain their
+three-job layout, selected by workflow identity; the pinned pre-split receipt
+retains its own older layout.
 The non-executing aggregate records its validator runtime separately; its Node
 patch or rolling image does not have to match execution. Expected skips and
 every retry attempt remain visible. The existing one-retry policy, 40-minute
@@ -415,20 +604,20 @@ successful project artifacts in an earlier attempt; the gate deliberately
 rejects mixed attempts. The evidence CLI prints this recovery guidance.
 
 Recovery job inventories use the trusted CI workflow blob's declared contract.
-Only the pinned historical blob retains the old job layout. Unknown contracts,
+Each supported workflow identity retains its job layout. Unknown contracts,
 missing jobs and extra jobs fail closed.
 
 `check.sh` continues to run the two local shards serially; it covers the same
 unfiltered collection and is not a substitute for exercising the CI matrix.
-The full-verification receipt also requires all four expanded execution jobs
-(three sandbox projects and hosted) and records the three project partitions.
+The candidate full-verification receipt requires both expanded execution jobs
+(one sandbox and one hosted) and records all three sandbox project partitions.
 Source/tree/workflow/run/attempt and the historical WebKit regression binding
 remain required. No result reuse is enabled by this layout.
 
 The seven-day profile records keyed hashes of Playwright case and file identities,
 project names, retry outcomes, skips, expected failures, attempt durations and
-checkout, lock and runner provenance. Each project keeps its private key on
-its own runner; its expected and executed identities match within that job.
+checkout, lock and runner provenance. Each project keeps a separate private key
+on the execution runner; expected and executed identities match per project.
 The aggregate combines the three disjoint project collections without sharing
 keys or exposing titles. Runtime-derived sensitive titles must stay
 out of public evidence even when hashed. Install steps expose Python, npm,

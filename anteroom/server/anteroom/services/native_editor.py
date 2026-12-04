@@ -331,10 +331,11 @@ async def _ebay_choices(snapshot: dict, *, fresh: bool = False) -> list[dict]:
 
 async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_promotion: bool = False) -> dict:
     from anteroom.services import marketplace_schemas
-    from anteroom.services.ebay_fields import ebay_optional_raw
+    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type, is_tagged_jeans_size
     from anteroom.services.ebay_listings import (CHARITY_PERCENTS, CONDITION_IDS, best_offer_terms, card_condition,
                                                       coin_condition, collectible_condition_options, condition_description,
-                                                      ebay_aspects, ebay_category_id, ebay_condition, seller_sku)
+                                                      ebay_aspects, ebay_category_id, ebay_condition, seller_sku,
+                                                      tagged_jeans_size_issue)
     from anteroom.services.seller_overrides import price_for
 
     from anteroom.services.listing_result import ListingProblem
@@ -402,7 +403,14 @@ async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_prom
         # eBay's page offers only its listed sizes, though its API takes others.
         selection = row["mode"] == "selection" or (name == "Size" and bool(values))
         extra = {}
-        if name == "Personalization Instructions":
+        if name == "Size" and isinstance(value, str) and is_tagged_jeans_size(category, value):
+            allowed = [choice["label"] for choice in marketplace_schemas.aspect_options(row, aspects)]
+            spelled = ebay_size_for_type(value, (aspects.get("Size Type") or [""])[0])
+            if spelled in allowed:
+                value = spelled
+            else:
+                extra = {"help": tagged_jeans_size_issue(value)}
+        elif name == "Personalization Instructions":
             extra = {"help": "Personalize is required before providing Personalization Instructions"}
         elif name == "Country of Origin":
             extra = {"help": "The country or territory where the finished item was manufactured, produced, or grown—not "
@@ -558,9 +566,9 @@ async def _ebay_promotion_fields(snapshot: dict, *, fresh: bool = False) -> list
     elif campaigns is None:
         note = "eBay campaign choices are loading. Reload choices if they have not appeared."
     elif isinstance(campaigns, dict):
-        note = "eBay campaigns are unavailable. Check access in Marketplaces → eBay → Marketing."
+        note = "eBay campaigns are unavailable. Check access in eBay Seller Hub → Marketing."
     elif not campaigns:
-        note = "You have no running General campaigns. Create one in Marketplaces → eBay → Marketing."
+        note = "You have no running General campaigns. Create one in eBay Seller Hub → Marketing."
     else:
         note = ""
     rows = campaigns if isinstance(campaigns, list) else []

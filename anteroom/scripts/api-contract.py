@@ -231,11 +231,24 @@ def typescript(spec: dict) -> str:
 # --- Swift --------------------------------------------------------------------------------------
 
 ACRONYMS = {"id": "ID", "ids": "IDs", "url": "URL", "urls": "URLs"}
+SWIFT_KEYWORDS = frozenset({
+    "associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func",
+    "import", "init", "inout", "internal", "let", "open", "operator", "private",
+    "precedencegroup", "protocol", "public", "rethrows", "static", "struct", "subscript",
+    "typealias", "var", "break", "case", "catch", "continue", "default", "defer", "do",
+    "else", "fallthrough", "for", "guard", "if", "in", "repeat", "return", "throw",
+    "switch", "where", "while", "as", "false", "is", "nil", "self", "Self", "super",
+    "throws", "true", "try",
+})
 
 
 def swift_name(field: str) -> str:
     first, *rest = field.split("_")
     return first + "".join(ACRONYMS.get(part, part[:1].upper() + part[1:]) for part in rest)
+
+
+def _swift_ident(name: str) -> str:
+    return f"`{name}`" if name in SWIFT_KEYWORDS else name
 
 
 def _swift_type(schema: dict) -> tuple[str, bool]:
@@ -315,14 +328,14 @@ def swift(spec: dict) -> str:
         for _field, swift_field, kind, optional, default, value in fields:
             lines += _doc(value.get("description") or _allowed(value), "    ", "swift")
             suffix = "?" if optional else (f" = {default}" if default is not None else "")
-            lines.append(f"    var {swift_field}: {kind}{suffix}")
+            lines.append(f"    var {_swift_ident(swift_field)}: {kind}{suffix}")
         renamed = [(field, swift_field) for field, swift_field, *_ in fields if field != swift_field]
         if renamed:
             lines += ["", "    enum CodingKeys: String, CodingKey {"]
-            plain = [swift_field for field, swift_field, *_ in fields if field == swift_field]
+            plain = [_swift_ident(swift_field) for field, swift_field, *_ in fields if field == swift_field]
             if plain:
                 lines.append(f"        case {', '.join(plain)}")
-            lines += [f'        case {swift_field} = "{field}"' for field, swift_field in renamed]
+            lines += [f'        case {_swift_ident(swift_field)} = "{field}"' for field, swift_field in renamed]
             lines.append("    }")
         lines.append("}")
         if any(default is not None for *_, default, _ in fields):
@@ -330,12 +343,13 @@ def swift(spec: dict) -> str:
             lines += ["", f"extension {name} {{", "    init(from decoder: Decoder) throws {",
                       "        let values = try decoder.container(keyedBy: CodingKeys.self)"]
             for _field, swift_field, kind, optional, default, _value in fields:
+                ident = _swift_ident(swift_field)
                 if default is not None:
-                    lines.append(f"        {swift_field} = try values.decodeIfPresent({kind}.self, forKey: .{swift_field}) ?? {default}")
+                    lines.append(f"        {ident} = try values.decodeIfPresent({kind}.self, forKey: .{ident}) ?? {default}")
                 elif optional:
-                    lines.append(f"        {swift_field} = try values.decodeIfPresent({kind}.self, forKey: .{swift_field})")
+                    lines.append(f"        {ident} = try values.decodeIfPresent({kind}.self, forKey: .{ident})")
                 else:
-                    lines.append(f"        {swift_field} = try values.decode({kind}.self, forKey: .{swift_field})")
+                    lines.append(f"        {ident} = try values.decode({kind}.self, forKey: .{ident})")
             lines += ["    }", "}"]
     return "\n".join(lines) + "\n"
 

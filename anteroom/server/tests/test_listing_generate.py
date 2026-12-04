@@ -4,6 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from httpx import ASGITransport, AsyncClient
@@ -19,7 +20,7 @@ from anteroom.main import app
 from anteroom.providers.xiaomi_mimo import StreamChunk, chunk_text, chunk_thinking
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.routes import chat as chat_routes
-from anteroom.services import chat_listing, listing_generation, streaming
+from anteroom.services import chat_listing, listing_generation, streaming, user_settings
 from anteroom.services.listing_generate import (
     DESCRIPTION_MAX,
     PhotoAnalysisError,
@@ -479,6 +480,105 @@ class PersistListingTest(unittest.TestCase):
         parsed = persist_generated_listing(self.db, self.conv.id, "", parsed={**LISTING_JSON, "size": "S"})
         self.assertEqual(parsed["size"], "S")
         self.assertNotIn("Size:", seller_item_details(json.dumps({"size": " ", "sku": "A1"})))
+
+    def test_cardigan_uses_one_measurement_estimate_across_native_forms(self):
+        self._check_cardigan_size(tag_size="", expected="M", mercari_id="4")
+
+    def test_cardigan_photo_tag_wins_over_the_measurement_estimate(self):
+        self._check_cardigan_size(tag_size="S", expected="S", mercari_id="3")
+
+    def test_cardigan_can_use_the_estimate_from_photo_measurements(self):
+        self._check_cardigan_size(tag_size="", expected="M", mercari_id="4", photo_measurements=True)
+
+    def test_tagless_one_size_accessory_is_not_estimated_from_its_length(self):
+        from anteroom.services.listing_generate import photo_fingerprint
+
+        evidence = {
+            "brand": {"value": "Example"},
+            "measurements": [{"label": "Length", "value": "60 in", "source": "ruler"}],
+            "uncertainties": [{"field": "size", "issue": "No size tag"}],
+        }
+        ConversationRepo(self.db).add_message(self.conv.id, "system", format_photo_analysis(evidence),
+                                              photo_fingerprint=photo_fingerprint([]))
+        for size in ("One Size", "OS", "osfa", "O/S"):
+            with self.subTest(size=size):
+                saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+                    **LISTING_JSON, "size": size, "description": "Soft knit scarf.",
+                })
+                assert saved is not None
+                self.assertNotIn("estimated from measurements", saved["description"])
+                self.assertNotIn("_generation_size", saved)
+
+    def _check_cardigan_size(self, *, tag_size, expected, mercari_id, photo_measurements=False):
+        from anteroom.services import mercari_form, native_contract, native_field_fill, poshmark_form
+        from anteroom.services.listing_generate import photo_fingerprint
+        from anteroom.services.validation import _title_follows_formula
+
+        repo = ConversationRepo(self.db)
+        measurements = 'Measurements: Pit to pit: 20"; Length: 24.5"; Sleeve: 19"'
+        evidence = {"brand": {"value": "Example"}, "department": {"value": "Women"}}
+        if photo_measurements:
+            evidence["size"] = {"value": "M", "source": "measurement-derived"}
+            evidence["measurements"] = [{"label": label, "value": value, "source": "ruler"} for label, value in (
+                ("Pit to pit", '20"'), ("Length", '24.5"'), ("Sleeve", '19"'),
+            )]
+        else:
+            repo.write_notes(self.conv.id, json.dumps({"garment": "top", "measurements": {"top": {
+                "pitToPit": "20", "length": "24.5", "sleeve": "19",
+            }}}))
+        if tag_size:
+            evidence["size"] = {"value": tag_size, "source": "tag"}
+        else:
+            evidence["uncertainties"] = [{"field": "size", "issue": "No size tag"}]
+        repo.add_message(self.conv.id, "system", format_photo_analysis(evidence),
+                         photo_fingerprint=photo_fingerprint([]))
+
+        category = poshmark_form.category_choices()["option_values"]["Women > Sweaters > Cardigans"]
+        listing = {
+            "brand": "Example", "department": "Women", "size": "" if photo_measurements else "M", "price": 20,
+            "title": "Example Classic Silk Cotton Cardigan Purple Knit Lightweight Button Front Layer",
+            "description": f"Classic silk cotton knit.\n\n{measurements}" if photo_measurements else "Classic silk cotton knit.",
+            "direct_category_ids": {"poshmark": category, "mercari": "275"},
+        }
+        posh = poshmark_form.form({**listing, "size": "L"})
+        inventory = next(row for row in posh["fields"] if row["path"] == "poshmark_specifics.inventoryRows")
+        mercari = mercari_form.form(listing)
+        forms = {"poshmark": posh, "mercari": mercari, **{
+            market: {"fields": [{"path": f"{market}_specifics.{key}", "label": "Size",
+                                  "options": ["S", "M", "L"], "selection_only": True, "required": True}]}
+            for market, key in (("ebay", "Size"), ("depop", "size"))
+        }}
+        listing_persistence.save_revision(self.db, self.conv.id, {
+            **listing, "_native_forms": native_contract.capture(listing, forms, forms),
+        }, source="generate")
+        model_listing = {key: value for key, value in listing.items() if key != "direct_category_ids"}
+        saved = persist_generated_listing(self.db, self.conv.id, "", parsed={
+            **model_listing, "ebay_specifics": {"Size": ""}, "depop_specifics": {"size": "L"},
+            "mercari_specifics": {"nativeSizeId": "5"},
+            "poshmark_specifics": {"inventoryRows": inventory["value"]},
+        })
+        assert saved is not None
+        self.assertEqual(saved["size"], expected)
+        self.assertEqual(saved["ebay_specifics"].get("Size"), expected)
+        self.assertEqual(saved["depop_specifics"]["size"], expected)
+        self.assertEqual(saved["mercari_specifics"]["nativeSizeId"], mercari_id)
+        expected_posh = poshmark_form.form({**listing, "size": expected})
+        expected_row = next(row for row in expected_posh["fields"] if row["path"] == inventory["path"])
+        self.assertEqual(saved["poshmark_specifics"]["inventoryRows"], expected_row["value"])
+        self.assertTrue(saved["title"].startswith(f"Example {expected} Classic"))
+        self.assertLessEqual(len(saved["title"]), 80)
+        self.assertTrue(_title_follows_formula(saved["title"], saved["brand"], expected))
+        self.assertIn(measurements, saved["description"])
+        if tag_size:
+            self.assertNotIn("estimated from measurements", saved["description"])
+        else:
+            self.assertIn("No readable size tag. Size M is estimated from measurements.", saved["description"])
+        for market, key in (("ebay", "Size"), ("depop", "size"), ("mercari", "nativeSizeId")):
+            path = f"{market}_specifics.{key}"
+            rows = native_field_fill.fillable_rows(forms[market], market, saved)
+            unpinned = {name: value for name, value in saved.items() if name != "_generation_size"}
+            self.assertIn(path, {row["path"] for row in native_field_fill.fillable_rows(forms[market], market, unpinned)})
+            self.assertNotIn(path, {row["path"] for row in rows})
 
     def test_model_sku_is_dropped_without_a_seller_sku(self):
         parsed = persist_generated_listing(
@@ -1517,6 +1617,9 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
             patch("anteroom.services.listing_generation.comps_search_available", return_value=False),
             patch("anteroom.services.listing_generation.prepare_generation_schema", new=AsyncMock(return_value={})),
             patch("anteroom.database.SessionLocal", self.Session),
+            # Each test starts with no saved choice: comps during generation are off.
+            patch("anteroom.services.user_settings.settings_path",
+                  return_value=Path(directory.name) / "settings.json"),
         ]
         for p in self.patches:
             p.start()
@@ -1634,6 +1737,7 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
         self.patches[4].stop()
         self.patches[4] = patch("anteroom.services.listing_generation.comps_search_available", return_value=True)
         self.patches[4].start()
+        user_settings.set_generation_comps(True)
         identity = {"brand": "M&O Gold", "category": "T-Shirt"}
         fallback = asyncio.get_running_loop().call_later(5, analysis_held.set)
         try:
@@ -1871,6 +1975,7 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
         key_patch.start()
         self.patches[2] = comps_patch
         self.patches[3] = key_patch
+        user_settings.set_generation_comps(True)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
             async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
@@ -1887,6 +1992,7 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
         """Cursor/MiMo generate without ChatGPT must still show a SOLD COMPS card."""
         from anteroom.services.comp_research import COMPS_SETUP_NOTE
 
+        user_settings.set_generation_comps(True)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
             async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
@@ -1900,6 +2006,35 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(COMPS_SETUP_NOTE, comps[0].text)
         prompt = _first_generate_prompt(self.provider)
         self.assertIn(COMPS_SETUP_NOTE, prompt)
+
+    async def test_generate_runs_no_comps_until_the_seller_turns_them_on(self):
+        """No saved choice, or the switch off: no comps search, quick identity read or comps card."""
+        from anteroom.services import listing_generation
+
+        self.patches[4].stop()
+        self.patches[4] = patch("anteroom.services.listing_generation.comps_search_available", return_value=True)
+        self.patches[4].start()
+        for saved in (None, False):
+            if saved is not None:
+                user_settings.set_generation_comps(saved)
+            identity = AsyncMock(return_value={"brand": "M&O Gold", "category": "T-Shirt"})
+            early = AsyncMock(return_value="Sold comps:\n- early")
+            with patch.object(listing_generation, "quick_identity_read", new=identity), \
+                    patch.object(listing_generation, "research_comps_for_fields", new=early):
+                transport = ASGITransport(app=app)
+                async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
+                    async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
+                        body = "".join([chunk async for chunk in resp.aiter_text()])
+            await streaming.reset_generations()
+            identity.assert_not_awaited()
+            early.assert_not_awaited()
+            listing_generation.research_sold_comps.assert_not_awaited()
+            self.assertNotIn("looking up comps", body)
+            self.assertNotIn("Sold comps", _first_generate_prompt(self.provider))
+        db = self.Session()
+        messages = ConversationRepo(db).get_messages(self.conv_id)
+        db.close()
+        self.assertFalse(any((m.text or "").startswith("Sold comps:") for m in messages))
 
     async def test_generate_uses_recorded_seller_history_without_a_separate_advice_message(self):
         from datetime import UTC, datetime, timedelta

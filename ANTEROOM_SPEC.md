@@ -50,22 +50,16 @@ marketplace.
 
 ### Marketplace workspace
 
-The sidebar and mobile navigation have one **Marketplaces** entry. Inside it,
-eBay contains its seller workspace and a Marketing tab, because eBay's
-marketing has a real API behind it. Etsy contains its connected shop
-dashboard, orders, and listings. Poshmark, Depop, show a sales
-dashboard only. No marketplace other than eBay has a Marketing tab. The eBay
-sale calendar shows only eBay. Saving a local sale plan does not apply a
-marketplace promotion. Inventory-wide discount suggestions live in **Analytics**.
-
-Etsy reads shop details, paginated receipts, and listings through the existing
-relay and Keychain connection. Its dashboard shows current shop counts and
-paid order totals for the newest displayed page in the chosen UTC date range;
-currencies stay separate, and totals include shipping and tax before refunds
-and fees. Order and listing views support filters and pagination. Buyer names,
-addresses, messages, and credentials are excluded from responses, and these
-workspace reads are not persisted. Etsy account changes during a read discard
-its result. This workspace has no publish, delist, refund, or shipment actions.
+The web and Mac apps have no separate Marketplaces page. Each marketplace lives
+in **Settings → Connections**: its sign-in, sale detection, and an **Import**
+button that opens a full-width screen for bringing that marketplace's active
+listings into Anteroom (reads only; it never publishes or changes a live
+listing). Manual eBay and Etsy order recovery sits under *After a sale →
+Recover older orders*. Sales reporting lives in **Analytics**, and eBay offers
+in **Automations**. On the web, the signed-in workspace owns the one Anteroom
+Bridge connection and its command relay, so Settings and the account menu show
+the same live status and navigating never stops the relay. The iPhone app keeps
+its own Marketplaces tab.
 
 ### Security Decision
 

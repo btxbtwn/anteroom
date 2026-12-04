@@ -193,8 +193,8 @@ def listings(db: Session, conv_id: str, *, conv: Conversation | None = None, nat
 
 
 def native_for(db: Session, conv_ids) -> dict[str, dict[str, dict]]:
-    """Each item's direct marketplace listing records, by marketplace, in one query."""
-    return MarketplaceListingRepo(db).for_conversations(conv_ids)
+    """Each item's direct marketplace listing records for delist checks, in one narrow query."""
+    return MarketplaceListingRepo(db).stock_records_for(conv_ids)
 
 
 def listings_for(db: Session, convs: Sequence[Conversation | ItemSummary], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:
@@ -445,8 +445,10 @@ def _mark(db: Session, conv_id: str, marketplace: str, state: str, url: str | No
         if unschedule_on_sale(db, conv_id):
             db.commit()
     if state == "listed":
+        from anteroom.services.draft_scheduling import reconcile_schedule_after_publish
         from anteroom.services.relay_sales import reconcile_unmatched
 
+        reconcile_schedule_after_publish(db, conv_id)
         reconcile_unmatched(db, conversation_id=conv_id)
     return listings(db, conv_id)
 

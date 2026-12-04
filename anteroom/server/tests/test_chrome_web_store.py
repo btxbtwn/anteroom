@@ -101,7 +101,7 @@ def test_package_refuses_when_a_loaded_file_is_not_tracked(tmp_path):
     (status(published="0.2.71"), "skip"),
     (status(published="0.2.72"), "skip"),
     (status(published="0.2.69", submitted="0.2.71"), "skip"),
-    (status(published="0.2.69", submitted="0.2.70"), "cancel_and_submit"),
+    (status(published="0.2.69", submitted="0.2.70"), "wait_review"),
     (status(published="0.2.69", submitted="0.2.70", state="REJECTED"), "submit"),
     (status(published="0.2.9"), "submit"),
 ])
@@ -109,9 +109,24 @@ def test_only_a_version_newer_than_the_store_is_submitted(current, expected):
     assert store.plan("0.2.71", current) == expected
 
 
-def test_release_cancels_an_older_review_then_uploads_and_submits(tmp_path, monkeypatch):
+def test_release_waits_while_an_older_submission_is_still_in_review(tmp_path, monkeypatch):
     calls = []
-    replies = {":fetchStatus": status(published="0.2.69", submitted="0.2.70"), ":cancelSubmission": {},
+
+    def fake(method, url, **kwargs):
+        calls.append((method, url.rsplit("/", 1)[1], kwargs.get("headers", {}).get("Content-Type")))
+        return status(published="0.2.69", submitted="0.2.70")
+
+    monkeypatch.setattr(store, "_call", fake)
+    zip_path = tmp_path / "bridge.zip"
+    zip_path.write_bytes(b"zip")
+    assert store.release(zip_path, "0.2.71", token="t", publisher="pub") == "wait_review"
+    assert store.ITEM_ID == "pdpgcemeaaldpbncpaejkoebenjfdofe"
+    assert calls == [("GET", f"{store.ITEM_ID}:fetchStatus", None)]
+
+
+def test_release_uploads_and_submits_when_no_review_is_pending(tmp_path, monkeypatch):
+    calls = []
+    replies = {":fetchStatus": status(published="0.2.69", submitted="0.2.70", state="REJECTED"),
                ":upload": {"uploadState": "SUCCEEDED", "crxVersion": "0.2.71"}, ":publish": {"state": "PENDING_REVIEW"}}
 
     def fake(method, url, **kwargs):
@@ -123,7 +138,7 @@ def test_release_cancels_an_older_review_then_uploads_and_submits(tmp_path, monk
     zip_path.write_bytes(b"zip")
     assert store.release(zip_path, "0.2.71", token="t", publisher="pub") == "PENDING_REVIEW"
     item = store.ITEM_ID
-    assert calls == [("GET", f"{item}:fetchStatus", None), ("POST", f"{item}:cancelSubmission", "application/json"),
+    assert calls == [("GET", f"{item}:fetchStatus", None),
                      ("POST", f"{item}:upload", "application/zip"), ("POST", f"{item}:publish", "application/json")]
 
 
@@ -255,6 +270,8 @@ def test_missing_credentials_fail_before_any_network_request(tmp_path, monkeypat
 def test_workflow_checks_out_and_gates_the_same_commit_before_credentials():
     workflow = (ROOT / ".github/workflows/chrome-web-store.yml").read_text()
     assert "github.ref == 'refs/heads/main'" in workflow
+    assert "schedule:" in workflow
+    assert "github.event_name == 'schedule'" in workflow
     assert "github.event.workflow_run.event == 'push'" in workflow
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in workflow
     assert "ref: ${{ github.event.workflow_run.head_sha || github.sha }}" in workflow

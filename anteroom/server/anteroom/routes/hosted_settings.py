@@ -95,8 +95,6 @@ for path, handler, methods in (
     ('/listing-defaults', settings.set_listing_default, ['PUT']),
     ('/listing-defaults', settings.clear_listing_default, ['DELETE']),
     ('/ebay-inventory-location', settings.get_ebay_inventory_location, ['GET']),
-    ('/formulas', settings.get_listing_formulas, ['GET']),
-    ('/formulas', settings.put_listing_formulas, ['PUT']),
     ('/sale-detection', settings.get_sale_detection_route, ['GET']),
     ('/sale-detection', settings.put_sale_detection, ['PUT']),
     # AI Studio's Photoroom key (seller Vault when unmanaged).
@@ -111,11 +109,21 @@ for path, handler, methods in (
     ('/shipping-presets/{preset_id}/apply', settings.apply_shipping_preset, ['POST']),
     ('/listing-warnings', settings.get_listing_warnings_route, ['GET']),
     ('/listing-warnings', settings.put_listing_warnings, ['PUT']),
+    ('/generation-comps', settings.get_generation_comps_route, ['GET']),
+    ('/generation-comps', settings.put_generation_comps, ['PUT']),
 ):
     router.add_api_route(path, handler, methods=methods)
 
 router.add_api_route('/photoroom', settings.set_photoroom, methods=['PUT'], dependencies=_seller_photoroom_route)
 router.add_api_route('/photoroom', settings.delete_photoroom, methods=['DELETE'], dependencies=_seller_photoroom_route)
+router.add_api_route('/formulas', settings.get_listing_formulas, methods=['GET'], response_model=settings.ListingFormulas)
+router.add_api_route(
+    '/formulas',
+    settings.put_listing_formulas,
+    methods=['PUT'],
+    response_model=settings.ListingFormulas,
+    responses=settings.REFUSED,
+)
 
 
 def require_conversation(db, identity):

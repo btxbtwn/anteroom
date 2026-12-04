@@ -79,7 +79,7 @@ echo "Test appearance preference contract"
 xcrun swiftc Sources/API/AppearancePreferences.swift Tests/AppearancePreferencesTests.swift -o "$RUNNER_TEMP/appearance-tests"
 "$RUNNER_TEMP/appearance-tests"
 
-echo "Test List, Update, Save draft and Delist rows and confirmations"
+echo "Test List, Update and Delist rows and confirmations"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Inventory/InventoryFilters.swift Sources/API/MarketplaceReadiness.swift Sources/API/MarketplaceActionModels.swift Tests/MarketplaceActionsTests.swift -o "$RUNNER_TEMP/marketplace-action-tests"
 "$RUNNER_TEMP/marketplace-action-tests"
 
@@ -135,3 +135,7 @@ xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift So
 echo "Test the multi-shot camera tray"
 xcrun swiftc Sources/Photos/CameraShots.swift Tests/CameraShotsTests.swift -o "$RUNNER_TEMP/camera-shots-tests"
 "$RUNNER_TEMP/camera-shots-tests"
+
+echo "Test opt-in listing formulas decoding"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Tests/ListingFormulasTests.swift -o "$RUNNER_TEMP/listing-formulas-tests"
+"$RUNNER_TEMP/listing-formulas-tests"

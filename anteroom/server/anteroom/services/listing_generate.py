@@ -615,7 +615,7 @@ _UNCERTAINTY_TERMS_RE = re.compile(
 _PARENTHETICAL_RE = re.compile(r"\s*\([^()]*\)")
 
 
-def _strip_description_sentences(listing: dict, pattern: re.Pattern[str]) -> bool:
+def _strip_description_sentences(listing: dict, pattern: re.Pattern[str], *, keep_block: str = "") -> bool:
     """Drop description sentences (and asides) matching ``pattern``, keeping the formula blocks."""
     if not isinstance(listing, dict):
         return False
@@ -630,6 +630,9 @@ def _strip_description_sentences(listing: dict, pattern: re.Pattern[str]) -> boo
     opens_with_section = desc.lstrip().lower().startswith(structural_headings)
     kept_blocks: list[str] = []
     for block in re.split(r"\n\s*\n", desc):
+        if keep_block and block.strip() == keep_block:
+            kept_blocks.append(keep_block)
+            continue
         block = _PARENTHETICAL_RE.sub(
             lambda match: "" if pattern.search(match.group(0)) else match.group(0), block
         )
@@ -670,7 +673,7 @@ def strip_pricing_from_description(listing: dict) -> bool:
 
 def strip_uncertainty_from_description(listing: dict) -> bool:
     """Remove hedges about unverified details from the buyer-facing description."""
-    return _strip_description_sentences(listing, _UNCERTAINTY_TERMS_RE)
+    return _strip_description_sentences(listing, _UNCERTAINTY_TERMS_RE, keep_block=_estimated_size_note(listing))
 
 
 def clear_not_applicable_values(listing: dict) -> bool:
@@ -1001,9 +1004,9 @@ def _sequence_at(tokens: list[str], wanted: list[str]) -> int | None:
     return next((i for i in range(len(folded) - len(target) + 1) if folded[i:i + len(target)] == target), None)
 
 
-def sync_title_size(listing: dict, *, previous_size: str | None = None) -> bool:
+def sync_title_size(listing: dict, *, previous_size: str | None = None, use_size_slot: bool = False) -> bool:
     """Make the title carry the size — Brand Size Vibe Item Color Fit — unless it already names it."""
-    from anteroom.models.sizes import title_names_size
+    from anteroom.models.sizes import letter_size, title_names_size
 
     if not isinstance(listing, dict):
         return False
@@ -1032,14 +1035,20 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None) -> bool:
         end += len(size_tokens)
     if end > slot:
         tokens[slot:end] = size_tokens
-    elif title_names_size(title, size):
+    elif not use_size_slot and title_names_size(title, size):
         # Large, Men's L, 11/30 or S (6-7): the title names the size as written.
         return False
     elif previous and (at := _sequence_at(tokens[slot:], previous.split())) is not None:
         # A size change swaps the old size where the title names it, after the
         # brand, so a brand word that matches the old size is never replaced.
-        tokens[slot + at:slot + at + len(previous.split())] = size_tokens
-    elif slot < len(tokens) and _TITLE_SIZE_TOKEN_RE.match(tokens[slot].strip(",")):
+        if use_size_slot:
+            del tokens[slot + at:slot + at + len(previous.split())]
+            tokens[slot:slot] = size_tokens
+        else:
+            tokens[slot + at:slot + at + len(previous.split())] = size_tokens
+    elif slot < len(tokens) and (
+        _TITLE_SIZE_TOKEN_RE.match(tokens[slot].strip(",")) or (use_size_slot and letter_size(tokens[slot].strip(",")))
+    ):
         existing = tokens[slot].strip(",")
         # Petite "PM" is the tag. Replacing it with the letter "M" drops the P.
         size_type = str(listing.get("sizeType") or "").casefold()
@@ -1050,7 +1059,8 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None) -> bool:
     else:
         tokens[slot:slot] = size_tokens
     updated = " ".join(tokens)
-    # Titles cap at 80 characters; leave a full one alone rather than truncate it.
+    if use_size_slot:
+        updated = _cut_at_word(updated, 80)
     if updated == title or len(updated) > 80:
         return False
     listing["title"] = updated
@@ -1059,10 +1069,13 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None) -> bool:
 
 def ebay_size(listing: dict, block: dict, size: str) -> str:
     """The general size as eBay's form spells it: one of the category's own Size choices when they are known."""
-    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type
+    from anteroom.services.ebay_fields import ebay_optional_raw, ebay_size_for_type, is_tagged_jeans_size
+    from anteroom.services.direct_categories import direct_category_id
     from anteroom.models.sizes import size_choice
 
     spelled = ebay_size_for_type(size, ebay_optional_raw(block, "sizeType") or listing.get("sizeType"))
+    if is_tagged_jeans_size(direct_category_id(listing, "ebay") or ebay_category_id(listing, block), size):
+        return spelled
     choices = ebay_size_choices(listing, block)
     return size_choice(spelled, choices) or size_choice(size, choices) or spelled
 
@@ -1291,6 +1304,7 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
     rather than keeping the model's size or taking text the marketplace cannot accept.
     """
     from anteroom.models.sizes import size_choice
+    from anteroom.services.choice_lists import hydrate_row
 
     for market, contract in (seed.get("_native_forms") or {}).items():
         block = listing.get(f"{market}_specifics")
@@ -1303,6 +1317,7 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
             key = path[len(prefix):] if path.startswith(prefix) else ""
             if not key or "." in key or key.casefold() not in {"size", "nativesizeid"} or _size_key_locked(seed, market, key):
                 continue
+            row = hydrate_row(row)
             if market == "ebay":
                 # The saved native row's options decide, not the category cache: spell by Size Type only.
                 from anteroom.services.ebay_fields import ebay_size_for_type
@@ -1315,10 +1330,24 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
                 wanted = marketplace_text(seed, market, "size").strip()
             else:
                 wanted = str(block.get("size") or size)
+            if market == "mercari" and key == "nativeSizeId" and generation_owns_size_field(listing, path):
+                from anteroom.services.mercari_form import match_size_id
+
+                category = str((listing.get("direct_category_ids") or {}).get("mercari") or "")
+                native_id = match_size_id({**listing, prefix[:-1]: {**block, "size": wanted}}, category)
+                if native_id and native_id in (row.get("option_values") or {}).values():
+                    block[key] = native_id
+                    continue
             options = [str(option) for option in row.get("options") or []]
             label = size_choice(wanted, options) if options else wanted
             if label:
                 block[key] = (row.get("option_values") or {}).get(label, label)
+            elif generation_owns_size_field(listing, path):
+                # A missing match must stay blank, including on eBay where an
+                # absent aspect would otherwise follow General as free text.
+                block[key] = ""
+                if market == "ebay" and key != "size":
+                    block.pop("size", None)
             else:
                 block.pop(key, None)
         listing[f"{market}_specifics"] = block
@@ -1426,7 +1455,8 @@ async def fill_validation_gaps(provider, listing: dict, *, analysis: str = "", n
     # tag's spelling could not fill stays a gap for the seller, never a guess.
     from anteroom.services.vendoo_import import parse_notes
 
-    tag_size = bool(seller_size(parse_notes(notes))) if notes else False
+    seller = parse_notes(notes)
+    tag_size = bool(seller_size(seller))
     # Under a General Size the seller set, a marketplace size row left empty because
     # it does not offer that size is a gap for the seller, not the model's to fill.
     size_locked = "size" in locked and bool(str(listing.get("size") or "").strip())
@@ -1440,6 +1470,8 @@ async def fill_validation_gaps(provider, listing: dict, *, analysis: str = "", n
         if any(field == path or field.startswith(path + ".") or path.startswith(field + ".") for path in locked):
             continue
         if (tag_size or size_locked) and field.split(".")[-1].casefold() in {"size", "nativesizeid"}:
+            continue
+        if generation_owns_size_field(listing, field):
             continue
         # A container error does not authorize replacement of all its fields.
         value = listing
@@ -1506,9 +1538,14 @@ async def fill_validation_gaps(provider, listing: dict, *, analysis: str = "", n
         return None
     updated = await asyncio.to_thread(apply_json_patch, listing, patches)
     if "/description" in allowed:
-        from anteroom.services.vendoo_import import parse_notes
-
-        apply_seller_description_facts(updated, parse_notes(notes))
+        apply_seller_description_facts(updated, seller)
+        _disclose_estimated_size(updated)
+    if generation_owns_size_field(updated, "size") and "/title" in allowed:
+        sync_title_size(updated, previous_size=updated["size"], use_size_slot=True)
+    if any(op["path"] == "/size" for op in patches):
+        size, source = _measured_generation_size(updated, seller, analysis)
+        if size:
+            _apply_measured_generation_size(updated, listing, size, source, sanitize_size_value(listing.get("size")))
     before = {(error["field"], error["message"]) for error in blockers}
     checked_errors = await asyncio.to_thread(validation_errors, updated)
     after = {(error["field"], error["message"]) for error in checked_errors}
@@ -1557,6 +1594,118 @@ def _description_measurements(parsed: dict) -> str:
     """The measurements the description must show: typed ones, else carried by Regenerate."""
     _label, typed = _garment_measurements(parsed)
     return typed or str(parsed.get("descriptionMeasurements") or "").strip()
+
+
+_GARMENT_MEASUREMENT_RE = re.compile(
+    r"(?im)(?:^|;)\s*(?:-\s*)?(?:pit[ -]to[ -]pit|chest|bust|waist|hip|length|sleeve|inseam|rise|leg opening)"
+    r"(?:[ -](?:width|length|circumference))?\s*:?\s*([0-9]+(?:\.[0-9]+)?)"
+)
+_PHOTO_SIZE_RE = re.compile(r"(?im)^- size: (.+?) \(source: (tag|measurement-derived)\)$")
+_PHOTO_SIZE_TAG_RE = re.compile(r'(?im)^- tag text: [^\n]*?\bsize tag "([^"]+)"')
+_UNKNOWN_GENERATED_SIZES = _UNREADABLE_VALUES | {"other", "n/a", "none", "no size tag"}
+# A tagless scarf, hat or bag is "One Size" whatever its length; measurements never estimate it.
+_ONE_SIZE_VALUES = {"one size", "onesize", "os", "o/s", "osfa", "one size fits all", "one size fits most", "osfm"}
+_GENERATION_SIZE_FIELDS = {"size", "nativesizeid", "inventoryrows", "sizetype", "sizegrouping", "sizesetid", "sizesystem"}
+
+
+def generation_owns_size_field(listing: dict, path: str) -> bool:
+    """The finalization agents may fill other fields while the resolved size stays fixed."""
+    provenance = listing.get("_generation_size") if isinstance(listing, dict) else None
+    if not isinstance(provenance, dict) or not provenance.get("value") or provenance["value"] != listing.get("size"):
+        return False
+    parts = path.split(".")
+    return len(parts) <= 2 and parts[-1].replace(" ", "").replace("_", "").casefold() in _GENERATION_SIZE_FIELDS
+
+
+def _measured_generation_size(listing: dict, seller: dict, analysis: str) -> tuple[str, str]:
+    """Pick the confirmed tag or the one General estimate from the listing writer."""
+    if not analysis or not any(float(match[1]) > 0 for match in _GARMENT_MEASUREMENT_RE.finditer(
+        _description_measurements(seller) + "\n" + analysis
+    )):
+        return "", ""
+    observed = _PHOTO_SIZE_RE.search(analysis)
+    tag_text = _PHOTO_SIZE_TAG_RE.search(analysis)
+    tag = seller_size(seller)
+    if not tag and observed and observed[2].casefold() == "tag":
+        tag = observed[1]
+    if not tag and tag_text:
+        tag = tag_text[1]
+    if tag and tag.strip().casefold() not in _UNKNOWN_GENERATED_SIZES:
+        return tag.strip(), "tag"
+    estimate = sanitize_size_value(listing.get("size"))
+    if (not estimate or estimate.casefold() in _UNKNOWN_GENERATED_SIZES) and observed and observed[2].casefold() == "measurement-derived":
+        estimate = sanitize_size_value(observed[1])
+    if estimate.casefold() in _UNKNOWN_GENERATED_SIZES or estimate.casefold() in _ONE_SIZE_VALUES:
+        return "", ""
+    return estimate, "measurement"
+
+
+def _estimated_size_note(listing: dict) -> str:
+    from anteroom.services.skill_formulas import estimated_size_disclosure_template
+
+    if generation_owns_size_field(listing, "size") and listing["_generation_size"].get("source") == "measurement":
+        return estimated_size_disclosure_template().replace("{SIZE}", listing["size"])
+    return ""
+
+
+def _disclose_estimated_size(listing: dict) -> None:
+    note = _estimated_size_note(listing)
+    if not note:
+        return
+    description = str(listing.get("description") or "").strip()
+    if note in description.split("\n\n"):
+        return
+    strip_uncertainty_from_description(listing)
+    description = fit_description(str(listing.get("description") or ""), DESCRIPTION_MAX - len(note) - 2)
+    lead, _, rest = description.partition("\n\n")
+    listing["description"] = "\n\n".join(part for part in (lead, note, rest) if part)
+
+
+def _apply_measured_generation_size(listing: dict, seed: dict, size: str, source: str, previous_size: str) -> None:
+    from anteroom.services.choice_lists import hydrate_row
+    from anteroom.services.poshmark_form import initial_inventory
+    from anteroom.services.seller_overrides import fold_key, propagated_size
+
+    listing["size"] = size
+    normalize_mens_bottoms_size(listing)
+    size = sanitize_size_value(listing["size"])
+    listing["size"] = size
+    listing["_generation_size"] = {"value": size, "source": source}
+    sync_title_size(listing, previous_size=previous_size, use_size_slot=True)
+    _disclose_estimated_size(listing)
+
+    # Model-supplied marketplace copies (including native IDs) are independent
+    # guesses. Rebuild the size answers after restoring the model's native blocks.
+    forms = seed.get("_native_forms") or {}
+    if forms and "direct_category_ids" in seed:
+        listing["direct_category_ids"] = seed["direct_category_ids"]
+    for market in ("ebay", "poshmark", "mercari", "depop"):
+        key = f"{market}_specifics"
+        block = listing.get(key)
+        block = dict(block) if isinstance(block, dict) else {}
+        replace = {"size", "nativesizeid"}
+        if market == "poshmark":
+            replace |= {"inventoryrows", "sizesetid"}
+        if source == "measurement":
+            replace |= {"title", "description"}
+        for name in list(block):
+            if fold_key(name) in replace and not _size_key_locked(seed, market, name):
+                block.pop(name)
+        if market == "ebay" and not _size_key_locked(seed, market, "size"):
+            from anteroom.services.ebay_fields import flatten_ebay_specifics
+
+            flattened = {key: block}
+            flatten_ebay_specifics(flattened)
+            block = {name: value for name, value in flattened[key].items() if fold_key(name) != "size"}
+        listing[key] = block
+        if not _size_key_locked(seed, market, "size"):
+            block["size"] = propagated_size(listing, market)
+        if market == "poshmark" and not _size_key_locked(seed, market, "inventoryRows"):
+            inventory = next((hydrate_row(row) for row in forms.get(market, {}).get("fields", [])
+                              if row.get("path") == f"{key}.inventoryRows"), {})
+            if inventory.get("inventory_groups"):
+                block["inventoryRows"] = initial_inventory(listing, inventory["inventory_groups"])
+    _follow_native_size_rows(listing, seed, size)
 
 
 def _comparable(text: str) -> str:
@@ -1829,6 +1978,7 @@ def persist_generated_listing(
     model_name: str = "mimo-v2.5-pro",
     announce: bool = True,
     expected_revision_id: str | None = None,
+    analysis: str | None = None,
 ) -> dict | None:
     repo = ConversationRepo(db)
     if full_text:
@@ -1838,6 +1988,7 @@ def persist_generated_listing(
     if not listing:
         log.warning("listing generation produced no JSON for %s", conv_id)
         return None
+    listing.pop("_generation_size", None)
     # The shipping preset the model picked from the seller's plain-English conditions.
     from anteroom.services.shipping_presets import find_preset
 
@@ -1918,10 +2069,15 @@ def persist_generated_listing(
     # measurements and flaws into notes; keep them on the new listing even if
     # the model invents others. The SKU is the seller's alone: none is made up.
     conv = repo.get(conv_id)
+    measured_size = size_source = ""
     if conv:
         from anteroom.services.vendoo_import import parse_notes
 
         seller = parse_notes(conv.notes)
+        if not locked_size:
+            if analysis is None:
+                analysis = current_photo_analysis(repo, conv_id) or ""
+            measured_size, size_source = _measured_generation_size(listing, seller, analysis)
         apply_seller_description_facts(listing, seller)
         seller_sku = str(seller.get("sku") or "").strip()
         if seller_sku:
@@ -2011,6 +2167,8 @@ def persist_generated_listing(
     if pinned_size:
         _follow_native_size_rows(listing, seed, sanitize_size_value(listing.get("size")) or pinned_size[0])
         _drop_unformed_size_ids(listing, seed)
+    if measured_size:
+        _apply_measured_generation_size(listing, seed, measured_size, size_source, raw_generated_size)
     constrain_generated(listing, seed)
     if shipping_preset:
         from anteroom.services.shipping_presets import apply_marketplace_shipping
@@ -2088,6 +2246,8 @@ async def persist_generated_listing_with_repair(
 
     def save(db):
         _check_photos(db, conv_id, expected_photo_fingerprint)
+        repo = ConversationRepo(db)
+        analysis = current_photo_analysis(repo, conv_id) or ""
         listing = persist_generated_listing(
             db,
             conv_id,
@@ -2099,13 +2259,12 @@ async def persist_generated_listing_with_repair(
             model_name=model_name,
             announce=False,
             expected_revision_id=expected_revision_id,
+            analysis=analysis,
         )
         if not listing:
             return None
-        repo = ConversationRepo(db)
         conv = repo.get(conv_id)
-        return (listing, repo.current_revision_id(conv_id), current_photo_analysis(repo, conv_id) or "",
-                str(getattr(conv, "notes", "") or ""))
+        return listing, repo.current_revision_id(conv_id), analysis, str(getattr(conv, "notes", "") or "")
 
     saved = await in_worker_session(save)
     if saved is None:

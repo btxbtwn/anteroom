@@ -12,7 +12,13 @@ from sqlalchemy import event, text
 
 from anteroom.database import SessionLocal, engine
 from anteroom.main import app
-from anteroom.models.automation import Automation, AutomationApproval, AutomationRelistGap
+from anteroom.models.automation import (
+    Automation,
+    AutomationApproval,
+    AutomationRelistGap,
+    AutomationRun,
+    MarketplaceRelistLog,
+)
 from anteroom.models.cloud_session import CloudMarketplaceSession
 from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferRule
@@ -43,6 +49,8 @@ def _clean_home_tables():
         for model in (
             AttentionDismissal,
             SellerGoal,
+            MarketplaceRelistLog,
+            AutomationRun,
             AutomationRelistGap,
             AutomationApproval,
             Automation,
@@ -1138,3 +1146,210 @@ def test_today_summary_matches_analytics_and_does_not_inflate_profit_with_unoffs
         assert overview["profit"] == pytest.approx(today["profit"])
         assert overview["fees_known"] == today["fees_known"]
         assert overview["shipping_known"] == today["shipping_known"]
+
+
+def test_auto_relist_failures_surface_deduped_and_clear_on_resolution():
+    """#2356: unresolved Auto-Relist failures surface in Needs Attention without duplicates or routine skips."""
+    from anteroom.services.auto_relist import PENDING_STAGE_DELETING, UNCONFIRMED_DELETE
+
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    t_old = now - timedelta(hours=8)
+    t_latest = now - timedelta(hours=1)
+
+    with SessionLocal() as db:
+        # 1) Unsupported Depop package size repeated twice -> single alert with latest timestamp & reason.
+        c_pkg = Conversation(id="conv-relist-pkg", title="Nike Vintage Windbreaker", status="active")
+        # 2) Failed earlier, then succeeded -> cleared (history stays in MarketplaceRelistLog).
+        c_ok = Conversation(id="conv-relist-ok", title="Patagonia Fleece Vest", status="active")
+        # 3) Unconfirmed delete (Chrome didn't confirm) -> surfaces with clear uncertain phrasing.
+        c_unconfirmed = Conversation(id="conv-relist-unconfirmed", title="Carhartt Work Jacket", status="active")
+        # 4) Fresh routine in-flight pending run -> MUST NOT surface.
+        c_pending = Conversation(id="conv-relist-pending", title="Levi's 501 Jeans", status="active")
+        # 5) Routine skip -> MUST NOT surface.
+        c_skip = Conversation(id="conv-relist-skip", title="Champion Hoodie", status="active")
+        # 6) Down needs relist, NOT manually relisted -> surfaces high priority.
+        c_down = Conversation(id="conv-relist-down", title="North Face Shell", status="active")
+        # 7) Down needs relist, then manually relisted live with new listing_id -> cleared.
+        c_manual = Conversation(id="conv-relist-manual", title="Arc'teryx Pullover", status="active")
+        # 8) Down needs relist, then item sold -> cleared.
+        c_sold = Conversation(id="conv-relist-sold", title="Vintage Sweatshirt", status="sold")
+        db.add_all([c_pkg, c_ok, c_unconfirmed, c_pending, c_skip, c_down, c_manual, c_sold])
+        db.flush()
+        pkg_id, ok_id, unconfirmed_id = c_pkg.id, c_ok.id, c_unconfirmed.id
+        pending_id, skip_id, down_id = c_pending.id, c_skip.id, c_down.id
+        manual_id, sold_id = c_manual.id, c_sold.id
+
+        db.add_all([
+            MarketplaceListing(conversation_id=c_pkg.id, marketplace="depop", state="published", listing_id="dep-pkg-1", listed_at=now - timedelta(days=40)),
+            MarketplaceListing(conversation_id=c_manual.id, marketplace="depop", state="published", listing_id="dep-manual-new", listed_at=now - timedelta(minutes=10)),
+            # Repeated preflight failures for c_pkg:
+            MarketplaceRelistLog(
+                conversation_id=c_pkg.id, marketplace="depop", old_listing_id="dep-pkg-1",
+                status="failed", reason="Shipping couldn't be checked because Chrome disconnected.",
+                created_at=t_old,
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_pkg.id, marketplace="depop", old_listing_id="dep-pkg-1",
+                status="failed", reason="Depop does not offer the selected package size (Extra Small).",
+                created_at=t_latest,
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_pkg.id, marketplace="depop", old_listing_id="dep-pkg-1",
+                status="skipped_rule_disabled", reason="Scheduled attempt skipped.",
+                created_at=now - timedelta(minutes=30),
+            ),
+            # Earlier failure followed by successful relist:
+            MarketplaceRelistLog(
+                conversation_id=c_ok.id, marketplace="depop", old_listing_id="dep-ok-1",
+                status="failed", reason="Depop does not offer the selected package size.",
+                created_at=t_old,
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_ok.id, marketplace="depop", old_listing_id="dep-ok-1", new_listing_id="dep-ok-2",
+                status="completed", reason=None,
+                created_at=t_latest,
+            ),
+            # Unconfirmed delist (uncertain marketplace outcome):
+            MarketplaceRelistLog(
+                conversation_id=c_unconfirmed.id, marketplace="depop", old_listing_id="dep-unc-1",
+                status="relist_pending", reason=f"{PENDING_STAGE_DELETING} | {UNCONFIRMED_DELETE} Chrome closed before confirming.",
+                created_at=t_latest,
+            ),
+            # Fresh routine pending run (just started):
+            MarketplaceRelistLog(
+                conversation_id=c_pending.id, marketplace="depop", old_listing_id="dep-pend-1",
+                status="relist_pending", reason=f"{PENDING_STAGE_DELETING} | Delisting old listing before relist.",
+                created_at=now - timedelta(seconds=30),
+            ),
+            # Routine skip:
+            MarketplaceRelistLog(
+                conversation_id=c_skip.id, marketplace="depop", old_listing_id="dep-skip-1",
+                status="skipped_rule_disabled", reason="Skipped because auto-relist was turned off before delisting.",
+                created_at=t_latest,
+            ),
+            # Down, needs relist (unresolved):
+            MarketplaceRelistLog(
+                conversation_id=c_down.id, marketplace="depop", old_listing_id="dep-down-1",
+                status="down_needs_relist", reason="Old listing was delisted, but Depop rejected the replacement.",
+                created_at=t_latest,
+            ),
+            # Down, needs relist (resolved by manual relist):
+            MarketplaceRelistLog(
+                conversation_id=c_manual.id, marketplace="depop", old_listing_id="dep-manual-old",
+                status="down_needs_relist", reason="Old listing was delisted, but Depop rejected the replacement.",
+                created_at=t_old,
+            ),
+            # Down, needs relist (resolved because item sold):
+            MarketplaceRelistLog(
+                conversation_id=c_sold.id, marketplace="depop", old_listing_id="dep-sold-1",
+                status="down_needs_relist", reason="Old listing was delisted, but Depop rejected the replacement.",
+                created_at=t_old,
+            ),
+        ])
+        db.commit()
+
+    inbox = _attention(client)
+    by_key = {item["key"]: item for item in inbox["needs_attention"]}
+
+    # 1) Unsupported package size surfaces once with latest reason & timestamp, linked to listing:
+    pkg_items = [item for item in inbox["needs_attention"] if item["target"].get("conversation_id") == pkg_id]
+    assert len(pkg_items) == 1
+    pkg = pkg_items[0]
+    assert pkg["kind"] == "relist_gap"
+    assert pkg["title"] == "Nike Vintage Windbreaker"
+    assert "Depop" in pkg["detail"]
+    assert "Auto-Relist" in pkg["detail"]
+    assert "package size" in pkg["detail"]
+    assert pkg["occurred_at"] == t_latest.replace(tzinfo=UTC).isoformat()
+    assert pkg["target"]["view"] == "listings"
+
+    # 2) Later success clears alert (history stays intact):
+    assert f"auto-relist:{ok_id}:depop" not in by_key
+
+    # 3) Unconfirmed delete surfaces with clear uncertainty wording:
+    unc = by_key.get(f"auto-relist:{unconfirmed_id}:depop")
+    assert unc is not None
+    assert unc["kind"] == "relist_gap"
+    assert unc["priority"] == "high"
+    assert "not confirmed" in unc["detail"].lower() or "did not confirm" in unc["detail"].lower()
+    assert "Depop" in unc["detail"]
+
+    # 4 & 5) Fresh pending run and routine skips do NOT surface:
+    assert f"auto-relist:{pending_id}:depop" not in by_key
+    assert f"auto-relist:{skip_id}:depop" not in by_key
+
+    # 6) Unresolved down_needs_relist surfaces high priority:
+    down = by_key.get(f"auto-relist:{down_id}:depop")
+    assert down is not None
+    assert down["kind"] == "relist_gap"
+    assert down["priority"] == "high"
+    assert "down" in down["detail"].lower()
+    assert down["target"]["view"] == "listings"
+    assert down["target"]["conversation_id"] == down_id
+
+    # 7 & 8) Manual relist and sold items auto-clear:
+    assert f"auto-relist:{manual_id}:depop" not in by_key
+    assert f"auto-relist:{sold_id}:depop" not in by_key
+
+
+def test_failed_automation_run_surfaces_and_clears_after_later_success():
+    """#2356: terminal AutomationRun failures surface in Needs Attention and clear once a later run succeeds."""
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    with SessionLocal() as db:
+        auto_failed = Automation(
+            id="auto-run-fail", name="Weekend Depop price drop", status="active",
+            timezone="UTC", schedule={"kind": "daily", "time": "09:00"},
+            filters={}, actions=[{"type": "drop_price", "percent": 10}], marketplaces=["depop"],
+        )
+        auto_recovered = Automation(
+            id="auto-run-ok", name="Poshmark stale refresh", status="active",
+            timezone="UTC", schedule={"kind": "daily", "time": "09:00"},
+            filters={}, actions=[{"type": "relist"}], marketplaces=["poshmark"],
+        )
+        auto_waiting = Automation(
+            id="auto-run-wait", name="eBay markdown", status="active",
+            timezone="UTC", schedule={"kind": "daily", "time": "09:00"},
+            filters={}, actions=[{"type": "drop_price", "percent": 5}], marketplaces=["ebay"],
+        )
+        db.add_all([auto_failed, auto_recovered, auto_waiting])
+        db.flush()
+        failed_id, recovered_id, waiting_id = auto_failed.id, auto_recovered.id, auto_waiting.id
+        db.add_all([
+            AutomationRun(
+                automation_id=auto_failed.id, scheduled_for=now - timedelta(hours=2),
+                origin="schedule", status="failed", dry_run=False, attempt_count=3,
+                next_attempt_at=now - timedelta(hours=1, minutes=5),
+                finished_at=now - timedelta(hours=1),
+                error="Depop automation stopped: Chrome was disconnected for all retries.",
+            ),
+            AutomationRun(
+                automation_id=auto_recovered.id, scheduled_for=now - timedelta(days=1),
+                origin="schedule", status="failed", dry_run=False, attempt_count=3,
+                finished_at=now - timedelta(days=1), error="Temporary timeout",
+            ),
+            AutomationRun(
+                automation_id=auto_recovered.id, scheduled_for=now - timedelta(hours=2),
+                origin="schedule", status="completed", dry_run=False, attempt_count=1,
+                finished_at=now - timedelta(hours=2),
+            ),
+            AutomationRun(
+                automation_id=auto_waiting.id, scheduled_for=now - timedelta(minutes=10),
+                origin="schedule", status="waiting", dry_run=False, attempt_count=1,
+                next_attempt_at=now + timedelta(minutes=10),
+                error="Another marketplace job is running.",
+            ),
+        ])
+        db.commit()
+
+    by_key = {item["key"]: item for item in _attention(client)["needs_attention"]}
+    failed = by_key.get(f"automation-run:{failed_id}")
+    assert failed is not None
+    assert failed["title"] == "Weekend Depop price drop"
+    assert "Depop" in failed["detail"]
+    assert "Chrome was disconnected" in failed["detail"]
+    assert failed["target"]["view"] == "automations"
+    assert f"automation-run:{recovered_id}" not in by_key
+    assert f"automation-run:{waiting_id}" not in by_key

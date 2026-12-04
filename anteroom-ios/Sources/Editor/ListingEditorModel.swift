@@ -53,7 +53,7 @@ final class ListingEditorModel {
     /// The full listing as loaded; edits are written into it, never rebuilt.
     private var document: [String: JSONValue] = [:]
     var ebayAdRate: String? { SellerConfirmationRequest.ebayPromotion(in: document) }
-    /// The saved version, which List, Update and Save draft send.
+    /// The saved version, which List and Update send.
     private(set) var revisionID: String?
     /// Marketplace tab edits by listing path, written into the listing on Save.
     private(set) var pending: [String: JSONValue] = [:]

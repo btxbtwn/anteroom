@@ -51,7 +51,7 @@ from anteroom.services.etsy_fields import (
     etsy_when_unclear_note,
 )
 from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
-from anteroom.models.sizes import title_names_size
+from anteroom.models.sizes import SizeSpec, parse_size, size_subsumes_both, sizes_compatible, title_names_size
 from anteroom.models.listing_values import (
     DNA_VALUE,
     ValidationResult,
@@ -570,16 +570,199 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
     return changed
 
 
+_CROSS_SIZE_MARKETPLACES: tuple[tuple[str, str], ...] = (
+    ("ebay", "eBay"),
+    ("poshmark", "Poshmark"),
+    ("mercari", "Mercari"),
+    ("depop", "Depop"),
+)
+
+
+def _ebay_size_raw(ebay: dict) -> object:
+    nested = ebay.get("category_specifics")
+    containers = (ebay, nested) if isinstance(nested, dict) else (ebay,)
+    for container in containers:
+        for key in ("size", "Size"):
+            val = container.get(key)
+            if not ebay_optional_blank(val):
+                return val
+        for key, val in container.items():
+            if str(key).strip().casefold() == "size" and not ebay_optional_blank(val):
+                return val
+    return None
+
+
+def _ebay_is_multisize(ebay: dict) -> bool:
+    variations = ebay.get("variations")
+    if isinstance(variations, dict):
+        rows = variations.get("rows")
+        if isinstance(rows, list) and rows:
+            aspects = [str(aspect or "").strip().casefold() for aspect in (variations.get("aspects") or [])]
+            if any("size" in aspect for aspect in aspects):
+                return True
+            row_sizes: set[str] = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                values = row.get("values")
+                if not isinstance(values, dict):
+                    continue
+                for key, val in values.items():
+                    if "size" in str(key or "").casefold():
+                        cleaned = text_value(val)
+                        if cleaned:
+                            row_sizes.add(cleaned.casefold())
+            if len(row_sizes) > 1:
+                return True
+    raw = _ebay_size_raw(ebay)
+    if isinstance(raw, (list, tuple)):
+        distinct = {text_value(item).casefold() for item in raw if text_value(item)}
+        if len(distinct) > 1:
+            return True
+    return False
+
+
+def _poshmark_size_info(payload: dict, poshmark: dict) -> tuple[str, str, bool]:
+    """Return ``(display_size, us_size, is_multisize)`` from Poshmark specifics.
+
+    UK, EU and AU sizes compare through the catalog's US equivalent.
+    """
+    from anteroom.services import poshmark_form
+
+    direct_cats = as_mapping(payload.get("direct_category_ids")) or {}
+    category_id = str(direct_cats.get("poshmark") or "")
+    size_system = str(poshmark.get("sizeSystem") or "us")
+    rows = poshmark.get("inventoryRows")
+    if isinstance(rows, list):
+        resolved: list[tuple[str, str]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sid = text_value(row.get("sizeId"))
+            if not sid:
+                continue
+            display, us_label = poshmark_form.size_us_label(
+                sid,
+                size_set_id=row.get("sizeSetId"),
+                category_id=category_id,
+                size_system=size_system,
+            )
+            if us_label:
+                resolved.append((display, us_label))
+        if resolved:
+            distinct_labels = {us_label.casefold() for _display, us_label in resolved}
+            if len(distinct_labels) > 1:
+                # Multiple inventory rows with distinct sizes represent a multi-size listing.
+                return "", "", True
+            return resolved[0][0], resolved[0][1], False
+    native_id = text_value(poshmark.get("nativeSizeId"))
+    if native_id:
+        display, us_label = poshmark_form.size_us_label(
+            native_id,
+            size_set_id=poshmark.get("sizeSetId"),
+            category_id=category_id,
+            size_system=size_system,
+        )
+        return display, us_label, False
+    size = text_value(poshmark.get("size"))
+    return size, size, False
+
+
+def _check_cross_marketplace_sizes(
+    result: ValidationResult,
+    payload: dict,
+    raw_specifics: dict[str, dict],
+    selected_set: set[str],
+) -> None:
+    """Flag clear size contradictions across General and populated marketplace specifics (#2507)."""
+    from anteroom.services import mercari_form
+    from anteroom.services.depop_fields import depop_is_kids, depop_size_for
+
+    raw_ebay = raw_specifics.get("ebay")
+    if "ebay" in selected_set and raw_ebay and _ebay_is_multisize(raw_ebay):
+        return
+    raw_poshmark = raw_specifics.get("poshmark")
+    poshmark_display = poshmark_us = ""
+    if "poshmark" in selected_set and raw_poshmark:
+        poshmark_display, poshmark_us, posh_multisize = _poshmark_size_info(payload, raw_poshmark)
+        if posh_multisize:
+            return
+
+    entries: list[tuple[str, str, SizeSpec]] = []
+    general_raw = text_value(payload.get("size") or payload.get("size_us"))
+    general_spec = parse_size(general_raw)
+    if general_spec is not None:
+        entries.append(("General", general_raw, general_spec))
+
+    for market, label in _CROSS_SIZE_MARKETPLACES:
+        if market not in selected_set:
+            continue
+        block = raw_specifics.get(market)
+        if not block:
+            continue
+        if market == "ebay":
+            raw_val = _ebay_size_raw(block)
+            if isinstance(raw_val, (list, tuple)):
+                non_empty = [text_value(item) for item in raw_val if text_value(item)]
+                display = non_empty[0] if non_empty else ""
+            else:
+                display = text_value(raw_val)
+        elif market == "poshmark":
+            display = poshmark_display
+        elif market == "mercari":
+            native_id = text_value(block.get("nativeSizeId"))
+            display = mercari_form.size_label(native_id) if native_id else text_value(block.get("size"))
+        else:
+            display = text_value(block.get("size"))
+        spec = parse_size(poshmark_us if market == "poshmark" else display)
+        if spec is None:
+            continue
+        entries.append((label, display, spec))
+
+    if len(entries) < 2:
+        return
+
+    kids_depop = depop_is_kids(payload)
+    conflict = False
+    for i in range(len(entries)):
+        label_i, raw_i, spec_i = entries[i]
+        for j in range(i + 1, len(entries)):
+            label_j, raw_j, spec_j = entries[j]
+            if (
+                label_i == "General"
+                and label_j == "Depop"
+                and kids_depop
+                and depop_size_for(raw_i, payload).casefold() == raw_j.casefold()
+            ):
+                continue
+            if sizes_compatible(spec_i, spec_j):
+                continue
+            if general_spec is not None and i > 0 and size_subsumes_both(general_spec, spec_i, spec_j):
+                continue
+            conflict = True
+            break
+        if conflict:
+            break
+
+    if conflict:
+        summary = ", ".join(f"{label} is {display}" for label, display, _ in entries)
+        add_issue(result, "size", f"Sizes do not match across marketplaces: {summary}.")
+
+
 def validate_listing(
     data: dict,
     required_photo_count: int | None = None,
     *,
     require_photos: bool = True,
     selected_marketplaces: list[str] | None = None,
-    include_formula_details: bool = True,
 ) -> ValidationResult:
     result = ValidationResult(valid=True)
     payload = data if isinstance(data, dict) else {}
+    raw_size_specifics = {
+        market: copy.deepcopy(block)
+        for market, _label in _CROSS_SIZE_MARKETPLACES
+        if isinstance((block := payload.get(f"{market}_specifics")), dict)
+    }
     native_blocks = {market: copy.deepcopy(payload.get(f"{market}_specifics") or {})
                      for market in payload.get("_native_forms") or {}}
     normalize_listing_dropdowns(payload)
@@ -626,33 +809,9 @@ def validate_listing(
 
     title = text_value(payload.get("title"))
     description = text_value(payload.get("description"))
-    brand = text_value(payload.get("brand"))
-    size = text_value(payload.get("size") or payload.get("size_us"))
     if title and len(title) > 80 and not any(err["field"] == "title" for err in result.errors):
         add_issue(result, "title", "Title must be 80 characters or less")
-    if not digital_listing:
-        if title and brand and not _title_follows_formula(title, brand, size):
-            message = (
-                "Title must follow Brand Size Vibe Item Color Fit" if include_formula_details
-                else "Title must follow the seller's title formula"
-            )
-            add_issue(result, "title", message)
-        if description and not _description_follows_formula(description):
-            message = "Description must follow your description formula"
-            if include_formula_details:
-                from anteroom.services.skill_formulas import (
-                    description_formula_markers,
-                    description_lists_flaws,
-                )
-
-                markers = description_formula_markers()
-                if markers == ("measurements:",) and description_lists_flaws():
-                    message = "Description must use the physical-item formula, including Flaws and Measurements"
-                elif markers:
-                    names = ", ".join(marker[:-1].title() for marker in markers)
-                    message = f"Description must follow your description formula, including {names}"
-            add_issue(result, "description", message)
-    elif description and "instant download" not in description.lower() and "no physical item" not in description.lower():
+    if digital_listing and description and "instant download" not in description.lower() and "no physical item" not in description.lower():
         add_issue(
             result,
             "description",
@@ -756,13 +915,6 @@ def validate_listing(
                         "ebay_specifics.fabricWeight",
                         "eBay Fabric Weight must be a number greater than 0 with at most 1 decimal place",
                     )
-        ebay_size = text_value(ebay.get("size"))
-        from anteroom.models.sizes import size_key
-        from anteroom.services.listing_generate import ebay_size as ebay_spelling
-
-        expected_ebay_size = ebay_spelling(payload, ebay, size) if size else ""
-        if size and ebay_size and ebay_size != expected_ebay_size and size_key(ebay_size) != size_key(expected_ebay_size):
-            add_issue(result, "ebay_specifics.size", "eBay size must match the general size")
         from anteroom.services.vendoo_marketplace_fields import best_offer_error
 
         offer_problem = best_offer_error(payload)
@@ -933,6 +1085,9 @@ def validate_listing(
                         f"etsy_specifics.{key}",
                         f"Etsy '{key}' applies to this item — use a real value",
                     )
+
+    if not digital_listing:
+        _check_cross_marketplace_sizes(result, payload, raw_size_specifics, selected_set)
 
     from anteroom.services.native_contract import gaps as native_form_gaps
 

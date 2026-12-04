@@ -44,9 +44,9 @@ MAX_MESSAGE = 4000
 # sends the same thing over and over. Enough for the first, not the second.
 MAX_PER_HOUR = 5
 SUPPORT_EMAIL = "support@myanteroom.com"
-# How long the call waits for the relay, and how long each SMTP step may take.
+# How long the call waits for email delivery, and the per-request HTTP deadline.
 SEND_WAIT_SECONDS = 15.0
-SMTP_TIMEOUT_SECONDS = 10.0
+EMAIL_TIMEOUT_SECONDS = 10.0
 # Marks the content item standing in for the email until the session closes.
 _PLACEHOLDER = "_anteroom_feedback"
 _send_email = error_alerts.send_email
@@ -286,7 +286,7 @@ def _record(feedback_id: str, delivery: str) -> None:
 def _send(feedback_id: str, subject: str, body: str) -> str:
     """Reserve a slot in the shared mail budget, send, and record the outcome.
 
-    Runs on a worker thread with no session open across the SMTP exchange. It
+    Runs on a worker thread with no session open across the HTTP request. It
     records the outcome itself, so an email that finishes after the call has
     answered is still marked sent.
     """
@@ -295,7 +295,8 @@ def _send(feedback_id: str, subject: str, body: str) -> str:
 
     store = EmailStore(engine)
     try:
-        reserved = error_email_delivery.reserve_direct_send(store, _daily_limit())
+        configured = (lambda: bool(error_alerts.resend_api_key())) if _send_email is error_alerts.send_email else None
+        reserved = error_email_delivery.reserve_direct_send(store, _daily_limit(), is_configured=configured)
     except Exception:  # noqa: BLE001 - the budget is unreadable: do not send around it
         log.warning("Feedback %s not sent: the operator mail budget could not be read", feedback_id, exc_info=True)
         reserved = False
@@ -303,7 +304,7 @@ def _send(feedback_id: str, subject: str, body: str) -> str:
         outcome = "not_sent"
     else:
         try:
-            _send_email(subject, body, sender="Anteroom Feedback", timeout=SMTP_TIMEOUT_SECONDS)
+            _send_email(subject, body, sender="Anteroom Feedback", timeout=EMAIL_TIMEOUT_SECONDS)
             outcome = "sent"
         except Exception as exc:  # noqa: BLE001 - reported to the assistant and recorded
             outcome = "failed"

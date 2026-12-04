@@ -260,13 +260,6 @@ final class AnteroomAPI: Sendable {
                                                      confirmedEbayAdRate: marketplace == "ebay" ? confirmation.ebayAdRate : nil)))
     }
 
-    /// Saves the revision as an unpublished draft on the marketplace; buyers cannot see it.
-    func saveMarketplaceDraft(_ id: String, marketplace: String, revisionID: String) async throws {
-        struct Body: Encodable { let revision_id: String }
-        _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/draft",
-                                   json: Body(revision_id: revisionID)))
-    }
-
     /// Asks the marketplace what an unconfirmed List or Update did. It never acts again.
     func checkMarketplaceResult(_ id: String, marketplace: String) async throws {
         _ = try await send(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/check",
@@ -416,9 +409,24 @@ final class AnteroomAPI: Sendable {
         try await decode(request("GET", "api/settings/formulas"))
     }
 
-    /// Empty text restores the built-in formula.
-    func setListingFormulas(title: String, description: String) async throws -> ListingFormulas {
-        try await decode(request("PUT", "api/settings/formulas", json: ["title": title, "description": description]))
+    /// Update custom title/description formulas and whether each is opted in.
+    func setListingFormulas(
+        title: String? = nil,
+        description: String? = nil,
+        titleEnabled: Bool? = nil,
+        descriptionEnabled: Bool? = nil
+    ) async throws -> ListingFormulas {
+        try await decode(request(
+            "PUT",
+            "api/settings/formulas",
+            json: ListingFormulasUpdate(
+                title: title,
+                description: description,
+                blocks: nil,
+                titleEnabled: titleEnabled,
+                descriptionEnabled: descriptionEnabled
+            )
+        ))
     }
 
     func staleListingDays() async throws -> Int {

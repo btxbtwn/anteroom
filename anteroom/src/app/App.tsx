@@ -52,8 +52,8 @@ import {
   type BulkUploadDefaults,
   type BulkUploadItem,
 } from "../bulkPhotoUpload";
-import type { Marketplace } from "../components/MarketplacesPage";
 import { marketplaceName } from "../components/marketplaceNames";
+import type { ImportMarketplace } from "../api/inventoryImport";
 import { ThemeSync } from "../components/ThemeSync";
 import { inventoryEmptyTitle } from "./inventoryEmpty";
 import { MarketplaceSessionNotice } from "../components/settings/MarketplaceSessionNotice";
@@ -63,7 +63,7 @@ import type { AttentionTarget } from "../api/home";
 import type { ListingDocument } from "../api/types";
 import { initialOpenListing, openListingReducer, phonePaneOnOpen } from "./openListing";
 import {
-  AnalyticsPage, AssistantPage, AutomationsPage, HomePage, InventoryTablePage, MarketplacesPage, SettingsPage,
+  AnalyticsPage, AssistantPage, AutomationsPage, HomePage, InventoryTablePage, SettingsPage,
   loadListingEditor, loadChatPanel, pageLoaders, preloadListingCode,
 } from "./pageLoaders";
 import { ListingChatPane, ListingEditorPane, pageLoading, type ListingPaneActions } from "./ListingPanes";
@@ -114,13 +114,16 @@ export function App() {
     runtime.hosted && runtime.views.has("analytics") && new URLSearchParams(window.location.search).has("oauth_state_id")
       ? "analytics" : launchView,
   );
-  const [marketplace, setMarketplace] = useState<Marketplace>("ebay");
   /** Where Analytics, Settings and the rest return: the most recent inventory or Assistant view. */
   const shell = useRef<"listings" | "assistant">(shellView);
   const viewBeforeSettings = useRef<WorkspaceView>(launchView);
   const [pickedThreadId, setPickedThreadId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(DEFAULT_SETTINGS_SECTION);
   const [settingsTargetId, setSettingsTargetId] = useState<string | null>(null);
+  /** Settings → Connections → Import from this marketplace, shown in place of Connections. */
+  const [settingsImport, setSettingsImport] = useState<ImportMarketplace | null>(null);
+  /** An item opened from an Import screen: Settings and the phone's back button return to that screen. */
+  const [importReturn, setImportReturn] = useState<ImportMarketplace | null>(null);
   const [mobilePane, setMobilePane] = useState<"workspace" | "editor">(runtime.hosted ? "editor" : "workspace");
   /** A late listing read must not override a newer pane choice. */
   const paneChoice = useRef(0);
@@ -305,14 +308,15 @@ export function App() {
   useLayoutEffect(() => {
     syncFollowedListing(openListingId, openListingId ? selectedListing : undefined);
   }, [openListingId, selectedListing]);
+  const settingsLabel = settingsSection === "connections" && settingsImport
+    ? `Import from ${marketplaceName(settingsImport)}`
+    : SETTINGS_SECTION_LABELS[settingsSection];
   const workspaceTitle = activeView === "home"
     ? "Today"
     : activeView === "settings"
-    ? SETTINGS_SECTION_LABELS[settingsSection]
+    ? settingsLabel
     : activeView === "analytics"
       ? "Analytics"
-      : activeView === "marketplaces"
-        ? marketplaceName(marketplace)
       : activeView === "automations"
         ? "Automations"
       : activeView === "assistant"
@@ -323,9 +327,9 @@ export function App() {
   const assistantThreadTitle = assistantThreads.data?.find((thread) => thread.id === assistantThreadId)?.title ?? null;
   const crumbs = workspaceCrumbs(
     activeView,
-    SETTINGS_SECTION_LABELS[settingsSection],
+    settingsLabel,
     activeView === "listings" ? selectedListing : null,
-    activeView === "assistant" ? assistantThreadTitle : activeView === "marketplaces" ? marketplaceName(marketplace) : null,
+    activeView === "assistant" ? assistantThreadTitle : null,
   );
   // The sidebar overlays the workspace on mobile and the editor is its own pane
   // there, so the desktop collapse states only apply to the desktop layout.
@@ -355,12 +359,17 @@ export function App() {
   const openSettings = () => {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
-    setSettingsSection(DEFAULT_SETTINGS_SECTION);
+    // Back from an item opened on an Import screen: that screen, as the seller left it.
+    const resume = importReturn;
+    setImportReturn(null);
+    if (resume) setSettingsSection("connections");
+    else setSettingsSection(DEFAULT_SETTINGS_SECTION);
+    setSettingsImport(resume);
     setSettingsTargetId(null);
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     // On mobile, land on the settings section list first so Providers etc. are reachable.
-    setMobileSidebarOpen(isMobile);
+    setMobileSidebarOpen(isMobile && !resume);
   };
 
   const closeSettings = () => {
@@ -370,24 +379,19 @@ export function App() {
     closeMobileSidebar();
   };
 
-  // Today, Analytics, Marketplaces and Automations toggle back to whichever of home or inventory was open.
-  const togglePage = (view: "home" | "analytics" | "marketplaces" | "automations") => {
+  const openPage = (view: "home" | "analytics" | "automations") => {
     if (!runtime.views.has(view)) return;
     setMobilePane(runtime.hosted ? "editor" : "workspace");
-    if (activeView === view) {
-      setActiveView(shell.current);
-      return;
-    }
     setActiveView(view);
     closeMobileSidebar();
   };
-  const openHome = () => togglePage("home");
-  const openAnalytics = () => togglePage("analytics");
-  const openMarketplaces = () => togglePage("marketplaces");
+  const openHome = () => openPage("home");
+  const openAnalytics = () => openPage("analytics");
   const openAssistant = () => goAssistant();
   const openShipsFromZip = () => {
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     setSettingsSection("listings");
+    setSettingsImport(null);
     setSettingsTargetId("ships-from-zip");
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -397,6 +401,7 @@ export function App() {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     setSettingsSection("providers");
+    setSettingsImport(null);
     setSettingsTargetId(null);
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -406,12 +411,13 @@ export function App() {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     setSettingsSection("connections");
+    setSettingsImport(null);
     setSettingsTargetId(typeof targetId === "string" ? targetId : null);
     setActiveView("settings");
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
   };
-  const openAutomations = () => togglePage("automations");
+  const openAutomations = () => openPage("automations");
   const openInventory = () => {
     if (!runtime.views.has("listings")) return;
     setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -428,6 +434,7 @@ export function App() {
   };
 
   const openListing = useCallback((id: string, tab?: string) => {
+    setImportReturn(null);
     preloadListingCode();
     void prefetchListingReads(queryClient, id);
     dispatchOpenListing({ type: "open", id, tab });
@@ -457,6 +464,7 @@ export function App() {
       if (!runtime.views.has("settings")) return;
       if (activeView !== "settings") viewBeforeSettings.current = activeView;
       setSettingsSection(target.settings_section ?? "connections");
+      setSettingsImport(null);
       setSettingsTargetId(target.target_id ?? null);
       setActiveView("settings");
       setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -473,14 +481,22 @@ export function App() {
 
   const handleSettingsSectionChange = (section: SettingsSectionId) => {
     setSettingsSection(section);
+    setSettingsImport(null);
     setSettingsTargetId(null);
     closeMobileSidebar();
   };
 
   const handleSettingsSearchResult = (item: SettingsSearchItem) => {
     setSettingsSection(item.section);
-    setSettingsTargetId(item.targetId || item.id);
+    setSettingsImport(item.importMarketplace ?? null);
+    setSettingsTargetId(item.importMarketplace ? null : item.targetId || item.id);
     closeMobileSidebar();
+  };
+
+  // Compare and Open item on an Import screen open the item; Settings comes back to the screen.
+  const openListingFromSettings = (id: string) => {
+    openListing(id);
+    if (settingsSection === "connections" && settingsImport) setImportReturn(settingsImport);
   };
 
   useEffect(() => {
@@ -508,12 +524,14 @@ export function App() {
       ) {
         return;
       }
-      if (activeView === "settings") closeSettings();
+      // An Import screen steps back to Connections first, like its Back button.
+      if (activeView === "settings" && settingsSection === "connections" && settingsImport) setSettingsImport(null);
+      else if (activeView === "settings") closeSettings();
       else setActiveView(shell.current);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, isMobile, mobileSidebarOpen]);
+  }, [activeView, isMobile, mobileSidebarOpen, settingsSection, settingsImport]);
 
   const showMailToolbar = activeView === "listings" && mobileListOpen;
 
@@ -532,8 +550,12 @@ export function App() {
       closeMobileSidebar();
     }
   };
-  const mobileBack = activeView === "listings"
+  const mobileBack = activeView === "listings" && importReturn
+    ? { label: `Back to Import from ${marketplaceName(importReturn)}`, onClick: openSettings }
+    : activeView === "listings"
     ? { label: "Inventory", onClick: () => setMobileSidebarOpen(true) }
+    : activeView === "settings" && settingsSection === "connections" && settingsImport
+      ? { label: "Back to Connections", onClick: () => setSettingsImport(null) }
     : activeView === "settings"
       ? { label: "Settings", onClick: () => setMobileSidebarOpen(true) }
     : activeView === "inventory"
@@ -840,8 +862,7 @@ export function App() {
             : null
         }
       />
-      {/* One account menu, always mounted: it holds the Chrome relay. On phones CSS
-          places it at the end of the page header row, which leaves room for it. */}
+      {/* On phones CSS places the account menu at the end of the page header row, which leaves room for it. */}
       {runtime.hosted && isMobile && <div className="cloud-mobile-account">{runtime.accountControls}</div>}
       <div
         className={`app-content mobile-pane-${activeView === "listings" ? mobilePane : "workspace"}${mobileListOpen ? " mobile-sidebar-open" : ""}${sidebarHidden ? " sidebar-collapsed" : ""}`}
@@ -852,7 +873,6 @@ export function App() {
             onOpenHome={openHome}
             onOpenInventory={openInventory}
             onOpenAnalytics={openAnalytics}
-            onOpenMarketplaces={openMarketplaces}
             onOpenAutomations={openAutomations}
             onOpenAssistant={openAssistant}
             onOpenSettings={openSettings}
@@ -981,7 +1001,10 @@ export function App() {
                 ) : activeView === "settings" ? (
                   <Suspense fallback={pageLoading}>
                     <SettingsPage
-                      onOpenListing={openListing}
+                      onOpenListing={openListingFromSettings}
+                      importMarketplace={settingsImport}
+                      onOpenImport={setSettingsImport}
+                      onCloseImport={() => setSettingsImport(null)}
                       section={settingsSection}
                       targetId={settingsTargetId}
                       onTargetHandled={() => setSettingsTargetId(null)}
@@ -991,10 +1014,6 @@ export function App() {
                 ) : activeView === "analytics" ? (
                   <Suspense fallback={pageLoading}>
                     <AnalyticsPage onOpenListing={openListing} />
-                  </Suspense>
-                ) : activeView === "marketplaces" ? (
-                  <Suspense fallback={pageLoading}>
-                    <MarketplacesPage marketplace={marketplace} onMarketplaceChange={setMarketplace} onOpenListing={openListing} />
                   </Suspense>
                 ) : activeView === "automations" ? (
                   <Suspense fallback={pageLoading}>

@@ -41,7 +41,9 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "background_tasks": "listings",
     "photos": "photos",
     "jobs": "jobs",
-    "job_events": "jobs",
+    # Step-by-step job progress logs: active jobs announce on `jobs` itself, and
+    # whole-shop screens do not read job_events (#2651).
+    "job_events": None,
     "fill_log_entries": "jobs",
     "user_preferences": "settings",
     "user_secret_references": "settings",
@@ -117,5 +119,5 @@ UNANNOUNCED: dict[str, dict[str, tuple[str, ...] | None]] = {
     "cloud_marketplace_sessions": {"last_used_at": None, "updated_at": None},
     # Every order-history read notes when it saw each open order, and the
     # order's amounts note when and against which reading they were saved.
-    "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis")},
+    "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis", "fee_parser_version")},
 }

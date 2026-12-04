@@ -5,6 +5,7 @@ import {
   ArrowRightIcon,
   CheckCircle2Icon,
   CheckIcon,
+  Columns2Icon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -17,7 +18,9 @@ import { api } from "../api/client";
 import {
   applyGoalHomeSnapshot,
   browserTimeZone,
+  parseDuplicatePairKey,
   patchHomeAfterDismiss,
+  patchHomeAfterMerge,
   patchHomeAfterResolve,
   patchHomeAfterRestore,
   resolveLabel,
@@ -33,9 +36,9 @@ import { homeQuery } from "../api/pageQueries";
 import { confirmDialog } from "../ui/confirmDialog";
 import { profitGaps } from "./analyticsFormat";
 import { Stat, StatGrid } from "./AnalyticsStat";
+import { DuplicateCompareDialog } from "./DuplicateCompareDialog";
 import { GoalPaceBadge, GoalPaceBar, hasPaceLine, paceSummary } from "./GoalPace";
-import { WorkspaceTabs } from "./ebay/WorkspaceTabs";
-import "./ebay/ebay.css";
+import { WorkspaceTabs } from "./WorkspaceTabs";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -139,6 +142,7 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
   const { data, isPending, isFetching, error, refetch } = useQuery<HomeSummaryResponse>(queryDef);
 
   const [attentionTab, setAttentionTab] = useState<AttentionTab>("Active");
+  const [comparingDuplicate, setComparingDuplicate] = useState<AttentionItem | null>(null);
   const [goalFormOpen, setGoalFormOpen] = useState(false);
   const goalFormVersion = useRef(0);
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
@@ -279,6 +283,17 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
       await queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
     },
   });
+
+  const isComparableDuplicate = (item: AttentionItem) =>
+    item.kind === "duplicate_listing" && parseDuplicatePairKey(item.key) !== null;
+
+  const handleAttentionAction = (item: AttentionItem) => {
+    if (isComparableDuplicate(item)) {
+      setComparingDuplicate(item);
+      return;
+    }
+    onNavigateAttention(item.target);
+  };
 
   const openNewGoalForm = () => {
     goalFormVersion.current++;
@@ -434,10 +449,11 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
                         type="button"
                         variant="outline"
                         size="xs"
-                        onClick={() => onNavigateAttention(item.target)}
+                        onClick={() => handleAttentionAction(item)}
                       >
+                        {isComparableDuplicate(item) ? <Columns2Icon /> : null}
                         {item.action_label}
-                        <ArrowRightIcon />
+                        {isComparableDuplicate(item) ? null : <ArrowRightIcon />}
                       </Button>
                       <Button
                         type="button"
@@ -534,10 +550,11 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
                       type="button"
                       variant="outline"
                       size="xs"
-                      onClick={() => onNavigateAttention(item.target)}
+                      onClick={() => handleAttentionAction(item)}
                     >
+                      {isComparableDuplicate(item) ? <Columns2Icon /> : null}
                       {item.action_label}
-                      <ArrowRightIcon />
+                      {isComparableDuplicate(item) ? null : <ArrowRightIcon />}
                     </Button>
                     <Button
                       type="button"
@@ -758,6 +775,43 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
           </div>
         )}
       </PageSection>
+
+      <DuplicateCompareDialog
+        item={comparingDuplicate}
+        onOpenChange={(open) => {
+          if (!open) setComparingDuplicate(null);
+        }}
+        onOpenListing={(conversationId) => {
+          setComparingDuplicate(null);
+          onNavigateAttention({ view: "listings", conversation_id: conversationId });
+        }}
+        onMarkNotDuplicates={(item) => {
+          setComparingDuplicate(null);
+          resolveItem.mutate(item);
+        }}
+        onMerged={async (item, { keptId, mergedId }) => {
+          setComparingDuplicate(null);
+          await queryClient.cancelQueries({ queryKey: queryDef.queryKey, exact: true });
+          bumpAttentionEpoch(item.key);
+          patchHomeCache((current) => patchHomeAfterMerge(current, item.key, mergedId));
+          for (const key of [
+            ["home"],
+            ["similar-items"],
+            ["conversations"],
+            ["analytics"],
+            ["sales-ledger"],
+            ["conversation", keptId],
+            ["listing", keptId],
+            ["marketplace-listings", keptId],
+            ["conversation", mergedId],
+            ["listing", mergedId],
+            ["marketplace-listings", mergedId],
+          ]) {
+            void queryClient.invalidateQueries({ queryKey: key });
+          }
+          toastManager.add({ type: "success", title: "Listings merged" });
+        }}
+      />
     </WorkspacePage>
   );
 }

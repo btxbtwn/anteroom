@@ -394,7 +394,7 @@ def _get_action_status(db: Session, args: dict[str, Any], *, agent: str | None =
             name: summary for name in MARKETPLACES
             if (summary := marketplace_status(name, records.get(name) or {}, live.get(name)))
         },
-        "schedule": _schedule(ListingRepo(db).get_current(conv_id), conv),
+        "schedule": _schedule(db, conv),
         "recent_jobs": [
             {
                 "job_id": job.id,
@@ -410,10 +410,11 @@ def _get_action_status(db: Session, args: dict[str, Any], *, agent: str | None =
     }
 
 
-def _schedule(listing, conv) -> dict[str, Any]:
+def _schedule(db: Session, conv) -> dict[str, Any]:
     from anteroom.services import draft_scheduling
 
-    view = draft_scheduling.schedule_view(listing, conv)
+    view = draft_scheduling.get_schedule_view(db, conv.id, conv)
+    listing = ListingRepo(db).get_current(conv.id)
     scheduled_by = getattr(listing, "scheduled_requested_by", None) if view["scheduled_status"] else None
     return {**view, "scheduled_by": agent_name(scheduled_by) or ("seller" if view["scheduled_status"] else None)}
 

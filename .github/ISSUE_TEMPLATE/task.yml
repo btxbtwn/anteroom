@@ -2,6 +2,13 @@ name: Task
 description: A refactor, docs, dependency, CI or other change with no new seller-facing behavior
 type: Task
 body:
+  - type: input
+    id: owner
+    attributes:
+      label: Owner and duplicate check
+      description: Search open issues and PRs first. Name the owning person or thread, or say who needs to claim it. Note what you searched and link any related work.
+    validations:
+      required: true
   - type: dropdown
     id: kind
     attributes:
@@ -33,13 +40,19 @@ body:
     id: why
     attributes:
       label: Why
-      description: What this makes easier, safer or faster.
+      description: What this makes easier, safer or faster, and who or what it affects.
     validations:
       required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Current behavior and affected release
+      description: Record the baseline command, workflow run or reproduction. Include the release or commit SHA if applicable.
   - type: textarea
     id: done-when
     attributes:
       label: Done when
+      description: State an observable outcome and how to verify it.
       placeholder: "- [ ] ..."
     validations:
       required: true

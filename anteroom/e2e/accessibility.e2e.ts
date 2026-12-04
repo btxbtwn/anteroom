@@ -120,44 +120,52 @@ test("xs, icon-xs, and aligned buttons have centered 44 point hit areas on a pho
   expect(xsMeasure.hitsBelow).toBe(true);
   expect(xsMeasure.hitsAbove).toBe(true);
 
-  // 2. Marketplaces -> eBay -> Sale calendar: size="icon-xs" stays <=28x28px visually with >=44x44px hit area.
+  // 2. Settings -> Listings -> description formula: an "Add" size="icon-xs" button stays <=28x28px visually with >=44x44px hit area.
   await page.goto("/");
   await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Marketplaces", exact: true }).click();
-  // The calendar is visible through the closing navigation sheet before it can receive taps.
-  await expect(page.locator('[data-slot="sheet-backdrop"]:visible')).toHaveCount(0);
-  // The sandbox has no eBay account, so the calendar sits collapsed under its summary.
-  const calendarSummary = page.locator("summary", { hasText: "Sale calendar" });
-  await expect(calendarSummary).toBeVisible({ timeout: 45_000 });
-  await calendarSummary.click();
-  const prevMonth = page.getByRole("button", { name: "Previous month", exact: true });
-  await expect(prevMonth).toBeVisible();
-  await prevMonth.scrollIntoViewIfNeeded();
-  const iconXsMeasure = await prevMonth.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const after = getComputedStyle(element, "::after");
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const hitLeft = document.elementFromPoint(cx - 18, cy);
-    const hitRight = document.elementFromPoint(cx + 18, cy);
-    const hitBottom = document.elementFromPoint(cx, cy + 18);
-    return {
-      drawnWidth: rect.width,
-      drawnHeight: rect.height,
-      targetWidth: parseFloat(after.width),
-      targetHeight: parseFloat(after.height),
-      hitsLeft: hitLeft !== null && element.contains(hitLeft),
-      hitsRight: hitRight !== null && element.contains(hitRight),
-      hitsBottom: hitBottom !== null && element.contains(hitBottom),
-    };
-  });
-  expect(iconXsMeasure.drawnWidth).toBeLessThanOrEqual(28);
-  expect(iconXsMeasure.drawnHeight).toBeLessThanOrEqual(28);
-  expect(iconXsMeasure.targetWidth).toBeGreaterThanOrEqual(44);
-  expect(iconXsMeasure.targetHeight).toBeGreaterThanOrEqual(44);
-  expect(iconXsMeasure.hitsLeft).toBe(true);
-  expect(iconXsMeasure.hitsRight).toBe(true);
-  expect(iconXsMeasure.hitsBottom).toBe(true);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Listings", exact: true }).click();
+  const closeSettingsNav = page.getByRole("button", { name: "Close navigation" });
+  if (await closeSettingsNav.isVisible()) await closeSettingsNav.click();
+  const toggle = page.getByRole("switch", { name: "Use custom description formula" });
+  await expect(toggle).toBeEnabled();
+  const wasEnabled = await toggle.getAttribute("aria-checked") === "true";
+  if (!wasEnabled) await toggle.click();
+  try {
+    const addBlock = page.locator("#listing-formulas [data-focus-control=\"add\"]").first();
+    await expect(addBlock).toBeVisible({ timeout: 45_000 });
+    await addBlock.scrollIntoViewIfNeeded();
+    const iconXsMeasure = await addBlock.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const after = getComputedStyle(element, "::after");
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const hitLeft = document.elementFromPoint(cx - 18, cy);
+      const hitRight = document.elementFromPoint(cx + 18, cy);
+      const hitBottom = document.elementFromPoint(cx, cy + 18);
+      return {
+        drawnWidth: rect.width,
+        drawnHeight: rect.height,
+        targetWidth: parseFloat(after.width),
+        targetHeight: parseFloat(after.height),
+        hitsLeft: hitLeft !== null && element.contains(hitLeft),
+        hitsRight: hitRight !== null && element.contains(hitRight),
+        hitsBottom: hitBottom !== null && element.contains(hitBottom),
+      };
+    });
+    expect(iconXsMeasure.drawnWidth).toBeLessThanOrEqual(28);
+    expect(iconXsMeasure.drawnHeight).toBeLessThanOrEqual(28);
+    expect(iconXsMeasure.targetWidth).toBeGreaterThanOrEqual(44);
+    expect(iconXsMeasure.targetHeight).toBeGreaterThanOrEqual(44);
+    expect(iconXsMeasure.hitsLeft).toBe(true);
+    expect(iconXsMeasure.hitsRight).toBe(true);
+    expect(iconXsMeasure.hitsBottom).toBe(true);
+  } finally {
+    if (!wasEnabled) {
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-checked", "false");
+    }
+  }
 
   // 3. Listing editor: justify-start Button centers its ::after without horizontal drift,
   //    and a text-xs InlineButton ("Show more") still provides a >=44x44px hit area.

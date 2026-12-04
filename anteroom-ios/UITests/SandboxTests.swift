@@ -869,6 +869,12 @@ final class CoreFlowSandboxTests: XCTestCase {
             XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'on eBay?'")).firstMatch.waitForExistence(timeout: 10))
             cancel.tap()
         }
+
+        app.buttons["More actions…"].tap()
+        XCTAssertTrue(app.navigationBars["Marketplaces"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["List…"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["Save draft"].firstMatch.exists)
+        keep(app, "Manage marketplaces")
     }
 
     private func keep(_ app: XCUIApplication, _ name: String) {

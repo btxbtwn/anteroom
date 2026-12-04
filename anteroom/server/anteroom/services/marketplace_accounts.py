@@ -772,6 +772,8 @@ async def announce_sales(sale_ids: list[str], *, session_factory=None) -> None:
         log.exception("could not delist or sync quantities after a sale")
         if autodelist_enabled():
             notes = {sale_id: "Couldn't sync other marketplaces. Check the 60-day sale tracker." for sale_id in sale_ids}
+    if _on_web():
+        return  # The banner is the Mac's. Hosted, it would only print the item's title into the server log.
     try:
         notify = partial(_notify_sales, sale_ids, notes)
         await asyncio.to_thread(notify)

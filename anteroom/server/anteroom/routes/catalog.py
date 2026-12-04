@@ -170,9 +170,14 @@ def dropdown_options(db: Session = Depends(get_db, scope="function")):
     Depop product types come from the category tree: each leaf id's suffix.
     """
     from anteroom.models.listing_values import marketplace_dropdown_forms
+    from anteroom.services.bottoms_sizes import WOMENS_NUMERIC
     from anteroom.services.category_tree import depop_product_types
 
     forms = {marketplace: dict(fields) for marketplace, fields in marketplace_dropdown_forms().items()}
+    # General stores the tag. The Vendoo reference was captured on a men's
+    # category and does not cover numeric apparel sizes.
+    general = forms.setdefault("vendoo", {})
+    general["usSize"] = list(dict.fromkeys([*general.get("usSize", []), *WOMENS_NUMERIC]))
     product_types = depop_product_types(db)
     if product_types:
         forms.setdefault("depop", {})["productType"] = product_types

@@ -6,6 +6,7 @@ import type { OrderRecoveryRequest, OrderRecoveryResult } from "../api/orderReco
 import { marketplaceName } from "./marketplaceNames";
 import { PageError, PageNote, PageSection } from "./WorkspacePage";
 import { Button } from "./ui/button";
+import "./workspaceControls.css";
 import { Input } from "./ui/input";
 
 type Totals = Pick<OrderRecoveryResult, "ordersScanned" | "skippedOrders" | "recorded" | "updated" | "unchanged" | "conflicts" | "matched">;
@@ -60,7 +61,7 @@ export function OrderRecovery({ marketplace, connectedAt }: { marketplace: Direc
   function reset() { resume.current = null; setNextPage(null); setTotals(null); setTruncated(false); run.reset(); }
   return <PageSection title={`Recover ${marketplaceName(marketplace)} orders`} description="Check orders changed during these dates (UTC), including updates to older orders. Save missing sales and cancellation/refund status in Anteroom without changing marketplace listings or local quantities.">
     <PageNote>Orders are checked one page at a time. Existing sales and dismissed alerts are reused. Recovery never sends notifications, relists, or delists items. Choose up to 30 days within the last 90 days.</PageNote>
-    <form className="ebay-search-form" onSubmit={(event) => { event.preventDefault(); if (valid && connectedAt != null && !run.isPending) run.mutate(true); }}>
+    <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (valid && connectedAt != null && !run.isPending) run.mutate(true); }}>
       <label className="space-y-1 text-xs">Order changes from (UTC)<Input type="date" required min={earliest} max={end || today} value={start} disabled={run.isPending} onChange={(event) => { setStart(event.target.value); reset(); }} /></label>
       <label className="space-y-1 text-xs">Through (UTC)<Input type="date" required min={start || earliest} max={today} value={end} disabled={run.isPending} onChange={(event) => { setEnd(event.target.value); reset(); }} /></label>
       <Button type="submit" size="sm" variant="outline" disabled={!valid || connectedAt == null || run.isPending}>Recover orders</Button>

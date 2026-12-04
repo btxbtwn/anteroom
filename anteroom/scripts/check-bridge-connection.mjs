@@ -20,11 +20,17 @@ async function launch() {
   // The trusted origin is served entirely from memory; no real site is contacted.
   await context.route('**/*', route => {
     const url = route.request().url();
-    if (url.startsWith('chrome-extension://')) return route.continue();
+    if (url.startsWith('chrome-extension://') || url.startsWith('chrome://')) return route.continue();
     return url.startsWith(origin + '/')
       ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Connection test</title>' }) : route.abort();
   });
   await worker();
+}
+async function enableDeveloperMode() {
+  const extensionsPage = await context.newPage();
+  await extensionsPage.goto('chrome://extensions/');
+  await extensionsPage.evaluate(() => new Promise(resolve => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, resolve)));
+  await extensionsPage.close();
 }
 async function worker() {
   return context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', { timeout: 15000 });
@@ -46,6 +52,18 @@ async function request(tab, action, owner = account) {
     window.postMessage({ source: 'anteroom-cloud', version: 1, requestId, action, accountId: owner,
       ...(action === 'connect' ? { email: 'seller@example.com' } : {}) }, location.origin);
   }), { action, owner });
+}
+async function waitForReady(tab) {
+  return tab.evaluate(() => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { window.removeEventListener('message', onMessage); reject(new Error('Bridge did not announce ready')); }, 15000);
+    function onMessage(event) {
+      if (event.source !== window || event.origin !== location.origin) return;
+      if (event.data?.source === 'anteroom-extension' && event.data.version === 1 && event.data.event === 'ready') {
+        clearTimeout(timer); window.removeEventListener('message', onMessage); resolve(true);
+      }
+    }
+    window.addEventListener('message', onMessage);
+  }));
 }
 try {
   await cp(fileURLToPath(new URL('../../anteroom-extension/', import.meta.url)), extension, { recursive: true });
@@ -90,10 +108,28 @@ globalThis.WebSocket = class { static CONNECTING=0; static OPEN=1; static CLOSIN
   assert.equal(restored.state, 'connected', 'Updating the extension must retain approval');
   const second = await page();
   assert.equal((await request(second, 'status')).state, 'connected');
+  // Live in-place update: bump manifest and reload the extension while both tabs stay open (no page refresh).
+  await enableDeveloperMode();
+  manifest.version = '99.1.0';
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const readyOnFirst = waitForReady(tab);
+  const readyOnSecond = waitForReady(second);
+  const nextWorker = context.waitForEvent('serviceworker', { timeout: 15000 });
+  const currentWorker = await worker();
+  await currentWorker.evaluate(() => chrome.runtime.reload()).catch(() => {});
+  await nextWorker;
+  await Promise.all([readyOnFirst, readyOnSecond]);
+  const liveFirst = await request(tab, 'status');
+  const liveSecond = await request(second, 'status');
+  assert.equal(liveFirst.extensionVersion, '99.1.0', 'Open tab 1 must switch to the new Bridge without refreshing');
+  assert.equal(liveFirst.state, 'connected', 'Open tab 1 must rebind its approval after live Bridge update');
+  assert.equal(liveSecond.extensionVersion, '99.1.0', 'Open tab 2 must switch to the new Bridge without refreshing');
+  assert.equal(liveSecond.state, 'connected', 'Open tab 2 must rebind its approval after live Bridge update');
+  assert.equal((await request(tab, 'status', '22222222-2222-4222-8222-222222222222')).state, 'disconnected');
   assert.equal((await request(tab, 'disconnect')).state, 'disconnected');
-  assert.equal((await request(second, 'status')).state, 'disconnected', 'Disconnect must revoke every tab');
+  assert.equal((await request(second, 'status')).state, 'disconnected', 'Disconnect must revoke every live-reconnected tab');
   assert.equal((await request(second, 'status', '22222222-2222-4222-8222-222222222222')).state, 'disconnected');
-  console.log('Chrome retained approved account permission across tab/page reloads, browser restarts and a Bridge version update; disconnect revoked all tabs.');
+  console.log('Chrome retained approved account permission across tab/page reloads, browser restarts, and live in-place Bridge updates without refreshing open tabs; disconnect revoked all tabs.');
 } finally {
   await context?.close();
   await rm(temporary, { recursive: true, force: true });

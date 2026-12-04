@@ -7,7 +7,8 @@ import { CheckIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon } from "lucide-
 import { CHROME_WEB_STORE_URL } from "../../api/chromeBridge";
 import { api } from "../../api/client";
 import type { MarketplaceCloudResult, MarketplaceCloudSessions, MarketplaceCloudStatus } from "../../api/contract.gen";
-import type { DirectAccountStatus, DirectMarketplace } from "../../api/directConnections";
+import { directAccountKey, type DirectAccountStatus, type DirectMarketplace } from "../../api/directConnections";
+import type { ImportMarketplace } from "../../api/inventoryImport";
 import {
   EXTENSION_SESSION_NAMES,
   chromeSessionPresentation,
@@ -24,7 +25,13 @@ import { Switch } from "../ui/switch";
 import { SettingsCode, SettingsGroup, SettingsNote, SettingsRow, SettingsSection } from "./SettingsLayout";
 import { SaleDetectionTracker } from "./SaleDetectionTracker";
 import { useWorkspaceRuntime } from "../../app/runtime";
+import { useChromeBridge } from "../../app/chromeBridge";
 import { confirmDialog } from "../../ui/confirmDialog";
+import { OrderRecovery } from "../OrderRecovery";
+import { MarketplaceImportButton, MarketplaceImportStatus } from "./MarketplaceImport";
+
+/** Opens a marketplace's full-width Import screen in Settings. */
+type OpenImport = (marketplace: ImportMarketplace) => void;
 
 function ExtensionConnectionRow() {
   const { data } = useQuery({
@@ -51,7 +58,7 @@ const DIRECT_MARKETPLACES: { id: DirectMarketplace; name: string; what: string }
   {
     id: "ebay",
     name: "eBay",
-    what: "Connect eBay for sale alerts. Send offers to interested buyers from Marketplaces → eBay → Offers.",
+    what: "Connect eBay for sale alerts. Send offers to interested buyers from Automations → eBay offers.",
   },
   {
     id: "etsy",
@@ -108,11 +115,13 @@ export function DirectConnectionRow({
   account,
   salesSwitch,
   checkError,
+  onOpenImport,
 }: {
   marketplace: (typeof DIRECT_MARKETPLACES)[number];
   account: DirectAccountStatus | undefined;
   salesSwitch?: SalesSwitch;
   checkError?: string | null;
+  onOpenImport?: OpenImport;
 }) {
   const queryClient = useQueryClient();
   const { hosted } = useWorkspaceRuntime();
@@ -172,10 +181,12 @@ export function DirectConnectionRow({
       control={
         <span className="flex flex-wrap items-center justify-end gap-2">
           {salesSwitch?.(account?.connected ? null : "Connect to detect sales")}
+          {onOpenImport ? <MarketplaceImportButton marketplace={marketplace.id} onOpen={onOpenImport} /> : null}
           {control}
         </span>
       }
     >
+      {onOpenImport ? <MarketplaceImportStatus marketplace={marketplace.id} /> : null}
       {checkError ? <SettingsNote tone="error">{checkError}</SettingsNote> : null}
       {account?.pending && account.authorizeUrl ? (
         <SettingsNote>
@@ -325,6 +336,7 @@ function ChromeSessionRow({
   cloud,
   cloudConnected = false,
   hosted = false,
+  onOpenImport,
 }: {
   marketplace: ExtensionSessionMarket;
   chromeReady: boolean;
@@ -336,6 +348,7 @@ function ChromeSessionRow({
   cloud?: ReactNode;
   cloudConnected?: boolean;
   hosted?: boolean;
+  onOpenImport?: OpenImport;
 }) {
   const queryClient = useQueryClient();
   const name = EXTENSION_SESSION_NAMES[marketplace];
@@ -384,10 +397,12 @@ function ChromeSessionRow({
       control={
         <span className="flex flex-wrap items-center gap-2">
           {salesSwitch?.(salesBlocked)}
+          {onOpenImport ? <MarketplaceImportButton marketplace={marketplace} onOpen={onOpenImport} /> : null}
           {cloud ? null : signIn}
         </span>
       }
     >
+      {onOpenImport ? <MarketplaceImportStatus marketplace={marketplace} /> : null}
       {cloud ? (
         <div className="grid gap-3 border-t border-border/50 pt-3 sm:grid-flow-col sm:auto-cols-fr">
           <div role="group" aria-label="Chrome" className="min-w-0 space-y-2">
@@ -524,11 +539,13 @@ function CloudSignIn({
   );
 }
 
-function HostedChromeSessions({ salesSwitch, checks }: {
+function HostedChromeSessions({ salesSwitch, checks, onOpenImport }: {
   salesSwitch?: (marketplace: string, name: string) => SalesSwitch;
   checks?: Record<string, string>;
+  onOpenImport?: OpenImport;
 }) {
   const [pending, setPending] = useState<CloudSignInPending>();
+  const bridge = useChromeBridge();
   const chrome = useQuery({
     queryKey: ["marketplace-sessions"],
     queryFn: api.marketplaceSessions.status,
@@ -558,26 +575,29 @@ function HostedChromeSessions({ salesSwitch, checks }: {
             session={chromeSession?.mode === "cloud" ? undefined : chromeSession}
             checking={chrome.isPending} unavailable={chrome.error?.message}
             salesSwitch={salesSwitch?.(marketplace, EXTENSION_SESSION_NAMES[marketplace])} checkError={checks?.[marketplace]} hosted
-            cloudConnected={cloudSession?.cloud_connected}
+            cloudConnected={cloudSession?.cloud_connected} onOpenImport={onOpenImport}
             cloud={cloudEnabled ? (
               <CloudSignIn session={cloudSession} statusError={cloud.isError}
                 checkedAt={cloud.dataUpdatedAt} pending={pending} setPending={setPending} />
             ) : null} />
         );
       })}
-      <SettingsRow
-        title="Sign-in setup"
-        description="Start marketplace sign-in in desktop Chrome with Anteroom Bridge."
-        control={
-          <Button size="xs" variant="outline" render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}>
-            <ExternalLinkIcon />
-            Chrome Web Store
-          </Button>
-        }
-      >
-        {cloud.isError ? <SettingsNote tone="error">Cloud status is unavailable. {cloud.error.message}</SettingsNote> : null}
-        {chrome.isError ? <SettingsNote>{chrome.error.message}</SettingsNote> : null}
-      </SettingsRow>
+      {/* With a Bridge connection, Chrome below has the Web Store link; only a failed status check is left to say. */}
+      {bridge && !cloud.isError && !chrome.isError ? null : (
+        <SettingsRow
+          title="Sign-in setup"
+          description="Start marketplace sign-in in desktop Chrome with Anteroom Bridge."
+          control={bridge ? undefined : (
+            <Button size="xs" variant="outline" render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}>
+              <ExternalLinkIcon />
+              Chrome Web Store
+            </Button>
+          )}
+        >
+          {cloud.isError ? <SettingsNote tone="error">Cloud status is unavailable. {cloud.error.message}</SettingsNote> : null}
+          {chrome.isError ? <SettingsNote>{chrome.error.message}</SettingsNote> : null}
+        </SettingsRow>
+      )}
     </>
   );
 }
@@ -591,7 +611,30 @@ async function turnOn(checked: boolean, question: string, save: (checked: boolea
   save(checked);
 }
 
-function MarketplaceSection() {
+/** Manual eBay and Etsy order recovery, closed until the seller needs it. */
+function RecoverOrders({ accounts }: { accounts: Partial<Record<DirectMarketplace, DirectAccountStatus>> | undefined }) {
+  const connected = DIRECT_MARKETPLACES.filter((marketplace) => accounts?.[marketplace.id]?.connected);
+  if (!connected.length) return null;
+  return (
+    <details id="recover-orders" tabIndex={-1} className="group outline-none">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:min-h-12 sm:px-4 [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+        <span className="min-w-0 flex-1">
+          Recover older orders
+          <span className="block text-xs text-muted-foreground">Find {connected.map((marketplace) => marketplace.name).join(" or ")} sales Anteroom missed, from the last 90 days.</span>
+        </span>
+      </summary>
+      <div className="flex flex-col gap-6 px-3 pt-1 pb-4 sm:px-4">
+        {connected.map((marketplace) => {
+          const account = accounts![marketplace.id]!;
+          return <OrderRecovery key={`${marketplace.id}:${directAccountKey(account)}`} marketplace={marketplace.id} connectedAt={account.connectedAt} />;
+        })}
+      </div>
+    </details>
+  );
+}
+
+function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
   const queryClient = useQueryClient();
   // Chrome sign-ins and sale checks use the seller's connected browser on the web.
   const { hosted, features } = useWorkspaceRuntime();
@@ -639,6 +682,7 @@ function MarketplaceSection() {
   });
   const accounts = direct.data?.accounts;
   const relay = direct.data?.relay;
+  const recoverable = DIRECT_MARKETPLACES.some((marketplace) => accounts?.[marketplace.id]?.connected);
   const enabled = (marketplace: string) => detection.data?.enabled?.[marketplace] !== false;
   const salesSwitch = (marketplace: string, name: string): SalesSwitch => (blockedReason) => (
     <MarketplaceSalesSwitch
@@ -721,18 +765,23 @@ function MarketplaceSection() {
         <SettingsSection id="accounts" title="Accounts">
           {DIRECT_MARKETPLACES.map((marketplace) => (
             <DirectConnectionRow key={marketplace.id} marketplace={marketplace} account={accounts?.[marketplace.id]}
-              salesSwitch={sessionWorkflows ? salesSwitch(marketplace.id, marketplace.name) : undefined} checkError={detection.data?.checks?.[marketplace.id]} />
+              salesSwitch={sessionWorkflows ? salesSwitch(marketplace.id, marketplace.name) : undefined} checkError={detection.data?.checks?.[marketplace.id]}
+              onOpenImport={onOpenImport} />
           ))}
-          <HostedChromeSessions salesSwitch={sessionWorkflows ? salesSwitch : undefined} checks={detection.data?.checks} />
+          <HostedChromeSessions salesSwitch={sessionWorkflows ? salesSwitch : undefined} checks={detection.data?.checks}
+            onOpenImport={sessionWorkflows ? onOpenImport : undefined} />
         </SettingsSection>
-        {sessionWorkflows ? (
+        {sessionWorkflows || recoverable ? (
           <SettingsSection id="after-sale" title="After a sale">
-            <SettingsRow id="sale-detection" title="Sale detection"
-              description="Anteroom checks each marketplace with Detect sales on and tells you when something sells; nothing comes down unless you turn that on below.">
-              {saveDetection.error ? <SettingsNote tone="error">{saveDetection.error.message}</SettingsNote> : null}
-            </SettingsRow>
-            {autodelistRow}
-            {autoAdjustRow}
+            {sessionWorkflows ? <>
+              <SettingsRow id="sale-detection" title="Sale detection"
+                description="Anteroom checks each marketplace with Detect sales on and tells you when something sells; nothing comes down unless you turn that on below.">
+                {saveDetection.error ? <SettingsNote tone="error">{saveDetection.error.message}</SettingsNote> : null}
+              </SettingsRow>
+              {autodelistRow}
+              {autoAdjustRow}
+            </> : null}
+            <RecoverOrders accounts={accounts} />
           </SettingsSection>
         ) : null}
         {sessionWorkflows ? <SaleDetectionTracker /> : null}
@@ -749,6 +798,7 @@ function MarketplaceSection() {
             account={accounts?.[marketplace.id]}
             salesSwitch={salesSwitch(marketplace.id, marketplace.name)}
             checkError={detection.data?.checks?.[marketplace.id]}
+            onOpenImport={onOpenImport}
           />
         ))}
         {CHROME_MARKET_ORDER.map((marketplace) => (
@@ -761,6 +811,7 @@ function MarketplaceSection() {
             unavailable={chromeSessions.error?.message}
             salesSwitch={salesSwitch(marketplace, EXTENSION_SESSION_NAMES[marketplace])}
             checkError={detection.data?.checks?.[marketplace]}
+            onOpenImport={onOpenImport}
           />
         ))}
         <SettingsRow
@@ -789,18 +840,85 @@ function MarketplaceSection() {
         </SettingsRow>
         {autodelistRow}
         {autoAdjustRow}
+        <RecoverOrders accounts={accounts} />
       </SettingsSection>
       <SaleDetectionTracker />
     </>
   );
 }
 
-export function ConnectionsSettings() {
+/** Anteroom Bridge in this Chrome, from the workspace's one connection: the account menu shows the same state. */
+function ChromeBridgeRow() {
+  const bridge = useChromeBridge();
+  if (!bridge) return null;
+  const { connection, notice, connected, pending, outdated, busy } = bridge;
+  const state = connection === null ? { tone: "muted" as const, label: "Checking Chrome…" }
+    : outdated ? { tone: "warning" as const, label: "Update needed" }
+    : connected ? { tone: "success" as const, label: connection.extensionVersion ? `Connected · ${connection.extensionVersion}` : "Connected" }
+    : pending ? { tone: "warning" as const, label: "Waiting for approval in Chrome" }
+    : { tone: "muted" as const, label: "Not connected" };
+  return (
+    <SettingsRow
+      id="chrome-bridge"
+      title="Anteroom Bridge"
+      description={notice.message.join(" ")}
+      status={
+        <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <StatusDot tone={state.tone} />
+          {state.label}
+        </span>
+      }
+      control={
+        <span className="flex flex-wrap items-center justify-end gap-2">
+          {outdated && notice.action ? (
+            <Button size="xs" variant="outline" className="pointer-coarse:h-11"
+              render={<a href={notice.action.href} target="_blank" rel="noopener noreferrer" />}>
+              <ExternalLinkIcon />
+              Update Bridge
+            </Button>
+          ) : null}
+          {connected ? (
+            <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={busy} onClick={() => void bridge.disconnect()}>
+              {busy ? <Spinner /> : null}
+              Disconnect
+            </Button>
+          ) : (
+            <>
+              <Button size="xs" variant="outline" className="pointer-coarse:h-11"
+                render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}>
+                <ExternalLinkIcon />
+                Chrome Web Store
+              </Button>
+              <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={busy || pending} onClick={() => void bridge.connect()}>
+                {busy && !pending ? <Spinner /> : null}
+                {pending ? "Approve in Chrome…" : busy ? "Connecting…" : "Connect"}
+              </Button>
+            </>
+          )}
+        </span>
+      }
+    />
+  );
+}
+
+export function ConnectionsSettings({ onOpenImport }: { onOpenImport?: OpenImport }) {
   const { hosted } = useWorkspaceRuntime();
-  if (hosted) return <MarketplaceSection />;
+  const bridge = useChromeBridge();
+  if (hosted) {
+    return (
+      <>
+        <MarketplaceSection onOpenImport={onOpenImport} />
+        {bridge ? (
+          <SettingsSection id="connections" title="Chrome">
+            <ChromeBridgeRow />
+          </SettingsSection>
+        ) : null}
+      </>
+    );
+  }
   return (
     <>
-      <MarketplaceSection />
+      <MarketplaceSection onOpenImport={onOpenImport} />
       <SettingsSection id="connections" title="Chrome">
         <ExtensionConnectionRow />
         <SettingsRow

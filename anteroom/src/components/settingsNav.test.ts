@@ -124,3 +124,24 @@ describe("connected apps search", () => {
     expect(searchSettings("connected apps", settingsSearchItemsFor(false))).toEqual([]);
   });
 });
+
+describe("marketplace import in settings search", () => {
+  it("opens each marketplace's Import screen in Connections", () => {
+    for (const [query, marketplace] of [["import from ebay", "ebay"], ["import etsy", "etsy"], ["import poshmark", "poshmark"],
+      ["import mercari", "mercari"], ["import depop", "depop"]] as const) {
+      const results = searchSettings(query, settingsSearchItemsFor(false));
+      expect(results).toContainEqual(expect.objectContaining({ id: `import-${marketplace}`, section: "connections", importMarketplace: marketplace }));
+    }
+  });
+
+  it("offers Chrome marketplace imports on the web only where Chrome sign-ins work", () => {
+    const ids = (chromeImport: boolean) => searchSettings("import", settingsSearchItemsFor(true, false, chromeImport)).map((item) => item.id);
+    expect(ids(true)).toEqual(expect.arrayContaining(["import-ebay", "import-etsy", "import-poshmark", "import-mercari", "import-depop"]));
+    expect(ids(false)).toEqual(expect.arrayContaining(["import-ebay", "import-etsy"]));
+    expect(ids(false)).not.toContain("import-poshmark");
+  });
+
+  it("finds order recovery under After a sale", () => {
+    expect(searchSettings("recover orders", settingsSearchItemsFor(true)).map((item) => item.id)).toContain("recover-orders");
+  });
+});

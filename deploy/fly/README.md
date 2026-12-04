@@ -25,12 +25,22 @@ deploy slot, so a failed CI on `main` never displaces a waiting deploy.
 
 Then, in order, it:
 
-1. waits for CI to pass on every merge on `main` since the commit production
+1. checks that CI passed on every merge on `main` since the commit production
    runs, since CI on `main` checks only what each merge changed
    (`.github/scripts/wait-for-tested-code.py`). Production's commit is the
-   last successful run's `Deployed commit` notice; without one it checks the
-   nearest merge only. A failed merge stops every deploy until its CI passes
-   on a re-run or the failure is fixed;
+   last successful run's `Deployed commit` notice, looked for in the newest 300
+   successful runs (skipped and deferred runs succeed too). When the notice
+   is older than that, the run reads the version production reports and
+   counts merges from the oldest commit on `main` at that version, which can
+   only check more merges; if it cannot read or place that version it fails
+   and deploys nothing. Only a repository whose deploys never recorded a
+   commit checks the nearest merge alone. A failed merge stops every deploy until its CI passes
+   on a re-run or the failure is fixed. When CI is still queued or running on
+   one of those merges, the run ends there as **deferred** (a "Deploy
+   deferred" notice naming the commits, nothing built, migrated or rolled
+   out, no alert): each CI run on `main` that passes starts its own deploy
+   run, so the one that finishes last ships. A run started by hand waits up
+   to 40 minutes instead;
 2. builds the image on Fly's remote builder and pushes it with the label
    `v<version>-<commit>` (`flyctl deploy --build-only --push`);
 3. applies pending Alembic revisions with the migration login
@@ -90,6 +100,18 @@ seller access. Each run verifies the account, reads inventory, saves a unique ma
 the same internal draft and reopens it. Leave this one draft in place between releases.
 A failed readback after the traffic switch means the candidate may already be serving.
 Check live version, Machine images and schema before deciding how to recover.
+
+Create or replace that seller with Supabase's supported tools only: **Authentication → Users →
+Add user** in the dashboard, or the Auth admin API, with the email marked confirmed. Do not
+insert rows into `auth.users` or `auth.identities` by SQL: those tables are Supabase's own and
+their shape changes between Auth versions. (The replacement made on 1 December 2026 was
+inserted that way because sign-up is disabled and no admin key was at hand; treat that as a
+one-off, and recreate the account through the dashboard if it ever misbehaves.) Generate the
+password where it is stored, set the secret from standard input (`gh secret set
+HOSTED_SMOKE_ACCOUNT --env production`), and keep the password, its hash and any session
+token out of issues, pull requests, logs and chat. Use an address under `example.invalid` so
+no mail can ever be sent to it. Before deleting test accounts in bulk, check this one is not
+in the selection: without it every deploy fails at its last step, after the rollout.
 
 **After rollout.** In Fly metrics and application logs, compare the first 15 minutes with
 the preceding 15 minutes for HTTP 5xx, inventory and draft-save p95, database checkout
@@ -279,8 +301,12 @@ why the Mac app sends resets to the default browser. Supabase
 manages session storage and refresh; the backend independently verifies every
 access token. API responses are not cached, and signed-out account UI state is
 discarded. Uvicorn access logs are disabled so callback codes do not enter logs.
-Supabase's default mail service is limited; public onboarding requires the
-project's production email delivery setup.
+Supabase's default mail service is limited to 2 emails/hour; configure
+Supabase Auth **Custom SMTP** with Resend (`smtp.resend.com`, port `465`/`587`,
+username `resend`, sender `auth@myanteroom.com`) before public onboarding. See
+[the Fly.io and Supabase operating guide](../../docs/hosted-production.md#operator-error-emails)
+for Resend domain verification and Fly secrets (`ANTEROOM_RESEND_API_KEY`,
+`ANTEROOM_EMAIL_FROM`, `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT`).
 
 Signed-in sellers can create a draft, edit its title and notes, explicitly save,
 and reopen it. Inventory starts with the 100 most recently updated drafts and supports search and Load more. Saves

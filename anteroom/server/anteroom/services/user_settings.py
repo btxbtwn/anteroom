@@ -1136,20 +1136,62 @@ LISTING_FORMULAS_KEY = "listing_formulas"
 MAX_FORMULA_CHARS = 4000
 
 
-def get_listing_formulas() -> dict[str, str]:
+def get_listing_formulas_state() -> dict[str, str | bool]:
+    """Saved custom formula text and whether each custom formula is opted in.
+
+    Both custom formulas default to off so AI generation falls back to the general
+    list-this formulas. Legacy accounts that already saved custom formula text
+    before opt-in flags existed keep that formula opted in.
+    """
     raw = read_settings().get(LISTING_FORMULAS_KEY)
     if not isinstance(raw, dict):
-        return {}
+        return {
+            "title": "",
+            "description": "",
+            "title_enabled": False,
+            "description_enabled": False,
+        }
+    raw_title = raw.get("title")
+    raw_description = raw.get("description")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    description = raw_description.strip() if isinstance(raw_description, str) else ""
+    raw_title_enabled = raw.get("title_enabled")
+    raw_description_enabled = raw.get("description_enabled")
+    title_enabled = raw_title_enabled if isinstance(raw_title_enabled, bool) else bool(title)
+    description_enabled = (
+        raw_description_enabled if isinstance(raw_description_enabled, bool) else bool(description)
+    )
+    return {
+        "title": title,
+        "description": description,
+        "title_enabled": title_enabled,
+        "description_enabled": description_enabled,
+    }
+
+
+def get_listing_formulas() -> dict[str, str]:
+    """Return only opted-in custom formula overrides used during AI generation."""
+    state = get_listing_formulas_state()
     cleaned: dict[str, str] = {}
-    for key in ("title", "description"):
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip():
-            cleaned[key] = value.strip()
+    if state["title_enabled"] and state["title"]:
+        cleaned["title"] = str(state["title"])
+    if state["description_enabled"] and state["description"]:
+        cleaned["description"] = str(state["description"])
     return cleaned
 
 
-def set_listing_formulas(*, title: object = None, description: object = None) -> dict[str, str]:
-    """Set or clear a custom title/description formula. Pass "" to reset that formula to the default."""
+def set_listing_formulas(
+    *,
+    title: object = None,
+    description: object = None,
+    title_enabled: bool | None = None,
+    description_enabled: bool | None = None,
+) -> dict[str, str]:
+    """Set custom title/description formulas and their opt-in flags.
+
+    Pass "" to clear a custom formula back to the default preset. When an enabled
+    flag is omitted, a non-empty formula opts in and an empty formula opts out.
+    """
 
     def clean(value: object) -> str | None:
         if value is None:
@@ -1160,6 +1202,11 @@ def set_listing_formulas(*, title: object = None, description: object = None) ->
         if len(text) > MAX_FORMULA_CHARS:
             raise ValueError(f"Formula must be {MAX_FORMULA_CHARS} characters or fewer")
         return text
+
+    if title_enabled is not None and not isinstance(title_enabled, bool):
+        raise ValueError("title_enabled must be a boolean")
+    if description_enabled is not None and not isinstance(description_enabled, bool):
+        raise ValueError("description_enabled must be a boolean")
 
     title_clean = clean(title)
     description_clean = clean(description)
@@ -1172,11 +1219,31 @@ def set_listing_formulas(*, title: object = None, description: object = None) ->
                 current["title"] = title_clean
             else:
                 current.pop("title", None)
+        if title_enabled is not None:
+            current["title_enabled"] = title_enabled
+        elif title_clean is not None:
+            if title_clean:
+                current["title_enabled"] = True
+            else:
+                current.pop("title_enabled", None)
+        if not current.get("title") and current.get("title_enabled") is False:
+            current.pop("title_enabled", None)
+
         if description_clean is not None:
             if description_clean:
                 current["description"] = description_clean
             else:
                 current.pop("description", None)
+        if description_enabled is not None:
+            current["description_enabled"] = description_enabled
+        elif description_clean is not None:
+            if description_clean:
+                current["description_enabled"] = True
+            else:
+                current.pop("description_enabled", None)
+        if not current.get("description") and current.get("description_enabled") is False:
+            current.pop("description_enabled", None)
+
         if current:
             payload[LISTING_FORMULAS_KEY] = current
         else:
@@ -1334,3 +1401,49 @@ def set_listing_warnings(values: dict[str, object]) -> dict[str, bool]:
 
     update_settings(mutator)
     return get_listing_warnings()
+
+
+GENERATION_COMPS_KEY = "generation_comps"
+GENERATION_COMPS_HOSTED_UNAVAILABLE = (
+    "Sold and live comps during generation are not available on hosted plans yet. "
+    "They will cost extra Smart Credits, shown here before you can turn them on."
+)
+
+
+def generation_comps_available() -> bool:
+    """Whether this seller may turn on comps during generation.
+
+    On hosted plans the opt-in costs extra Smart Credits, and no comps rate has
+    been reviewed yet (#2586), so it stays unavailable there. The Mac has no
+    Smart Credits: comps run on the seller's own provider.
+    """
+    from anteroom.services.service_context import current
+
+    return current() is None
+
+
+def generation_comps_enabled() -> bool:
+    """Generation searches sold and live comps only when the seller turned it on. Off unless saved."""
+    return generation_comps_available() and read_settings().get(GENERATION_COMPS_KEY) is True
+
+
+def get_generation_comps() -> dict[str, object]:
+    available = generation_comps_available()
+    return {
+        "enabled": generation_comps_enabled(),
+        "available": available,
+        "unavailable_reason": None if available else GENERATION_COMPS_HOSTED_UNAVAILABLE,
+    }
+
+
+def set_generation_comps(enabled: object) -> dict[str, object]:
+    if not isinstance(enabled, bool):
+        raise ValueError("Choose whether generation searches comps.")
+    if enabled and not generation_comps_available():
+        raise ValueError(GENERATION_COMPS_HOSTED_UNAVAILABLE)
+
+    def mutator(payload: dict) -> None:
+        payload[GENERATION_COMPS_KEY] = enabled
+
+    update_settings(mutator)
+    return get_generation_comps()

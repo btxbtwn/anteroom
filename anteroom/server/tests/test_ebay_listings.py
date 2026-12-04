@@ -911,6 +911,44 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
                                                         "Brand": ["Columbia"]})
         self.assertEqual(aspects, {"Size": ["18-20"], "Features": ["Full Zip", "Hooded", "Drawcord"], "Brand": ["Columbia"]})
 
+    def test_tagged_womens_jeans_size_requires_an_exact_choice(self):
+        from anteroom.services.bottoms_sizes import EBAY_WOMENS_SIZES
+
+        listing = {"size": "12", "direct_category_ids": {"ebay": "11554"}}
+        aspects = ebay_listings.ebay_aspects(listing, {})
+        size = {"name": "Size", "required": True, "mode": "free_text", "multi": False,
+                "values": [{"label": label} for label in ['12"', *EBAY_WOMENS_SIZES]]}
+        category = "11554"
+        self.assertEqual(ebay_listings._match_aspects([size], aspects, category_id=category), ({"Size": ["12"]}, []))
+        size["values"] = [{"label": label} for label in ("12P", '12"', "30")]
+        completed, issues = ebay_listings._match_aspects([size], aspects, category_id=category)
+        self.assertEqual(completed, {})
+        self.assertEqual(issues[0]["field"], "ebay_specifics.Size")
+        self.assertIn("tagged size 12", issues[0]["message"])
+        self.assertEqual(listing["size"], "12")
+        self.assertEqual(
+            ebay_listings._match_aspects([size], {**aspects, "Size Type": ["Petites"]}, category_id=category),
+            ({"Size": ["12P"]}, []),
+        )
+
+    def test_tagged_womens_jeans_size_validation_keeps_real_conflicts(self):
+        from anteroom.services.validation import validate_listing
+
+        listing = {**LISTING, "title": "Women's Jeans 12M", "sizeType": "Regular",
+                   "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
+                   "direct_category_ids": {"ebay": "11554"}, "depop_specifics": {"size": "12"},
+                   "ebay_specifics": {"size": "12", "sizeType": "Regular", "waistSize": "30", "inseam": "28"}}
+
+        def size_errors(general_size):
+            candidate = {**listing, "size": general_size}
+            result = validate_listing(candidate, require_photos=False, selected_marketplaces=["ebay"])
+            return [error["message"] for error in result.errors if error["field"] in {"size", "ebay_specifics.size"}]
+
+        self.assertEqual(size_errors("12"), [])
+        self.assertEqual(size_errors("10"), ["Sizes do not match across marketplaces: General is 10, eBay is 12."])
+        listing["ebay_specifics"] = {"size": "12P", "sizeType": "Petites"}
+        self.assertEqual(size_errors("12"), [])
+
     def test_store_categories_are_sent_only_when_the_seller_chose_one(self):
         fields = ebay_listings._listing_fields(LISTING, {})
         self.assertNotIn("storeCategoryNames", ebay_listings._offer_body("s", fields, "home", {}))

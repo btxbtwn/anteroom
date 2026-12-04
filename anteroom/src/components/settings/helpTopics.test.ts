@@ -61,7 +61,7 @@ describe("help topics", () => {
     expect(ids).not.toContain("help-backups");
     const chrome = hosted.find((topic) => topic.id === "help-connect-chrome")!;
     const text = helpTopicMarkdown(chrome);
-    expect(text).toContain("chromewebstore.google.com/detail/empinkdlhndpfoigoipbiiofaeepcheo");
+    expect(text).toContain("chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe");
     expect(text).not.toContain("Load unpacked");
     expect(helpTopicsFor(false)).toEqual(HELP_TOPICS);
   });

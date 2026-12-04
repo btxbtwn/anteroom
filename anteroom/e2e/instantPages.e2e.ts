@@ -31,15 +31,14 @@ test("sidebar pages open with their data already loaded", async ({ page, phone }
   await page.goto("/");
   await warmed;
   // Page code loads one chunk per idle turn after the reads.
-  const loaded = () => page.evaluate(() => ["AnalyticsPage", "AutomationsPage", "MarketplacesPage", "SettingsPage"]
+  const loaded = () => page.evaluate(() => ["AnalyticsPage", "AutomationsPage", "SettingsPage"]
     .filter((name) => performance.getEntriesByType("resource").some((entry) => entry.name.includes(`/${name}`))));
-  await expect.poll(loaded, { timeout: 15_000 }).toHaveLength(4);
+  await expect.poll(loaded, { timeout: 15_000 }).toHaveLength(3);
   await watchForLoading(page);
 
   const pages = [
     { name: "Analytics", ready: page.getByText("Boxes you bought", { exact: true }) },
     { name: "Automations", ready: page.getByRole("heading", { name: "Automations", exact: true }) },
-    { name: "Marketplaces", ready: page.getByRole("tab", { name: "eBay" }) },
     { name: "Settings", ready: page.getByRole("heading", { name: phone ? "Settings" : "Theme", exact: true }) },
   ];
   for (const { name, ready } of pages) {

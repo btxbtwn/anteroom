@@ -6,6 +6,176 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1422 — 2026-12-04
+
+- Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
+
+## 0.1.1421 — 2026-12-04
+
+- Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
+
+## 0.1.1420 — 2026-12-04
+
+- Faster, more reliable internal releases and update checks; no change to how Anteroom works.
+
+## 0.1.1419 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1418 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1417 — 2026-12-04
+
+- Open `myanteroom.com` tabs now reconnect automatically when Anteroom Bridge installs or updates in Chrome, without needing a manual page refresh.
+
+## 0.1.1416 — 2026-12-04
+
+- Added an external Google Cloud hosted watchdog (`deploy/gcp-watchdog/`) and Cloud Monitoring uptime alert setup for `#2373` so Fly OOM kills, Machine exits, failing health/readiness checks, and broken alert mail reach the operator from outside Fly.io.
+
+## 0.1.1415 — 2026-12-03
+
+- Cut repeated hosted shop refreshes during draft generation, marketplace jobs, and automated promotion rounds so open tabs stay responsive and use much less database bandwidth.
+
+## 0.1.1414 — 2026-12-03
+
+- Clicking **Review duplicates** in Today → Needs attention now opens a side-by-side comparison popup showing both flagged listings' photos and details, where you can merge them, mark them as not duplicates, or open either listing instead of navigating to Listings settings.
+
+## 0.1.1413 — 2026-12-03
+
+- Inventory search no longer reports sold-out items as live on the marketplace where they sold.
+
+## 0.1.1412 — 2026-12-03
+
+- Clicking the current page in the navigation rail now keeps that page open.
+
+## 0.1.1411 — 2026-12-03
+
+- Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.
+
+## 0.1.1410 — 2026-12-03
+
+- Hosted Inventory, Analytics and Sales Ledger read fewer rows when building your shop. Profit & Loss shares repeated requests for the same report.
+
+## 0.1.1409 — 2026-12-03
+
+- Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
+
+## 0.1.1408 — 2026-12-03
+
+- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
+
+## 0.1.1407 — 2026-12-03
+
+- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
+- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.
+
+## 0.1.1406 — 2026-12-03
+
+- Hosted listing generation and scheduled automations now cache per-seller learned field options in memory and read compact listing projections instead of full listing documents, cutting repeated database transfers.
+
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
+## 0.1.1404 — 2026-12-03
+
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.
+
+## 0.1.1403 — 2026-12-03
+
+- Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.
+
+## 0.1.1402 — 2026-12-02
+
+- Fixed Anteroom Bridge's Chrome Web Store link and automated store release ID (`pdpgcemeaaldpbncpaejkoebenjfdofe`) so Chrome Web Store releases and install links reach the published extension.
+- Stopped cancelling in-review Chrome Web Store submissions when newer changes land, and stopped prompting web sellers to update Bridge before a required capability is missing.
+
+## 0.1.1401 — 2026-12-02
+
+- Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
+
+## 0.1.1400 — 2026-12-02
+
+- Listing generation no longer searches sold and live comps unless you turn on **Sold and live comps during generation** in Settings → Listings → Comps. It starts off. On the Mac it uses your own AI provider. Hosted plans can't turn it on yet because it will cost extra Smart Credits, and that rate is still being reviewed. **Search sold comps** in Regenerate still works whenever you click it.
+
+## 0.1.1399 — 2026-12-01
+
+- Test mobile accessibility for custom listing formulas with the feature explicitly enabled.
+
+## 0.1.1398 — 2026-12-01
+
+- Updates reach myanteroom.com sooner on busy days: a release no longer fails just because its final checks were still waiting in line.
+
+## 0.1.1397 — 2026-12-01
+
+- No change to the app: the step that starts a finished change's final tests no longer runs after results that cannot have made anything ready.
+
+## 0.1.1396 — 2026-12-01
+
+- Sales on your online account no longer write item titles into the server logs.
+
+## 0.1.1395 — 2026-12-01
+
+- The separate Marketplaces page is gone. Each marketplace's **Import** button now sits on its row in Settings → Connections and opens a full-screen importer for that marketplace, with a Back button to return. Settings search finds "Import from eBay" (and Etsy, Poshmark, Mercari, Depop) too.
+- Settings → Connections on the web shows Anteroom Bridge's live status with Connect and Disconnect, the same connection as the account menu, and it keeps carrying your marketplace actions whichever page you open.
+- Recovering older eBay and Etsy orders is now under Settings → Connections → After a sale → Recover older orders.
+- Sales reporting stays in Analytics and eBay offers in Automations; the eBay and Etsy seller dashboards and the sale calendar were removed.
+
+## 0.1.1394 — 2026-12-01
+
+- Removed the Save draft button from a listing's marketplace actions on web, Mac, and iPhone.
+
+## 0.1.1393 — 2026-12-01
+
+- Fill more marketplace fields after generating a listing: eBay's required item specifics such as Format, Book Title and Unit Quantity are now filled from your photos, quotes that differ only in capitals or spacing count, and one marketplace failing no longer stops the others from being filled.
+
+## 0.1.1392 — 2026-12-01
+
+- When a garment has measurements but no size tag, Anteroom uses one estimated size in the title and across marketplaces and explains the estimate in the description.
+
+## 0.1.1391 — 2026-12-01
+
+- Unresolved Auto-Relist failures, unconfirmed marketplace relist outcomes, and failed scheduled automation runs now appear in Home's Needs Attention list and clear automatically once resolved.
+
+## 0.1.1390 — 2026-12-01
+
+- Stop expected waits on marketplaces, Chrome and AI photo work from being reported as slow, so those warnings no longer crowd the error emails. Slow screens and saves are still reported after 5 seconds.
+
+## 0.1.1389 — 2026-12-01
+
+- Show marketplace review issues only in the upper review header instead of repeating them below, with **Fix with Ant** placed next to each **Fix** field button.
+
+## 0.1.1388 — 2026-12-01
+
+- Catch conflicting sizes across General, eBay, Poshmark, Mercari, and Depop during draft validation before scheduling or listing.
+
+## 0.1.1387 — 2026-12-01
+
+- Clear scheduled draft publishing errors once the listing is live on every marketplace it failed on, and show plain-language failure messages instead of "down, needs relist".
+- Add an **Open listing →** button (matching Home's Needs attention) to Scheduled draft publishing rows and publish history entries.
+
+## 0.1.1386 — 2026-12-01
+
+- Make custom title and description formulas opt-in in Settings, using the general formulas automatically when off and never blocking listing edits on formula validation.
+
+## 0.1.1385 — 2026-12-01
+
+- Speed up loading wholesale boxes by reading only items assigned to a box instead of every item in the shop.
+
+## 0.1.1384 — 2026-12-01
+
+- General now offers numeric apparel sizes such as 12. When eBay cannot represent a women's jeans tag size, the Size field explains what to check.
+
+## 0.1.1383 — 2026-12-01
+
+- Skip redundant background post-sale delist follow-up reads on hosted accounts when no listings, sales, or settings changed and no retry is due.
+
+## 0.1.1382 — 2026-12-01
+
+- Your hosted account's Chrome relay no longer attempts database timing writes for promotion previews and like checks that don't belong to a listing job, avoiding unnecessary database errors.
+
 ## 0.1.1381 — 2026-12-01
 
 - Keep the account-settings tests aligned with Depop and Mercari connecting through Chrome and Poshmark supporting Cloud.

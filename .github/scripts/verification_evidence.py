@@ -12,16 +12,19 @@ import subprocess
 
 SHA = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
-# Active pair for new Descendant verification (`prepare`) and Deploy hosted
-# eligibility. Archived receipts keep their own pair on EvidencePin
-# (historical_failure / correcting_merge); do not reuse these constants when
-# inspecting older pins such as 99c3b700 / afc3c2db, d19adbff / 6d72c5e3, or
-# fa824f9a / 5cc7fea1.
-# cc22db3f (#2257) failed Studio browser tests (sandbox) on phone-webkit
-# e2e/chatStreaming.e2e.ts:158; 9c5df2f6 (#2291) fixed WebKit streaming pacing
-# without changing the e2e test assertion.
-HISTORICAL = 'cc22db3fae820d52c3e1b61af209e19221fa9502'
-CORRECTED = '9c5df2f6d655f46313ba7218036deca1a75bf0c4'
+# Active incident for new Descendant verification (`prepare`) and Deploy hosted
+# eligibility: #2617. Sixteen merges on main failed push CI between production
+# 3804f48e and the corrected 82e9e90f (#2614). The reviewed manifest below
+# carries every failed commit's run, attempt, jobs and causes, the edited test
+# files, and what this evidence does not show. HISTORICAL is the first failed
+# merge and CORRECTED the last correcting merge. Archived receipts keep their
+# own pair on EvidencePin (historical_failure / correcting_merge); do not reuse
+# these constants when inspecting older pins such as cc22db3f / 9c5df2f6.
+HISTORICAL = '0818154ea8329f0ab3569de1db5cb4f9b40f0e41'
+CORRECTED = '82e9e90fe094a9686b028e2a98d1e44fa62dd22d'
+INCIDENT_MANIFEST = '.github/recovery/incident-2617.json'
+INCIDENT_CAUSES = ('A', 'B', 'C', 'D')
+# The remaining single-case constants describe archived schema 1 and 2 receipts.
 REGRESSION = 'server/tests/test_hosted_assistant.py::test_shop_snapshot_survives_calculation_longer_than_the_idle_transaction_deadline'
 BROWSER_REGRESSION_PROJECT = 'phone-webkit'
 BROWSER_REGRESSION_FILE = 'anteroom/e2e/chatStreaming.e2e.ts'
@@ -41,6 +44,8 @@ CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'Studio frontend',
           'Studio backend Postgres (1/2)', 'Studio backend Postgres (2/2)',
           'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
 PROJECT_CHECKS = {f'Studio browser project ({project})' for project in BROWSER_PROJECTS} | {'Studio browser execution (hosted)'}
+THREE_PROJECT_CHECKS = CHECKS
+CHECKS = (THREE_PROJECT_CHECKS - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
 # Immutable contract of the configured historical recovery receipt. Absence of
 # a version declaration on any other blob is not evidence of a legacy layout.
 LEGACY_CI_BLOB = 'be450a74d6fdeb4d309b1156337e0d10397c4406'
@@ -60,6 +65,221 @@ def require_sha(value: str) -> str:
     return value
 
 
+def _strict_json(text: str):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate JSON key.')
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=unique,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Non-finite JSON.')))
+
+
+def _text(value, limit: int = 600) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
+
+
+def validate_incident(manifest) -> dict:
+    """Shape of the reviewed incident manifest. Git and GitHub bind its contents separately."""
+    if not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] != 1:
+        raise ValueError('Invalid incident manifest schema.')
+    expected_keys = {'schema', 'incident', 'repository', 'production_base', 'final_correction', 'corrections',
+                     'causes', 'failures', 'changed_files', 'required_pytest', 'required_browser',
+                     'supplemental_browser', 'not_evidenced'}
+    if set(manifest) != expected_keys or not _text(manifest['incident'], 40) or not _text(manifest['repository'], 140):
+        raise ValueError('Incident manifest has missing or unknown fields.')
+    require_sha(manifest['production_base'])
+    require_sha(manifest['final_correction'])
+    causes = manifest['causes']
+    if (not isinstance(causes, dict) or any(not isinstance(name, str) for name in causes)
+            or tuple(sorted(causes)) != INCIDENT_CAUSES or any(
+            not isinstance(c, dict) or set(c) != {'summary', 'fingerprints', 'correction'}
+            or not _text(c['summary']) or not _text(c['correction'])
+            or not isinstance(c['fingerprints'], list) or not c['fingerprints']
+            or any(not _text(f) for f in c['fingerprints']) for c in causes.values())):
+        raise ValueError('Every diagnosed cause needs a summary, fingerprints and how it was corrected.')
+    failures = manifest['failures']
+    if not isinstance(failures, list) or not failures:
+        raise ValueError('The incident must list its failed commits.')
+    seen_runs, seen_jobs = set(), set()
+    for failure in failures:
+        if not isinstance(failure, dict) or set(failure) != {
+                'sha', 'pull_request', 'run_id', 'attempt', 'conclusion', 'causes', 'jobs'}:
+            raise ValueError('Malformed failed-commit record.')
+        require_sha(failure['sha'])
+        if (any(type(failure[k]) is not int or failure[k] < 1 for k in ('pull_request', 'run_id', 'attempt'))
+                or failure['conclusion'] != 'failure' or failure['run_id'] in seen_runs
+                or not isinstance(failure['causes'], list) or not failure['causes']
+                or any(not isinstance(c, str) for c in failure['causes'])
+                or len(set(failure['causes'])) != len(failure['causes'])
+                or any(c not in causes for c in failure['causes'])
+                or not isinstance(failure['jobs'], list) or not failure['jobs']):
+            raise ValueError('Each failed commit needs its own failed push CI run, attempt, causes and jobs.')
+        seen_runs.add(failure['run_id'])
+        for job in failure['jobs']:
+            if (not isinstance(job, dict) or set(job) != {'id', 'name', 'conclusion'}
+                    or type(job['id']) is not int or job['id'] < 1 or job['id'] in seen_jobs
+                    or not _text(job['name'], 120) or not isinstance(job['conclusion'], str)
+                    or job['conclusion'] not in ('failure', 'cancelled', 'timed_out')):
+                raise ValueError('Malformed or repeated non-passing job record.')
+            seen_jobs.add(job['id'])
+        if [j['name'] for j in failure['jobs']].count('CI') != 1:
+            raise ValueError('Each failed run must record its failed aggregate CI job.')
+    shas = [f['sha'] for f in failures]
+    if len(set(shas)) != len(shas) or {c for f in failures for c in f['causes']} != set(causes):
+        raise ValueError('Failed commits must be unique and every cause must occur.')
+    corrections = manifest['corrections']
+    if (not isinstance(corrections, list) or not corrections or any(
+            not isinstance(c, dict) or set(c) != {'cause', 'sha', 'pull_request'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
+            or type(c['pull_request']) is not int or c['pull_request'] < 1 for c in corrections)):
+        raise ValueError('Malformed correction record.')
+    for correction in corrections:
+        require_sha(correction['sha'])
+    changed = manifest['changed_files']
+    if (not isinstance(changed, list) or not changed or any(
+            not isinstance(c, dict)
+            or set(c) != {'path', 'kind', 'cause', 'red_sha', 'red_blob', 'corrected_blob', 'statement'}
+            or not _text(c['path'], 300) or c['path'].startswith('/') or '..' in c['path'].split('/')
+            or not isinstance(c['kind'], str) or c['kind'] not in ('test', 'product')
+            or not isinstance(c['cause'], str) or c['cause'] not in causes or not _text(c['statement'])
+            for c in changed) or len({c['path'] for c in changed}) != len(changed)):
+        raise ValueError('Every edited expectation must be declared once, with a statement of what changed.')
+    for item in changed:
+        for key in ('red_sha', 'red_blob', 'corrected_blob'):
+            require_sha(item[key])
+        if item['red_blob'] == item['corrected_blob'] or item['red_sha'] not in shas:
+            raise ValueError('A declared change must differ from a failed commit in this incident.')
+    pytest_cases = manifest['required_pytest']
+    if (not isinstance(pytest_cases, list) or not pytest_cases or any(
+            not isinstance(c, dict) or set(c) != {'cause', 'database', 'nodeid'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
+            or not isinstance(c['database'], str) or c['database'] not in ('sqlite', 'postgres')
+            or not _text(c['nodeid']) for c in pytest_cases)
+            or len({(c['database'], c['nodeid']) for c in pytest_cases}) != len(pytest_cases)):
+        raise ValueError('Malformed or repeated required backend test.')
+    browser_cases = manifest['required_browser']
+    if (not isinstance(browser_cases, list) or not browser_cases or any(
+            not isinstance(c, dict) or set(c) != {'cause', 'project', 'file', 'title'}
+            or not isinstance(c['cause'], str) or c['cause'] not in causes
+            or not isinstance(c['project'], str) or c['project'] not in BROWSER_PROJECTS
+            or not _text(c['file'], 300) or not _text(c['title'])
+            for c in browser_cases)
+            or len({browser_key(c) for c in browser_cases}) != len(browser_cases)
+            or 'phone-webkit' not in {c['project'] for c in browser_cases}
+            or not {'desktop', 'phone'} & {c['project'] for c in browser_cases}):
+        raise ValueError('Required browser cases must be unique and cover both browser engines.')
+    supplemental = manifest['supplemental_browser']
+    by_sha = {f['sha']: f for f in failures}
+    if not isinstance(supplemental, list) or any(
+            not isinstance(c, dict)
+            or set(c) != {'project', 'file', 'title', 'unchanged_blob', 'observed', 'statement'}
+            or not isinstance(c['project'], str) or c['project'] not in BROWSER_PROJECTS
+            or not _text(c['file'], 300) or not _text(c['title'])
+            or not _text(c['statement'], 900) or not isinstance(c['observed'], dict)
+            or set(c['observed']) != {'sha', 'run_id', 'attempt', 'job_id', 'first_attempt', 'retry'}
+            or any(type(c['observed'][k]) is not int or c['observed'][k] < 1 for k in ('run_id', 'attempt', 'job_id'))
+            or c['observed']['first_attempt'] != 'failed' or c['observed']['retry'] != 'passed'
+            for c in supplemental):
+        raise ValueError('Malformed supplemental browser case.')
+    for case in supplemental:
+        require_sha(case['unchanged_blob'])
+        observed = case['observed']
+        failure = by_sha.get(observed['sha'])
+        # The retry is recorded against the job it happened in; it adds no failed job of its own.
+        if (failure is None or failure['run_id'] != observed['run_id'] or failure['attempt'] != observed['attempt']
+                or observed['job_id'] not in {j['id'] for j in failure['jobs']}):
+            raise ValueError('A supplemental retry must be recorded in a job of a failed commit of this incident.')
+    if len({browser_key(c) for c in [*browser_cases, *supplemental]}) != len(browser_cases) + len(supplemental):
+        raise ValueError('Supplemental browser cases must not repeat a required case.')
+    missing = manifest['not_evidenced']
+    if not isinstance(missing, list) or not missing or any(not _text(m, 900) for m in missing):
+        raise ValueError('The incident must state what its evidence does not show.')
+    return manifest
+
+
+def browser_key(case: dict) -> str:
+    return digest(f"{case['project']}\0{case['file']}\0{case['title']}")
+
+
+def incident_source(read_git, target: str, production: str) -> dict:
+    """The incident as Git shows it at target. Raises unless the manifest matches history exactly."""
+    blob = require_sha(read_git('rev-parse', f'{target}:{INCIDENT_MANIFEST}'))
+    manifest = validate_incident(_strict_json(read_git('cat-file', 'blob', blob)))
+    failures = [f['sha'] for f in manifest['failures']]
+    if (manifest['production_base'] != production or failures[0] != HISTORICAL
+            or manifest['final_correction'] != CORRECTED):
+        raise ValueError('Incident manifest does not match the declared production base or the active incident.')
+    span = read_git('rev-list', '--first-parent', '--reverse', f'{production}..{target}').splitlines()
+    if CORRECTED not in span or any(sha not in span for sha in failures):
+        raise ValueError('Every failed commit and the final correction must follow production on main.')
+    final = span.index(CORRECTED)
+    if [sha for sha in span[:final] if sha in failures] != failures:
+        raise ValueError('Failed commits must be listed in main order and precede the final correction.')
+    for correction in manifest['corrections']:
+        if correction['sha'] not in span[:final + 1]:
+            raise ValueError('Every correction must be on main at or before the final correction.')
+    for item in manifest['changed_files']:
+        # An edited test defines what the green result asserts, so the target must
+        # still hold exactly the reviewed one. A product file may move on: the
+        # whole suite runs at the target, and only its recorded change is bound.
+        if (read_git('rev-parse', f"{item['red_sha']}:{item['path']}") != item['red_blob']
+                or read_git('rev-parse', f"{CORRECTED}:{item['path']}") != item['corrected_blob']
+                or (item['kind'] == 'test'
+                    and read_git('rev-parse', f"{target}:{item['path']}") != item['corrected_blob'])):
+            raise ValueError(
+                f"{item['path']} is not the reviewed corrected file at the target, or not the recorded failing one.")
+    for case in manifest['supplemental_browser']:
+        if (read_git('rev-parse', f"{case['observed']['sha']}:{case['file']}") != case['unchanged_blob']
+                or read_git('rev-parse', f"{target}:{case['file']}") != case['unchanged_blob']):
+            raise ValueError(f"{case['file']} must be unchanged between the observed retry and the target.")
+    return {
+        'incident': manifest['incident'], 'incident_manifest': INCIDENT_MANIFEST, 'incident_blob': blob,
+        'failures': manifest['failures'],
+        'changed_files': [{k: item[k] for k in ('path', 'kind', 'red_blob', 'corrected_blob', 'statement')}
+                          for item in manifest['changed_files']],
+        'required_pytest_sha256': {
+            database: sorted(digest(c['nodeid']) for c in manifest['required_pytest'] if c['database'] == database)
+            for database in ('sqlite', 'postgres')},
+        # Corrected cases and supplemental ones alike must pass on the first attempt.
+        'required_browser': sorted(({'key_sha256': browser_key(c), 'project': c['project']}
+                                    for c in [*manifest['required_browser'], *manifest['supplemental_browser']]),
+                                   key=lambda c: c['key_sha256']),
+        'supplemental_browser': sorted(({'key_sha256': browser_key(c), 'project': c['project'],
+                                         'unchanged_blob': c['unchanged_blob'], 'observed': c['observed'],
+                                         'statement': c['statement']}
+                                        for c in manifest['supplemental_browser']), key=lambda c: c['key_sha256']),
+        'not_evidenced': manifest['not_evidenced'],
+    }
+
+
+def build_source(read_git, target: str, production: str, repository: str, run_id: str, attempt: str) -> dict:
+    """Schema 3 source document. `prepare` and the receipt inspector both build it from Git alone."""
+    require_sha(target)
+    require_sha(production)
+    main = read_git('rev-list', '--first-parent', 'origin/main').splitlines()
+    if target not in main or production not in main or main.index(target) >= main.index(production):
+        raise ValueError('Production base must precede target on main first-parent history.')
+    incident = incident_source(read_git, target, production)
+    files = [p for p in read_git('diff', '--name-only', '--no-renames', '-z', f'{production}..{target}').split('\0') if p]
+    return {'schema': 3, 'repository': repository, 'target': target,
+            'tree': read_git('rev-parse', f'{target}^{{tree}}'), 'production_base': production,
+            'production_base_is_live_verified': False,
+            'historical_failure': HISTORICAL, 'correcting_merge': CORRECTED,
+            **incident,
+            'span': read_git('rev-list', '--first-parent', '--reverse', f'{production}..{target}').splitlines(),
+            'native_changes': [p for p in files if p.startswith(('anteroom-ios/', 'contracts/'))
+                               or p == 'anteroom/server/anteroom/desktop.py'],
+            'migration_changes': [p for p in files if '/migrations/' in p],
+            'workflow': WORKFLOW,
+            'workflow_blob': read_git('rev-parse', f'{target}:{WORKFLOW}'),
+            'ci_blob': read_git('rev-parse', f'{target}:.github/workflows/ci.yml'),
+            'run_id': run_id, 'attempt': attempt,
+            'event': 'workflow_dispatch', 'deployment_authorized': False}
+
+
 def prepare(target: str, production: str) -> dict:
     require_sha(target)
     require_sha(production)
@@ -67,31 +287,43 @@ def prepare(target: str, production: str) -> dict:
         raise ValueError('Only the isolated manual verification event is supported.')
     if git('rev-parse', 'HEAD') != target or os.environ['GITHUB_SHA'] != target:
         raise ValueError('Input, workflow event and checked-out target must match.')
-    main = git('rev-list', '--first-parent', 'origin/main').splitlines()
-    if target not in main or production not in main or main.index(target) >= main.index(production):
-        raise ValueError('Production base must precede target on main first-parent history.')
-    for ancestor in (HISTORICAL, CORRECTED):
-        git('merge-base', '--is-ancestor', ancestor, target)
-    browser_blob = require_sha(git('rev-parse', f'HEAD:{BROWSER_REGRESSION_FILE}'))
-    historical_browser_blob = require_sha(git('rev-parse', f'{HISTORICAL}:{BROWSER_REGRESSION_FILE}'))
-    if browser_blob != BROWSER_REGRESSION_BLOB or historical_browser_blob != BROWSER_REGRESSION_BLOB:
-        raise ValueError('Browser regression test file must remain unchanged from the historical failure.')
-    files = [p for p in git('diff', '--name-only', '--no-renames', '-z', f'{production}..{target}').split('\0') if p]
-    return {'schema': 2, 'repository': os.environ['GITHUB_REPOSITORY'], 'target': target,
-            'tree': git('rev-parse', 'HEAD^{tree}'), 'production_base': production,
-            'production_base_is_live_verified': False,
-            'historical_failure': HISTORICAL, 'correcting_merge': CORRECTED,
-            'browser_regression_file': BROWSER_REGRESSION_FILE,
-            'browser_regression_blob': browser_blob,
-            'span': git('rev-list', '--first-parent', '--reverse', f'{production}..{target}').splitlines(),
-            'native_changes': [p for p in files if p.startswith(('anteroom-ios/', 'contracts/'))
-                               or p == 'anteroom/server/anteroom/desktop.py'],
-            'migration_changes': [p for p in files if '/migrations/' in p],
-            'workflow': WORKFLOW,
-            'workflow_blob': git('rev-parse', f'HEAD:{WORKFLOW}'),
-            'ci_blob': git('rev-parse', 'HEAD:.github/workflows/ci.yml'),
-            'run_id': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT'],
-            'event': os.environ['GITHUB_EVENT_NAME'], 'deployment_authorized': False}
+    source = build_source(git, target, production, os.environ.get('GITHUB_REPOSITORY', ''),
+                          os.environ.get('GITHUB_RUN_ID', ''), os.environ.get('GITHUB_RUN_ATTEMPT', ''))
+    if not source['repository'] or not source['run_id'].isdecimal() or not source['attempt'].isdecimal():
+        raise ValueError('Missing GitHub repository, run or attempt provenance.')
+    return source
+
+
+def observe_failures(fetch, failures: list[dict]) -> list[dict]:
+    """Read each failed commit's push CI from GitHub; raise unless it is still exactly as recorded.
+
+    A re-run, a second push run, a changed conclusion or a different set of
+    non-passing jobs means the reviewed record no longer describes main.
+    """
+    observed = []
+    for failure in failures:
+        sha = failure['sha']
+        runs = fetch(f'actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100')
+        if (not isinstance(runs, dict) or runs.get('total_count') != 1
+                or not isinstance(runs.get('workflow_runs'), list) or len(runs['workflow_runs']) != 1):
+            raise ValueError(f'Expected exactly one push CI run on {sha[:8]}.')
+        run = runs['workflow_runs'][0]
+        if (run.get('id') != failure['run_id'] or run.get('run_attempt') != failure['attempt']
+                or run.get('head_sha') != sha or run.get('head_branch') != 'main' or run.get('event') != 'push'
+                or run.get('status') != 'completed' or run.get('conclusion') != failure['conclusion']):
+            raise ValueError(f'Push CI on {sha[:8]} is no longer the recorded failed run and attempt.')
+        jobs = all_jobs(fetch, str(failure['run_id']), str(failure['attempt']))
+        if any(j.get('status') != 'completed' for j in jobs):
+            raise ValueError(f'Push CI on {sha[:8]} has unfinished jobs.')
+        bad = sorted(({'id': j['id'], 'name': j['name'], 'conclusion': j['conclusion']} for j in jobs
+                      if j.get('conclusion') not in ('success', 'skipped')), key=lambda j: j['id'])
+        if bad != sorted(failure['jobs'], key=lambda j: j['id']):
+            raise ValueError(f'Non-passing jobs on {sha[:8]} differ from the recorded ones.')
+        observed.append({'sha': sha, 'run_id': failure['run_id'], 'attempt': failure['attempt'],
+                         'conclusion': failure['conclusion'], 'non_passing_jobs': len(bad),
+                         'passed_jobs': sum(j.get('conclusion') == 'success' for j in jobs),
+                         'skipped_jobs': sum(j.get('conclusion') == 'skipped' for j in jobs)})
+    return observed
 
 
 def all_jobs(fetch, run_id: str, attempt: str) -> list[dict]:
@@ -121,15 +353,17 @@ def all_jobs(fetch, run_id: str, attempt: str) -> list[dict]:
 def job_contract(ci_blob: str, read_git=git) -> set[str]:
     require_sha(ci_blob)
     if ci_blob == LEGACY_CI_BLOB:
-        return CHECKS - PROJECT_CHECKS
+        return THREE_PROJECT_CHECKS - PROJECT_CHECKS
     try:
         text = read_git('cat-file', 'blob', ci_blob)
     except subprocess.CalledProcessError as error:
         raise ValueError('Unknown verification workflow identity.') from error
     contracts = re.findall(r'^# verification-job-contract: (\S+)$', text, re.MULTILINE)
+    if contracts == ['browser-single-vm-v2']:
+        return CHECKS
     if contracts != ['browser-projects-v1']:
         raise ValueError('Unknown verification workflow identity or job contract.')
-    return CHECKS
+    return THREE_PROJECT_CHECKS
 
 
 def validate_jobs(jobs: list[dict], ci_blob: str | None = None, read_git=git) -> list[dict]:
@@ -172,7 +406,10 @@ def validate_inventory(payloads: list[dict], manifest: dict) -> dict:
         if not expected or expected != set(shards[1]['expected']) or left & right or left | right != expected:
             raise ValueError('Shard union must equal independent full collection, without overlap.')
         passed = set().union(*(set(p['passed']) for p in shards))
-        if database == 'postgres' and digest(REGRESSION) not in passed:
+        if manifest.get('schema') == 3:
+            if not set(manifest['required_pytest_sha256'][database]) <= passed:
+                raise ValueError('Every corrected backend test of the incident must actually pass, not skip.')
+        elif database == 'postgres' and digest(REGRESSION) not in passed:
             raise ValueError('The historical Postgres regression must actually pass, not skip.')
         summary[database] = {'collected': len(expected), 'passed': len(passed),
                              'skipped': len(expected - passed), 'inventory_sha256': digest('\n'.join(sorted(expected)))}
@@ -180,18 +417,33 @@ def validate_inventory(payloads: list[dict], manifest: dict) -> dict:
 
 
 def validate_browser_inventory(payload: dict, manifest: dict) -> dict:
-    if not isinstance(payload, dict) or type(payload.get('schema')) is not int or payload['schema'] != 1:
+    incident = manifest.get('schema') == 3
+    if (not isinstance(payload, dict) or type(payload.get('schema')) is not int
+            or payload['schema'] != (2 if incident else 1)):
         raise ValueError('Invalid sandbox browser inventory schema.')
     if any(payload.get(k) != manifest[k] for k in ('target', 'tree', 'ci_blob', 'run_id', 'attempt')):
         raise ValueError('Sandbox browser inventory target/tree/ci_blob/run/attempt mismatch.')
-    if (payload.get('regression_file') != BROWSER_REGRESSION_FILE
-            or payload.get('regression_file_blob') != manifest.get('browser_regression_blob')
-            or payload.get('regression_file_blob') != BROWSER_REGRESSION_BLOB
-            or payload.get('regression_key_sha256') != digest(BROWSER_REGRESSION_KEY)):
-        raise ValueError('Sandbox browser regression binding mismatch.')
-    regression_case_id = payload.get('regression_case_id')
-    if not isinstance(regression_case_id, str) or HEX64.fullmatch(regression_case_id) is None:
-        raise ValueError('Invalid sandbox browser regression case identifier.')
+    if incident:
+        regressions = payload.get('regressions')
+        if (not isinstance(regressions, list) or any(
+                not isinstance(r, dict) or set(r) != {'key_sha256', 'project', 'case_id'}
+                or not isinstance(r['case_id'], str) or HEX64.fullmatch(r['case_id']) is None
+                for r in regressions)
+                or sorted(({'key_sha256': r['key_sha256'], 'project': r['project']} for r in regressions),
+                          key=lambda r: str(r['key_sha256'])) != manifest['required_browser']
+                or len({r['case_id'] for r in regressions}) != len(regressions)):
+            raise ValueError('Sandbox browser regression binding mismatch.')
+    else:
+        if (payload.get('regression_file') != BROWSER_REGRESSION_FILE
+                or payload.get('regression_file_blob') != manifest.get('browser_regression_blob')
+                or payload.get('regression_file_blob') != BROWSER_REGRESSION_BLOB
+                or payload.get('regression_key_sha256') != digest(BROWSER_REGRESSION_KEY)):
+            raise ValueError('Sandbox browser regression binding mismatch.')
+        regression_case_id = payload.get('regression_case_id')
+        if not isinstance(regression_case_id, str) or HEX64.fullmatch(regression_case_id) is None:
+            raise ValueError('Invalid sandbox browser regression case identifier.')
+        regressions = [{'key_sha256': digest(BROWSER_REGRESSION_KEY), 'project': BROWSER_REGRESSION_PROJECT,
+                        'case_id': regression_case_id}]
     full = payload.get('full')
     cases = payload.get('cases')
     if not isinstance(full, list) or not full or not isinstance(cases, list) or not cases:
@@ -245,22 +497,24 @@ def validate_browser_inventory(payload: dict, manifest: dict) -> dict:
                 or (original['expected'] != 'passed' and original['expected'] != executed['expected'])):
             raise ValueError('Sandbox browser executed case differs from collected metadata.')
 
-    if regression_case_id not in cases_map:
-        raise ValueError(
-            'The historical phone-webkit chatStreaming regression must pass on first attempt without skip or retry.'
-        )
-    reg_full = full_map[regression_case_id]
-    reg_exec = cases_map[regression_case_id]
-    if (reg_full['project'] != BROWSER_REGRESSION_PROJECT
-            or reg_full['expected'] != 'passed'
-            or reg_exec['project'] != BROWSER_REGRESSION_PROJECT
-            or reg_exec['expected'] != 'passed'
-            or len(reg_exec['attempts']) != 1
-            or reg_exec['attempts'][0]['status'] != 'passed'
-            or reg_exec['attempts'][0]['retry'] != 0):
-        raise ValueError(
-            'The historical phone-webkit chatStreaming regression must pass on first attempt without skip or retry.'
-        )
+    proven = []
+    for regression in regressions:
+        case_id, project = regression['case_id'], regression['project']
+        reg_full, reg_exec = full_map.get(case_id), cases_map.get(case_id)
+        if (reg_full is None or reg_exec is None
+                or reg_full['project'] != project or reg_full['expected'] != 'passed'
+                or reg_exec['project'] != project or reg_exec['expected'] != 'passed'
+                or len(reg_exec['attempts']) != 1
+                or reg_exec['attempts'][0]['status'] != 'passed'
+                or reg_exec['attempts'][0]['retry'] != 0):
+            raise ValueError(
+                'Every corrected browser case of the incident must pass on first attempt without skip or retry.'
+                if incident else
+                'The historical phone-webkit chatStreaming regression must pass on first attempt without skip or retry.'
+            )
+        proven.append({'key_sha256': regression['key_sha256'], 'project': project, 'shard': reg_exec['shard'],
+                       'attempts': 1, 'passed': True})
+    reg_exec = cases_map[regressions[0]['case_id']]
 
     projects_summary = {}
     for project in BROWSER_PROJECTS:
@@ -274,6 +528,9 @@ def validate_browser_inventory(payload: dict, manifest: dict) -> dict:
             'expected_failures': sum(1 for c in rows if c['expected'] == 'failed'),
             'retried': sum(1 for c in rows if len(c['attempts']) > 1),
         }
+    if incident:
+        return {'projects': projects_summary,
+                'regressions': sorted(proven, key=lambda r: r['key_sha256'])}
     return {
         'projects': projects_summary,
         'regression': {
@@ -323,6 +580,7 @@ def main() -> None:
         result['backend_inventory'] = validate_inventory(payloads, result)
         browser_payload = json.loads(args.browser.read_text())
         result['browser_inventory'] = validate_browser_inventory(browser_payload, result)
+        result['failure_runs'] = observe_failures(fetch, result['failures'])
         result['scope'] = 'all Linux CI components; native validation remains separate'
         result['native_validation'] = 'not performed; separate native impact assessment and pinned receipts required'
         result['deployment_authorized'] = False

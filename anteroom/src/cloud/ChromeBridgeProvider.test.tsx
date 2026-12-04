@@ -1,0 +1,104 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useChromeBridge } from "../app/chromeBridge";
+
+const { status, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
+  status: vi.fn(),
+  markLiveBridge: vi.fn(),
+  startChromeRelay: vi.fn(),
+  stopRelay: vi.fn(),
+}));
+vi.mock("../api/cloudExtension", () => ({
+  cloudExtension: () => ({ status, connect: vi.fn(), disconnect: vi.fn() }),
+  markLiveBridge,
+}));
+vi.mock("./chromeRelay", async (original) => ({
+  ...await original<typeof import("./chromeRelay")>(),
+  startChromeRelay,
+}));
+
+import { ChromeBridgeProvider } from "./ChromeBridgeProvider";
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  status.mockResolvedValue({ ok: true, state: "connected", extensionVersion: "9.9.9", supportedActions: ["marketplace.actions"] });
+  startChromeRelay.mockReturnValue(stopRelay);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.clearAllMocks();
+});
+
+function Reader({ name }: { name: string }) {
+  const bridge = useChromeBridge();
+  return <p data-reader={name}>{bridge?.connected ? "connected" : "waiting"}</p>;
+}
+
+async function render(pages: string[]) {
+  await act(async () => {
+    root.render(<ChromeBridgeProvider account={{ id: "seller", email: "" }}>
+      {pages.map((page) => <Reader key={page} name={page} />)}
+    </ChromeBridgeProvider>);
+  });
+  await act(async () => { await Promise.resolve(); });
+}
+
+it("checks Chrome and relays once for the whole workspace, whichever pages read it", async () => {
+  await render(["account-menu", "settings"]);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
+  expect(container.querySelector('[data-reader="settings"]')?.textContent).toBe("connected");
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(startChromeRelay).toHaveBeenCalledTimes(1);
+  expect(startChromeRelay.mock.calls[0]![1]).toEqual(["marketplace.actions"]);
+
+  // Leaving Settings keeps the relay running.
+  await render(["account-menu"]);
+  expect(stopRelay).not.toHaveBeenCalled();
+  expect(startChromeRelay).toHaveBeenCalledTimes(1);
+});
+
+it("reads as no Bridge outside the signed-in web workspace", async () => {
+  await act(async () => { root.render(<Reader name="mac" />); });
+  expect(container.querySelector('[data-reader="mac"]')?.textContent).toBe("waiting");
+});
+
+it("rechecks Chrome immediately when a newly injected Bridge announces ready on the hosted origin", async () => {
+  status
+    .mockResolvedValueOnce({ ok: false, state: "unavailable", extensionVersion: "" })
+    .mockResolvedValueOnce({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
+  await render(["account-menu"]);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("waiting");
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://evil.example",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://myanteroom.com",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(markLiveBridge).toHaveBeenCalledTimes(1);
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
+});

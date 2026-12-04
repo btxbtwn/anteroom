@@ -3,7 +3,7 @@ import { ListingQualitySettings } from "./ListingQualitySettings";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { InventorySettings } from "./InventorySettings";
 import { DescriptionBuilder } from "./DescriptionBuilder";
-import { ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
+import { GenerationCompsSection, ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
 import { StockLocationsRow } from "./StockLocationsRow";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -318,7 +318,7 @@ function HiddenFieldsSection() {
   );
 }
 
-type FormulaDraft = { title: string; description: string; blockIds: string[] | null };
+type DescriptionDraft = { text: string; blockIds: string[] | null };
 
 function sameIds(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
@@ -330,61 +330,111 @@ function ListingFormulasSection() {
     queryKey: ["settings-formulas"],
     queryFn: () => api.settings.formulas(),
   });
-  const [draft, setDraft] = useState<FormulaDraft | null>(null);
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<DescriptionDraft | null>(null);
 
   const defaultTitle = data?.default_title || "";
   const defaultDescription = data?.default_description || "";
   const blocks = data?.blocks;
+  const titleEnabled = data ? (data.title_enabled ?? Boolean(data.title)) : false;
+  const descriptionEnabled = data ? (data.description_enabled ?? Boolean(data.description)) : false;
   const serverTitle = data ? data.title || defaultTitle : "";
   const serverDescription = data ? data.description || defaultDescription : "";
   const serverBlockIds = (blocks ?? []).filter((block) => block.enabled).map((block) => block.id);
   const defaultBlockIds =
     data?.default_blocks ?? (blocks ?? []).filter((block) => block.default).map((block) => block.id);
-  const title = draft?.title ?? serverTitle;
-  const description = draft?.description ?? serverDescription;
-  const blockIds = draft?.blockIds ?? (data?.custom_description ? null : blocks ? serverBlockIds : null);
+  const title = titleDraft ?? serverTitle;
+  const description = descriptionDraft?.text ?? serverDescription;
+  const blockIds =
+    descriptionDraft !== null
+      ? descriptionDraft.blockIds
+      : data?.custom_description
+        ? null
+        : blocks
+          ? serverBlockIds
+          : null;
   const usingBlocks = Boolean(blocks) && blockIds !== null;
 
   const saveMutation = useMutation({
-    mutationFn: (body: { title: string; description?: string; blocks?: string[] }) => api.settings.setFormulas(body),
-    onSuccess: (payload) => {
+    mutationFn: (body: {
+      title?: string;
+      description?: string;
+      blocks?: string[];
+      title_enabled?: boolean;
+      description_enabled?: boolean;
+    }) => api.settings.setFormulas(body),
+    onSuccess: (payload, variables) => {
       queryClient.setQueryData(["settings-formulas"], payload);
-      setDraft(null);
+      if ("title" in variables || "title_enabled" in variables) {
+        setTitleDraft(null);
+      }
+      if ("description" in variables || "blocks" in variables || "description_enabled" in variables) {
+        setDescriptionDraft(null);
+      }
     },
   });
 
-  const titleDirty = draft !== null && draft.title.trim() !== serverTitle.trim();
-  const textDirty = draft !== null && draft.blockIds === null && draft.description.trim() !== serverDescription.trim();
-  const blocksDirty = draft?.blockIds != null && (
-    Boolean(data?.custom_description) || !sameIds(draft.blockIds, serverBlockIds)
+  const titleDirty = titleDraft !== null && titleDraft.trim() !== serverTitle.trim();
+  const textDirty =
+    descriptionDraft !== null &&
+    descriptionDraft.blockIds === null &&
+    descriptionDraft.text.trim() !== serverDescription.trim();
+  const blocksDirty =
+    descriptionDraft?.blockIds != null &&
+    (Boolean(data?.custom_description) || !sameIds(descriptionDraft.blockIds, serverBlockIds));
+  const descriptionDirty = textDirty || blocksDirty;
+  const titleCustomized = Boolean(data?.title);
+  const descriptionCustomized = Boolean(
+    data?.description || (blockIds && !sameIds(blockIds, defaultBlockIds)),
   );
-  const dirty = titleDirty || textDirty || blocksDirty;
-  const usingCustom = Boolean(data?.title || data?.description || (blockIds && !sameIds(blockIds, defaultBlockIds)));
+  const savingTitle =
+    saveMutation.isPending &&
+    Boolean(saveMutation.variables && ("title" in saveMutation.variables || "title_enabled" in saveMutation.variables));
+  const savingDescription =
+    saveMutation.isPending &&
+    Boolean(
+      saveMutation.variables &&
+        ("description" in saveMutation.variables ||
+          "blocks" in saveMutation.variables ||
+          "description_enabled" in saveMutation.variables),
+    );
 
-  const persist = (nextTitle: string, nextDescription: string, nextBlocks: string[] | null) => {
+  const persistTitle = (nextTitle: string) => {
     const titleToSave = nextTitle.trim() === defaultTitle.trim() ? "" : nextTitle;
-    if (nextBlocks !== null) {
-      saveMutation.mutate({ title: titleToSave, blocks: nextBlocks });
-      return;
-    }
-    const descriptionToSave = nextDescription.trim() === defaultDescription.trim() ? "" : nextDescription;
-    saveMutation.mutate({ title: titleToSave, description: descriptionToSave });
+    saveMutation.mutate({ title: titleToSave, title_enabled: true });
   };
 
-  const editTitle = (nextTitle: string) => setDraft({ title: nextTitle, description, blockIds });
-  const editBlocks = (nextBlocks: string[]) => setDraft({ title, description, blockIds: nextBlocks });
+  const persistDescription = (nextDescription: string, nextBlocks: string[] | null) => {
+    if (nextBlocks !== null) {
+      saveMutation.mutate({ blocks: nextBlocks, description_enabled: true });
+      return;
+    }
+    const descriptionToSave =
+      nextDescription.trim() === defaultDescription.trim() ? "" : nextDescription;
+    saveMutation.mutate({ description: descriptionToSave, description_enabled: true });
+  };
 
   return (
     <SettingsSection id="listing-formulas" title="Listing formulas">
       <SettingsRow
-        title="Title and description"
-        description="New listings follow the title and the description attributes in the order you set. The current formula starts active."
+        id="title-formula"
+        title="Custom title formula"
+        description="Guides AI title generation only; your edits never block listing. When off, Anteroom uses the general title formula."
+        inlineControl
+        control={
+          <Switch
+            aria-label="Use custom title formula"
+            checked={titleEnabled}
+            disabled={isPending || isError || saveMutation.isPending || !data}
+            onCheckedChange={(checked) => saveMutation.mutate({ title_enabled: checked === true })}
+          />
+        }
       >
         {isPending ? (
           <LoadingNote>Loading formulas</LoadingNote>
         ) : isError ? (
           <SettingsNote tone="error">{(error as Error).message || "Could not load formulas"}</SettingsNote>
-        ) : (
+        ) : titleEnabled ? (
           <div className="grid min-w-0 gap-3">
             <Label className="grid min-w-0 gap-1 text-xs font-normal text-muted-foreground">
               Title
@@ -392,11 +442,52 @@ function ListingFormulasSection() {
                 size="sm"
                 font="mono"
                 value={title}
-                onChange={(e) => editTitle(e.target.value)}
+                onChange={(e) => setTitleDraft(e.target.value)}
                 spellCheck={false}
                 aria-label="Title formula"
               />
             </Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={saveMutation.isPending || !titleDirty}
+                onClick={() => persistTitle(title)}
+              >
+                {savingTitle ? <Spinner /> : null}
+                {savingTitle ? "Saving" : "Save title formula"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={saveMutation.isPending || (!titleCustomized && !titleDirty)}
+                onClick={() => {
+                  setTitleDraft(defaultTitle);
+                  persistTitle(defaultTitle);
+                }}
+              >
+                <RotateCcwIcon />
+                Reset to default
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </SettingsRow>
+      <SettingsRow
+        id="description-formula"
+        title="Custom description formula"
+        description="Guides AI description generation only; your edits never block listing. When off, Anteroom uses the general description formula."
+        inlineControl
+        control={
+          <Switch
+            aria-label="Use custom description formula"
+            checked={descriptionEnabled}
+            disabled={isPending || isError || saveMutation.isPending || !data}
+            onCheckedChange={(checked) => saveMutation.mutate({ description_enabled: checked === true })}
+          />
+        }
+      >
+        {!isPending && !isError && descriptionEnabled ? (
+          <div className="grid min-w-0 gap-3">
             {blocks ? (
               <div className="grid min-w-0 gap-2">
                 {!usingBlocks ? (
@@ -406,7 +497,7 @@ function ListingFormulasSection() {
                       size="sm"
                       className="font-mono text-xs"
                       value={description}
-                      onChange={(e) => setDraft({ title, description: e.target.value, blockIds: null })}
+                      onChange={(e) => setDescriptionDraft({ text: e.target.value, blockIds: null })}
                       spellCheck={false}
                       rows={6}
                       aria-label="Description formula"
@@ -420,7 +511,7 @@ function ListingFormulasSection() {
                     </p>
                   </div>
                 )}
-                {data?.custom_description && draft?.blockIds == null ? (
+                {data?.custom_description && descriptionDraft?.blockIds == null ? (
                   <SettingsNote>This description was typed in. Drag or add an attribute below to switch to the builder.</SettingsNote>
                 ) : null}
                 <DescriptionBuilder
@@ -429,7 +520,7 @@ function ListingFormulasSection() {
                   emptyDescription={data?.empty_description || ""}
                   showPreview={usingBlocks}
                   disabled={saveMutation.isPending}
-                  onChange={editBlocks}
+                  onChange={(nextBlocks) => setDescriptionDraft({ text: description, blockIds: nextBlocks })}
                 />
               </div>
             ) : (
@@ -439,7 +530,7 @@ function ListingFormulasSection() {
                   size="sm"
                   className="font-mono text-xs"
                   value={description}
-                  onChange={(e) => setDraft({ title, description: e.target.value, blockIds: null })}
+                  onChange={(e) => setDescriptionDraft({ text: e.target.value, blockIds: null })}
                   spellCheck={false}
                   rows={6}
                   aria-label="Description formula"
@@ -449,35 +540,32 @@ function ListingFormulasSection() {
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
-                disabled={saveMutation.isPending || !dirty}
-                onClick={() => persist(title, description, blockIds)}
+                disabled={saveMutation.isPending || !descriptionDirty}
+                onClick={() => persistDescription(description, blockIds)}
               >
-                {saveMutation.isPending ? <Spinner /> : null}
-                {saveMutation.isPending ? "Saving" : "Save formulas"}
+                {savingDescription ? <Spinner /> : null}
+                {savingDescription ? "Saving" : "Save description formula"}
               </Button>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={saveMutation.isPending || (!usingCustom && !dirty)}
+                disabled={saveMutation.isPending || (!descriptionCustomized && !descriptionDirty)}
                 onClick={() => {
                   if (blocks) {
-                    setDraft({ title: defaultTitle, description: defaultDescription, blockIds: defaultBlockIds });
-                    persist(defaultTitle, defaultDescription, defaultBlockIds);
+                    setDescriptionDraft({ text: defaultDescription, blockIds: defaultBlockIds });
+                    persistDescription(defaultDescription, defaultBlockIds);
                     return;
                   }
-                  setDraft({ title: defaultTitle, description: defaultDescription, blockIds: null });
-                  persist(defaultTitle, defaultDescription, null);
+                  setDescriptionDraft({ text: defaultDescription, blockIds: null });
+                  persistDescription(defaultDescription, null);
                 }}
               >
                 <RotateCcwIcon />
-                Reset to defaults
+                Reset to default
               </Button>
-              <span className="text-xs text-muted-foreground">
-                {usingCustom ? "Custom formulas are active for new generations." : "Using the built-in list-this formulas."}
-              </span>
             </div>
           </div>
-        )}
+        ) : null}
         {saveMutation.isError ? <SettingsNote tone="error">{(saveMutation.error as Error).message}</SettingsNote> : null}
       </SettingsRow>
     </SettingsSection>
@@ -493,6 +581,7 @@ export function ListingsSettings({ onOpenListing }: { onOpenListing: (id: string
       <InventorySettings />
       <PackageDimensionsSection />
       <PricingRulesSection />
+      <GenerationCompsSection />
       <ShippingPresetsSection />
       <ListingWarningsSection />
       <HiddenFieldsSection />

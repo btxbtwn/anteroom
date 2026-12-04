@@ -154,12 +154,31 @@ These lines hold only fixed names and numbers: no seller, listing, cookie,
 photo or error text. Reading them costs one `/proc` scan a minute and no
 database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
 
-### Health signal from Fly data and these lines
+### External hosted watchdog (GCP, #2373)
 
-`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) reads saved
-files and prints one JSON report. It is detection only: it calls nothing, sends
-nothing and writes nothing, and **nothing runs it on a schedule yet**, so today
-still nobody is told. An operator can run it by hand on files they saved:
+`deploy/gcp-watchdog/watchdog.py` runs outside Fly.io as a Google Cloud Run Job
+triggered every 5 minutes by Cloud Scheduler (`deploy/gcp-watchdog/deploy.sh`),
+paired with a Google Cloud Monitoring external HTTPS uptime check on
+`https://myanteroom.com/api/ready` and a Cloud Monitoring alert policy on job
+failures. It is strictly read-only against production: it uses a read-only Fly
+token (`GET /v1/apps/peaceful-meadowstone-6944/machines`), public `/api/health`
+and `/api/ready` probes, Resend send-only mail, and a GitHub `issues:write`
+token. No credential in the job can change capacity, restart Machines, read
+Postgres, or act on listings.
+
+- **Verified Fly capture (2026-12-03):** live `GET /v1/apps/peaceful-meadowstone-6944/machines`
+  confirmed `state`, `config.metadata.fly_process_group` (`app`, `worker`),
+  `image_ref.tag`, `checks` (`servicecheck-00-http-8080`, `worker_alive`), and
+  integer millisecond `events[].timestamp` match `.github/scripts/hosted-health-signal.py`.
+- **Watched signals and thresholds:**
+  - `oom_kill`, `unexpected_exit`: immediate `act_now` email (Resend) + deduplicated GitHub issue (`hosted-watchdog` label).
+  - `health_check_failing`, `not_running`, `endpoint_unhealthy` (`/api/health`), `readiness_failing` (`/api/ready`), `fly_api_unreachable`: `watch` GitHub issue on first snapshot (capped at 3 new watch issues per run), escalating to `act_now` email once persisting for 2 minutes (`120 s`) across snapshots.
+  - **Daily proof that alerts arrive:** sends one daily Resend heartbeat if no alert email succeeded in the last 24 hours; if Resend fails on any alert or heartbeat, opens/updates `alert_delivery_broken:watchdog` on GitHub and exits non-zero so GCP Cloud Monitoring also alerts by email.
+  - Closed GitHub issues stay closed on the same release and reopen only when the signal recurs on a newer release.
+- **Still not watched by this job:** live `fly logs` stream parsing (`work_stalled`, `restart_without_stop` — Machine `exit` events cover OOM kills and crashes instead), memory pressure before a kill, Supabase plan limits, and monthly restore drills (tracked as follow-ups in #2373).
+
+`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) remains usable
+as a standalone read-only CLI on saved captures:
 
 ```bash
 python3 .github/scripts/hosted-health-signal.py \
@@ -783,28 +802,30 @@ Each message contains at most 20 groups; remaining groups stay pending. The
 outbox keeps the latest scrubbed report and occurrence count for each group.
 
 **Budget:** set `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` as a Fly secret (it is not
-set in `deploy/fly/fly.toml`) to an operator-selected allowance below the
-Workspace account's verified relay quota, leaving headroom for other senders.
+set in `deploy/fly/fly.toml`) to an operator-selected allowance within your
+Resend plan's daily limit (for example, below 100/day on Resend Free, leaving
+headroom for Supabase Auth emails, or higher on Resend Pro).
 Its default is zero (`services/error_alerts.py`): retain reports without sending
-until an allowance is configured. Google does not provide our customer-specific
-allowance in the rejection; confirm it with Workspace support rather than
-assuming the published maximum applies to this account.
-Every SMTP attempt, including failed or uncertain attempts, reserves one slot
+until an allowance is configured.
+Every delivery attempt, including failed or uncertain attempts, reserves one slot
 in the rolling 24-hour budget before network activity. A quarter of the budget
 (at least one slot) is reserved for errors. A shared 60/hour ceiling also
 applies. Accounting and backoff live in `error_email_state`. Pending groups
 and issue history live in `error_email_groups`. Both survive restarts and
-are locked transactionally across Machines. SMTP never
-holds a database connection. Only the API role can access this operator table;
+are locked transactionally across Machines. Outbound HTTP requests never
+hold a database connection. Only the API role can access this operator table;
 seller and Supabase client roles have no access.
 
-**Relay refusals:** a daily-quota rejection pauses all senders for 24 hours,
-retaining pending reports. Other permanent SMTP refusals wait an hour; transient
-failures wait five minutes. These are local retry times, not a promise that
-Google's quota has reset. No shutdown flush bypasses the budget. If the process
-dies during SMTP, its reservation remains charged; a 120-second lease prevents
-another sender from immediately repeating it. An uncertain delivery can be
-repeated after lease expiry, still charged against the budget.
+**Provider refusals:** a Resend `429` with `daily_quota_exceeded` or
+`monthly_quota_exceeded` pauses all senders for 24 hours, retaining pending
+reports. Other `429` rate-limit responses honor `Retry-After` (at least 5
+minutes, capped at 1 hour). Permanent `4xx` errors (`401`/`403` invalid API key
+or unverified sender domain, `422` validation errors) wait an hour; `5xx`,
+timeouts, and a missing `ANTEROOM_RESEND_API_KEY` wait five minutes. No
+shutdown flush bypasses the budget. If the process dies during a send, its
+reservation remains charged; a 120-second lease prevents another sender from
+immediately repeating it. An uncertain delivery can be repeated after lease
+expiry, still charged against the budget.
 
 **Seller feedback:** the MCP tool `send_feedback` (`services/mcp_feedback_tools.py`)
 saves each item to the seller's `mcp_feedback` table (row security on), then,
@@ -866,17 +887,43 @@ Resolve records the running server release by default. To specify a release,
 send JSON such as `{"resolved_release":"1.2.3"}`. Same, older, or unknown
 releases keep the issue quiet. A newer comparable release reopens it.
 
-**Delivery:** Google Workspace SMTP relay (`smtp-relay.gmail.com:587`, TLS
-required), which accepts mail only from the app's static egress addresses
-`209.71.113.242` and `2a09:8280:e633:1:0:1d6:a261:0` (`fly ips list`, region
-`sjc`). These are app-scoped, so they survive deploys. A new region needs its
-own egress address added to the relay rule.
+**Delivery:** Resend HTTPS API (`POST https://api.resend.com/emails`,
+redirects disabled so the bearer key is never forwarded), authenticated by the
+Fly secret `ANTEROOM_RESEND_API_KEY`. No static egress IPs or SMTP relay rules
+are needed across Fly regions.
+
+- Verify `myanteroom.com` in Resend (SPF + DKIM DNS records).
+- Set Fly secrets on `peaceful-meadowstone-6944`:
+  - `ANTEROOM_RESEND_API_KEY` — Resend API key scoped to sending on `myanteroom.com`.
+  - `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` — rolling 24-hour cap (keep headroom for Supabase Auth on Free's 100/day cap).
+  - Optional: `ANTEROOM_EMAIL_FROM` (defaults to `alerts@myanteroom.com`), `ANTEROOM_OPERATOR_EMAIL` (defaults to `ccanizares@myanteroom.com`).
+
+**Supabase Auth Custom SMTP (Resend):** Supabase's built-in Auth mailer is
+rate-limited to 2 emails/hour and must be replaced before public onboarding. In
+the Supabase dashboard (**Authentication → SMTP Settings**), enable **Custom
+SMTP** with Resend on the same verified `myanteroom.com` domain:
+
+- **Host:** `smtp.resend.com`
+- **Port:** `465` (SSL) or `587` (STARTTLS)
+- **Username:** `resend`
+- **Password:** a Resend API key scoped to sending on `myanteroom.com`
+- **Sender email:** `auth@myanteroom.com` (Sender name: `Anteroom`)
+- Review **Authentication → Rate Limits** (`rate_limit_email_sent`) to match
+  your Resend tier's sending allowance.
 
 **Not covered:** the Mac app (its errors stay in Settings → Logs), the iPhone
 app, the Chrome extension, the webhook relay, and errors that code catches
 without logging outside the shared request, query, mutation and job paths.
 Device failures returned to a hosted job are covered by the failed-job report;
 standalone device crashes still need device-side reporting.
+
+A response is slow after 5 seconds, except on routes that wait on something outside
+Anteroom by design. `services/request_timing.py` names each by method and route
+template: 60 seconds for one Chrome, cloud runner or AI provider check, 300 seconds
+for marketplace commands, imports and AI model or photo work. Long polls add their own
+wait. A relayed command or cloud execution is also allowed its caller's deadline plus
+5 seconds; its slow line carries `deadline_s`. A new route that waits on an outside
+service belongs in that table, or its normal waits reach the operator's warning email.
 
 Slow response lines and failed request diagnostics use cumulative milliseconds across
 this request's worker threads. `db_pool_wait_ms` times queue retrieval;

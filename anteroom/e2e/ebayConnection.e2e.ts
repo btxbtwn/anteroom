@@ -30,21 +30,25 @@ test("a refused eBay sign-in is visible in Connections without starting sign-in"
   expect(mutations).toEqual([]);
 });
 
-test("disconnected eBay leads with connection and keeps local sale plans available", async ({ page, phone }, info) => {
+test("Import on a disconnected eBay row leads with Connect eBay, and Back returns to the row", async ({ page, phone }, info) => {
   test.setTimeout(90_000);
   await page.route("**/api/marketplace-accounts**", route => route.fulfill({
     json: { accounts: { ebay: { connected: false, pending: false } } },
   }));
   await page.goto("/");
   if (phone) await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("button", { name: "Marketplaces", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Connect eBay", exact: true })).toBeVisible({ timeout: 45_000 });
-  await expect(page.getByRole("button", { name: "Plan a sale", exact: true })).toBeHidden();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Connections", exact: true }).click();
+  const importButton = page.locator("#direct-ebay").getByRole("button", { name: "Import from eBay", exact: true });
+  await importButton.click({ timeout: 45_000 });
+  await expect(page.getByRole("heading", { name: "Import from eBay", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect eBay", exact: true })).toBeVisible();
+  await expect(page.locator("#direct-ebay")).toHaveCount(0);
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.evaluate(dark => document.documentElement.classList.toggle("dark", dark), scheme === "dark");
-    await page.screenshot({ path: info.outputPath(`ebay-workspace-${scheme}.png`) });
+    await page.screenshot({ path: info.outputPath(`ebay-import-${scheme}.png`) });
   }
-  await page.locator("summary", { hasText: "Sale calendar" }).click();
-  await expect(page.getByRole("button", { name: "Plan a sale", exact: true })).toBeEnabled();
+  await page.getByRole("main").getByRole("button", { name: "Back to Connections", exact: true }).click();
+  await expect(importButton).toBeFocused();
 });

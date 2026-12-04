@@ -37,6 +37,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("get", "/api/analytics/offers"),
     ("get", "/api/analytics/offers/log"),
     ("get", "/api/business-expenses"),
+    ("get", "/api/business-expenses/label-costs"),
     ("post", "/api/business-expenses"),
     ("put", "/api/business-expenses/{expense_id}"),
     ("delete", "/api/business-expenses/{expense_id}"),
@@ -76,6 +77,8 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/home/attention/dismiss"),
     ("post", "/api/home/attention/resolve"),
     ("post", "/api/home/attention/restore"),
+    ("get", "/api/settings/formulas"),
+    ("put", "/api/settings/formulas"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
@@ -752,3 +755,42 @@ class DraftScheduleInput(ContractModel):
     """Choose "specific" for a pinned date/time or "cadence" to fill the next open cadence slot."""
     timezone: str | None = Field(default=None, max_length=64)
     """Optional IANA timezone used to initialize default cadence settings when none are saved yet."""
+
+
+class DescriptionFormulaBlock(ContractModel):
+    """One section available in the description formula builder."""
+
+    id: str
+    label: str
+    detail: str
+    snippet: str
+    default: bool
+    enabled: bool
+
+
+class ListingFormulas(ContractModel):
+    """Seller's optional title and description formulas used for AI generation."""
+
+    ok: bool = True
+    title: str
+    description: str
+    title_enabled: bool = False
+    """True when the seller opted into a custom title formula; false uses the general title formula."""
+    description_enabled: bool = False
+    """True when the seller opted into a custom description formula; false uses the general description formula."""
+    default_title: str
+    default_description: str
+    default_blocks: list[str] = Field(default_factory=list)
+    empty_description: str = ""
+    custom_description: bool = False
+    blocks: list[DescriptionFormulaBlock] = Field(default_factory=list)
+
+
+class ListingFormulasUpdate(ContractModel):
+    """Partial update for custom title/description formulas and their opt-in flags."""
+
+    title: str | None = None
+    description: str | None = None
+    blocks: list[str] | None = None
+    title_enabled: bool | None = None
+    description_enabled: bool | None = None

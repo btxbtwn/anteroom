@@ -16,6 +16,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -59,6 +60,8 @@ def _path(row: dict) -> str:
 
 def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "") -> list[dict]:
     """Empty or unverified item fields the agent may choose values for."""
+    from anteroom.services.listing_generate import generation_owns_size_field
+
     prefix = f"{market}_specifics."
     strict = native_contract.KEY in listing
     etsy_attributes_locked = market == "etsy" and is_locked(listing, ETSY_ATTRIBUTES.rstrip("."))
@@ -78,7 +81,8 @@ def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "")
             continue
         if row.get("input_type") in {"note", "badge", "photos", "inventory", "variations"}:
             continue
-        if is_locked(listing, path) or field_locked(listing, market, path.rsplit(".", 1)[-1]):
+        if (is_locked(listing, path) or field_locked(listing, market, path.rsplit(".", 1)[-1])
+                or generation_owns_size_field(listing, path)):
             continue
         if strict:
             value = get_path(listing, path)
@@ -124,12 +128,91 @@ def _limit(row: dict) -> int:
         return 1
 
 
-def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict]) -> str:
+_QUOTE_MARKS = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+
+
+def evidence_span(quote: Any, evidence: str) -> str | None:
+    """The Evidence text a quote rests on, or None when the quote is not there.
+
+    Models often re-case or re-space what they copy ("100%  COTTON" for "100%
+    cotton"). The quote's words must still appear in order, side by side. The
+    span is the Evidence's own text, so the exact checks that later decide
+    whether an answer is still proven (``fillable_rows``, ``jev_review``) find it.
+    """
+    if not isinstance(quote, str) or len(re.findall(r"\w", quote)) < 3:
+        return None
+    # The translation maps one character to one, so positions carry over.
+    wanted = quote.translate(_QUOTE_MARKS).strip()
+    text = evidence.translate(_QUOTE_MARKS)
+    start = text.find(wanted)
+    if start >= 0:
+        return evidence[start:start + len(wanted)]
+    words = re.findall(r"\w+", wanted)
+    match = re.search(r"(?<!\w)" + r"\W+".join(map(re.escape, words)) + r"(?!\w)", text, re.I)
+    return evidence[match.start():match.end()] if match else None
+
+
+SUGGESTED_OPTIONS = 15
+SUGGESTION_SCORE = 85
+
+
+def _plain(text: str) -> str:
+    from rapidfuzz import utils
+
+    return " ".join((utils.default_process(text) or "").split())
+
+
+def suggested_options(options: list[str], evidence: str, listing: dict) -> list[str]:
+    """Choices of a long dropdown worth looking at first: text matches, never evidence.
+
+    First the choices named word for word in the Evidence or the title, then
+    the closest fuzzy matches to the brand and the title (by shared words, so
+    a stray number in the title does not pull in "Player 505"). The long
+    Evidence is never fuzzy-scored against thousands of choices.
+    """
+    from rapidfuzz import fuzz, process
+
+    labels = list(dict.fromkeys(options))
+    title = str(listing.get("title") or "")
+    text = f" {_plain(f'{evidence} {title}')} "
+    suggested = []
+    for label in labels:
+        plain = _plain(label)
+        if len(plain) >= 3 and f" {plain} " in text:
+            suggested.append(label)
+            if len(suggested) == SUGGESTED_OPTIONS:
+                return suggested
+    for query in (str(listing.get("brand") or ""), title):
+        if not _plain(query):
+            continue
+        for label, _score, _index in process.extract(query, labels, scorer=fuzz.token_set_ratio, processor=_plain,
+                                                     score_cutoff=SUGGESTION_SCORE, limit=SUGGESTED_OPTIONS):
+            if label not in suggested:
+                suggested.append(label)
+                if len(suggested) == SUGGESTED_OPTIONS:
+                    return suggested
+    return suggested
+
+
+def _shown(row: dict, value: Any) -> str:
+    """A stored answer as the form's labels spell it."""
+    labels = {str(stored): label for label, stored in (row.get("option_values") or {}).items()}
+    items = value if isinstance(value, list) else [value]
+    return ", ".join(labels.get(str(item), str(item)) for item in items)
+
+
+def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict], listing: dict | None = None,
+                 evidence: str = "") -> str:
+    from anteroom.services.choice_lists import hydrate_row
+    from anteroom.services.option_lookup import project_row
+
+    listing = listing or {}
     blocks = []
     for market, rows in rows_by_market.items():
         category = str(forms[market].get("category_id") or "")
         lines = []
         for row in rows:
+            row = hydrate_row(row)
             limit = _limit(row)
             pick = f"pick up to {limit}" if row.get("multi") else "pick one"
             mode = "selection-only" if row.get("selection_only") else "free-text; custom text allowed"
@@ -137,12 +220,19 @@ def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict]) 
                 mode += f"; max length {row['max_length']}"
             label = str(row.get("label") or "").removesuffix(" *")
             requirement = "required" if row.get("required") or _path(row) in DEPOP_TAGS else "optional"
-            from anteroom.services.option_lookup import project_row
-
             projected = project_row(row)
-            choices = (json.dumps({"options_lookup": projected["options_lookup"]}) if projected.get("options_lookup")
-                       else "; ".join(row.get("options") or []) or f"{row.get('input_type') or 'text'}; max length {row.get('max_length') or 'unspecified'}")
-            lines.append(f"- {_path(row)} | {label} | {requirement} | {mode} | {pick} | choices: " + choices)
+            if projected.get("options_lookup"):
+                choices = json.dumps({"options_lookup": projected["options_lookup"]})
+                if suggested := suggested_options(row.get("options") or [], evidence, listing):
+                    choices += " | text matches to look up first (not evidence): " + "; ".join(suggested)
+            else:
+                choices = ("; ".join(row.get("options") or [])
+                           or f"{row.get('input_type') or 'text'}; max length {row.get('max_length') or 'unspecified'}")
+            line = f"- {_path(row)} | {label} | {requirement} | {mode} | {pick} | choices: " + choices
+            current = get_path(listing, _path(row))
+            if not _empty(current):
+                line += f" | current: {_shown(row, current)} (unverified)"
+            lines.append(line)
         blocks.append(f"### {NAMES[market]} (category {category})\n" + "\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -161,42 +251,74 @@ def _json_object(text: str) -> dict | None:
     return None
 
 
-def validated_values(reply: dict, rows: dict[str, dict], *, evidence: str | None = None) -> dict[str, tuple[Any, list[str]]]:
-    """Validate choices, or evidence-backed custom text when the native field allows it."""
+def validated_values(reply: dict, rows: dict[str, dict], *, evidence: str | None = None,
+                     quotes: dict[str, str] | None = None,
+                     rejected: dict[str, str] | None = None) -> dict[str, tuple[Any, list[str]]]:
+    """Validate choices, or evidence-backed custom text when the native field allows it.
+
+    ``quotes`` receives the Evidence span each accepted answer rests on, and
+    ``rejected`` the reason each attempted answer was turned down.
+    """
     answers = reply.get("fields")
     if not isinstance(answers, dict):
         answers = {}
     accepted: dict[str, tuple[Any, list[str]]] = {}
-    for path, raw in answers.items():
-        row = rows.get(str(path))
+
+    def reject(path: str, reason: str) -> None:
+        if rejected is not None:
+            rejected[path] = reason
+
+    for key, raw in answers.items():
+        path = str(key)
+        row = rows.get(path)
         if row is None:
             continue
+        quote = None
         if evidence is not None:
             if not isinstance(raw, dict):
+                reject(path, "no quote from Evidence")
                 continue
-            quote = raw.get("evidence")
-            if not isinstance(quote, str) or len(quote.strip()) < 3 or quote not in evidence:
+            quote = evidence_span(raw.get("evidence"), evidence)
+            if quote is None:
+                reject(path, "quote not found in Evidence")
                 continue
             raw = raw.get("value")
             if not row.get("selection_only"):
-                if raw not in (None, "", [], {}) and not native_contract.value_error(row, raw):
-                    accepted[str(path)] = (raw, [str(raw)])
+                error = "empty value" if _empty(raw) else native_contract.value_error(row, raw)
+                if error:
+                    reject(path, f"invalid value: {error}")
+                    continue
+                accepted[path] = (raw, [str(raw)])
+                if quotes is not None:
+                    quotes[path] = quote
                 continue
         by_fold = {fold_key(option): option for option in row.get("options") or []}
         for label, stored in (row.get("option_values") or {}).items():
             if label in (row.get("options") or []):
                 by_fold[fold_key(str(stored))] = label
         picked = raw if isinstance(raw, list) else [raw]
-        labels = list(dict.fromkeys(by_fold[fold_key(item)] for item in picked
-                                    if isinstance(item, (str, int, float)) and fold_key(str(item)) in by_fold))
-        if evidence is not None and (len(labels) > _limit(row) or len(labels) != len(picked)):
+        listed = [item for item in picked if isinstance(item, (str, int, float)) and fold_key(str(item)) in by_fold]
+        labels = list(dict.fromkeys(by_fold[fold_key(str(item))] for item in listed))
+        if evidence is not None and len(picked) > _limit(row):
+            reject(path, "too many choices")
             continue
         labels = labels[:_limit(row)]
         if not labels:
+            invented = next((item for item in picked if item not in listed), None)
+            reject(path, "empty value" if _empty(raw) else f"'{invented}' is not one of the choices")
             continue
         ids = [str((row.get("option_values") or {}).get(label, label)) for label in labels]
-        accepted[str(path)] = (ids if row.get("multi") else ids[0], labels)
+        accepted[path] = (ids if row.get("multi") else ids[0], labels)
+        if quotes is not None and quote is not None:
+            quotes[path] = quote
     return accepted
+
+
+def _reason_code(reason: str) -> str:
+    """A rejection reason without the answer it quotes, safe for the log."""
+    if reason.endswith("is not one of the choices"):
+        return "not one of the choices"
+    return reason.split(":", 1)[0]
 
 
 def _clear_etsy_property_aliases(bucket: dict, want: str, *, keep: str | None = None) -> None:
@@ -354,6 +476,14 @@ def _stale_markets(listing: dict | None, markets: set[str], *, include_unavailab
     return stale
 
 
+@dataclass
+class FillRound:
+    """What one field-fill round learned, for the round after it."""
+
+    rejected: dict[str, str] = field(default_factory=dict)  # path -> why its answer was turned down
+    unanswered: set[str] = field(default_factory=set)  # marketplaces whose call failed or was unreadable
+
+
 async def fill_native_fields(conv_id: str, provider, *, evidence: str,
                              markets: Iterable[str] = MARKETS, expected_photo_fingerprint: str | None = None) -> dict | None:
     """Choose categories, then fill item fields using evidence tied to the supplied photos, if any."""
@@ -372,12 +502,19 @@ async def fill_native_fields(conv_id: str, provider, *, evidence: str,
         if stale:
             await record_forms(conv_id, stale)
     fields = None
-    required_only = False
+    # None asks for every unproven field; a dict is a repair round that asks
+    # again for required gaps and the answers this dict says were rejected.
+    repair: dict[str, str] | None = None
+    # A marketplace whose call failed or replied unreadably is not asked again
+    # in this fill: it already has its chat note, and its rows are unchanged.
+    asking = set(markets)
     for _round in range(3 if strict else 1):
         before = await in_worker_session(_current_listing, conv_id) or {}
-        fields = await _fill_native_fields(conv_id, provider, evidence=evidence, markets=markets,
-                                           categories=False, required_only=required_only,
+        outcome = FillRound()
+        fields = await _fill_native_fields(conv_id, provider, evidence=evidence, markets=asking,
+                                           categories=False, repair=repair, outcome=outcome,
                                            expected_photo_fingerprint=expected_photo_fingerprint)
+        asking -= outcome.unanswered
         dependencies_changed = fields is not None and any(
             native_contract.inputs(before, market, contract.get("fields") or [])
             != native_contract.inputs(fields, market, contract.get("fields") or [])
@@ -387,15 +524,15 @@ async def fill_native_fields(conv_id: str, provider, *, evidence: str,
         required_paths = {_path(row) for market, contract in (fields.get(native_contract.KEY) or {}).items()
                           if market in markets for row in contract.get("fields") or []
                           if row.get("required") and native_contract.item_field(row, market)}
-        missing_required = any(gap["field"] in required_paths for market in markets
+        missing_required = any(gap["field"] in required_paths for market in asking
                                for gap in native_contract.gaps(fields, market))
-        if not dependencies_changed and not missing_required:
+        if not asking or (not dependencies_changed and not missing_required and not outcome.rejected):
             break
         # Another repair would resend the same fields, evidence and choices.
         # Ask again only when a changed answer brought new choices.
-        if required_only and not dependencies_changed:
+        if repair is not None and not dependencies_changed:
             break
-        required_only = not dependencies_changed
+        repair = None if dependencies_changed else outcome.rejected
         stale = _stale_markets(fields, markets, include_unavailable=False)
         if stale:
             await record_forms(conv_id, stale)
@@ -475,9 +612,15 @@ def _note(db: Session, conv_id: str, text: str) -> None:
 
 
 async def _fill_native_fields(conv_id: str, provider, *, evidence: str,
-                              markets: Iterable[str], categories: bool, required_only: bool = False,
+                              markets: Iterable[str], categories: bool, repair: dict[str, str] | None = None,
+                              outcome: FillRound | None = None,
                               expected_photo_fingerprint: str | None = None) -> dict | None:
-    """Save picks; a valid strict check returns its snapshot even when unchanged."""
+    """Save picks; a valid strict check returns its snapshot even when unchanged.
+
+    ``repair`` limits the fields asked to required gaps and the paths it names,
+    telling the model why each was rejected. ``outcome`` receives what this
+    round learned for the next one.
+    """
     from anteroom.database import in_worker_session
 
     if provider is None:
@@ -521,39 +664,110 @@ async def _fill_native_fields(conv_id: str, provider, *, evidence: str,
             forms = refreshed_forms
     rows_by_market = {market: rows for market, form in forms.items()
                       if (rows := category_rows(form, listing) if categories else fillable_rows(form, market, listing, evidence=evidence))}
-    if required_only:
-        rows_by_market = {market: required_rows for market, rows in rows_by_market.items()
-                          if (required_rows := [row for row in rows if row.get("required")])}
+    if repair is not None:
+        rows_by_market = {market: kept for market, rows in rows_by_market.items()
+                          if (kept := [row for row in rows if row.get("required") or _path(row) in repair])}
     if not rows_by_market:
         return None
-    rows = {_path(row): row for market_rows in rows_by_market.values() for row in market_rows}
-    reply = await _ask(conv_id, provider, rows_by_market, forms, listing, evidence, strict=strict, categories=categories)
-    if reply is None:
+    asked = await _ask(conv_id, provider, rows_by_market, forms, listing, evidence, strict=strict,
+                       categories=categories, feedback=repair)
+    replied = asked[1] if asked is not None else set()
+    if outcome is not None:
+        outcome.unanswered.update(set(rows_by_market) - replied)
+    if asked is None:
         return None
-    accepted = validated_values(reply, rows, evidence=evidence if strict else None)
+    reply = asked[0]
+    # Only marketplaces that answered are checked: a failed call proves nothing.
+    rows = {_path(row): row for market in replied for row in rows_by_market[market]}
+    quotes: dict[str, str] = {}
+    reasons: dict[str, str] = {}
+    accepted = validated_values(reply, rows, evidence=evidence if strict else None, quotes=quotes, rejected=reasons)
+    if reasons:
+        log.debug("rejected marketplace field answers for %s: %s", conv_id,
+                  {path: _reason_code(reason) for path, reason in reasons.items()})
+        if outcome is not None:
+            outcome.rejected.update(reasons)
     if not accepted and not strict:
         return None
-    return await in_worker_session(_save_fill, conv_id, revision_id, fingerprint, listing, forms, rows, reply,
+    return await in_worker_session(_save_fill, conv_id, revision_id, fingerprint, listing, forms, rows, quotes,
                                    accepted, strict, categories)
 
 
+def _unanswered_note(failed: list[str], unreadable: list[str], *, others_replied: bool) -> str:
+    """One chat note naming every marketplace whose fields were left as they were."""
+    def names(markets: list[str]) -> str:
+        return ", ".join(NAMES[market] for market in MARKETS if market in markets)
+
+    parts = []
+    if failed:
+        parts.append(f"Could not fill marketplace category fields for {names(failed)}.")
+    if unreadable:
+        parts.append(f"The agent returned an unreadable marketplace field response for {names(unreadable)}.")
+    parts.append("Those fields are unchanged." if others_replied else "Your saved listing is unchanged.")
+    parts.append("Ask chat to fill the remaining fields, or review them in each marketplace tab.")
+    return " ".join(parts)
+
+
 async def _ask(conv_id: str, provider, rows_by_market: dict[str, list[dict]], forms: dict[str, dict], listing: dict,
-               evidence: str, *, strict: bool, categories: bool) -> dict | None:
-    """The model's answers for these form rows, or None (with a chat note) when it fails or replies unreadably."""
+               evidence: str, *, strict: bool, categories: bool,
+               feedback: dict[str, str] | None = None) -> tuple[dict, set[str]] | None:
+    """The model's answers for these form rows and the marketplaces that replied.
+
+    Each marketplace is asked in its own call, all at once, so one slow or
+    failing marketplace never holds up or spoils the others. Marketplaces
+    whose call failed or replied unreadably are named in one chat note. None
+    when no marketplace replied.
+    """
     from anteroom.database import in_worker_session
     from anteroom.services import activity
     from anteroom.services.catalog_index import field_fill_rules
-    from anteroom.services.listing_generate import collect_provider_text
 
-    rows = [_path(row) for market_rows in rows_by_market.values() for row in market_rows]
+    paths = [_path(row) for market_rows in rows_by_market.values() for row in market_rows]
     summary = {key: listing.get(key) for key in (
         "title", "description", "brand", "category_path", "department", "size", "primaryColor",
         "secondaryColor", "material", "condition") if not _empty(listing.get(key))}
-    query = " ".join([*rows, str(summary.get("category_path") or "")])
-    rules = await asyncio.to_thread(field_fill_rules, None, query, etsy="etsy" in rows_by_market,
-                                    ebay="ebay" in rows_by_market)
+    query = " ".join([*paths, str(summary.get("category_path") or "")])
+    work = activity.begin(conv_id, "Filling marketplace fields…")
+    work.fields = tuple(paths)
+    markets = list(rows_by_market)
+    try:
+        rules = await asyncio.to_thread(field_fill_rules, None, query, etsy="etsy" in rows_by_market,
+                                        ebay="ebay" in rows_by_market)
+        results = await asyncio.gather(*(
+            _ask_market(conv_id, provider, market, rows_by_market[market], forms, listing, evidence, rules, summary,
+                        strict=strict, categories=categories, feedback=feedback or {})
+            for market in markets), return_exceptions=True)
+    finally:
+        activity.end(work)
+    fields: dict = {}
+    replied: set[str] = set()
+    failed: list[str] = []
+    unreadable: list[str] = []
+    for market, result in zip(markets, results, strict=True):
+        if isinstance(result, BaseException):
+            log.error("marketplace field fill request failed for %s on %s", conv_id, market, exc_info=result)
+            failed.append(market)
+        elif result is None:
+            unreadable.append(market)
+        else:
+            replied.add(market)
+            fields.update(result)
+    if failed or unreadable:
+        await in_worker_session(_note, conv_id, _unanswered_note(failed, unreadable, others_replied=bool(replied)))
+    return ({"fields": fields}, replied) if replied else None
+
+
+async def _ask_market(conv_id: str, provider, market: str, rows: list[dict], forms: dict[str, dict], listing: dict,
+                      evidence: str, rules: str, summary: dict, *, strict: bool, categories: bool,
+                      feedback: dict[str, str]) -> dict | None:
+    """One marketplace's answers, keyed by its own row paths, or None when it replies unreadably twice."""
+    from anteroom.services.listing_generate import collect_provider_text
+    from anteroom.services.option_lookup import OptionCatalog
+
+    paths = {_path(row) for row in rows}
     shape = ('{"fields":{"<field path>":{"value":"<choice>","evidence":"<exact quote>"}}}'
              if strict else '{"fields":{"<field path>":"<choice>"}}')
+    rejections = [f"{path} — {reason}" for path, reason in feedback.items() if path in paths]
     messages = [
         {"role": "system", "content": f"--- Canonical listing rules ---\n{rules}\n\n"
             "The native fields and choices below override generic marketplace templates. " + FILL_RULES + (
@@ -562,58 +776,43 @@ async def _ask(conv_id: str, provider, rows_by_market: dict[str, list[dict]], fo
             "unresolved so listing remains blocked." if categories else "") + (
             ' Copy each exact quote of at least three characters from the Evidence block. '
             ' For fields that accept multiple choices, use a list in "value". '
-            "Recheck every listed field, including existing values. Omit unsupported answers; they will be cleared. "
+            "Recheck every listed field, including existing values. A field's current value is unverified: "
+            "confirm it only with a quote from Evidence. Omit unsupported answers; they will be cleared. "
             "Use only the Evidence block as factual support. The existing listing is context, not evidence. "
+            "Text matches suggested for a long list are not evidence either. "
             "Sold comps support price only, never this item's product facts." if strict else "")
             + f" Reply with one JSON object in this format: {shape}."},
         {"role": "user", "content": (
-            f"--- Fields to fill ---\n{forms_prompt(rows_by_market, forms)}\n\n"
-            f"--- Evidence ---\n{evidence}\n\n"
+            f"--- Fields to fill ---\n{forms_prompt({market: rows}, forms, listing, evidence)}\n\n"
+            + (f"--- Rejected answers ---\nYour previous answers were rejected: {'; '.join(rejections)}. "
+               "Fix them with a quote and an exact listed choice, or omit.\n\n" if rejections else "")
+            + f"--- Evidence ---\n{evidence}\n\n"
             f"--- Listing ---\n{json.dumps(summary, ensure_ascii=False)}"
         )},
     ]
-    work = activity.begin(conv_id, "Filling marketplace fields…")
-    work.fields = tuple(rows)
-    reply = None
+    # Each marketplace gets its own lookup budget for its long dropdowns.
+    catalog = OptionCatalog({market: {"fields": rows}})
     text = ""
-    try:
-        from anteroom.services.option_lookup import OptionCatalog
-
-        catalog = OptionCatalog({market: {"fields": market_rows} for market, market_rows in rows_by_market.items()})
-        for attempt in range(2):
-            text = await collect_provider_text(provider, messages, option_catalog=catalog)
-            reply = _json_object(text)
-            if isinstance(reply, dict) and isinstance(reply.get("fields"), dict):
-                break
-            if not attempt:
-                messages = [*messages, {"role": "assistant", "content": text}, {"role": "user", "content": (
-                    f"Return only valid JSON in this format: {shape}. "
-                    'Use {"fields":{}} if no answer is supported. Do not invent facts or choices.'
-                )}]
-    except Exception:
-        log.exception("marketplace field fill request failed for %s", conv_id)
-        await in_worker_session(
-            _note, conv_id,
-            "Could not fill marketplace category fields. Your saved listing is unchanged. "
-            "Ask chat to fill the remaining fields, or review them in each marketplace tab.",
-        )
-        return None
-    finally:
-        activity.end(work)
-    if reply is None or not isinstance(reply.get("fields"), dict):
-        # A failed/truncated response is not an evidence check that rejected
-        # every existing answer. Leave the revision untouched.
-        log.warning("unreadable marketplace field response for %s (%s characters)", conv_id, len(text))
-        await in_worker_session(
-            _note, conv_id, "The agent returned an unreadable marketplace field response. "
-            "Your saved listing is unchanged. Ask chat to fill the remaining fields.",
-        )
-        return None
-    return reply
+    for attempt in range(2):
+        text = await collect_provider_text(provider, messages, option_catalog=catalog)
+        reply = _json_object(text)
+        if isinstance(reply, dict) and isinstance(reply.get("fields"), dict):
+            return {str(path): value for path, value in reply["fields"].items() if str(path) in paths}
+        if not attempt:
+            messages = [*messages, {"role": "assistant", "content": text}, {"role": "user", "content": (
+                f"Return only valid JSON in this format: {shape}. "
+                'Use {"fields":{}} if no answer is supported. Do not invent facts or choices.'
+            )}]
+    # A failed/truncated response is not an evidence check that rejected
+    # every existing answer. Its rows are left as they are.
+    log.warning("unreadable %s field response for %s (%s characters)", market, conv_id, len(text))
+    return None
 
 
 def _save_fill(db: Session, conv_id: str, revision_id: str, fingerprint: str, listing: dict, forms: dict[str, dict],
-               rows: dict[str, dict], reply: dict, accepted: dict, strict: bool, categories: bool) -> dict | None:
+               rows: dict[str, dict], quotes: dict[str, str], accepted: dict, strict: bool,
+               categories: bool) -> dict | None:
+    """Save the accepted answers. In a strict fill, every other row in ``rows`` is cleared: pass only rows the model answered for."""
     from anteroom.services.listing_generate import photo_fingerprint
 
     latest = ListingRepo(db).get_current(conv_id)
@@ -662,7 +861,7 @@ def _save_fill(db: Session, conv_id: str, revision_id: str, fingerprint: str, li
         write_value(updated, path, value)
         if strict:
             updated.setdefault(native_contract.EVIDENCE_KEY, {})[path] = {
-                "value": copy.deepcopy(value), "quote": reply["fields"][path]["evidence"]}
+                "value": copy.deepcopy(value), "quote": quotes[path]}
     _keep_depop_tags(updated, rows)
     if updated == listing:
         return updated if strict else None
@@ -754,13 +953,14 @@ async def fill_etsy_attributes(conv_id: str, provider, *, evidence: str, photos:
         return None
     rows = {_path(row): row for row in candidates}
     forms = {"etsy": form}
-    reply = await _ask(conv_id, provider, {"etsy": candidates}, forms, listing, evidence, strict=True, categories=False)
-    if reply is None:
+    asked = await _ask(conv_id, provider, {"etsy": candidates}, forms, listing, evidence, strict=True, categories=False)
+    if asked is None:
         return None
-    accepted = validated_values(reply, rows, evidence=evidence)
+    quotes: dict[str, str] = {}
+    accepted = validated_values(asked[0], rows, evidence=evidence, quotes=quotes)
     if not accepted:
         return None
-    return await in_worker_session(_save_fill, conv_id, revision_id, fingerprint, listing, forms, rows, reply,
+    return await in_worker_session(_save_fill, conv_id, revision_id, fingerprint, listing, forms, rows, quotes,
                                    accepted, False, False)
 
 

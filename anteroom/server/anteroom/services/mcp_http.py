@@ -39,6 +39,7 @@ from anteroom.services import (
     draft_scheduling,
     home_dashboard,
     inventory_labels,
+    item_status,
     listing_editor,
     mcp_catalog_tools,
     mcp_favorite_tools,
@@ -75,11 +76,19 @@ from anteroom.version import app_version
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 LATEST_PROTOCOL_VERSION = "2025-06-18"
 
-SERVER_INSTRUCTIONS = (
-    "Anteroom MCP server for reselling inventory, analytics, sourcing ROI, "
-    "Needs Attention triage, and local draft editing. "
+_HOSTED_SCOPE = (
+    "Anteroom MCP server for the seller's hosted Anteroom account (myanteroom.com) only — "
+    "not the Mac desktop app or any local database. "
+)
+_DESKTOP_SCOPE = (
+    "Anteroom MCP server for the Anteroom app on this Mac: it reads and edits this Mac's "
+    "Anteroom database, not the seller's hosted account at myanteroom.com. "
+)
+_INSTRUCTIONS_BODY = (
+    "Covers reselling inventory, analytics, sourcing ROI, Needs Attention triage, "
+    "and Anteroom draft editing. "
     "create_draft_listing, edit_listing and the other listing tools change only "
-    "Anteroom's own drafts and stage unsent edits; they never reach a marketplace. "
+    "Anteroom's own drafts and stage unsent edits in Anteroom; they never reach a marketplace. "
     "Only when the seller has allowed it for this connection, save_marketplace_draft, "
     "publish_listing, send_unsent_edits and delist_listing act on the marketplaces you "
     "name: use them only for the item and marketplaces the seller asked for, with "
@@ -88,6 +97,11 @@ SERVER_INSTRUCTIONS = (
     "get_action_status reports it. If it reports uncertain, pass on what to check "
     "and do not try again."
 )
+
+
+def server_instructions(hosted: bool) -> str:
+    """Initialize instructions naming the database this server actually reads."""
+    return (_HOSTED_SCOPE if hosted else _DESKTOP_SCOPE) + _INSTRUCTIONS_BODY
 
 _SPECIFICS_KEYS = frozenset(f"{market}_specifics" for market in MARKETS)
 _ALLOWED_MCP_FIELDS = EDITABLE_ROOTS | {"color", "category"}
@@ -203,7 +217,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Search and filter the seller's Anteroom inventory by keyword "
                 "(title, SKU, brand, labels, private notes), status, marketplace, "
-                "unsent local edits, sourcing box, or favorites."
+                "unsent edits, sourcing box, or favorites."
             ),
             "annotations": _READ_ANNOTATIONS,
             "inputSchema": {
@@ -212,7 +226,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "query": {"type": "string", "description": "Optional text search across title, SKU, brand, labels, and notes."},
                     "status": {"type": "string", "enum": ["draft", "active", "sold"], "description": "Filter by inventory status."},
                     "marketplace": {"type": "string", "enum": sorted(MARKETS), "description": "Filter to items currently listed on this marketplace."},
-                    "unsent_edits_only": {"type": "boolean", "description": "If true, return only items with local edits not yet sent to live marketplaces."},
+                    "unsent_edits_only": {"type": "boolean", "description": "If true, return only items with Anteroom edits not yet sent to live marketplaces."},
                     "box_id": {"type": "string", "description": "Filter to items belonging to a specific sourcing box ID."},
                     "favorites_only": {"type": "boolean", "description": "If true, return only items the seller starred."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
@@ -225,7 +239,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "get_listing",
             "title": "Get listing details",
             "description": (
-                "Inspect full local listing details, fields, marketplace specifics, "
+                "Inspect full Anteroom listing details, fields, marketplace specifics, "
                 "validation errors/warnings, Etsy eligibility, live/sold marketplace "
                 "status, private notes, labels, and photo metadata/URLs."
             ),
@@ -430,7 +444,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "create_draft_listing",
             "title": "Create draft listing",
             "description": (
-                "Create a new local draft listing in Anteroom. Does NOT publish to any "
+                "Create a new draft listing in Anteroom. Does NOT publish to any "
                 "marketplace; publishing is publish_listing, and only when the seller allows it. "
                 "A title (or other field) passed here is locked as the seller's own value and "
                 "kept by generation; omit title when creating a draft for generate_listings so "
@@ -486,13 +500,13 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "edit_listing",
             "title": "Edit listing",
             "description": (
-                "Stage local field edits on an existing listing (title, description, "
+                "Stage field edits on an existing Anteroom listing (title, description, "
                 "condition, price, quantity, cost, SKU, category, marketplace attributes), "
                 "or release seller-field locks with unlock_fields so generate_listings can "
                 "write those fields again. Any field set in fields is recorded in seller_fields "
                 "and kept by generation unless also listed in unlock_fields. "
-                "NEVER pushes to live marketplaces; edits on live listings stay as local "
-                "unsent edits until they are sent (send_unsent_edits, or the seller in Anteroom)."
+                "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
+                "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
                 + mcp_catalog_tools.WRITE_GUIDANCE
             ),
             "annotations": _WRITE_ANNOTATIONS,
@@ -531,7 +545,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "manage_listing_photos",
             "title": "Manage listing photos",
             "description": (
-                "Reorder or remove local photos attached to a listing. "
+                "Reorder or remove photos attached to a listing in Anteroom. "
                 "Does not push changes to live marketplaces."
             ),
             "annotations": _WRITE_ANNOTATIONS,
@@ -559,7 +573,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "title": "Manage labels and notes",
             "description": (
                 "Add, remove, or replace listing labels and update private seller notes "
-                "on a listing locally without contacting marketplaces."
+                "in Anteroom without contacting marketplaces."
             ),
             "annotations": _WRITE_ANNOTATIONS,
             "inputSchema": {
@@ -580,7 +594,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "name": "delete_draft_listing",
             "title": "Delete draft listing",
             "description": (
-                "Delete an unsent local draft listing. Strictly refuses any listing that "
+                "Delete an unsent Anteroom draft listing. Strictly refuses any listing that "
                 "is active, sold, has marketplace records, sales history, or jobs. "
                 "Requires confirm=true."
             ),
@@ -589,7 +603,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "conversation_id": {"type": "string"},
-                    "confirm": {"type": "boolean", "description": "Must be true to delete the unsent local draft."},
+                    "confirm": {"type": "boolean", "description": "Must be true to delete the unsent Anteroom draft."},
                 },
                 "required": ["conversation_id", "confirm"],
                 "additionalProperties": False,
@@ -623,12 +637,15 @@ def handle_rpc_payload(
     deferred_deletes: list[str] | None = None,
     expired: Callable[[], bool] | None = None,
     agent: str | None = None,
+    hosted: bool = False,
 ) -> tuple[Any | None, int, dict[str, str]]:
     """Process a JSON-RPC 2.0 request object or batch.
 
     ``permissions`` are the calling token's; None means the seller's own
     session (or loopback on the Mac), which reaches every tool but marketplace
     actions. ``agent`` names the token or app, for the jobs it starts.
+    ``hosted`` says whether this is the hosted API or the Mac app, so the
+    instructions name the database the tools actually read.
 
     Returns ``(response_body_or_none, http_status, extra_headers)``.
     When ``response_body_or_none`` is None (notifications only), HTTP 202 is returned.
@@ -661,6 +678,7 @@ def handle_rpc_payload(
                 permissions=permissions,
                 deferred_deletes=deferred_deletes,
                 agent=agent,
+                hosted=hosted,
             )
             if negotiated:
                 headers["MCP-Protocol-Version"] = negotiated
@@ -683,6 +701,7 @@ def handle_rpc_payload(
         permissions=permissions,
         deferred_deletes=deferred_deletes,
         agent=agent,
+        hosted=hosted,
     )
     if negotiated:
         headers["MCP-Protocol-Version"] = negotiated
@@ -700,6 +719,7 @@ def _handle_single(
     permissions: dict[str, str] | None,
     deferred_deletes: list[str] | None = None,
     agent: str | None = None,
+    hosted: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _rpc_error(None, -32600, "Invalid Request: jsonrpc must be '2.0'"), None
@@ -737,7 +757,7 @@ def _handle_single(
                 "title": "Anteroom",
                 "version": app_version(),
             },
-            "instructions": SERVER_INSTRUCTIONS,
+            "instructions": server_instructions(hosted),
         }), negotiated
 
     if method == "ping":
@@ -939,6 +959,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             fields_by_conv[conv_id] = doc
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
+    ledger_statuses = item_status.sold_units(db, convs)
     unsent_ids = unsent_edits(db, convs, revisions_by_conv, commit_backfill=False)
 
     photo_count_query = (
@@ -967,6 +988,9 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items()
             if when
         }
+        ledger_status = ledger_statuses.get(conv.id)
+        if ledger_status is not None:
+            sold.update(ledger_status.sold_on)
         # As the web app reads it: the import's marketplaces less the ones Anteroom
         # delisted or the seller marked not listed, plus Anteroom's own live
         # listings, less the marketplaces the item sold on.
@@ -1057,6 +1081,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
             "height": p.height,
             "size_bytes": p.size_bytes,
             "mime_type": p.mime_type,
+            "has_crop": bool((p.edits or {}).get("crop")),
             "url": f"/api/photos/{p.id}",
             "thumb_url": cover_thumb_url(p.id, p.checksum),
         }
@@ -1066,13 +1091,15 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     # The saved version as scheduling and publishing check it, marketplace forms
     # included, for every marketplace the seller sells on or has a form for.
     checked = _checked_marketplaces(raw_doc)
-    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked,
-                                                 include_formula_details=False)
+    validation = draft_scheduling.check_revision(db, conv_id, raw_doc, marketplaces=checked)
     notes = parse_notes(conv.notes)
     labels = inventory_labels.item_labels(notes, editable)
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     revisions_map = {conv_id: revision.id} if revision else {}
     has_unsent = conv_id in unsent_edits(db, [conv], revisions_map, commit_backfill=False)
+    from anteroom.services import label_costs
+
+    cost_of_goods = label_costs.describe_item_cost(db, conv, editable, notes)
 
     return {
         "conversation_id": conv.id,
@@ -1083,6 +1110,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
         "unsent_edits": has_unsent,
         "labels": labels,
+        "cost_of_goods": cost_of_goods,
         "private_notes": str(notes.get("sellerNotes") or ""),
         "listing": editable,
         "validation": {
@@ -1123,7 +1151,14 @@ def _tool_get_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> d
     return {
         "conversation_id": conv_id,
         "photos": [
-            {"id": p.id, "display_order": p.display_order, "marketplace": p.marketplace}
+            {
+                "id": p.id,
+                "display_order": p.display_order,
+                "marketplace": p.marketplace,
+                "width": p.width,
+                "height": p.height,
+                "has_crop": bool((p.edits or {}).get("crop")),
+            }
             for p in photos
         ],
         "pushed_to_marketplaces": False,
@@ -1397,7 +1432,8 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
         "listing": saved["listing"],
         "validation": saved["validation"],
         "published": False,
-        "note": "Created as a local draft only. Review and publish inside Anteroom.",
+        "note": "Created as a draft in Anteroom only. Review and publish from "
+        + ("Anteroom (myanteroom.com)." if hasattr(db, "user_id") else "the Anteroom app on this Mac."),
     }
 
 
@@ -1477,10 +1513,10 @@ def _tool_edit_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         "pushed_to_marketplaces": False,
         "unsent_live_edit": has_live,
         "note": (
-            "Saved locally as an unsent edit. Live marketplaces were NOT updated; "
+            "Saved in Anteroom as an unsent edit. Live marketplaces were NOT updated; "
             "review and send from Anteroom."
             if has_live
-            else "Saved locally to draft. Nothing was published."
+            else "Saved to the Anteroom draft. Nothing was published."
         ),
     }
 
@@ -1645,7 +1681,7 @@ def _tool_delete_draft_listing(
 ) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     if args.get("confirm") is not True:
-        raise McpToolError("Set confirm=true to delete this unsent local draft.")
+        raise McpToolError("Set confirm=true to delete this unsent Anteroom draft.")
 
     hosted = hasattr(db, "user_id")
     # Hosted task submission takes the same lock. Keep it through the idle
@@ -1669,7 +1705,7 @@ def _tool_delete_draft_listing(
 
     if conv.status != "draft" or has_marketplace_rows or has_vendoo_markets or has_jobs or has_sales:
         raise McpToolError(
-            "Refused: only unsent local drafts with no marketplace records, jobs, or sales can be deleted via MCP."
+            "Refused: only unsent Anteroom drafts with no marketplace records, jobs, or sales can be deleted via MCP."
         )
 
     if hosted:

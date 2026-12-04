@@ -10,12 +10,36 @@ const digest = /^[0-9a-f]{64}$/;
 const gitSha = /^[0-9a-f]{40}$/;
 const limit = 1024 * 1024;
 
-export const BROWSER_REGRESSION = Object.freeze({
-  project: "phone-webkit",
-  relativeFile: "chatStreaming.e2e.ts",
-  repoFile: "anteroom/e2e/chatStreaming.e2e.ts",
-  title: "a reply delivered in large chunks is revealed word by word",
-});
+// The corrected browser cases of incident #2617
+// (.github/recovery/incident-2617.json, required_browser and
+// supplemental_browser). Each must run in its
+// project and pass on its first attempt. Titles never leave the runner: the
+// published inventory carries only hashes.
+export const BROWSER_REGRESSIONS = Object.freeze([
+  ...["desktop", "phone", "phone-webkit"].map((project) => ({
+    project,
+    relativeFile: "taggedNumericSize.e2e.ts",
+    repoFile: "anteroom/e2e/taggedNumericSize.e2e.ts",
+    title: "a tagged women's jeans size survives saving and reloading General",
+  })),
+  ...["phone", "phone-webkit"].map((project) => ({
+    project,
+    relativeFile: "accessibility.e2e.ts",
+    repoFile: "anteroom/e2e/accessibility.e2e.ts",
+    title: "xs, icon-xs, and aligned buttons have centered 44 point hit areas on a phone",
+  })),
+  // Supplemental: failed its first attempt and passed on retry in phone-webkit
+  // on ed0eba34. Its spec is unchanged; the target must pass it first time.
+  {
+    project: "phone-webkit",
+    relativeFile: "reloadMarketplaceFields.e2e.ts",
+    repoFile: "anteroom/e2e/reloadMarketplaceFields.e2e.ts",
+    title: "a saved reload recovers from a failed form read by returning to the tab",
+  },
+].map(Object.freeze));
+
+export const regressionKey = ({ project, repoFile, title }) =>
+  createHash("sha256").update(`${project}\0${repoFile}\0${title}`).digest("hex");
 
 function inventory(cases, executed, requireSpec = false) {
   if (!Array.isArray(cases) || !cases.length) throw new Error("Empty inventory");
@@ -87,29 +111,36 @@ export function verifyProjectCollections(records) {
   return { full, collections, counts: verifyCollections(full, collections, true) };
 }
 
-export function regressionIdentity(key) {
+export function regressionIdentities(key, project) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("Invalid evidence key");
+  if (!projects.includes(project)) throw new Error("Unknown browser project");
   const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-  return {
-    file: hash("file", BROWSER_REGRESSION.relativeFile),
-    spec: hash("spec", `${BROWSER_REGRESSION.project}\0${BROWSER_REGRESSION.relativeFile}\0${BROWSER_REGRESSION.title}`),
-  };
+  return BROWSER_REGRESSIONS.filter((regression) => regression.project === project).map((regression) => ({
+    key_sha256: regressionKey(regression),
+    project,
+    file: hash("file", regression.relativeFile),
+    spec: hash("spec", `${project}\0${regression.relativeFile}\0${regression.title}`),
+  }));
 }
 
 export function buildVerificationInventory(full, collections, {
-  regression,
+  regressions,
   target,
   tree,
   ciBlob,
   runId,
   attempt,
-  regressionFileBlob,
 }) {
-  if (!regression || typeof regression.file !== "string" || typeof regression.spec !== "string"
-    || !digest.test(regression.file) || !digest.test(regression.spec)) {
-    throw new Error("Invalid regression identity");
+  const expectedKeys = BROWSER_REGRESSIONS.map(regressionKey).sort();
+  if (!Array.isArray(regressions) || regressions.some((regression) => !regression
+    || typeof regression.key_sha256 !== "string" || !digest.test(regression.key_sha256)
+    || typeof regression.file !== "string" || !digest.test(regression.file)
+    || typeof regression.spec !== "string" || !digest.test(regression.spec)
+    || !projects.includes(regression.project))
+    || JSON.stringify(regressions.map(({ key_sha256 }) => key_sha256).sort()) !== JSON.stringify(expectedKeys)) {
+    throw new Error("Invalid regression identities");
   }
-  for (const sha of [target, tree, ciBlob, regressionFileBlob]) {
+  for (const sha of [target, tree, ciBlob]) {
     if (typeof sha !== "string" || !gitSha.test(sha)) {
       throw new Error("Invalid Git SHA provenance for browser verification inventory");
     }
@@ -119,41 +150,41 @@ export function buildVerificationInventory(full, collections, {
   }
   verifyCollections(full, collections, true);
   const actual = collections.flat();
-  const expectedFile = regression.file;
-  const expectedSpec = regression.spec;
-  const fullMatches = full.filter((row) => row.spec === expectedSpec);
-  const actualMatches = actual.filter((row) => row.spec === expectedSpec);
-  if (fullMatches.length !== 1 || actualMatches.length !== 1 || fullMatches[0].id !== actualMatches[0].id) {
-    throw new Error("Expected exactly one phone-webkit chatStreaming regression case across full and executed inventories");
-  }
-  const [matchedFull] = fullMatches;
-  const [matchedActual] = actualMatches;
-  if (matchedFull.project !== BROWSER_REGRESSION.project
-    || matchedFull.file !== expectedFile
-    || matchedFull.expected !== "passed"
-    || matchedActual.project !== BROWSER_REGRESSION.project
-    || matchedActual.file !== expectedFile
-    || matchedActual.expected !== "passed"
-    || matchedActual.attempts.length !== 1
-    || matchedActual.attempts[0].status !== "passed"
-    || matchedActual.attempts[0].retry !== 0) {
-    throw new Error("The historical phone-webkit chatStreaming regression must pass on first attempt without skip or retry");
+  const proven = regressions.map((regression) => {
+    const declared = BROWSER_REGRESSIONS.find((item) => regressionKey(item) === regression.key_sha256);
+    const fullMatches = full.filter((row) => row.spec === regression.spec);
+    const actualMatches = actual.filter((row) => row.spec === regression.spec);
+    if (declared.project !== regression.project
+      || fullMatches.length !== 1 || actualMatches.length !== 1 || fullMatches[0].id !== actualMatches[0].id) {
+      throw new Error("Expected exactly one case for every corrected browser test across full and executed inventories");
+    }
+    const [matchedFull] = fullMatches;
+    const [matchedActual] = actualMatches;
+    if (matchedFull.project !== regression.project
+      || matchedFull.file !== regression.file
+      || matchedFull.expected !== "passed"
+      || matchedActual.project !== regression.project
+      || matchedActual.file !== regression.file
+      || matchedActual.expected !== "passed"
+      || matchedActual.attempts.length !== 1
+      || matchedActual.attempts[0].status !== "passed"
+      || matchedActual.attempts[0].retry !== 0) {
+      throw new Error("Every corrected browser test must pass on first attempt without skip or retry");
+    }
+    return { key_sha256: regression.key_sha256, project: regression.project, case_id: matchedActual.id };
+  });
+  if (new Set(proven.map(({ case_id }) => case_id)).size !== proven.length) {
+    throw new Error("Corrected browser tests must be distinct cases");
   }
   const shards = new Map(collections.flatMap((rows, index) => rows.map(({ id }) => [id, index + 1])));
-  const regressionKeySha256 = createHash("sha256")
-    .update(`${BROWSER_REGRESSION.project}\0${BROWSER_REGRESSION.repoFile}\0${BROWSER_REGRESSION.title}`)
-    .digest("hex");
   return {
-    schema: 1,
+    schema: 2,
     target,
     tree,
     ci_blob: ciBlob,
     run_id: String(runId),
     attempt: String(attempt),
-    regression_file: BROWSER_REGRESSION.repoFile,
-    regression_file_blob: regressionFileBlob,
-    regression_key_sha256: regressionKeySha256,
-    regression_case_id: matchedActual.id,
+    regressions: proven.sort((left, right) => left.key_sha256.localeCompare(right.key_sha256)),
     full: full.map(({ id, project, file, expected }) => ({ id, project, file, expected })),
     cases: actual.map(({ id, project, file, expected, attempts }) => ({
       id,
@@ -225,15 +256,13 @@ function main(directory) {
 
   if (verificationOutput) {
     const key = readFileSync(join(directory, "identity-key"));
-    const regressionFileBlob = git("rev-parse", `HEAD:${BROWSER_REGRESSION.repoFile}`);
     const payload = JSON.stringify(buildVerificationInventory(full, [first, second], {
-      regression: regressionIdentity(key),
+      regressions: projects.flatMap((project) => regressionIdentities(key, project)),
       target: sha,
       tree,
       ciBlob: workflowBlob,
       runId: GITHUB_RUN_ID,
       attempt: GITHUB_RUN_ATTEMPT,
-      regressionFileBlob,
     }));
     if (Buffer.byteLength(payload) > limit) throw new Error("Verification browser inventory too large");
     writeFileSync(verificationOutput, payload + "\n", { flag: "wx" });

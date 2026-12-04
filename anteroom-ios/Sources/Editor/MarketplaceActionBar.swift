@@ -20,7 +20,7 @@ struct MarketplaceMark: View {
 /// The top of a marketplace tab: where the item stands there and the one
 /// action that moves it on ("List on eBay", "Update on eBay"). Every List and
 /// Update still goes through the seller confirmation that names the
-/// marketplace; Save draft and Delist stay under Manage marketplaces.
+/// marketplace; Delist stays under Manage marketplaces.
 struct MarketplaceActionBar: View {
     let editor: ListingEditorModel
     let marketplace: String
@@ -182,7 +182,7 @@ struct MarketplaceActionBar: View {
         }
         Button("More actions…", action: onManage)
             .buttonStyle(.borderless).frame(minHeight: 44)
-            .accessibilityHint("Save draft, delist and every marketplace's status")
+            .accessibilityHint("Delist and every marketplace's status")
     }
 
     private func color(_ tone: MarketplaceRow.Tone) -> Color {

@@ -162,7 +162,8 @@ Each HTTP route is a tool. Destructive tools require `"confirm": true` and still
 
 ### Importing directly from eBay
 
-Connect eBay, then open **Marketplaces → eBay → Listings → Import from eBay**.
+Open **Settings → Connections** and choose **Import** on the eBay row. Connect
+eBay first if it is not connected yet.
 Select listings from a page of your active inventory or enter an eBay listing ID.
 Imports run one at a time and can stop after the current listing. **Open item**
 opens the saved item in Anteroom.
@@ -179,29 +180,15 @@ Imports use eBay's read APIs and local storage only. They do not publish, revise
 delist or migrate eBay's listing format. No eBay credentials or
 raw account responses are stored with the imported listing.
 
-### Direct eBay earnings and performance
+### Sales reporting
 
-Open **Marketplaces → eBay → Dashboard** for recorded net order proceeds,
-original selling fees, local item costs and profit after those costs. Direct
-imports, seller-added links and migrated links all identify the local item.
-Costs use each purchased quantity; repeated copies of the same order line do
-not double the cost, and distinct lines still count their own quantities.
-
-The selling-fee amount is shown separately when eBay verifies one original
-sale transaction. Net proceeds already reflect recorded credits and debits,
-including refunds and order charges, so those fees are not deducted again.
-Funding movements are excluded. Missing costs, ambiguous inventory links,
-unverified quantities and conflicting order lines leave profit unavailable
-and explain what needs review. Missing fee detail remains unavailable while
-verified net proceeds can still be shown.
-
-Listing performance also includes direct and seller-linked eBay listings.
-An identity shared by several local items keeps its marketplace ID as the
-title. These reports read eBay and local inventory; no live listings are changed.
+Sales recorded from every marketplace, with their costs and profit, are in
+**Analytics**. Anteroom no longer has a separate eBay or Etsy seller dashboard.
 
 ### Importing directly from Etsy
 
-Connect Etsy, then open **Marketplaces → Etsy → Listings → Import from Etsy**.
+Open **Settings → Connections** and choose **Import** on the Etsy row. Connect
+Etsy first if it is not connected yet.
 Select listings from your active inventory or enter a listing ID. Imports run
 one at a time; you can stop after the current item and open each saved item.
 
@@ -218,8 +205,8 @@ saves local inventory; it never changes a live listing.
 ### Importing from Poshmark, Mercari, Depop
 
 Sign in to the marketplace in Chrome with the extension connected, then open
-**Marketplaces → Poshmark** (or Mercari, Depop) and use
-**Import from …**. The extension reads your own active listings in the
+**Settings → Connections** and choose **Import** on the Poshmark (or Mercari,
+Depop) row. The extension reads your own active listings in the
 background, with no tab, about one request a second. Each listing is checked
 against the signed-in account and must still be for sale; listings priced in
 another currency, or Poshmark and Depop listings with several sizes, are not
@@ -253,7 +240,7 @@ after making changes locally or on a marketplace.
 
 ### Recovering direct marketplace orders
 
-Connect eBay or Etsy, then open **Marketplaces → eBay/Etsy → Orders → Recover orders**.
+Connect eBay or Etsy, then open **Settings → Connections → After a sale → Recover older orders**.
 Choose a UTC range of up to 30 days within the last 90 days. Recovery reads orders
 **modified** in that period, so it also finds updates to older orders. Pages run
 sequentially; stop after the current page and use **Continue from page** to resume.

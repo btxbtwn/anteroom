@@ -24,7 +24,15 @@ from sqlalchemy.sql.elements import ColumnElement
 SUMMARY_NOTE_KEYS = (
     "vendooStatus", "vendooDates", "vendooSale", "vendooMarketplaces", "vendooLabels",
     "vendooListingUrls", "vendooCoverUrl", "marketplaceMarks", "marketplaceDelists",
-    "mergedInto", "condition",
+    "mergedInto", "condition", "cog",
+)
+
+# Every key sale_delist_followup.still_listed and marketplace_delist.listings_for
+# read from notes: listing links, removals, seller marks, pinned sale targets,
+# and Vendoo sale dates/marketplace reports.
+DELIST_NOTE_KEYS = (
+    "vendooListingUrls", "marketplaceDelists", "marketplaceMarks",
+    "saleDelistTargets", "vendooSale", "vendooDates",
 )
 
 

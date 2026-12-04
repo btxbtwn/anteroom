@@ -19,9 +19,10 @@ export function useSettingsSearch(
   const settingsSearchRef = useRef<HTMLInputElement>(null);
   const { hosted, features } = useWorkspaceRuntime();
   const managedAI = features.has("managed_ai");
+  const chromeImport = !hosted || features.has("marketplace_sessions");
   const settingsResults = useMemo(
-    () => searchSettings(settingsQuery, settingsSearchItemsFor(hosted, managedAI)),
-    [settingsQuery, hosted, managedAI],
+    () => searchSettings(settingsQuery, settingsSearchItemsFor(hosted, managedAI, chromeImport)),
+    [settingsQuery, hosted, managedAI, chromeImport],
   );
   const isSettingsSearching = settingsQuery.trim().length > 0;
 

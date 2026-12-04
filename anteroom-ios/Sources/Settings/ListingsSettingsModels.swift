@@ -26,16 +26,3 @@ struct HiddenField: Decodable, Identifiable, Sendable {
 struct HiddenFields: Decodable, Sendable {
     let always: [HiddenField]
 }
-
-struct ListingFormulas: Decodable, Sendable {
-    let title: String
-    let description: String
-    let defaultTitle: String
-    let defaultDescription: String
-
-    enum CodingKeys: String, CodingKey {
-        case title, description
-        case defaultTitle = "default_title"
-        case defaultDescription = "default_description"
-    }
-}

@@ -1,12 +1,15 @@
 name: Chrome Web Store
 
-# Submit only the exact main commit whose push CI succeeded. Manual runs
-# use the same exact-commit check, and never run from another branch.
+# Submit only the exact main commit whose push CI succeeded. Scheduled retries
+# and manual runs use the same exact-commit check, and never run from another branch.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  schedule:
+    # Retry any newer Bridge version that waited while an earlier submission was in review.
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -19,7 +22,8 @@ jobs:
   check:
     name: Check Bridge changes
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+       github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
@@ -40,9 +44,18 @@ jobs:
         id: changed
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] || python3 .github/scripts/chrome-web-store.py changed --sha "$TARGET_SHA"; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            if python3 .github/scripts/chrome-web-store.py verify-ci --repo "$GITHUB_REPOSITORY" --sha "$TARGET_SHA"; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif python3 .github/scripts/chrome-web-store.py changed --sha "$TARGET_SHA"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

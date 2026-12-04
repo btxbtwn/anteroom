@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -162,3 +163,396 @@ _COUNTED_SIZE = re.compile(r"^([2-9])X([SL]?)$")
 # XS, XXL, XXXL.
 _REPEATED_SIZE = re.compile(r"^(X*)([SL])$")
 _LETTER_SIZE = re.compile(r"[2-9]X[SL]|X?[SL]|M")
+
+# --- Cross-marketplace size parsing and equivalence ---------------------------
+
+_IGNORED_SIZE_TOKENS = frozenset({
+    "na", "n/a", "none", "dna", "doesnotapply", "other", "notspecified",
+    "unknown", "unreadable", "varies", "multi", "multiple", "assorted",
+    "various", "seedescription", "custom", "unspecified",
+})
+_ONE_SIZE_TOKENS = frozenset({
+    "os", "o/s", "onesize", "onesizefitsall", "onesizefitsmost",
+    "osfa", "osfm", "freesize",
+})
+_LETTER_ORDER = ("3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL")
+_FIT_WORDS = (
+    r"petites?|maternity|tall|big|juniors?:?|women'?s|men'?s|youth|kids'?|boys'?|girls'?|"
+    r"plus(?:\s+size)?|regular|standard|size|sz|us"
+)
+_LEADING_FIT_RE = re.compile(rf"^(?:(?:{_FIT_WORDS})\s+)+", re.IGNORECASE)
+_TRAILING_FIT_RE = re.compile(rf"(?:\s+(?:{_FIT_WORDS}))+$", re.IGNORECASE)
+_DESCRIPTIVE_PAREN_RE = re.compile(r"\s*\([^0-9)]*\)\s*$")
+_SPLIT_PAREN_RE = re.compile(r"^(.+?)\s*\(([^)]+)\)\s*(\+?)$")
+_FOREIGN_SYSTEM_PREFIX_RE = re.compile(
+    r"^(eu|eur|it|fr|uk|au|jp)\s*(\d{1,3}(?:\.5)?)(?:\s*[-/]\s*(\d{1,3}(?:\.5)?))?$",
+    re.IGNORECASE,
+)
+_FOREIGN_SYSTEM_SUFFIX_RE = re.compile(
+    r"^(\d{1,3}(?:\.5)?)(?:\s*[-/]\s*(\d{1,3}(?:\.5)?))?\s*(eu|eur|it|fr|uk|au|jp)$",
+    re.IGNORECASE,
+)
+_BRA_CUP_ONLY_RE = re.compile(r"^(aaa|aa|dddd|ddd|dd|ee|ff|[a-k])\s*cup$", re.IGNORECASE)
+_BRA_BAND_CUP_RE = re.compile(
+    r"^(28|30|32|34|36|38|40|42|44|46|48|50|52|54|56)\s*"
+    r"(aaa|aa|dddd|ddd|dd|ee|ff|[a-k])\+?(?:\s*\(([^)]+)\))?(?:\s+us)?$",
+    re.IGNORECASE,
+)
+_MONTHS_EXPLICIT_RE = re.compile(
+    r"^(?:baby\s+)?(\d{1,2})\s*(?:[-/]\s*(\d{1,2})\s*)?(?:mo|mos|months?)$",
+    re.IGNORECASE,
+)
+_MONTHS_RANGE_M_RE = re.compile(
+    r"^(?:baby\s+)?(\d{1,2})\s*[-/]\s*(\d{1,2})\s*m$",
+    re.IGNORECASE,
+)
+_SINGLE_M_RE = re.compile(r"^(\d{1,2}(?:\.5)?)\s*m$", re.IGNORECASE)
+_YEARS_RE = re.compile(r"^(\d{1,2})\s*(?:[-/]\s*(\d{1,2})\s*)?(?:years?|yrs?|y)$", re.IGNORECASE)
+_TODDLER_RE = re.compile(r"^([2-6])t$", re.IGNORECASE)
+_WAIST_INSEAM_X_RE = re.compile(
+    r"^(?:w(?:aist)?\s*)?(\d{2})\s*[x×]\s*(?:l(?:ength)?\s*)?(\d{2})$",
+    re.IGNORECASE,
+)
+_WAIST_INSEAM_WL_RE = re.compile(
+    r"^w(?:aist)?\s*(\d{2})\s+l(?:ength)?\s*(\d{2})$",
+    re.IGNORECASE,
+)
+_WAIST_INSEAM_SLASH_RE = re.compile(r"^(?:w(?:aist)?\s*)?(\d{2})\s*/\s*(\d{2})$", re.IGNORECASE)
+_SHOE_US_EU_RE = re.compile(
+    r"^(?:us\s+)?(\d{1,2}(?:\.5)?)\s*\(\s*(\d{2}(?:\.5)?)\s*\)(\+?)$",
+    re.IGNORECASE,
+)
+_PETITE_LETTER_RE = re.compile(
+    r"^(?:P(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|XXXXL|[1-6]XL?|[2-3]XS)|"
+    r"(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|XXXXL|[1-6]XL?|[2-3]XS)P)$"
+)
+_TALL_LETTER_RE = re.compile(r"^(XS|S|M|L|XL|XXL|XXXL|XXXXL|[1-6]XL?)T$")
+_COUNTED_LETTER_RE = re.compile(r"^([2-6])X([SL]?)$")
+_SHORT_WORDS = {"MED": "M", "LG": "L", "XLG": "XL", "XSM": "XS"}
+_MEASUREMENT_PREFIX_RE = re.compile(
+    r"^(?:waist|w|neck|chest|inseam|length|us|size|sz)\s+",
+    re.IGNORECASE,
+)
+_NUM_PLUS_RE = re.compile(r"^(\d{1,2})\+$")
+_NUM_RANGE_RE = re.compile(r"^(\d{1,2}(?:\.5)?)\s*[-/]\s*(\d{1,2}(?:\.5)?)[pwt]?$", re.IGNORECASE)
+_NUM_SUIT_LEN_RE = re.compile(r"^(\d{1,2})\s*([srl])$", re.IGNORECASE)
+_NUM_SUFFIX_RE = re.compile(r"^(\d{1,2}(?:\.5)?)\s*(?:p|w|x|n|b|d|ee?|ew|2e|4e)$", re.IGNORECASE)
+_NUM_PLAIN_RE = re.compile(r"^(\d{1,2}(?:\.5)?)$")
+_DOUBLE_ZERO_RE = re.compile(r"^00p?$", re.IGNORECASE)
+_DOUBLE_ZERO_RANGE_RE = re.compile(r"^00\s*[-/]\s*0p?$", re.IGNORECASE)
+_CUP_EQUIV: dict[str, frozenset[str]] = {
+    "DD": frozenset({"DD", "E", "2D"}),
+    "E": frozenset({"DD", "E", "2D"}),
+    "2D": frozenset({"DD", "E", "2D"}),
+    "DDD": frozenset({"DDD", "F", "3D"}),
+    "F": frozenset({"DDD", "F", "3D"}),
+    "3D": frozenset({"DDD", "F", "3D"}),
+    "DDDD": frozenset({"DDDD", "G", "4D"}),
+    "G": frozenset({"DDDD", "G", "4D"}),
+    "4D": frozenset({"DDDD", "G", "4D"}),
+    "H": frozenset({"H", "5D"}),
+    "5D": frozenset({"H", "5D"}),
+}
+
+
+@dataclass(frozen=True)
+class SizeSpec:
+    """Normalized representation of a listing size for cross-marketplace comparison."""
+
+    one_size: bool = False
+    system: str = ""
+    letters: frozenset[str] = frozenset()
+    numbers: tuple[tuple[float, float], ...] = ()
+    eu_numbers: tuple[tuple[float, float], ...] = ()
+    inseam: float | None = None
+    suit_length: str | None = None
+    months: tuple[float, float] | None = None
+    years: tuple[float, float] | None = None
+    bra_band: float | None = None
+    bra_cups: frozenset[str] = frozenset()
+    double_zero: bool = False
+
+
+def _canonical_cups(raw_cup: str, paren: str | None = None) -> frozenset[str]:
+    cups: set[str] = set()
+    for part in (raw_cup, paren or ""):
+        token = re.sub(r"[^A-Z0-9]+", "", part.upper())
+        if not token:
+            continue
+        cups.update(_CUP_EQUIV.get(token, frozenset({token})))
+    return frozenset(cups)
+
+
+def _ranges_overlap(
+    left: tuple[tuple[float, float], ...],
+    right: tuple[tuple[float, float], ...],
+) -> bool:
+    return any(a0 <= b1 and b0 <= a1 for a0, a1 in left for b0, b1 in right)
+
+
+def _parse_single_letter(token: str) -> frozenset[str] | None:
+    cleaned = _LEADING_FIT_RE.sub("", token.strip())
+    cleaned = _TRAILING_FIT_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return None
+    compact = re.sub(r"[\s.\-]+", "", cleaned.upper())
+    compact = _SHORT_WORDS.get(compact, compact)
+    compact = _abbreviate_words(compact)
+    if petite := _PETITE_LETTER_RE.fullmatch(compact):
+        compact = petite.group(1) or petite.group(2) or compact
+    elif tall := _TALL_LETTER_RE.fullmatch(compact):
+        compact = tall.group(1)
+    if compact == "0X":
+        return frozenset({"0X", "L", "XL"})
+    if compact in {"1X", "1XL"}:
+        return frozenset({"XL"})
+    if compact == "M":
+        return frozenset({"M"})
+    if counted := _COUNTED_LETTER_RE.fullmatch(compact):
+        num = int(counted.group(1))
+        direction = counted.group(2)
+        if num == 6 and not direction:
+            # 6X in kids sizing (Poshmark Girls 6X) is numeric 6, not 6XL.
+            return None
+        return frozenset({f"{num}X{direction or 'L'}"})
+    if repeated := _REPEATED_SIZE.fullmatch(compact):
+        xs, letter = len(repeated.group(1)), repeated.group(2)
+        code = f"{xs}X{letter}" if xs > 1 else "X" * xs + letter
+        return frozenset({code})
+    return None
+
+
+def _parse_letters(text: str) -> frozenset[str] | None:
+    cleaned = _LEADING_FIT_RE.sub("", text.strip())
+    cleaned = _TRAILING_FIT_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return None
+    folded = re.sub(r"\s+", " ", cleaned.casefold())
+    if folded in {"xxs and below", "xxs & below"}:
+        return frozenset({"2XS", "3XS"})
+    if cleaned.endswith("+"):
+        base = _parse_single_letter(cleaned[:-1])
+        if base and len(base) == 1:
+            code = next(iter(base))
+            if code in _LETTER_ORDER:
+                idx = _LETTER_ORDER.index(code)
+                return frozenset(_LETTER_ORDER[idx:])
+        return None
+    single = _parse_single_letter(cleaned)
+    if single is not None:
+        return single
+    parts = [part.strip() for part in re.split(r"\s*[/\-]\s*", cleaned) if part.strip()]
+    if len(parts) == 2:
+        left = _parse_single_letter(parts[0])
+        right = _parse_single_letter(parts[1])
+        if left and right:
+            return left | right
+    return None
+
+
+def _parse_numeric(text: str) -> SizeSpec | None:
+    cleaned = _MEASUREMENT_PREFIX_RE.sub("", text.strip())
+    cleaned = _MEASUREMENT_UNIT.sub("", cleaned).strip()
+    cleaned = _LEADING_FIT_RE.sub("", cleaned)
+    cleaned = _TRAILING_FIT_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return None
+    if _DOUBLE_ZERO_RE.fullmatch(cleaned):
+        return SizeSpec(double_zero=True)
+    if _DOUBLE_ZERO_RANGE_RE.fullmatch(cleaned):
+        return SizeSpec(double_zero=True, numbers=((0.0, 0.0),))
+    if plus := _NUM_PLUS_RE.fullmatch(cleaned):
+        return SizeSpec(numbers=((float(plus.group(1)), 99.0),))
+    if rng := _NUM_RANGE_RE.fullmatch(cleaned):
+        lo, hi = float(rng.group(1)), float(rng.group(2))
+        if lo <= hi and (hi - lo) <= 4.0:
+            return SizeSpec(numbers=((lo, hi),))
+        if lo < 20.0 and hi >= 23.0:
+            # Juniors dual tag like 11/30 (size 11, waist 30).
+            return SizeSpec(numbers=((lo, lo), (hi, hi)))
+        return None
+    if suit := _NUM_SUIT_LEN_RE.fullmatch(cleaned):
+        num = float(suit.group(1))
+        return SizeSpec(numbers=((num, num),), suit_length=suit.group(2).upper())
+    if suffixed := _NUM_SUFFIX_RE.fullmatch(cleaned):
+        num = float(suffixed.group(1))
+        return SizeSpec(numbers=((num, num),))
+    if plain := _NUM_PLAIN_RE.fullmatch(cleaned):
+        num = float(plain.group(1))
+        return SizeSpec(numbers=((num, num),))
+    return None
+
+
+def parse_size(raw: Any) -> SizeSpec | None:
+    """Parse a marketplace or General size string into a comparable ``SizeSpec``, or None when ignored/unknown."""
+    text = str(raw or "").strip()
+    text = re.sub(r"\s*·\s*.*$", "", text).strip()
+    if not text:
+        return None
+    compact_check = re.sub(r"[^a-z0-9/]+", "", text.casefold())
+    if compact_check in _IGNORED_SIZE_TOKENS:
+        return None
+    if compact_check in _ONE_SIZE_TOKENS or _one_size(text):
+        return SizeSpec(one_size=True)
+    folded = re.sub(r"\s+", " ", text.casefold()).strip()
+    if folded in {"newborn", "nb"}:
+        return SizeSpec(months=(0.0, 0.0))
+    if folded == "preemie":
+        return SizeSpec(months=(-1.0, -1.0))
+
+    if foreign := _FOREIGN_SYSTEM_PREFIX_RE.fullmatch(folded):
+        sys_code = "eu" if foreign.group(1) == "eur" else foreign.group(1)
+        lo = float(foreign.group(2))
+        hi = float(foreign.group(3) or lo)
+        return SizeSpec(
+            system=sys_code,
+            numbers=((lo, hi),),
+            eu_numbers=((lo, hi),) if sys_code == "eu" else (),
+        )
+    if foreign := _FOREIGN_SYSTEM_SUFFIX_RE.fullmatch(folded):
+        sys_code = "eu" if foreign.group(3) == "eur" else foreign.group(3)
+        lo = float(foreign.group(1))
+        hi = float(foreign.group(2) or lo)
+        return SizeSpec(
+            system=sys_code,
+            numbers=((lo, hi),),
+            eu_numbers=((lo, hi),) if sys_code == "eu" else (),
+        )
+
+    if cup_only := _BRA_CUP_ONLY_RE.fullmatch(folded):
+        return SizeSpec(bra_cups=_canonical_cups(cup_only.group(1)))
+    if bra := _BRA_BAND_CUP_RE.fullmatch(folded):
+        return SizeSpec(
+            bra_band=float(bra.group(1)),
+            bra_cups=_canonical_cups(bra.group(2), bra.group(3)),
+        )
+
+    if months := (_MONTHS_EXPLICIT_RE.fullmatch(folded) or _MONTHS_RANGE_M_RE.fullmatch(folded)):
+        lo = float(months.group(1))
+        hi = float(months.group(2) or lo)
+        return SizeSpec(months=(lo, hi), years=(2.0, 2.0) if lo == hi == 24.0 else None)
+    if single_m := _SINGLE_M_RE.fullmatch(folded):
+        val = float(single_m.group(1))
+        if val in {3.0, 6.0, 9.0, 12.0, 18.0, 24.0}:
+            return SizeSpec(
+                months=(val, val),
+                years=(2.0, 2.0) if val == 24.0 else None,
+                numbers=((val, val),) if val <= 16.0 else (),
+            )
+        if val <= 18.0:
+            return SizeSpec(numbers=((val, val),))
+
+    if years := _YEARS_RE.fullmatch(folded):
+        lo = float(years.group(1))
+        hi = float(years.group(2) or lo)
+        return SizeSpec(years=(lo, hi))
+    if toddler := _TODDLER_RE.fullmatch(folded):
+        val = float(toddler.group(1))
+        return SizeSpec(years=(val, val), numbers=((val, val),))
+
+    if pair := (_WAIST_INSEAM_X_RE.fullmatch(folded) or _WAIST_INSEAM_WL_RE.fullmatch(folded)):
+        waist, inseam = float(pair.group(1)), float(pair.group(2))
+        return SizeSpec(numbers=((waist, waist),), inseam=inseam)
+    if slash_pair := _WAIST_INSEAM_SLASH_RE.fullmatch(folded):
+        first, second = int(slash_pair.group(1)), int(slash_pair.group(2))
+        if first > second and 23 <= first <= 64 and 24 <= second <= 40:
+            return SizeSpec(numbers=((float(first), float(first)),), inseam=float(second))
+
+    if shoe := _SHOE_US_EU_RE.fullmatch(folded):
+        us, eu = float(shoe.group(1)), float(shoe.group(2))
+        if us <= 20.0 and eu >= 30.0:
+            is_plus = bool(shoe.group(3))
+            return SizeSpec(
+                numbers=((us, 20.0),) if is_plus else ((us, us),),
+                eu_numbers=((eu, 60.0),) if is_plus else ((eu, eu),),
+            )
+
+    if split_paren := _SPLIT_PAREN_RE.fullmatch(text):
+        prefix, inside, trailing_plus = split_paren.group(1).strip(), split_paren.group(2).strip(), split_paren.group(3)
+        prefix_letters = _parse_letters(prefix + trailing_plus)
+        inside_num = _parse_numeric(inside)
+        if prefix_letters and inside_num and (inside_num.numbers or inside_num.double_zero):
+            return SizeSpec(
+                letters=prefix_letters,
+                numbers=inside_num.numbers,
+                double_zero=inside_num.double_zero,
+            )
+
+    # Strip non-numeric descriptive parentheticals such as "(adult)", "(Toddler Boy)", "(Little Girl)".
+    stripped = _DESCRIPTIVE_PAREN_RE.sub("", text).strip()
+    letters = _parse_letters(stripped)
+    if letters is not None:
+        return SizeSpec(letters=letters)
+    return _parse_numeric(stripped)
+
+
+def _has_numeric(spec: SizeSpec) -> bool:
+    return bool(spec.numbers or spec.double_zero)
+
+
+def _numeric_compatible(left: SizeSpec, right: SizeSpec) -> bool:
+    if left.inseam is not None and right.inseam is not None and left.inseam != right.inseam:
+        return False
+    if left.suit_length is not None and right.suit_length is not None and left.suit_length != right.suit_length:
+        return False
+    if left.double_zero and right.double_zero:
+        return True
+    if left.numbers and right.numbers and _ranges_overlap(left.numbers, right.numbers):
+        return True
+    return False
+
+
+def sizes_compatible(left: SizeSpec | None, right: SizeSpec | None) -> bool:
+    """Whether two parsed sizes can represent the same item without contradiction."""
+    if left is None or right is None:
+        return True
+    if left.one_size or right.one_size:
+        return left.one_size == right.one_size
+    if left.system != right.system:
+        if left.system == "eu" and right.eu_numbers:
+            return _ranges_overlap(left.eu_numbers, right.eu_numbers)
+        if right.system == "eu" and left.eu_numbers:
+            return _ranges_overlap(left.eu_numbers, right.eu_numbers)
+        return True
+    if left.bra_cups and right.bra_cups:
+        if left.bra_band is not None and right.bra_band is not None and left.bra_band != right.bra_band:
+            return False
+        return bool(left.bra_cups & right.bra_cups)
+    if left.months is not None and right.months is not None:
+        return left.months[0] <= right.months[1] and right.months[0] <= left.months[1]
+    if left.years is not None and right.years is not None:
+        return left.years[0] <= right.years[1] and right.years[0] <= left.years[1]
+    if left.letters and right.letters:
+        return bool(left.letters & right.letters)
+    if _has_numeric(left) and _has_numeric(right):
+        return _numeric_compatible(left, right)
+    return True
+
+
+def size_subsumes_both(general: SizeSpec, left: SizeSpec, right: SizeSpec) -> bool:
+    """True when ``general`` is a range/composite size covering both ``left`` and ``right`` on a shared scale."""
+    if general.system != left.system or general.system != right.system:
+        return False
+    if general.letters and left.letters and right.letters:
+        if (general.letters & left.letters) and (general.letters & right.letters):
+            return True
+    if _has_numeric(general) and _has_numeric(left) and _has_numeric(right):
+        if _numeric_compatible(general, left) and _numeric_compatible(general, right):
+            return True
+    if general.months is not None and left.months is not None and right.months is not None:
+        if (
+            general.months[0] <= left.months[1]
+            and left.months[0] <= general.months[1]
+            and general.months[0] <= right.months[1]
+            and right.months[0] <= general.months[1]
+        ):
+            return True
+    if general.years is not None and left.years is not None and right.years is not None:
+        if (
+            general.years[0] <= left.years[1]
+            and left.years[0] <= general.years[1]
+            and general.years[0] <= right.years[1]
+            and right.years[0] <= general.years[1]
+        ):
+            return True
+    return False

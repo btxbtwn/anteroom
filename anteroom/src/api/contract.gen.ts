@@ -325,6 +325,16 @@ export interface DeleteConversationResult {
   deleted_photos: number;
 }
 
+/** One section available in the description formula builder. */
+export interface DescriptionFormulaBlock {
+  id: string;
+  label: string;
+  detail: string;
+  snippet: string;
+  default: boolean;
+  enabled: boolean;
+}
+
 /** Anteroom's own listing of the item on one marketplace. */
 export interface DirectRecord {
   /**
@@ -414,6 +424,7 @@ export interface Expense {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
   id: string;
   revision: number;
   accounting_type: "operating_expense" | "inventory_purchase" | "needs_review";
@@ -432,6 +443,7 @@ export interface ExpenseInput {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
 }
 
 export interface ExpenseUpdate {
@@ -446,6 +458,7 @@ export interface ExpenseUpdate {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
   expected_revision: number;
 }
 
@@ -541,6 +554,38 @@ export interface HomeToday {
   automation_actions: number;
 }
 
+/** All expense-linked label pools plus every label name available for picking. */
+export interface LabelCostsResponse {
+  pools: LabelPoolSummary[];
+  available_labels: string[];
+}
+
+/** Live cost-of-goods pool and return summary for one expense-linked label. */
+export interface LabelPoolSummary {
+  label: string;
+  key: string;
+  currency: string;
+  currencies: string[];
+  mixed_currencies: boolean;
+  expense_count: number;
+  total_spent_cents: number;
+  spent: number;
+  item_count: number;
+  total_units: number;
+  sold_units: number;
+  pooled_units: number;
+  overridden_units: number;
+  overridden_cost_cents: number;
+  remaining_pool_cents: number;
+  cost_per_unit: number | null;
+  pool_exceeded: boolean;
+  multi_label_item_count: number;
+  returned: number;
+  profit: number;
+  roi: number | null;
+  warnings: string[];
+}
+
 export interface ListRequest {
   revision_id: string;
   confirm?: boolean;
@@ -563,6 +608,32 @@ export interface ListingDocument {
   warnings?: Record<string, string>[];
   /** False for modern resale, which Send leaves off Etsy. */
   etsy_eligible?: boolean;
+}
+
+/** Seller's optional title and description formulas used for AI generation. */
+export interface ListingFormulas {
+  ok?: boolean;
+  title: string;
+  description: string;
+  /** True when the seller opted into a custom title formula; false uses the general title formula. */
+  title_enabled?: boolean;
+  /** True when the seller opted into a custom description formula; false uses the general description formula. */
+  description_enabled?: boolean;
+  default_title: string;
+  default_description: string;
+  default_blocks?: string[];
+  empty_description?: string;
+  custom_description?: boolean;
+  blocks?: DescriptionFormulaBlock[];
+}
+
+/** Partial update for custom title/description formulas and their opt-in flags. */
+export interface ListingFormulasUpdate {
+  title?: string | null;
+  description?: string | null;
+  blocks?: string[] | null;
+  title_enabled?: boolean | null;
+  description_enabled?: boolean | null;
 }
 
 /**

@@ -104,7 +104,7 @@ class WebSocketOriginTest(unittest.TestCase):
 
         self.assertTrue(_ws_origin_allowed("http://127.0.0.1:4318"))
         self.assertTrue(_ws_origin_allowed("http://127.0.0.1:5173"))
-        self.assertTrue(_ws_origin_allowed("chrome-extension://empinkdlhndpfoigoipbiiofaeepcheo"))
+        self.assertTrue(_ws_origin_allowed("chrome-extension://pdpgcemeaaldpbncpaejkoebenjfdofe"))
         self.assertFalse(_ws_origin_allowed("chrome-extension://abcdefghijklmnopabcdefghijklmnop"))
         self.assertFalse(_ws_origin_allowed("http://127.0.0.1.evil.example:4318"))
         self.assertFalse(_ws_origin_allowed("http://localhost.evil.example:4318"))
@@ -143,20 +143,21 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertIn("photos", fields)
         self.assertFalse(result.can_send)
 
-    def test_title_too_long_and_wrong_formula(self):
+    def test_title_too_long_blocks_but_custom_wording_does_not(self):
+        from anteroom.services.validation import _title_follows_formula
+
         listing = dict(VALID_LISTING)
         listing["title"] = "x" * 81
         result = validate_listing(listing, 5, selected_marketplaces=["ebay", "poshmark", "mercari", "depop"])
         self.assertTrue(any("80" in err["message"] for err in result.errors if err["field"] == "title"))
         listing["title"] = "Hello World Shirt"
         result = validate_listing(listing, 5, selected_marketplaces=["ebay", "poshmark", "mercari", "depop"])
-        self.assertTrue(
-            any("brand size vibe" in err["message"].lower() for err in result.errors if err["field"] == "title"),
-            result.errors,
-        )
+        self.assertFalse([err for err in result.errors if err["field"] == "title"], result.errors)
+        self.assertFalse(_title_follows_formula("Hello World Shirt", listing["brand"], listing["size"]))
 
     def test_title_formula_matches_complete_multiword_size_after_brand(self):
-        listing = {**VALID_LISTING, "brand": "Free People", "size": "IT 42"}
+        from anteroom.services.validation import _title_follows_formula
+
         for title, valid in (
             ("Free People IT 42 Bohemian Camisole Red Regular", True),
             ("Free People IT 44 Bohemian Camisole Red Regular", False),
@@ -165,18 +166,14 @@ class ValidationCasesTest(unittest.TestCase):
             ("Free People Bohemian Camisole Red Regular", False),
         ):
             with self.subTest(title=title):
-                listing["title"] = title
-                result = validate_listing(listing, 5, selected_marketplaces=["ebay"])
-                title_errors = [err for err in result.errors if err["field"] == "title"]
-                self.assertEqual(not title_errors, valid, title_errors)
+                self.assertEqual(_title_follows_formula(title, "Free People", "IT 42"), valid)
 
     def test_title_formula_accepts_size_written_elsewhere_or_as_word_form(self):
-        listing = {**VALID_LISTING, "brand": "Example", "size": "L"}
+        from anteroom.services.validation import _title_follows_formula
+
         for title in ("Example Casual Pocket Tee Large Black Regular",
                       "Example Casual Pocket Tee Men’s L Black Regular"):
-            listing["title"] = title
-            result = validate_listing(listing, 5, selected_marketplaces=["ebay"])
-            assert not [err for err in result.errors if err["field"] == "title"]
+            self.assertTrue(_title_follows_formula(title, "Example", "L"))
 
     def test_modern_blouse_is_left_off_etsy_without_blocking_send(self):
         # Send leaves Etsy empty for modern resale, so Etsy's own fields

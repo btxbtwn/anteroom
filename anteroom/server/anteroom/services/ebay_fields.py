@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from anteroom.models.sizes import letter_size
 from anteroom.models.listing_values import (
     as_list,
     collapse_option,
@@ -14,6 +13,8 @@ from anteroom.models.listing_values import (
     normalized_option_key,
     text_value,
 )
+from anteroom.models.sizes import letter_size
+from anteroom.services.bottoms_sizes import WOMENS_NUMERIC
 
 # Size Type is only some categories' aspect; the live schema says where eBay needs it.
 REQUIRED_EBAY_KEYS = ("type", "department", "size", "brand")
@@ -491,6 +492,10 @@ def flatten_ebay_specifics(listing: dict) -> bool:
             flat[name] = merged or held
     listing["ebay_specifics"] = flat
     return True
+
+
+def is_tagged_jeans_size(category_id: str, size: str) -> bool:
+    return category_id == "11554" and size in WOMENS_NUMERIC  # eBay US Women's Jeans
 
 
 def ebay_size_for_type(size: Any, size_type: Any) -> str:
