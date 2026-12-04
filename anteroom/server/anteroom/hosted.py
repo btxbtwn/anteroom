@@ -20,6 +20,7 @@ from pathlib import Path
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from functools import partial
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Request
@@ -471,6 +472,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                     )
 
                 for serve, name in jobs:
+                    if serve is None:
+                        continue
                     loop = BackgroundLoop(name)
                     loop.run(serve()).add_done_callback(lambda done, name=name: watch_scheduler(done, name))
                     loops.append(loop)
@@ -514,7 +517,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                     handler(exc)
 
             worker.add_done_callback(_watch_worker)
-            jobs = [
+            sender = hosted_seller_email.available_sender()
+            email_job = partial(hosted_seller_email.serve, engine, sender) if sender is not None else None
+            starts[process_handoff.LEASE] = scheduler_set([
                 # Automations still submit regenerations through the same durable queue.
                 (lambda: hosted_automation_scheduler.serve(engine), 'anteroom-automations'),
                 (lambda: hosted_offer_scheduler.serve(engine), 'anteroom-offers'),
@@ -526,10 +531,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
-            ]
-            if sender := hosted_seller_email.available_sender():
-                jobs.append((lambda: hosted_seller_email.serve(engine, sender), 'anteroom-seller-email'))
-            starts[process_handoff.LEASE] = scheduler_set(jobs)
+                (email_job, 'anteroom-seller-email'),
+            ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
             from anteroom.services import hosted_promotion_scheduler, hosted_sale_checks
             # These act in sellers' Chrome tabs, which connect to the web
