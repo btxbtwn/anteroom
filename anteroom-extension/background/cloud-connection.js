@@ -20,6 +20,34 @@
   // `marketplace.signed_approvals` of Bridges 0.2.56 to 0.2.67, which the server drops later.
   const RELAY_CAPABILITIES = ['marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts', 'marketplace.signed_commands', 'marketplace.cloud_connect'];
 
+  function isHostedOrigin(value) {
+    try { return new URL(value).origin === ORIGIN; } catch { return false; }
+  }
+
+  async function reinjectCloudTabs(api) {
+    if (!api?.tabs?.query || !api?.scripting?.executeScript) return 0;
+    let tabs;
+    try {
+      tabs = await api.tabs.query({ url: `${ORIGIN}/*` });
+    } catch {
+      return 0;
+    }
+    let injected = 0;
+    for (const tab of Array.isArray(tabs) ? tabs : []) {
+      if (!Number.isInteger(tab?.id) || !isHostedOrigin(tab.url)) continue;
+      try {
+        await api.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: false },
+          files: ['cloud-marketplace-protocol.js', 'content-scripts/cloud-connection.js'],
+        });
+        injected += 1;
+      } catch {
+        // Tab closed, navigated away, or discarded mid-injection; keep going for the rest.
+      }
+    }
+    return injected;
+  }
+
   function isMarketplaceCookieDomain(domain, root) {
     const clean = String(domain || '').trim().toLowerCase().replace(/^\./, '');
     return clean === root || clean.endsWith(`.${root}`);
@@ -77,7 +105,7 @@
       tail = result.catch(() => {});
       return result;
     };
-    const site = value => { try { return new URL(value).origin === ORIGIN; } catch { return false; } };
+    const site = isHostedOrigin;
     const popup = sender => sender.id === api.runtime.id && typeof sender.url === 'string'
       && sender.url.split('#')[0] === api.runtime.getURL('cloud-connect.html');
     const sessionPopup = sender => sender.id === api.runtime.id && typeof sender.url === 'string'
@@ -399,7 +427,7 @@
       }),
     };
   }
-  if (typeof module !== 'undefined') module.exports = { createCloudConnection, defaultUploadCloudSession, ORIGIN, RELAY_CAPABILITIES };
+  if (typeof module !== 'undefined') module.exports = { createCloudConnection, defaultUploadCloudSession, reinjectCloudTabs, ORIGIN, RELAY_CAPABILITIES };
   else {
     const bridge = createCloudConnection(chrome, { readForm: readCloudPoshmarkForm, runCommand: runCloudMarketplaceCommand,
       verifyApproval: CloudApprovals.createApprovalVerifier(chrome).verify });
@@ -407,6 +435,11 @@
       if (message?.type !== 'cloud.connection') return;
       bridge.handle(message, sender).then(reply).catch(() => reply({ ok: false }));
       return true;
+    });
+    chrome.runtime.onInstalled?.addListener?.(details => {
+      if (details?.reason === 'install' || details?.reason === 'update') {
+        void reinjectCloudTabs(chrome).catch(() => {});
+      }
     });
     chrome.tabs.onRemoved.addListener(id => { void bridge.clear(id).catch(() => {}); });
     chrome.tabs.onUpdated.addListener((id, change) => { void bridge.navigated(id, change).catch(() => {}); });
