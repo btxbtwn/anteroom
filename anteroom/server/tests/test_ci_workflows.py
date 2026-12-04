@@ -193,6 +193,27 @@ def test_pushes_to_main_never_cancel_each_others_ci() -> None:
 def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     triggers = workflow("ci.yml")["on"]["pull_request"]["types"]
     assert set(triggers) == {"opened", "synchronize", "reopened", "auto_merge_enabled"}
+    assert "merge_group" in workflow("ci.yml")["on"]
+
+
+def test_conflict_autofix_skips_version_release_commits() -> None:
+    dispatch = workflow("claude-conflict-autofix.yml")["jobs"]["dispatch"]
+    assert "!startsWith(github.event.head_commit.message, 'Release Anteroom ')" in dispatch["if"]
+
+
+def test_queue_ready_prs_always_passes_boolean_handoff_variable(monkeypatch) -> None:
+    lane = _load_script("queue-ready-prs")
+    seen: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, **_kwargs):
+        seen.append(args)
+        return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}})
+
+    monkeypatch.setattr(lane, "gh", fake_gh)
+    assert lane.open_pull_requests("btxbtwn/anteroom") == []
+    assert lane.open_pull_requests("btxbtwn/anteroom", handoff=True) == []
+    assert "handoff=false" in seen[0]
+    assert "handoff=true" in seen[1]
 
 
 @pytest.mark.parametrize(
@@ -200,6 +221,7 @@ def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     [
         ("pull_request", "false", "quick", "Quick checks"),
         ("pull_request", "true", "full", "CI"),
+        ("merge_group", "false", "full", "CI"),
         ("push", "false", "full", "CI"),
         ("workflow_dispatch", "false", "full", "CI"),
     ],
