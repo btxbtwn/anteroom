@@ -20,11 +20,11 @@ BOB = str(uuid.uuid4())
 
 
 @pytest.fixture
-def seller_engine(migration_engine):  # noqa: F811 — imported pytest fixture
-    if migration_engine.dialect.name != "postgresql":
+def seller_engine(migrated_engine):
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL enforces hosted row security")
-    schema_migrations.ensure_schema(migration_engine)
-    with Session(migration_engine) as db:
+    schema_migrations.ensure_schema(migrated_engine)
+    with Session(migrated_engine) as db:
         db.add_all([
             Conversation(id="alice", title="Alice coat", user_id=ALICE),
             Conversation(id="bob", title="Bob coat", user_id=BOB),
@@ -36,7 +36,7 @@ def seller_engine(migration_engine):  # noqa: F811 — imported pytest fixture
             Message(id="bob-message", conversation_id="bob", role="user", text="Bob secret", user_id=BOB),
         ])
         db.commit()
-    return migration_engine
+    return migrated_engine
 
 
 def test_hosted_session_rejects_local_owner_and_sqlite():

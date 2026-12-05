@@ -231,9 +231,8 @@ def open_pull_requests(repo: str, *, handoff: bool = False) -> list[dict]:
     found: list[dict] = []
     cursor = None
     while True:
-        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
-        if handoff:
-            args += ["-F", "handoff=true"]
+        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"handoff={'true' if handoff else 'false'}"]
         if cursor:
             args += ["-f", f"cursor={cursor}"]
         page = json.loads(gh(*args))["data"]["repository"]["pullRequests"]
@@ -281,14 +280,16 @@ def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head,
         raise ValueError(f"{FULL} is {actions_checks[FULL]} in GitHub Actions")
 
 
-def verify_handoff_release(repo: str, main_sha: str, run_id: int) -> tuple[str, int]:
+def verify_handoff_release(
+    repo: str, main_sha: str, run_id: int, *, verified_skipped: set[tuple[int, int]] | None = None
+) -> tuple[str, int]:
     holds = api(repo, "issues?state=open&labels=production-hold&per_page=100")
     if len(holds) >= 100 or any("pull_request" not in item for item in holds):
         raise ValueError("production is held or its hold state could not be confirmed")
-    run = latest_hosted_run(repo, run_id)
-    if (run["event"], run["head_branch"], run["status"], run["conclusion"]) != (
-        "workflow_run", "main", "completed", "success",
-    ):
+    run = latest_hosted_run(repo, run_id, verified_skipped=verified_skipped)
+    if run["event"] not in {"workflow_run", "schedule"} or (
+        run["head_branch"], run["status"], run["conclusion"],
+    ) != ("main", "completed", "success"):
         raise ValueError("normal hosted rollout has not succeeded")
     jobs = api(repo, f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
     deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]
@@ -323,11 +324,63 @@ def verify_handoff_release(repo: str, main_sha: str, run_id: int) -> tuple[str, 
     return version, run["run_attempt"]
 
 
-def latest_hosted_run(repo: str, run_id: int) -> dict:
-    runs = api(repo, "actions/workflows/deploy-hosted.yml/runs?branch=main&per_page=1")["workflow_runs"]
-    if len(runs) != 1 or runs[0]["id"] != run_id:
+def _is_skipped_gate_run(repo: str, run: dict) -> bool:
+    """Whether a newer completed automatic run skipped at the gate without touching production."""
+    if run.get("event") not in {"workflow_run", "schedule"} or (
+        run.get("head_branch"), run.get("status"), run.get("conclusion"),
+    ) != ("main", "completed", "success"):
+        return False
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]
+    if jobs["total_count"] != len(jobs["jobs"]) or len(deploys) != 1 or deploys[0]["conclusion"] != "success":
+        return False
+    conclusions = {step["name"]: step["conclusion"] for step in deploys[0].get("steps") or []}
+    return all(conclusions.get(step) == "skipped" for step in RELEASE_STEPS)
+
+
+HOSTED_RUNS_PAGE = 100
+HOSTED_RUNS_PAGES = 6
+
+
+def latest_hosted_run(
+    repo: str,
+    run_id: int,
+    *,
+    page_size: int = HOSTED_RUNS_PAGE,
+    pages: int = HOSTED_RUNS_PAGES,
+    verified_skipped: set[tuple[int, int]] | None = None,
+) -> dict:
+    newer: list[dict] = []
+    target: dict | None = None
+    for page in range(1, pages + 1):
+        suffix = f"&page={page}" if page > 1 else ""
+        runs = api(
+            repo, f"actions/workflows/deploy-hosted.yml/runs?branch=main&per_page={page_size}{suffix}"
+        )["workflow_runs"]
+        for run in runs:
+            if run["id"] == run_id:
+                target = run
+                break
+            newer.append(run)
+        if target is not None or len(runs) < page_size:
+            break
+    if target is None:
         raise ValueError("selected release is missing or a newer hosted run exists")
-    return runs[0]
+    for run in newer:
+        key = (int(run["id"]), int(run["run_attempt"]))
+        if (
+            verified_skipped is not None
+            and key in verified_skipped
+            and run.get("event") in {"workflow_run", "schedule"}
+            and (run.get("head_branch"), run.get("status"), run.get("conclusion"))
+            == ("main", "completed", "success")
+        ):
+            continue
+        if not _is_skipped_gate_run(repo, run):
+            raise ValueError("selected release is missing or a newer hosted run exists")
+        if verified_skipped is not None:
+            verified_skipped.add(key)
+    return target
 
 
 def dry_run_handoff(args, revision_parents) -> int:
@@ -336,12 +389,15 @@ def dry_run_handoff(args, revision_parents) -> int:
         main_head = head_revision(Path(args.versions)) if main_sha == checkout_commit() else None
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
                                  main_head, revision_parents)
-        version, attempt = verify_handoff_release(args.repo, main_sha, args.release_run)
+        verified_skipped: set[tuple[int, int]] = set()
+        version, attempt = verify_handoff_release(
+            args.repo, main_sha, args.release_run, verified_skipped=verified_skipped
+        )
         verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
                                  main_head, revision_parents)
         if api(args.repo, "commits/main")["sha"] != main_sha:
             raise ValueError("main moved during the check")
-        live_run = latest_hosted_run(args.repo, args.release_run)
+        live_run = latest_hosted_run(args.repo, args.release_run, verified_skipped=verified_skipped)
         if (live_run["run_attempt"], live_run["status"], live_run["conclusion"]) != (attempt, "completed", "success"):
             raise ValueError("the hosted attempt changed during the check")
     except subprocess.CalledProcessError as error:

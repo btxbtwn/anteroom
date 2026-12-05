@@ -4,7 +4,20 @@ const POSHMARK = 'https://poshmark.com';
 function poshmarkOrigin(region) {
   return region === 'CA' ? 'https://poshmark.ca' : POSHMARK;
 }
-const POSHMARK_QUERY = 'app_version=2.55&pm_version=2026.43.00';
+function poshmarkVersionConfig() {
+  const cfg = typeof pinnedBridgeConfig === 'function' ? pinnedBridgeConfig('poshmark') : null;
+  return cfg?.poshmark || {
+    app_version: '2.55',
+    offer_app_version: '5.04',
+    pm_version: '2026.43.00',
+    likes_pm_version: 'vue3.2026.43.00',
+  };
+}
+
+function poshmarkQuery() {
+  const { app_version: appVersion, pm_version: pmVersion } = poshmarkVersionConfig();
+  return `app_version=${appVersion}&pm_version=${pmVersion}`;
+}
 const POSHMARK_CONDITIONS = new Set(['nwt', 'uln', 'ug', 'uf']);
 const POSHMARK_STYLE_TAG = /^[A-Za-z0-9\-, ']{1,25}$/;
 
@@ -38,7 +51,7 @@ async function poshmarkCatalogDisplay(deadline, origin = POSHMARK, refresh = fal
 async function poshmarkStyleTags(deadline, origin = POSHMARK, refresh = false) {
   try {
     return await marketplaceCatalog(`poshmark:style_tags:${origin}`, async () => {
-      const { data } = await marketplaceFetch(`${origin}/vm-rest/meta/style_tags/top?${POSHMARK_QUERY}`, { marketplace: 'poshmark',
+      const { data } = await marketplaceFetch(`${origin}/vm-rest/meta/style_tags/top?${poshmarkQuery()}`, { marketplace: 'poshmark',
         step: 'style-tags', credentials: 'omit', headers: { Accept: 'application/json' }, deadline, timeoutMs: 10000 });
       return Array.isArray(data.data) ? data.data.map(String) : [];
     }, refresh);
@@ -70,7 +83,7 @@ async function poshmarkBrand(listing, deadline, origin = POSHMARK) {
   if (!wanted || /^(?:unbranded|no brand|none|other|n\/a)$/i.test(wanted)) return '';
   try {
     const brands = await marketplaceCatalog(`poshmark:brand:${origin}:${marketplaceNameKey(wanted)}`, async () => {
-      const { data } = await marketplaceFetch(`${origin}/vm-rest/searches/brands/suggested?query=${encodeURIComponent(wanted)}&count=10&${POSHMARK_QUERY}`,
+      const { data } = await marketplaceFetch(`${origin}/vm-rest/searches/brands/suggested?query=${encodeURIComponent(wanted)}&count=10&${poshmarkQuery()}`,
         { marketplace: 'poshmark', step: 'brand', credentials: 'omit', headers: { Accept: 'application/json' }, deadline, timeoutMs: 10000 });
       return Array.isArray(data.data) ? data.data : [];
     });
@@ -170,7 +183,7 @@ function poshmarkClient(deadline, csrf, origin = POSHMARK) {
   const client = { csrf };
   client.call = async (method, path, body, { step = 'request', what = 'the request', retry = method === 'GET', guard = true, timeoutMs = 25000, envelope = false } = {}) => {
     const multipart = body instanceof FormData;
-    const { data } = await marketplaceFetch(`${origin}${path}${path.includes('?') ? '&' : '?'}${POSHMARK_QUERY}`, {
+    const { data } = await marketplaceFetch(`${origin}${path}${path.includes('?') ? '&' : '?'}${poshmarkQuery()}`, {
       marketplace: 'poshmark', step, method, retry, guard, timeoutMs, deadline: guard ? deadline : Date.now() + timeoutMs,
       headers: { Accept: 'application/json', ...(method !== 'GET' && client.csrf ? { 'X-XSRF-TOKEN': client.csrf } : {}),
         ...(!multipart && method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) },

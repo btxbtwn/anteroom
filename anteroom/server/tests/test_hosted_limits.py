@@ -12,12 +12,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from test_hosted_drafts import BOB, headers
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import PROJECT_URL, jwks, signing_keys  # noqa: F401
 from anteroom.hosted import create_app
 from anteroom.services import hosted_context
 from anteroom.services.hosted_limits import SellerRateLimit, UploadSlots
-from anteroom.services import schema_migrations
 
 
 def test_one_sellers_slow_upload_does_not_block_another_seller():
@@ -88,11 +86,10 @@ def test_catalog_states_keep_only_recent_sellers(monkeypatch):
 
 
 def test_image_upload_holds_no_draft_lock_and_does_not_block_other_sellers(
-        migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+        migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted messages require Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
     objects = {}
@@ -124,7 +121,7 @@ def test_image_upload_holds_no_draft_lock_and_does_not_block_other_sellers(
         if collection_id == slow_draft:
             # Another transaction can take the draft's row lock while Storage is slow.
             try:
-                with migration_engine.connect() as connection:
+                with migrated_engine.connect() as connection:
                     lock_free.append(connection.scalar(sa.text(
                         'SELECT id FROM conversations WHERE id = :id FOR UPDATE NOWAIT'), {'id': slow_draft}))
                     connection.rollback()
@@ -166,11 +163,10 @@ def test_image_upload_holds_no_draft_lock_and_does_not_block_other_sellers(
         assert result['slow'].status_code == 200, result['slow'].text
 
 
-def test_generation_submissions_are_rate_limited_per_seller(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+def test_generation_submissions_are_rate_limited_per_seller(migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted generation requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     with TestClient(create_app(PROJECT_URL)) as client:
         client.app.state.submission_limit = SellerRateLimit(burst=1, per_second=0.001)
@@ -290,11 +286,10 @@ def test_upload_slots_reads_env_override(monkeypatch):
     assert slots._total._value == 6
 
 
-def test_draft_photo_upload_uses_per_seller_upload_slots(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+def test_draft_photo_upload_uses_per_seller_upload_slots(migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted draft photo upload requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
 
     objects = {}
 

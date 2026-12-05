@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from anteroom.routes import jobs
-from anteroom.services import extension_connection
+from anteroom.services import extension_connection, process_handoff
 from anteroom.services.device_routes import claim, lookup, replay_instance
 from anteroom.services.hosted_browser_relay import WAIT_S, relay_for
 from anteroom.services.hosted_limits import bounded_route_class
@@ -53,6 +53,8 @@ async def next_command(capabilities: str = Query('', max_length=400)):
     """The next command for this seller's Chrome. Waits up to 20 seconds; 204 when there is none."""
     if pinned := await asyncio.to_thread(_pinned, claim_route=True):
         return pinned
+    if process_handoff.draining():
+        return Response(status_code=204)
     message = await _relay().next_message({item for item in capabilities.split(',') if item}, WAIT_S)
     return message if message is not None else Response(status_code=204)
 

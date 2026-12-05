@@ -5,11 +5,9 @@ import threading
 from datetime import datetime, timedelta
 
 import pytest
-from alembic import command
 from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 # Load every app module up front, as the running app does: a module imported lazily
 # inside a worker thread registers Session listeners while the other thread commits.
 import anteroom.main  # noqa: F401
@@ -17,15 +15,13 @@ from anteroom.models.automation import DraftScheduleCadence
 from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.listing import Listing
 from anteroom.services import draft_scheduling
-from anteroom.services.schema_migrations import alembic_config
 
 
 @pytest.fixture
-def pg_engine(migration_engine):  # noqa: F811
-    if migration_engine.dialect.name != "postgresql":
+def pg_engine(migrated_engine):
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("Requires real PostgreSQL row locks")
-    command.upgrade(alembic_config(migration_engine.url.render_as_string(hide_password=False)), "head")
-    return migration_engine
+    return migrated_engine
 
 
 def _seed_cadence_drafts(engine, count: int) -> list[str]:
