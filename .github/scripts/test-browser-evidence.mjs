@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
-import { executionNode, rerunGuidance, verifyProjectEvidence } from "./browser-project-evidence.mjs";
+import { executionNode, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
+import { mergeShardEvidence, PROJECT_PORTS } from "./run-browser-project.mjs";
 import { spawnSync } from "node:child_process";
 import {
-  BROWSER_REGRESSION,
+  BROWSER_REGRESSIONS,
   buildVerificationInventory,
-  regressionIdentity,
+  regressionIdentities,
+  regressionKey,
   verifyCollections,
 } from "./verify-browser-evidence.mjs";
 
@@ -40,12 +42,14 @@ function projectEvidence() {
   return ["desktop", "phone", "phone-webkit"].map((project, index) => {
     const key = Buffer.alloc(32, index + 1);
     const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-    const full = ["desktop", "phone", "phone-webkit"].map((name) => ({
-      id: hash("case", name), file: hash("file", BROWSER_REGRESSION.relativeFile), project: name,
-      spec: hash("spec", `${name}\0${BROWSER_REGRESSION.relativeFile}\0${BROWSER_REGRESSION.title}`),
+    // Every project lists every corrected case in its own key's namespace.
+    const full = BROWSER_REGRESSIONS.map((regression) => ({
+      id: hash("case", `${regression.project}/${regression.relativeFile}`),
+      file: hash("file", regression.relativeFile), project: regression.project,
+      spec: hash("spec", `${regression.project}\0${regression.relativeFile}\0${regression.title}`),
       expected: "passed", attempts: [],
     }));
-    return { metadata: { ...metadata, project, regression: regressionIdentity(key) }, full,
+    return { metadata: { ...metadata, project, regressions: regressionIdentities(key, project) }, full,
       cases: full.filter((row) => row.project === project).map((row) => ({ ...row, attempts: [attempt("passed")] })) };
   });
 }
@@ -55,30 +59,75 @@ test("three independent private namespaces preserve exact union and verification
   assert.notEqual(records[0].full[0].id, records[1].full[0].id);
   const expected = { ...records[0].metadata };
   delete expected.project;
-  delete expected.regression;
+  delete expected.regressions;
   const { full: complete, collections, counts } = verifyProjectEvidence(records, expected, "success");
-  assert.equal(complete.length, 3);
-  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 1]);
+  assert.equal(complete.length, BROWSER_REGRESSIONS.length);
+  assert.deepEqual(counts["phone-webkit"].shardCounts, [0, 0, 3]);
   const receipt = buildVerificationInventory(complete, collections, {
-    regression: records[2].metadata.regression, target: expected.sha, tree: expected.tree,
+    regressions: records.flatMap(({ metadata }) => metadata.regressions), target: expected.sha, tree: expected.tree,
     ciBlob: expected.workflowBlob, runId: expected.run, attempt: expected.attempt,
-    regressionFileBlob: "0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9",
   });
-  assert.equal(receipt.cases[2].shard, 3);
+  assert.equal(receipt.schema, 2);
+  assert.equal(receipt.cases.at(-1).shard, 3);
   assert.equal(receipt.target, expected.sha);
+  // Both engines: Chromium (desktop, phone) and WebKit (phone-webkit) each prove their own cases.
+  assert.deepEqual(receipt.regressions.map(({ project }) => project).sort(),
+    ["desktop", "phone", "phone", "phone-webkit", "phone-webkit", "phone-webkit"]);
+  // A runner's metadata cannot carry another project's case, even with a matching hash.
+  const tampered = projectEvidence();
+  tampered[1].metadata.regressions.push(tampered[2].metadata.regressions[0]);
+  tampered[2].metadata.regressions.shift();
+  assert.throws(() => verifyProjectEvidence(tampered, expected, "success"), /another project/);
+  // One project cannot vouch for another project's case.
+  const borrowed = records.flatMap(({ metadata }) => metadata.regressions)
+    .map((regression) => regression.project === "phone-webkit" ? { ...regression, project: "phone" } : regression);
+  assert.throws(() => buildVerificationInventory(complete, collections, {
+    regressions: borrowed, target: expected.sha, tree: expected.tree,
+    ciBlob: expected.workflowBlob, runId: expected.run, attempt: expected.attempt,
+  }));
 });
 
 test("aggregate runtime drift does not change the vetted execution runtime", () => {
   const records = projectEvidence();
   const expected = { ...records[0].metadata, node: "v22.23.6", imageVersion: "next-image", imageOS: "ubuntu28", arch: "arm64" };
   delete expected.project;
-  delete expected.regression;
-  assert.equal(verifyProjectEvidence(records, expected, "success").full.length, 3);
+  delete expected.regressions;
+  assert.equal(verifyProjectEvidence(records, expected, "success").full.length, BROWSER_REGRESSIONS.length);
   for (const [field, value] of [["node", "v22.23.6"], ["arch", "arm64"], ["imageOS", "ubuntu28"]]) {
     const unvetted = projectEvidence();
     for (const record of unvetted) record.metadata[field] = value;
     assert.throws(() => verifyProjectEvidence(unvetted, expected, "success"), /unvetted/);
   }
+});
+
+test("single-VM provenance rejects missing, mixed, invalid execution and altered source", () => {
+  const records = projectEvidence();
+  const execution = { id: "a".repeat(64), runner: "b".repeat(64), job: singleVmJob,
+    python: "Python 3.12.12", browsers: { chromium: "142.0.1", webkit: "26.0" } };
+  for (const r of records) r.metadata.execution = structuredClone(execution);
+  const expected = { ...records[0].metadata };
+  for (const field of ["project", "regressions", "execution"]) delete expected[field];
+  assert.equal(verifySingleVmEvidence(records, expected, "success").full.length, BROWSER_REGRESSIONS.length);
+  const mutations = [
+    (r) => r.pop(),
+    (r) => { delete r[0].metadata.execution; },
+    (r) => { r[1].metadata.execution.id = "c".repeat(64); },
+    (r) => { r[1].metadata.execution.runner = "c".repeat(64); },
+    (r) => { for (const row of r) row.metadata.execution.job = "other-job"; },
+    (r) => { for (const row of r) row.metadata.execution.python = "Python 3.13.1"; },
+    (r) => { for (const row of r) row.metadata.execution.browsers.webkit = ""; },
+  ];
+  for (const key of ["sha", "tree", "workflowBlob", "run", "attempt", "npmLock", "pythonLock", "playwright", "imageVersion"]) {
+    mutations.push((r) => { r[1].metadata[key] = "changed"; });
+  }
+  for (const mutate of mutations) {
+    const altered = structuredClone(records); mutate(altered);
+    assert.throws(() => verifySingleVmEvidence(altered, expected, "success"));
+  }
+  for (const outcome of ["failure", "cancelled", "skipped", undefined]) {
+    assert.throws(() => verifySingleVmEvidence(records, expected, outcome));
+  }
+  assert.throws(() => verifySingleVmEvidence(projectEvidence(), expected, "success"));
 });
 
 test("CLI failures explain the same-attempt rerun requirement", () => {
@@ -106,7 +155,7 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
     const records = projectEvidence();
     const expected = { ...records[0].metadata };
     delete expected.project;
-    delete expected.regression;
+    delete expected.regressions;
     mutate(records);
     assert.throws(() => verifyProjectEvidence(records, expected, "success"));
   }
@@ -115,7 +164,7 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
   }
 });
 
-test("existing browser and required CI gates depend on the project matrix and preserve diagnostics", () => {
+test("stable gates depend on three-project execution and preserve all project diagnostics", () => {
   const text = readFileSync(new URL("../workflows/ci.yml", import.meta.url), "utf8");
   const gate = text.split("\n  studio-browser:\n")[1].split("\n  studio-code-health:")[0];
   assert.match(gate, /name: Studio browser tests \(\$\{\{ matrix.suite.name \}\}\)/);
@@ -127,20 +176,41 @@ test("existing browser and required CI gates depend on the project matrix and pr
   assert.match(gate, /pattern: sandbox-browser-project-\*-attempt-\$\{\{ github.run_attempt \}\}/);
   assert.doesNotMatch(gate, /^\s+(token|repository|run-id):/m);
   const matrix = text.split("\n  studio-browser-projects:\n")[1].split("\n  studio-browser-hosted:\n")[0];
+  assert.match(matrix, /name: Studio browser project \(\$\{\{ matrix.project \}\}\)/);
   assert.match(matrix, /project: \[desktop, phone, phone-webkit\]/);
+  assert.doesNotMatch(matrix, /continue-on-error:/);
   assert.ok(matrix.includes(`node-version: "${executionNode.slice(1)}"`));
-  assert.match(matrix, /fail-fast: false/);
   assert.match(matrix, /timeout-minutes: 40/);
-  assert.match(matrix, /sandbox-browser\/\*\.json/);
+  assert.match(matrix, /run-browser-project\.mjs "\$\{\{ matrix\.project \}\}" /);
+  assert.match(matrix, /sandbox-browser-project-\$\{\{ matrix\.project \}\}-attempt-/);
+  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix\.project \}\}/);
+  assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
+  assert.match(matrix, /vite build/);
+  assert.match(matrix, /ANTEROOM_SANDBOX_PREBUILT:\s*"1"/);
+  const runnerScript = readFileSync(new URL("./run-browser-project.mjs", import.meta.url), "utf8");
+  const apiPorts = [...runnerScript.matchAll(/api:\s*"(\d+)"/g)].map((m) => m[1]);
+  const webPorts = [...runnerScript.matchAll(/web:\s*"(\d+)"/g)].map((m) => m[1]);
+  assert.equal(apiPorts.length, 6);
+  assert.equal(new Set(apiPorts).size, 6);
+  assert.equal(webPorts.length, 6);
+  assert.equal(new Set(webPorts).size, 6);
+  for (const project of ["desktop", "phone", "phone-webkit"]) {
+    assert.equal(PROJECT_PORTS[project].length, 2);
+  }
+  assert.match(gate, /browser-project-evidence\.mjs verify "/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
-  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix.project \}\}/);
   assert.match(matrix, /if: always\(\)/);
   assert.match(matrix, /retention-days: 7/);
   const hosted = text.split("\n  studio-browser-hosted:\n")[1].split("\n  studio-browser:\n")[0];
   assert.match(hosted, /needs: changes/);
   assert.doesNotMatch(hosted, /needs:.*studio-browser-projects/);
-  assert.match(hosted, /run: npm run e2e:hosted/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=desktop/);
+  assert.match(hosted, /npm run e2e:hosted -- --project=phone/);
+  const hostedApiPorts = [...hosted.matchAll(/ANTEROOM_PORT=(\d+)/g)].map((m) => m[1]);
+  const hostedWebPorts = [...hosted.matchAll(/ANTEROOM_WEB_PORT=(\d+)/g)].map((m) => m[1]);
+  assert.equal(new Set(hostedApiPorts).size, 2);
+  assert.equal(new Set(hostedWebPorts).size, 2);
 });
 
 test("rejects missing, duplicated, foreign or relabeled cases", () => {
@@ -209,79 +279,111 @@ test("reporter includes only hashes and approved attempt metadata", (t) => {
   }
 });
 
-test("verification inventory proves phone-webkit chatStreaming regression passed and fails closed on skip/mismatch", () => {
+test("verification inventory proves every corrected incident case passed first time and fails closed otherwise", () => {
   const key = Buffer.alloc(32, 7);
   const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-  const makeCase = (project, relFile, title, idSeed) => ({
-    id: hash("case", idSeed),
+  const makeCase = ({ project, relativeFile, title }, expected = "passed") => ({
+    id: hash("case", `${project}/${relativeFile}/${title}`),
     project,
-    file: hash("file", relFile),
-    spec: hash("spec", `${project}\0${relFile}\0${title}`),
-    expected: "passed",
+    file: hash("file", relativeFile),
+    spec: hash("spec", `${project}\0${relativeFile}\0${title}`),
+    expected,
     attempts: [],
   });
-  const baseFull = [
-    makeCase("desktop", "chatStreaming.e2e.ts", BROWSER_REGRESSION.title, "d-1"),
-    makeCase("phone", "chatStreaming.e2e.ts", BROWSER_REGRESSION.title, "p-1"),
-    makeCase("phone-webkit", BROWSER_REGRESSION.relativeFile, BROWSER_REGRESSION.title, "pw-1"),
-  ];
-  const baseFirst = [
-    { ...baseFull[0], attempts: [attempt("passed")] },
-    { ...baseFull[1], expected: "skipped", attempts: [attempt("skipped")] },
-  ];
-  const baseSecond = [
-    { ...baseFull[2], attempts: [attempt("passed")] },
-  ];
+  // The phone accessibility case is collected on desktop too, where it is skipped by design.
+  const desktopSkip = makeCase({ ...BROWSER_REGRESSIONS[3], project: "desktop" }, "skipped");
+  const baseFull = [...BROWSER_REGRESSIONS.map((regression) => makeCase(regression)), desktopSkip];
+  const run = (row) => ({ ...row, attempts: [attempt(row.expected)] });
+  const shard = (project, rows = baseFull) => rows.filter((row) => row.project === project).map(run);
+  const collections = (rows = baseFull) => ["desktop", "phone", "phone-webkit"].map((project) => shard(project, rows));
   const meta = {
-    regression: regressionIdentity(key),
+    regressions: ["desktop", "phone", "phone-webkit"].flatMap((project) => regressionIdentities(key, project)),
     target: "a".repeat(40),
     tree: "b".repeat(40),
     ciBlob: "c".repeat(40),
     runId: "42",
     attempt: "1",
-    regressionFileBlob: "0f040c3572c8c5a9c1e024c70be72dc11fcbc5f9",
   };
 
-  const payload = buildVerificationInventory(baseFull, [baseFirst, baseSecond], meta);
-  assert.equal(payload.schema, 1);
-  assert.equal(payload.regression_case_id, baseFull[2].id);
-  assert.equal(payload.regression_file, BROWSER_REGRESSION.repoFile);
-  assert.equal(payload.cases.length, 3);
-  assert.ok(!JSON.stringify(payload).includes(BROWSER_REGRESSION.title));
+  const payload = buildVerificationInventory(baseFull, collections(), meta);
+  assert.equal(payload.schema, 2);
+  assert.equal(payload.cases.length, BROWSER_REGRESSIONS.length + 1);
+  assert.deepEqual(payload.regressions.map(({ key_sha256 }) => key_sha256), BROWSER_REGRESSIONS.map(regressionKey).sort());
+  assert.deepEqual(new Set(payload.regressions.map(({ case_id }) => case_id)).size, BROWSER_REGRESSIONS.length);
+  assert.equal(BROWSER_REGRESSIONS.length, 6);
+  // The supplemental reload case is required in WebKit only, where it retried.
+  assert.deepEqual(BROWSER_REGRESSIONS.filter(({ relativeFile }) => relativeFile === "reloadMarketplaceFields.e2e.ts")
+    .map(({ project }) => project), ["phone-webkit"]);
+  // Titles and file names never leave the runner.
+  for (const { title, relativeFile } of BROWSER_REGRESSIONS) {
+    assert.ok(!JSON.stringify(payload).includes(title));
+    assert.ok(!JSON.stringify(payload).includes(relativeFile));
+  }
 
-  // Retried pass (failed attempt 0 then passed retry 1) must fail closed.
-  assert.throws(() => buildVerificationInventory(
-    baseFull,
-    [baseFirst,
-    [{ ...baseFull[2], attempts: [attempt("failed"), attempt("passed", 1)] }]],
-    meta,
-  ), /first attempt/);
+  // Each of the six cases, in either engine, fails closed when retried, skipped or absent.
+  for (const [index, regression] of BROWSER_REGRESSIONS.entries()) {
+    const target = baseFull[index];
+    const withCase = (replacement) => {
+      const rows = baseFull.map((row) => row.id === target.id ? replacement : row);
+      return ["desktop", "phone", "phone-webkit"].map((project) => rows.filter((row) => row.project === project)
+        .map((row) => row.attempts.length ? row : run(row)));
+    };
+    assert.throws(() => buildVerificationInventory(baseFull,
+      withCase({ ...target, attempts: [attempt("failed"), attempt("passed", 1)] }), meta), /first attempt/, regression.project);
+    assert.throws(() => buildVerificationInventory(baseFull,
+      withCase({ ...target, expected: "skipped", attempts: [attempt("skipped")] }), meta), /first attempt/);
+    const renamed = { ...makeCase({ ...regression, title: "other test" }), id: target.id };
+    assert.throws(() => buildVerificationInventory(
+      baseFull.map((row) => row.id === target.id ? renamed : row),
+      collections(baseFull.map((row) => row.id === target.id ? renamed : row)), meta), /exactly one case/);
+  }
 
-  // Skipped regression case must be rejected even when full collection passed.
-  assert.throws(() => buildVerificationInventory(
-    baseFull,
-    [baseFirst,
-    [{ ...baseFull[2], expected: "skipped", attempts: [attempt("skipped")] }]],
-    meta,
-  ), /first attempt/);
-
-  // Missing regression case (e.g., different title on phone-webkit) must be rejected.
-  const wrongTitle = makeCase("phone-webkit", BROWSER_REGRESSION.relativeFile, "other test", "pw-1");
-  assert.throws(() => buildVerificationInventory(
-    [baseFull[0], baseFull[1], wrongTitle],
-    [baseFirst,
-    [{ ...wrongTitle, attempts: [attempt("passed")] }]],
-    meta,
-  ));
-
-  // Missing spec hash or tampered provenance must be rejected.
+  // A missing, extra or malformed identity, missing spec hashes and bad provenance are rejected.
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, regressions: meta.regressions.slice(1) }));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(),
+    { ...meta, regressions: [...meta.regressions, meta.regressions[0]] }));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, regressions: null }));
   assert.throws(() => buildVerificationInventory(
     baseFull.map(({ spec: _s, ...rest }) => rest),
-    [baseFirst.map(({ spec: _s, ...rest }) => rest),
-    baseSecond.map(({ spec: _s, ...rest }) => rest)],
+    collections().map((rows) => rows.map(({ spec: _s, ...rest }) => rest)),
     meta,
   ));
-  assert.throws(() => regressionIdentity(Buffer.alloc(16, 1)));
-  assert.throws(() => buildVerificationInventory(baseFull, [baseFirst, baseSecond], { ...meta, regression: null }));
-  assert.throws(() => buildVerificationInventory(baseFull, [baseFirst, baseSecond], { ...meta, regressionFileBlob: "short" }));
+  assert.throws(() => regressionIdentities(Buffer.alloc(16, 1), "phone"));
+  assert.throws(() => regressionIdentities(key, "tablet"));
+  assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, target: "short" }));
+});
+
+test("mergeShardEvidence combines disjoint shard files into executed.json and removes temporary shard files", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-shards-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const s1 = join(dir, "executed-shard-1.json");
+  const s2 = join(dir, "executed-shard-2.json");
+  writeFileSync(s1, JSON.stringify([actual[0]]));
+  writeFileSync(s2, JSON.stringify([actual[1], actual[2]]));
+  const merged = mergeShardEvidence(dir, [s1, s2]);
+  assert.deepEqual(merged, actual);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "executed.json"), "utf8")), actual);
+  assert.equal(existsSync(s1), false);
+  assert.equal(existsSync(s2), false);
+
+  const dupDir = mkdtempSync(join(tmpdir(), "merge-shards-dup-"));
+  t.after(() => rmSync(dupDir, { recursive: true, force: true }));
+  const d1 = join(dupDir, "executed-shard-1.json");
+  const d2 = join(dupDir, "executed-shard-2.json");
+  writeFileSync(d1, JSON.stringify([actual[0]]));
+  writeFileSync(d2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(dupDir, [d1, d2]), /Duplicate or invalid case/);
+  assert.equal(existsSync(join(dupDir, "executed.json")), false);
+  assert.equal(existsSync(d1), false);
+  assert.equal(existsSync(d2), false);
+
+  const emptyDir = mkdtempSync(join(tmpdir(), "merge-shards-empty-"));
+  t.after(() => rmSync(emptyDir, { recursive: true, force: true }));
+  const e1 = join(emptyDir, "executed-shard-1.json");
+  const e2 = join(emptyDir, "executed-shard-2.json");
+  writeFileSync(e1, JSON.stringify([]));
+  writeFileSync(e2, JSON.stringify([actual[0]]));
+  assert.throws(() => mergeShardEvidence(emptyDir, [e1, e2]), /Empty or invalid shard evidence/);
+  assert.equal(existsSync(e1), false);
+  assert.equal(existsSync(e2), false);
 });

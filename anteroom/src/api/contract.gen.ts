@@ -424,6 +424,7 @@ export interface Expense {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
   id: string;
   revision: number;
   accounting_type: "operating_expense" | "inventory_purchase" | "needs_review";
@@ -442,6 +443,7 @@ export interface ExpenseInput {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
 }
 
 export interface ExpenseUpdate {
@@ -456,6 +458,7 @@ export interface ExpenseUpdate {
   distance_unit?: "mi" | "km" | null;
   mileage_rate_cents?: string | null;
   origin_destination?: string | null;
+  label?: string | null;
   expected_revision: number;
 }
 
@@ -549,6 +552,38 @@ export interface HomeToday {
   shares_sent: number;
   offers_sent: number;
   automation_actions: number;
+}
+
+/** All expense-linked label pools plus every label name available for picking. */
+export interface LabelCostsResponse {
+  pools: LabelPoolSummary[];
+  available_labels: string[];
+}
+
+/** Live cost-of-goods pool and return summary for one expense-linked label. */
+export interface LabelPoolSummary {
+  label: string;
+  key: string;
+  currency: string;
+  currencies: string[];
+  mixed_currencies: boolean;
+  expense_count: number;
+  total_spent_cents: number;
+  spent: number;
+  item_count: number;
+  total_units: number;
+  sold_units: number;
+  pooled_units: number;
+  overridden_units: number;
+  overridden_cost_cents: number;
+  remaining_pool_cents: number;
+  cost_per_unit: number | null;
+  pool_exceeded: boolean;
+  multi_label_item_count: number;
+  returned: number;
+  profit: number;
+  roi: number | null;
+  warnings: string[];
 }
 
 export interface ListRequest {
@@ -872,6 +907,12 @@ export interface Redaction {
 export interface ReportLine {
   label: string;
   amount_cents: number;
+}
+
+/** Reused Supabase Smart CDN signed URL negotiated by hosted photo routes. */
+export interface SignedPhotoUrlResponse {
+  url: string;
+  expires_in: number;
 }
 
 /** Clothing size from unsaved tag photos, never the shipping package size. */

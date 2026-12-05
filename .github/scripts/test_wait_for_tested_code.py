@@ -106,10 +106,60 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             ("rev-parse", self.target + "^{tree}"): self.tree,
             ("rev-parse", self.target + ":" + verification.WORKFLOW): self.wf_blob,
             ("rev-parse", self.target + ":.github/workflows/ci.yml"): self.ci_blob,
-            ("rev-parse", self.target + ":" + verification.BROWSER_REGRESSION_FILE): verification.BROWSER_REGRESSION_BLOB,
-            ("rev-parse", self.hist + ":" + verification.BROWSER_REGRESSION_FILE): verification.BROWSER_REGRESSION_BLOB,
             ("diff", "--name-only", "--no-renames", "-z", f"{self.prod}..{self.target}"): "",
             ("show", f"{self.prod}:vendoo-studio/VERSION"): "0.1.1011",
+        }
+        # A two-failure incident shaped like .github/recovery/incident-2617.json.
+        self.manifest_blob = "9" * 40
+        self.changed_path = "anteroom/server/tests/test_fixed.py"
+        self.required_nodeid = "server/tests/test_fixed.py::test_fixed"
+        self.browser_cases = [
+            {"cause": "B", "project": "desktop", "file": "anteroom/e2e/fixed.e2e.ts", "title": "fixed case"},
+            {"cause": "B", "project": "phone-webkit", "file": "anteroom/e2e/fixed.e2e.ts", "title": "fixed case"},
+        ]
+        cause = {"summary": "s", "fingerprints": ["f"], "correction": "c"}
+        self.failure_records = [
+            {"sha": self.hist, "pull_request": 1, "run_id": 501, "attempt": 1, "conclusion": "failure",
+             "causes": ["A", "D"], "jobs": [{"id": 5011, "name": "Studio backend Postgres (2/2)", "conclusion": "failure"},
+                                             {"id": 5012, "name": "CI", "conclusion": "failure"}]},
+            {"sha": self.second_hist, "pull_request": 2, "run_id": 502, "attempt": 1, "conclusion": "failure",
+             "causes": ["B", "C"], "jobs": [{"id": 5021, "name": "Studio code health", "conclusion": "failure"},
+                                             {"id": 5022, "name": "CI", "conclusion": "failure"}]},
+        ]
+        self.manifest = {
+            "schema": 1, "incident": "test", "repository": self.repo, "production_base": self.prod,
+            "final_correction": self.corr,
+            "corrections": [{"cause": "A", "sha": self.corr, "pull_request": 3}],
+            "causes": {name: dict(cause) for name in verification.INCIDENT_CAUSES},
+            "failures": self.failure_records,
+            "changed_files": [{"path": self.changed_path, "kind": "test", "cause": "A", "red_sha": self.hist,
+                               "red_blob": "a" * 40, "corrected_blob": "b" * 40,
+                               "statement": "Assertion replaced."}],
+            "required_pytest": [{"cause": "A", "database": db, "nodeid": self.required_nodeid}
+                                for db in ("sqlite", "postgres")],
+            "required_browser": self.browser_cases,
+            "supplemental_browser": [],
+            "not_evidenced": ["The earlier assertion has not passed on any commit."],
+        }
+        self._publish_manifest()
+        self.git_values.update({
+            ("rev-parse", f"{self.target}:{verification.INCIDENT_MANIFEST}"): self.manifest_blob,
+            ("rev-parse", f"{self.hist}:{self.changed_path}"): "a" * 40,
+            ("rev-parse", f"{self.corr}:{self.changed_path}"): "b" * 40,
+            ("rev-parse", f"{self.target}:{self.changed_path}"): "b" * 40,
+        })
+        self.failure_jobs = {
+            record["run_id"]: [
+                *({**job, "run_id": record["run_id"], "status": "completed"} for job in record["jobs"]),
+                {"id": record["run_id"] * 10 + 9, "run_id": record["run_id"], "name": "Repo checks",
+                 "status": "completed", "conclusion": "success"},
+            ]
+            for record in self.failure_records
+        }
+        self.failure_runs = {
+            record["sha"]: {"id": record["run_id"], "run_attempt": 1, "head_sha": record["sha"], "head_branch": "main",
+                            "event": "push", "status": "completed", "conclusion": "failure"}
+            for record in self.failure_records
         }
 
         self.run = {
@@ -125,35 +175,14 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             "status": "completed",
             "conclusion": "success",
         }
-        self.source = {
-            "schema": 2,
-            "repository": self.repo,
-            "target": self.target,
-            "tree": self.tree,
-            "production_base": self.prod,
-            "production_base_is_live_verified": False,
-            "historical_failure": self.hist,
-            "correcting_merge": self.corr,
-            "browser_regression_file": verification.BROWSER_REGRESSION_FILE,
-            "browser_regression_blob": verification.BROWSER_REGRESSION_BLOB,
-            "span": self.span_to_target,
-            "native_changes": [],
-            "migration_changes": [],
-            "workflow": verification.WORKFLOW,
-            "workflow_blob": self.wf_blob,
-            "ci_blob": self.ci_blob,
-            "run_id": "42",
-            "attempt": "1",
-            "event": "workflow_dispatch",
-            "deployment_authorized": False,
-        }
+        self.source = verification.build_source(self.fake_git, self.target, self.prod, self.repo, "42", "1")
         self.jobs = [
             {"id": i, "run_id": 42, "name": name, "status": "completed", "conclusion": "success"}
             for i, name in enumerate(
                 ["prepare", *["checks / " + n for n in sorted(verification.CHECKS)], "evidence"], 1
             )
         ]
-        ids = [verification.digest(verification.REGRESSION), verification.digest("other-test")]
+        ids = [verification.digest(self.required_nodeid), verification.digest("other-test")]
         self.inventories = [
             {
                 **{k: self.source[k] for k in ("target", "tree", "run_id", "attempt")},
@@ -167,23 +196,25 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             for db in ("sqlite", "postgres")
             for group in (1, 2)
         ]
-        reg_case_id = verification.digest("pw-chat-streaming")
+        reg_case_id = verification.digest("pw-fixed-case")
         full_browser = [
-            {"id": verification.digest("d-1"), "project": "desktop", "file": verification.digest("chat"), "expected": "passed"},
-            {"id": verification.digest("p-1"), "project": "phone", "file": verification.digest("chat"), "expected": "passed"},
-            {"id": reg_case_id, "project": "phone-webkit", "file": verification.digest("chat"), "expected": "passed"},
+            {"id": verification.digest("d-1"), "project": "desktop", "file": verification.digest("fixed"), "expected": "passed"},
+            {"id": verification.digest("p-1"), "project": "phone", "file": verification.digest("fixed"), "expected": "passed"},
+            {"id": reg_case_id, "project": "phone-webkit", "file": verification.digest("fixed"), "expected": "passed"},
         ]
         self.browser_inventory = {
-            "schema": 1,
+            "schema": 2,
             "target": self.target,
             "tree": self.tree,
             "ci_blob": self.ci_blob,
             "run_id": "42",
             "attempt": "1",
-            "regression_file": verification.BROWSER_REGRESSION_FILE,
-            "regression_file_blob": verification.BROWSER_REGRESSION_BLOB,
-            "regression_key_sha256": verification.digest(verification.BROWSER_REGRESSION_KEY),
-            "regression_case_id": reg_case_id,
+            "regressions": [
+                {"key_sha256": verification.browser_key(self.browser_cases[0]), "project": "desktop",
+                 "case_id": full_browser[0]["id"]},
+                {"key_sha256": verification.browser_key(self.browser_cases[1]), "project": "phone-webkit",
+                 "case_id": reg_case_id},
+            ],
             "full": full_browser,
             "cases": [
                 {**full_browser[0], "shard": 1, "attempts": [{"status": "passed", "duration": 10, "retry": 0}]},
@@ -196,6 +227,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             "jobs": verification.validate_jobs(self.jobs, self.ci_blob, self.fake_git),
             "backend_inventory": verification.validate_inventory(self.inventories, self.source),
             "browser_inventory": verification.validate_browser_inventory(self.browser_inventory, self.source),
+            "failure_runs": verification.observe_failures(self.fake_fetch, self.source["failures"]),
             "scope": "all Linux CI components; native validation remains separate",
             "native_validation": "not performed; separate native impact assessment and pinned receipts required",
         }
@@ -226,8 +258,11 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             attempt=1,
             receipt_artifact_id=100,
             receipt_digest=self.artifacts[0]["digest"],
-            browser_regression_blob=verification.BROWSER_REGRESSION_BLOB,
+            incident_blob=self.manifest_blob,
         )
+
+    def _publish_manifest(self) -> None:
+        self.git_values[("cat-file", "blob", self.manifest_blob)] = json.dumps(self.manifest)
 
     def _add_artifact(self, ident: int, name: str, filename: str, payload: dict) -> None:
         raw = _archive(filename, payload)
@@ -261,6 +296,13 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
         if path.startswith("actions/runs/42/artifacts?"):
             return {"total_count": len(self.artifacts), "artifacts": copy.deepcopy(self.artifacts)}
+        for sha, run in self.failure_runs.items():
+            if path == f"actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100":
+                runs = run if isinstance(run, list) else [run]
+                return {"total_count": len(runs), "workflow_runs": copy.deepcopy(runs)}
+        for run_id, jobs in self.failure_jobs.items():
+            if path.startswith(f"actions/runs/{run_id}/attempts/"):
+                return {"total_count": len(jobs), "jobs": copy.deepcopy(jobs)}
         raise AssertionError(f"Unexpected API path: {path}")
 
     def test_committed_pin_matches_exact_documented_receipt(self):
@@ -270,49 +312,91 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         self.assertEqual(pin.repository, "btxbtwn/anteroom")
         self.assertEqual(pin.repository_id, 1183824317)
         self.assertEqual(pin.workflow_id, 422931456)
-        self.assertEqual(pin.target, "be0144a0f218d359c73ed33281f7ff9e5ef32a70")
-        self.assertEqual(pin.tree, "513a02d462217033f72b262b9df47263b8cf549b")
-        self.assertEqual(pin.production_base, "2334fe2f33b97ff6a9ec8aba6e256d71c86743c9")
+        self.assertEqual(pin.target, "3cd0f188aa6d0511f08fc3aedc86b4885a71183d")
+        self.assertEqual(pin.tree, "c93efcfca5e95377c4ecd5a29b613e1f59237690")
+        self.assertEqual(pin.production_base, "3804f48e9da24fbcb6c5473b257a5287285359db")
         self.assertEqual(pin.historical_failure, verification.HISTORICAL)
         self.assertEqual(pin.correcting_merge, verification.CORRECTED)
         self.assertEqual(pin.workflow_blob, "cc4a53b95a23bc4f02e3e1cb1c50ea672679ae94")
-        self.assertEqual(pin.ci_blob, "be450a74d6fdeb4d309b1156337e0d10397c4406")
-        self.assertEqual(pin.run_id, 46093755351)
+        self.assertEqual(pin.ci_blob, "c8069b6d59d93c78ad7a6e1bbcf695ae4be7fb4a")
+        self.assertEqual(pin.run_id, 46705397635)
         self.assertEqual(pin.attempt, 1)
-        self.assertEqual(pin.receipt_artifact_id, 15243004283)
+        self.assertEqual(pin.receipt_artifact_id, 15519472549)
         self.assertEqual(
             pin.receipt_digest,
-            "sha256:2a98eb5e6a9efd67a9c1ca20a5925b134c84390f0bce1415109d4d19762a095d",
+            "sha256:3f30949c5fd9d7e8bbcf354682ca7d25ecb7f74d40b98ec475033e353c1ab3e4",
         )
-        self.assertEqual(pin.browser_regression_blob, verification.BROWSER_REGRESSION_BLOB)
-        self.assertEqual(verification.HISTORICAL, "cc22db3fae820d52c3e1b61af209e19221fa9502")
-        self.assertEqual(verification.CORRECTED, "9c5df2f6d655f46313ba7218036deca1a75bf0c4")
-        self.assertEqual(self.committed_correction, "9c5df2f6d655f46313ba7218036deca1a75bf0c4")
-        self.assertEqual(self.committed_failures, {"cc22db3fae820d52c3e1b61af209e19221fa9502"})
+        # An incident pin: bound to the reviewed manifest, never to a single browser test.
+        self.assertEqual(pin.incident_blob, "f0c9c4369f3c34754b2045ccac0df4104b009780")
+        self.assertIsNone(pin.browser_regression_blob)
+        manifest_raw = (SCRIPTS_DIR.parent / "recovery" / "incident-2617.json").read_bytes()
+        self.assertEqual(
+            hashlib.sha1(b"blob " + str(len(manifest_raw)).encode() + b"\0" + manifest_raw).hexdigest(),
+            pin.incident_blob,
+        )
+        self.assertEqual(json.loads(manifest_raw)["production_base"], pin.production_base)
+        # The pin alone supersedes nothing: wrong repository, wrong recorded
+        # production commit or a commit outside the sixteen is refused before
+        # any receipt is read.
+        for repo, production, failed in (
+            ("other/project", pin.production_base, verification.HISTORICAL),
+            (pin.repository, None, verification.HISTORICAL),
+            (pin.repository, pin.target, verification.HISTORICAL),
+            (pin.repository, pin.production_base, pin.target),
+            (pin.repository, pin.production_base, pin.correcting_merge),
+        ):
+            eligible, _ = self.gate.checkpoint_eligible(repo, pin.target, production, failed, pin=pin)
+            self.assertFalse(eligible)
+
+    def test_committed_incident_matches_its_manifest(self):
+        manifest = verification.validate_incident(
+            json.loads((SCRIPTS_DIR.parent / "recovery" / "incident-2617.json").read_text(encoding="utf-8"))
+        )
+        shas = [failure["sha"] for failure in manifest["failures"]]
+        self.assertEqual(len(shas), 16)
+        self.assertEqual(self.committed_failures, frozenset(shas))
+        self.assertEqual(self.committed_correction, manifest["final_correction"])
+        self.assertEqual(verification.HISTORICAL, shas[0])
+        self.assertEqual(verification.HISTORICAL, "0818154ea8329f0ab3569de1db5cb4f9b40f0e41")
+        self.assertEqual(verification.CORRECTED, manifest["final_correction"])
+        self.assertEqual(verification.CORRECTED, "82e9e90fe094a9686b028e2a98d1e44fa62dd22d")
+        self.assertEqual(manifest["production_base"], "3804f48e" + manifest["production_base"][8:])
         self.assertEqual(
             self.gate.HISTORICAL_BASE_IMAGE_DIGEST,
-            "sha256:169925b25de2919256f7bb23e7dec2495b727daecb6b60417929cb69de4d241c",
+            "sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381",
         )
-        self.assertEqual(self.gate.HISTORICAL_BASE_DB_REVISION, "f1b4c8d2e930")
+        self.assertEqual(self.gate.HISTORICAL_BASE_DB_REVISION, "d2a6c81f3e57")
         self.assertEqual(self.gate.HISTORICAL_BASE_FLY_APP, "peaceful-meadowstone-6944")
+        # With no pin, every recorded failure is refused, whatever else is true.
+        for sha in shas:
+            eligible, reason = self.gate.checkpoint_eligible(
+                "btxbtwn/anteroom", sha, manifest["production_base"], sha, pin=None
+            )
+            self.assertFalse(eligible)
+            self.assertEqual(reason, "No recovery checkpoint is configured.")
 
     def test_old_schema1_or_prior_incident_receipt_cannot_be_reused(self):
         old_pair_pin = replace(
             self.pin,
             historical_failure="99c3b7003d1d79cfc20cea283bebde7e54572081",
             correcting_merge="afc3c2dbde647b59203c0b761c8c0dfb2b697264",
-            browser_regression_blob=None,
+            incident_blob=None,
         )
-        for bad_pin in (
-            old_pair_pin,
-            replace(self.pin, browser_regression_blob=None),
-            replace(self.pin, browser_regression_blob="f" * 40),
+        spent_schema2_pin = replace(
+            self.pin, incident_blob=None, browser_regression_blob=verification.BROWSER_REGRESSION_BLOB
+        )
+        for bad_pin, cheaply_refused in (
+            (old_pair_pin, True),
+            (spent_schema2_pin, True),
+            (replace(self.pin, incident_blob=None), True),
+            # A manifest other than the one Git holds at the target is caught by the full check.
+            (replace(self.pin, incident_blob="f" * 40), False),
         ):
             with self.subTest(bad_pin=bad_pin):
                 eligible, _ = self.gate.checkpoint_eligible(
                     self.repo, self.head, self.prod, self.hist, pin=bad_pin, git_fn=self.fake_git
                 )
-                self.assertFalse(eligible)
+                self.assertEqual(eligible, not cheaply_refused)
                 with self.assertRaises(ValueError):
                     self.gate.verify_historical_checkpoint(
                         self.repo,
@@ -327,7 +411,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                         live_version_fn=lambda _: "0.1.1011",
                     )
 
-        # A skipped or retried phone-webkit chatStreaming regression must also fail closed end-to-end.
+        # A skipped or retried corrected browser case must also fail closed end-to-end.
         for mutation in (
             {"expected": "skipped", "attempts": [{"status": "skipped", "duration": 0, "retry": 0}]},
             {
@@ -374,6 +458,73 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         self.assertEqual(report["target"], self.target)
         self.assertEqual(report["production_base"], self.prod)
         self.assertEqual(report["live_base_version"], "0.1.1011")
+
+    def _verify(self, failed_sha=None, pin=None):
+        return self.gate.verify_historical_checkpoint(
+            self.repo, self.head, self.prod, failed_sha or self.hist, pin=pin or self.pin,
+            health_url="https://myanteroom.com/api/health",
+            fetch=self.fake_fetch, download=self.downloads.__getitem__,
+            git_fn=self.fake_git, live_version_fn=lambda _: "0.1.1011",
+        )
+
+    def test_incident_receipt_covers_every_failure_and_says_what_it_does_not_show(self):
+        for failed in (self.hist, self.second_hist):
+            report = self._verify(failed)
+            self.assertEqual(report["incident_failures"], [self.hist, self.second_hist])
+            self.assertEqual([run["run_id"] for run in report["failure_runs"]], [501, 502])
+            self.assertEqual(report["not_evidenced"], ["The earlier assertion has not passed on any commit."])
+            self.assertEqual(report["changed_files"][0]["statement"], "Assertion replaced.")
+            self.assertEqual({case["project"] for case in report["browser_inventory"]["regressions"]},
+                             {"desktop", "phone-webkit"})
+            self.assertFalse(report["deployment_authorized"])
+
+    def test_incident_receipt_fails_closed_when_a_failed_commit_or_corrected_file_changed(self):
+        # A failed commit's CI was re-run after the receipt was reviewed.
+        self.failure_runs[self.second_hist]["run_attempt"] = 2
+        with self.assertRaisesRegex(ValueError, "no longer the recorded failed run"):
+            self._verify()
+        self.failure_runs[self.second_hist]["run_attempt"] = 1
+        # A re-run that turned it green is not accepted through the receipt either.
+        self.failure_runs[self.hist]["conclusion"] = "success"
+        with self.assertRaises(ValueError):
+            self._verify()
+        self.failure_runs[self.hist]["conclusion"] = "failure"
+        # A different set of failed jobs than the reviewed one.
+        self.failure_jobs[501][-1]["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "differ from the recorded ones"):
+            self._verify()
+        self.failure_jobs[501][-1]["conclusion"] = "success"
+        # The corrected test file at the verified target is not the reviewed one.
+        key = ("rev-parse", f"{self.target}:{self.changed_path}")
+        self.git_values[key] = "c" * 40
+        with self.assertRaisesRegex(ValueError, "reviewed corrected file"):
+            self._verify()
+        self.git_values[key] = "b" * 40
+        # The manifest in Git no longer lists the same failures as the receipt.
+        self.manifest["not_evidenced"] = ["Reworded after review."]
+        self._publish_manifest()
+        with self.assertRaisesRegex(ValueError, "Source artifact does not match"):
+            self._verify()
+        self.manifest["not_evidenced"] = ["The earlier assertion has not passed on any commit."]
+        self._publish_manifest()
+        self._verify()
+
+    def test_incident_receipt_must_be_about_exactly_the_gates_failures(self):
+        # The gate lists a failure the verified incident does not: nothing is superseded.
+        with patch.object(self.gate, "HISTORICAL_RECOVERY_FAILURES", frozenset({self.hist})):
+            with self.assertRaisesRegex(ValueError, "did not match the pinned checkpoint"):
+                self._verify()
+        with patch.object(self.gate, "HISTORICAL_RECOVERY_FAILURES",
+                          frozenset({self.hist, self.second_hist, self.before_hist})):
+            with self.assertRaises(ValueError):
+                self._verify()
+        # A commit outside the incident is never eligible, even with a valid receipt.
+        for other in (self.before_hist, self.post_merge):
+            eligible, reason = self.gate.checkpoint_eligible(
+                self.repo, self.head, self.prod, other, pin=self.pin, git_fn=self.fake_git
+            )
+            self.assertFalse(eligible)
+            self.assertIn("outside the diagnosed historical failures", reason)
 
     def test_wrong_sha_and_ancestry_mutations_fail_closed(self):
         # Cannot apply receipt to a different target SHA (e.g. post_merge or head).
@@ -543,6 +694,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 "run_id": 42,
                 "attempt": 1,
                 "receipt_artifact_id": 100,
+                "incident_failures": [self.hist, self.second_hist],
                 "live_base_version": "0.1.1011",
             }
 
@@ -925,6 +1077,303 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         self.assertIn('if [ "$RECOVERY_CHECKPOINT" != "true" ]; then', workflow_text)
         self.assertIn("--require-group app", workflow_text)
         self.assertIn("--require-group worker", workflow_text)
+
+
+class LiveReleaseReconcileTests(unittest.TestCase):
+    """A disposable release: nothing here reads GitHub, Fly, the database or a real seller."""
+
+    def setUp(self):
+        self.gate = _load_wait_gate()
+        self.base, self.commit, self.later = "1" * 40, "2" * 40, "3" * 40
+        self.release = self.gate.LiveRelease(
+            repository="example/project", commit=self.commit, version="0.1.7",
+            image_digest="sha256:" + "a" * 64, db_revision="abcdef012345", recorded_base=self.base,
+            rollout_run_id=900, rollout_attempt=1, rollout_job_id=901,
+        )
+        self.recorded = self.base
+        self.live_version = "0.1.7"
+        self.db_revision = "abcdef012345"
+        self.label = f"v0.1.7-{self.commit[:8]}"
+        self.machines = [
+            {"id": "web-1", "state": "started", "image_ref": {"tag": self.label, "digest": self.release.image_digest},
+             "config": {"metadata": {"fly_process_group": "app"}}},
+            {"id": "worker-1", "state": "started", "image_ref": {"tag": self.label, "digest": self.release.image_digest},
+             "config": {"metadata": {"fly_process_group": "worker"}}},
+        ]
+        self.run = {
+            "id": 900, "run_attempt": 1, "path": self.gate.DEPLOY_WORKFLOW_PATH, "event": "workflow_run",
+            "head_branch": "main", "head_sha": self.commit, "status": "completed", "conclusion": "failure",
+            "repository": {"full_name": "example/project"},
+        }
+        steps = [{"name": name, "conclusion": "success"} for name in (
+            "Set up job", *self.gate.ROLLOUT_STEPS_PASSED[:2], "Check deploy secrets",
+            "Reconcile live production base for recovery", *self.gate.ROLLOUT_STEPS_PASSED[2:])]
+        steps += [{"name": self.gate.ROLLOUT_STEP_FAILED, "conclusion": "failure"},
+                  {"name": self.gate.ROLLOUT_STEP_SKIPPED, "conclusion": "skipped"}]
+        self.jobs = [
+            {"id": 901, "name": self.gate.DEPLOY_JOB_NAME, "status": "completed", "conclusion": "failure", "steps": steps},
+            {"id": 902, "name": "Alert the hosted release owner", "status": "completed", "conclusion": "success", "steps": []},
+        ]
+        self.notes = [{"title": self.gate.DEPLOY_TARGET_TITLE, "message": self.commit},
+                      {"title": None, "message": "Process completed with exit code 1."}]
+        self.main = [self.later, self.commit, "4" * 40, self.base]
+        self.versions = {self.commit: "0.1.7"}
+        self.calls: list[str] = []
+
+    def fetch(self, path):
+        self.calls.append(path)
+        if path == "actions/runs/900":
+            return copy.deepcopy(self.run)
+        if path.startswith("actions/runs/900/attempts/1/jobs?"):
+            return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
+        if path == "check-runs/901/annotations":
+            return copy.deepcopy(self.notes)
+        raise AssertionError(f"Unexpected API path: {path}")
+
+    def git(self, *args):
+        if args == ("rev-list", "--first-parent", "origin/main"):
+            return "\n".join(self.main)
+        if args[0] == "show" and args[1].endswith(":anteroom/VERSION"):
+            sha = args[1].split(":")[0]
+            if sha in self.versions:
+                return self.versions[sha]
+            raise KeyError(args)
+        raise KeyError(args)
+
+    def reconcile(self, **overrides):
+        options = dict(
+            fly_app="peaceful-meadowstone-6944", health_url="https://example.test/api/health", release=self.release,
+            production_fn=lambda repo: self.recorded, fetch=self.fetch, git_fn=self.git,
+            live_version_fn=lambda url: self.live_version, fly_machines_fn=lambda app: copy.deepcopy(self.machines),
+            db_revision_fn=lambda cwd: self.db_revision,
+        )
+        options.update(overrides)
+        return self.gate.reconcile_live_release(options.pop("repo", "example/project"), **options)
+
+    def refused(self, message, **overrides):
+        with self.assertRaisesRegex(ValueError, message):
+            self.reconcile(**overrides)
+
+    def test_exact_live_release_is_verified_without_any_write(self):
+        summary = self.reconcile()
+        self.assertEqual(summary["state"], "verified")
+        self.assertEqual(summary["commit"], self.commit)
+        self.assertEqual(summary["fly_groups"], {"app": 1, "worker": 1})
+        self.assertEqual(summary["fly_label"], self.label)
+        self.assertEqual(summary["db_revision"], "abcdef012345")
+        # GET-shaped reads only: the run, its original attempt's jobs, and its notices.
+        self.assertEqual([call.split("?")[0] for call in self.calls],
+                         ["actions/runs/900", "actions/runs/900/attempts/1/jobs", "check-runs/901/annotations"])
+
+    def test_an_already_recorded_release_is_a_no_op(self):
+        self.recorded = self.commit
+        self.assertEqual(self.reconcile(), {"state": "recorded", "commit": self.commit})
+        # Nothing else is even read once the commit is recorded.
+        self.assertEqual(self.calls, [])
+
+    def test_identity_mismatches_are_refused(self):
+        self.refused("No live release reconciliation is configured", release=None)
+        self.refused("does not match the pinned repository", repo="other/project")
+        self.refused("does not match pinned app", fly_app="another-app")
+        for recorded in (None, self.later, "5" * 40):
+            self.recorded = recorded
+            self.refused("neither the pinned base")
+        self.recorded = self.base
+        self.live_version = "0.1.6"
+        self.refused("is not the pinned release")
+        self.live_version = "0.1.7"
+        self.db_revision = "000000000000"
+        self.refused("Alembic revision")
+        self.db_revision = "abcdef012345"
+        self.versions[self.commit] = "0.1.8"
+        self.refused("VERSION at the release commit")
+        self.versions[self.commit] = "0.1.7"
+        for main in ([self.later, self.base, self.commit], [self.later, self.base], [self.commit]):
+            saved, self.main = self.main, main
+            self.refused("must follow the recorded base")
+            self.main = saved
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def test_both_roles_must_run_the_exact_image_and_digest(self):
+        def with_machines(change, message="Live Fly Machines do not run the pinned release"):
+            saved = copy.deepcopy(self.machines)
+            change(self.machines)
+            self.refused(message)
+            self.machines = saved
+        with_machines(lambda m: m[1]["image_ref"].update(tag="v0.1.6-" + self.base[:8]))   # worker left behind
+        with_machines(lambda m: m[0]["image_ref"].update(digest="sha256:" + "b" * 64))     # same tag, other bytes
+        with_machines(lambda m: m[1].update(state="stopped"))
+        with_machines(lambda m: m.pop())                                                    # no worker at all
+        with_machines(lambda m: m.pop(0))                                                   # no web Machine
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def test_the_rollout_evidence_must_be_the_original_unchanged_attempt(self):
+        def with_run(message="not the recorded original attempt", **change):
+            saved = copy.deepcopy(self.run)
+            self.run.update(change)
+            self.refused(message)
+            self.run = saved
+        with_run(run_attempt=2)                      # someone re-ran the deploy
+        with_run(run_attempt=True)
+        with_run(conclusion="success")
+        with_run(status="in_progress")
+        with_run(head_sha=self.later)
+        with_run(head_branch="feature")
+        with_run(event="workflow_dispatch")
+        with_run(path=".github/workflows/other.yml")
+        with_run(repository={"full_name": "other/project"})
+
+        def with_steps(change, message="Rollout step"):
+            saved = copy.deepcopy(self.jobs)
+            change(self.jobs[0]["steps"])
+            self.refused(message)
+            self.jobs = saved
+        def conclude(name, conclusion):
+            return lambda steps: next(step for step in steps if step["name"] == name).update(conclusion=conclusion)
+        for name in self.gate.ROLLOUT_STEPS_PASSED:
+            with self.subTest(step=name):
+                with_steps(conclude(name, "failure"))
+                with_steps(conclude(name, "skipped"))
+                with_steps(lambda steps, name=name: steps.remove(next(s for s in steps if s["name"] == name)))
+        with_steps(conclude(self.gate.ROLLOUT_STEP_FAILED, "success"))   # the seller check did not fail
+        with_steps(conclude(self.gate.ROLLOUT_STEP_SKIPPED, "success"))  # a commit was already recorded
+        with_steps(lambda steps: steps.append({"name": "Apply pending migrations", "conclusion": "success"}))
+
+        saved = copy.deepcopy(self.jobs)
+        self.jobs[0]["id"] = 999
+        self.refused("recorded failed deploy job")
+        self.jobs = copy.deepcopy(saved)
+        self.jobs[0]["conclusion"] = "success"
+        self.refused("recorded failed deploy job")
+        self.jobs = saved
+
+        for notes in ([], [{"title": "Deploy target", "message": self.later}],
+                      [*self.notes, {"title": "Deploy target", "message": self.commit}],
+                      [*self.notes, {"title": "Deployed commit", "message": self.commit}]):
+            saved_notes, self.notes = self.notes, notes
+            self.refused("did not target exactly this commit")
+            self.notes = saved_notes
+        self.assertEqual(self.reconcile()["state"], "verified")
+
+    def _cli(self, phase, summary=None, error=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "github-output"
+            patches = [
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                patch.object(sys, "argv", ["gate", "--repo", "example/project", "--reconcile-live-release", phase,
+                                           "--fly-app", "peaceful-meadowstone-6944"]),
+                patch.object(self.gate, "reconcile_live_release",
+                             side_effect=error) if error else
+                patch.object(self.gate, "reconcile_live_release", return_value=summary),
+                patch("builtins.print"),
+            ]
+            for item in patches:
+                item.start()
+            try:
+                code = self.gate.main()
+            finally:
+                for item in reversed(patches):
+                    item.stop()
+            return code, output.read_text() if output.exists() else ""
+
+    def test_cli_records_only_after_both_checks_and_never_twice(self):
+        verified = {"state": "verified", "commit": self.commit, "version": "0.1.7", "fly_label": self.label,
+                    "fly_groups": {"app": 1, "worker": 1}, "fly_digest": self.release.image_digest,
+                    "db_revision": "abcdef012345"}
+        recorded = {"state": "recorded", "commit": self.commit}
+        self.assertEqual(self._cli("before-check", verified), (0, f"record=true\ncommit={self.commit}\n"))
+        # The re-check after the seller check writes nothing itself; the workflow step records.
+        self.assertEqual(self._cli("after-check", verified), (0, ""))
+        # Already recorded before starting: succeed, and tell the workflow to skip the seller check and the record.
+        self.assertEqual(self._cli("before-check", recorded), (0, "record=false\n"))
+        # Recorded by someone else between the two checks: fail instead of recording a second time.
+        self.assertEqual(self._cli("after-check", recorded), (1, ""))
+        for phase in ("before-check", "after-check"):
+            self.assertEqual(self._cli(phase, error=ValueError("Live production version drifted")), (1, ""))
+            self.assertEqual(self._cli(phase, error=KeyError("missing")), (1, ""))
+
+    def test_committed_live_release_names_the_exact_rollout(self):
+        release = self.gate.LIVE_RELEASE_RECONCILE
+        self.assertIsNotNone(release)
+        assert release is not None
+        self.assertEqual(release.repository, "btxbtwn/anteroom")
+        self.assertEqual(release.commit, "02c66928603d478bb2635a57c192fbe17fc2467b")
+        self.assertEqual(release.version, "0.1.1399")
+        self.assertEqual(release.image_digest,
+                         "sha256:1400a3864a76b21ec2ab81168b96c587858fb02e0008563617731b5aa48178aa")
+        self.assertEqual(release.db_revision, "5d83c1a9f4e2")
+        self.assertEqual(release.recorded_base, "3804f48e9da24fbcb6c5473b257a5287285359db")
+        self.assertEqual((release.rollout_run_id, release.rollout_attempt, release.rollout_job_id),
+                         (46719796281, 1, 142901766234))
+        # The base it supersedes is the one the recovery checkpoint was pinned to.
+        pin = self.gate.HISTORICAL_RECOVERY_CHECKPOINT
+        if pin is not None:
+            self.assertEqual(release.recorded_base, pin.production_base)
+
+    def test_reconcile_job_checks_identity_then_seller_then_identity_again_and_deploys_nothing(self):
+        text = (SCRIPTS_DIR.parent / "workflows" / "deploy-hosted.yml").read_text(encoding="utf-8")
+        start = text.index("\n  reconcile:\n")
+        job = text[start:text.index("\n  notify:\n")]
+        deploy_job = text[text.index("\n  deploy:\n"):start]
+        # Manual, from main only, in the deploy slot and the protected environment.
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release\n", job)
+        # It runs after this run's deploy job, so the two never wait for the deploy slot together.
+        self.assertIn("    needs: deploy\n", job)
+        self.assertLess(job.index('if [ "$GITHUB_REF" != "refs/heads/main" ]; then'), job.index("actions/checkout@"))
+        self.assertNotIn("always()", job)
+        # Its scripts come from the dispatched commit, with full history; never from a moving main.
+        self.assertIn("          ref: ${{ github.sha }}\n          fetch-depth: 0\n          persist-credentials: false\n", job)
+        self.assertNotIn("ref: main", job)
+        # The ordinary deploy job still starts from main and lets its gate choose.
+        self.assertEqual(deploy_job.count("          ref: main\n          fetch-depth: 0\n"), 1)
+        self.assertNotIn("github.sha }}\n          fetch-depth", deploy_job)
+        self.assertIn("group: deploy-hosted\n      cancel-in-progress: false", job)
+        self.assertIn("environment: production", job)
+        # The ordinary deploy job keeps its trigger condition exactly, and in this
+        # mode its gate step chooses nothing, so every later step of it skips.
+        self.assertIn(
+            "    if: >-\n      github.event_name == 'workflow_dispatch' ||\n"
+            "      github.event_name == 'schedule' ||\n"
+            "      (github.event.workflow_run.conclusion == 'success' &&\n"
+            "       github.event.workflow_run.event == 'push' &&\n"
+            "       github.event.workflow_run.head_branch == 'main' &&\n"
+            "       github.event.workflow_run.head_repository.full_name == github.repository)\n",
+            deploy_job,
+        )
+        gate_step = deploy_job[deploy_job.index("- name: Choose the newest tested commit on main"):
+                               deploy_job.index("- name: Wait for CI on the code being shipped")]
+        self.assertIn("RECONCILE_ONLY: ${{ inputs.reconcile_live_release }}", gate_step)
+        guard, gate = gate_step.index('if [ "$RECONCILE_ONLY" = "true" ]; then'), gate_step.index("deploy-gate.py --repo")
+        self.assertLess(guard, gate)
+        self.assertIn('echo "skip=true" >> "$GITHUB_OUTPUT"\n            exit 0\n          fi', gate_step)
+        # Every step after the gate still waits on that skip output, as before.
+        self.assertEqual(deploy_job.count("if: steps.gate.outputs.skip != 'true'"), 15)
+        self.assertEqual(deploy_job.count("steps.wait.outputs.deferred != 'true'"), 14)
+        # Nothing that builds, migrates, imports or rolls out.
+        for forbidden in ("flyctl deploy", "alembic", "category-trees", "deploy-gate.py", "--build-only", "--image"):
+            self.assertNotIn(forbidden, job.replace("--alembic-cwd anteroom", ""))
+        order = [job.index(marker) for marker in (
+            "--reconcile-live-release before-check",
+            "release_smoke.py\"",
+            "--reconcile-live-release after-check",
+            '"::notice title=Deployed commit::$COMMIT"',
+        )]
+        self.assertEqual(order, sorted(order))
+        # The seller check is the release's own copy, and every later step needs the first check's go-ahead.
+        self.assertIn('git archive "$COMMIT" deploy/fly/release_smoke.py deploy/fly/fly.toml', job)
+        # Exactly two files leave the release commit, each checked against Git's own object for it.
+        self.assertIn('test "$(git hash-object "$RUNNER_TEMP/release/$file")" = "$(git rev-parse "$COMMIT:$file")"', job)
+        self.assertNotIn("git checkout", job)
+        smoke_step = job[job.index("- name: Verify seller inventory and draft save"):
+                         job.index("- name: Prove production still runs the pinned release")]
+        # The seller check gets the seller's own credential and the public key, nothing else.
+        self.assertEqual(sorted(line.split(":")[0].strip() for line in smoke_step.splitlines() if "${{" in line),
+                         ["COMMIT", "HOSTED_SMOKE_ACCOUNT", "SUPABASE_PUBLISHABLE_KEY"])
+        self.assertEqual(job.count("if: steps.identity.outputs.record == 'true'"), 3)
+        self.assertEqual(job.count("${{ steps.identity.outputs.commit }}"), 2)
+        # Workflow permissions are unchanged and read-only.
+        self.assertIn("permissions:\n  contents: read\n  actions: read\n  checks: read\n", text)
+        self.assertNotIn("write", text[:text.index("\njobs:\n")])
 
 
 class WaitForTestedCodePushCoverageTests(unittest.TestCase):

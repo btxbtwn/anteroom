@@ -98,7 +98,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       "Settings → Connections shows **Connected** when it works. If it says offline or outdated, press **Connect Chrome** again.",
     ],
     hostedSteps: [
-      "Install **Anteroom Bridge** in desktop Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/empinkdlhndpfoigoipbiiofaeepcheo), then reload this page.",
+      "Install **Anteroom Bridge** in desktop Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe), then reload this page.",
       "Open the **Account** menu in the top-right corner and choose **Connect Anteroom Extension**, then approve the prompt in Chrome.",
       "Sign in to Poshmark, Mercari, or Depop in that same Chrome window. (eBay and Etsy connect directly in Settings → Connections without Chrome.)",
       "Keep an Anteroom tab open in Chrome whenever you want marketplace actions or automatic sale checks to run.",

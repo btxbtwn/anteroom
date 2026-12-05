@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -11,7 +11,7 @@ from anteroom.database import Base
 from anteroom.models.conversation import Conversation
 from anteroom.models.fill_log import FillLogEntry  # noqa: F401
 from anteroom.models.job import Job
-from anteroom.models.registry import FieldRegistry  # noqa: F401
+from anteroom.models.registry import FieldRegistry
 from anteroom.repositories.queries import JobRepo
 from anteroom.services.extension_connection import (
     ExtensionManager,
@@ -197,6 +197,47 @@ class PrepareListingSnapshotRetryTest(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
+
+    def test_snapshot_reads_learned_fields_and_choices_in_one_query(self):
+        from anteroom.services.job_snapshot import prepare_listing_snapshot
+        from anteroom.services.registry import MEN_TSHIRT_PATH, WOMEN_TOPS_PATH
+
+        self.db.add_all([
+            FieldRegistry(marketplace="depop", normalized_label="fabric weave"),
+            FieldRegistry(marketplace="depop", normalized_label="brand", known_options=["Sample Brand"]),
+            FieldRegistry(marketplace="depop", normalized_label="brand",
+                          category_path=MEN_TSHIRT_PATH, known_options=["Other"]),
+            FieldRegistry(marketplace="depop", normalized_label="collar style", category_path=MEN_TSHIRT_PATH),
+            FieldRegistry(marketplace="depop", normalized_label="neckline", category_path=WOMEN_TOPS_PATH),
+        ])
+        self.db.commit()
+        registry_queries = []
+
+        def record_query(_connection, _cursor, statement, *_args):
+            if "FROM field_registry" in statement:
+                registry_queries.append(statement)
+
+        engine = self.db.get_bind()
+        event.listen(engine, "before_cursor_execute", record_query)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", record_query)
+        with patch("anteroom.services.marketplaces.selected_fillable_platforms", return_value=["depop"]):
+            for index, path in enumerate((MEN_TSHIRT_PATH, None)):
+                with self.subTest(category_path=path):
+                    registry_queries.clear()
+                    listing = {"depop_specifics": {"brand": "Sample Brand"}}
+                    if path:
+                        listing["category_path"] = path
+                    snapshot = prepare_listing_snapshot(self.db, self.conv, listing)
+                    specifics = snapshot["depop_specifics"]
+                    self.assertEqual(specifics["fabricWeave"], "")
+                    self.assertEqual("collarStyle" in specifics, bool(path))
+                    self.assertNotIn("neckline", specifics)
+                    self.assertEqual(specifics["brand"], "Other" if path else "Sample Brand")
+                    # Cold read queries field_registry once (4-column projection); repeat reads hit the per-seller cache.
+                    self.assertEqual(len(registry_queries), 1 if index == 0 else 0, registry_queries)
+                    for stmt in registry_queries:
+                        self.assertNotIn("field_registry.known_selectors", stmt)
+                        self.assertNotIn("field_registry.observation_count", stmt)
 
     def test_retry_keeps_refined_mens_category_over_stale_override(self):
         import json

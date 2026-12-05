@@ -1401,3 +1401,49 @@ def set_listing_warnings(values: dict[str, object]) -> dict[str, bool]:
 
     update_settings(mutator)
     return get_listing_warnings()
+
+
+GENERATION_COMPS_KEY = "generation_comps"
+GENERATION_COMPS_HOSTED_UNAVAILABLE = (
+    "Sold and live comps during generation are not available on hosted plans yet. "
+    "They will cost extra Smart Credits, shown here before you can turn them on."
+)
+
+
+def generation_comps_available() -> bool:
+    """Whether this seller may turn on comps during generation.
+
+    On hosted plans the opt-in costs extra Smart Credits, and no comps rate has
+    been reviewed yet (#2586), so it stays unavailable there. The Mac has no
+    Smart Credits: comps run on the seller's own provider.
+    """
+    from anteroom.services.service_context import current
+
+    return current() is None
+
+
+def generation_comps_enabled() -> bool:
+    """Generation searches sold and live comps only when the seller turned it on. Off unless saved."""
+    return generation_comps_available() and read_settings().get(GENERATION_COMPS_KEY) is True
+
+
+def get_generation_comps() -> dict[str, object]:
+    available = generation_comps_available()
+    return {
+        "enabled": generation_comps_enabled(),
+        "available": available,
+        "unavailable_reason": None if available else GENERATION_COMPS_HOSTED_UNAVAILABLE,
+    }
+
+
+def set_generation_comps(enabled: object) -> dict[str, object]:
+    if not isinstance(enabled, bool):
+        raise ValueError("Choose whether generation searches comps.")
+    if enabled and not generation_comps_available():
+        raise ValueError(GENERATION_COMPS_HOSTED_UNAVAILABLE)
+
+    def mutator(payload: dict) -> None:
+        payload[GENERATION_COMPS_KEY] = enabled
+
+    update_settings(mutator)
+    return get_generation_comps()

@@ -9,9 +9,10 @@ everything the manifest and background.js load is inside.
 
 ``release`` uploads that zip and submits it for review through the Chrome Web
 Store API (v2), but only when its manifest version is newer than every version
-the store has published or is reviewing. A submission still in review for an
-older version is cancelled first, since the store takes one at a time. It
-signs in as a service account added to the publisher's Account page:
+the store has published or is reviewing, and only when no earlier submission is
+currently waiting in review (so rapid merges do not repeatedly cancel and reset
+Google's review queue). It signs in as a service account added to the publisher's
+Account page:
 
     CHROME_WEB_STORE_SERVICE_ACCOUNT  the service account's JSON key
     CHROME_WEB_STORE_PUBLISHER_ID     the publisher ID from the developer dashboard
@@ -37,7 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTENSION = "anteroom-extension"
-ITEM_ID = "empinkdlhndpfoigoipbiiofaeepcheo"
+ITEM_ID = "pdpgcemeaaldpbncpaejkoebenjfdofe"
 API = "https://chromewebstore.googleapis.com"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/chromewebstore"
@@ -120,13 +121,13 @@ def version_key(version: str) -> tuple[int, ...]:
 
 
 def plan(version: str, status: dict) -> str:
-    """What to do with ``version`` given the store's fetchStatus: skip, cancel_and_submit or submit."""
+    """What to do with ``version`` given the store's fetchStatus: skip, wait_review or submit."""
     submitted = status.get("submittedItemRevisionStatus") or {}
     known = [channel.get("crxVersion") for revision in (status.get("publishedItemRevisionStatus"), submitted)
              for channel in (revision or {}).get("distributionChannels") or [] if channel.get("crxVersion")]
     if any(version_key(other) >= version_key(version) for other in known):
         return "skip"
-    return "cancel_and_submit" if submitted.get("state") == "PENDING_REVIEW" else "submit"
+    return "wait_review" if submitted.get("state") == "PENDING_REVIEW" else "submit"
 
 
 def _b64(data: bytes) -> str:
@@ -173,10 +174,9 @@ def release(zip_path: Path, version: str, *, token: str, publisher: str) -> str:
     if action == "skip":
         print(f"The store already has Anteroom Bridge {version} or newer; nothing to submit.")
         return "skip"
-    if action == "cancel_and_submit":
-        print("Cancelling the older submission still in review, so this version replaces it.")
-        _call("POST", f"{API}/v2/{item}:cancelSubmission", token=token, data=b"{}",
-              headers={"Content-Type": "application/json"})
+    if action == "wait_review":
+        print("An earlier Anteroom Bridge submission is still in review; leaving it in place so review can finish.")
+        return "wait_review"
     upload = _call("POST", f"{API}/upload/v2/{item}:upload", token=token, data=zip_path.read_bytes(),
                    headers={"Content-Type": "application/zip"})
     state = upload.get("uploadState")

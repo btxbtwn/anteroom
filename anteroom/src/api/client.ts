@@ -2,7 +2,7 @@ import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { VendooDraft } from "./vendooDraft";
 import type { ListRequest } from "./contract.gen";
-import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
+import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
@@ -10,7 +10,7 @@ import type { CopyPreview, CopyListingRequest, BatchCopyPreviewRow } from "./lis
 import type { ListingVideo, ListingVideoLibrary, MarketplaceMediaRules } from "./listingVideos";
 import type { BulkEdits, BulkReviewRow, BulkReviewToken, BulkEditResult } from "./bulkEdit";
 import type {
-  ListingWarnings, MarketplaceTextResult, PricingRules, PricingRulesUpdate, RuleMarketplace, ShippingPresetInput,
+  GenerationComps, ListingWarnings, MarketplaceTextResult, PricingRules, PricingRulesUpdate, RuleMarketplace, ShippingPresetInput,
   ShippingPresets, TextMode, TransformedListing,
 } from "./listingRules";
 import type { BulkDeleteResult, BulkDeleteRow } from "./bulkDelete";
@@ -564,6 +564,7 @@ export const api = {
   },
   businessExpenses: {
     list: (params: string, signal: AbortSignal) => read<Expense[]>(`/business-expenses?${params}`, { signal }),
+    labelCosts: (signal?: AbortSignal) => read<LabelCostsResponse>("/business-expenses/label-costs", { signal }),
     report: (params: string, signal: AbortSignal) => read<CurrencyReport[]>(`/business-expenses/profit-and-loss?${params}`, { signal }),
     create: (body: ExpenseInput) => request<Expense>("/business-expenses", {
       method: "POST", body: JSON.stringify(body),
@@ -1444,6 +1445,9 @@ export const api = {
     listingWarnings: () => request<ListingWarnings>("/settings/listing-warnings"),
     setListingWarnings: (body: { missing_sku?: boolean }) =>
       request<ListingWarnings>("/settings/listing-warnings", { method: "PUT", body: JSON.stringify(body) }),
+    generationComps: () => request<GenerationComps>("/settings/generation-comps"),
+    setGenerationComps: (enabled: boolean) =>
+      request<GenerationComps>("/settings/generation-comps", { method: "PUT", body: JSON.stringify({ enabled }) }),
     saleDetection: () => request<SaleDetectionStatus>("/settings/sale-detection"),
     setSaleDetection: (marketplace: string, enabled: boolean) =>
       request<SaleDetectionStatus>("/settings/sale-detection", {

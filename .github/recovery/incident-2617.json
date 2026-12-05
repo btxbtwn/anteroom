@@ -1,0 +1,888 @@
+{
+  "schema": 1,
+  "incident": "2617",
+  "repository": "btxbtwn/anteroom",
+  "production_base": "3804f48e9da24fbcb6c5473b257a5287285359db",
+  "final_correction": "82e9e90fe094a9686b028e2a98d1e44fa62dd22d",
+  "corrections": [
+    {
+      "cause": "A",
+      "sha": "ccf428e3cccd36fcc9165dbfa190f48da4352ad3",
+      "pull_request": 2571
+    },
+    {
+      "cause": "B",
+      "sha": "82e9e90fe094a9686b028e2a98d1e44fa62dd22d",
+      "pull_request": 2614
+    },
+    {
+      "cause": "C",
+      "sha": "82e9e90fe094a9686b028e2a98d1e44fa62dd22d",
+      "pull_request": 2614
+    }
+  ],
+  "causes": {
+    "A": {
+      "summary": "Tests added by #2538 expected Depop Cloud in MCP account settings after #2532 removed it.",
+      "fingerprints": [
+        "pytest server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[signed_out-chrome] KeyError: 'cloud_session'",
+        "pytest server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[expired-chrome] KeyError: 'cloud_session'",
+        "pytest server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[signed_in-cloud] KeyError: 'cloud_session'"
+      ],
+      "correction": "The test's expectations were edited (#2571). No product file changed."
+    },
+    "B": {
+      "summary": "After #2560 a women's jeans draft no longer got the error the tests expected, and an unused variable failed lint.",
+      "fingerprints": [
+        "pytest server/tests/test_ebay_listings.py::EbayListingsTest::test_tagged_womens_jeans_size_validation_keeps_real_conflicts AssertionError: 'eBay size must match the general size' not found in []",
+        "playwright [desktop|phone|phone-webkit] e2e/taggedNumericSize.e2e.ts:3:1 failed on both attempts",
+        "ruff F841 Local variable 'size' is assigned to but never used (anteroom/server/anteroom/services/validation.py)"
+      ],
+      "correction": "The backend test and the browser spec were edited to assert the cross-marketplace size check (#2614); one unused line was deleted from validation.py. The assertion that General size L against eBay size 12 is refused was replaced, not satisfied."
+    },
+    "C": {
+      "summary": "The phone accessibility spec measured a formula Add button that #2558 put behind an off-by-default switch.",
+      "fingerprints": [
+        "playwright [phone|phone-webkit] e2e/accessibility.e2e.ts:89:1 failed on both attempts"
+      ],
+      "correction": "The spec now turns the custom description formula on before measuring (#2614). Its hit-area assertions are unchanged."
+    },
+    "D": {
+      "summary": "The desktop browser project could not install browser dependencies (exit code 100), so no desktop test ran at that commit.",
+      "fingerprints": [
+        "Failed to install browser dependencies / Installation process exited with code: 100"
+      ],
+      "correction": "None. Runner fault; the desktop project ran and passed on later commits."
+    }
+  },
+  "failures": [
+    {
+      "sha": "0818154ea8329f0ab3569de1db5cb4f9b40f0e41",
+      "pull_request": 2538,
+      "run_id": 46570877184,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "A"
+      ],
+      "jobs": [
+        {
+          "id": 142389230889,
+          "name": "Studio backend Postgres (2/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142425381464,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "c784e969437789ccb5adb130e862071a876613e2",
+      "pull_request": 2536,
+      "run_id": 46572113300,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "A",
+        "D"
+      ],
+      "jobs": [
+        {
+          "id": 142389816202,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142389816225,
+          "name": "Studio backend Postgres (2/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142413944634,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142435070986,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "5b91648fa1b74f338f58239a93995179de6b09f2",
+      "pull_request": 2537,
+      "run_id": 46572758138,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "A"
+      ],
+      "jobs": [
+        {
+          "id": 142390457559,
+          "name": "Studio backend Postgres (2/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142441259613,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "4020bc5ef9f3b6a50ee4455e41bab7b775469c15",
+      "pull_request": 2533,
+      "run_id": 46576985229,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "A"
+      ],
+      "jobs": [
+        {
+          "id": 142419504946,
+          "name": "Studio backend Postgres (2/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142455792498,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "8168b254565704235c7173f970b93a0d705e2039",
+      "pull_request": 2548,
+      "run_id": 46578400886,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "A"
+      ],
+      "jobs": [
+        {
+          "id": 142426767003,
+          "name": "Studio backend Postgres (2/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142470577044,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "fb41b15e8910a9a68f8761b53d893a114e1a90b6",
+      "pull_request": 2560,
+      "run_id": 46599472749,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142490621761,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142490621764,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142490621781,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142490621802,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142490621883,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142490621998,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142510159552,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142523916965,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "589c9a241e6408a71229efc657d8dcbe2af5a46b",
+      "pull_request": 2544,
+      "run_id": 46600058229,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142493362959,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493362981,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493362997,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493363003,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493363062,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493363114,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142513041032,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142523936442,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "e756f61f619bd5630113388448c5a9a48edac457",
+      "pull_request": 2572,
+      "run_id": 46600894268,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142493867361,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493867391,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493867419,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493867422,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493867447,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142493867503,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142518999579,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142524182472,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "6f85b93eb98e7912023a05d632791151d81a888d",
+      "pull_request": 2567,
+      "run_id": 46601525482,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142495964577,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142495964587,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142495964588,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142495964637,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142495964695,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142495964709,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142519492537,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142524264638,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "aee444ecaef832a2b2b51c67343dbba500e82769",
+      "pull_request": 2527,
+      "run_id": 46601823986,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142496105869,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142496105901,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142496105902,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142496105988,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142496106004,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142496106015,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142521666020,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142524482224,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "ed0eba340e9f203f50815682b6c9b6eb8d3aee28",
+      "pull_request": 2588,
+      "run_id": 46602652127,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142497700250,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497700377,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497700386,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497700400,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497700459,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497700462,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142525344708,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142525463207,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "39b096ecf0009919c844444dfe7a3b64d2cbff06",
+      "pull_request": 2565,
+      "run_id": 46603095108,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B"
+      ],
+      "jobs": [
+        {
+          "id": 142497979945,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497980016,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497980023,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497980081,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497980104,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142497980135,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142526294687,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142528009584,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "e04aa1c06f0f1f53940c6f94716298a9f6d92e1c",
+      "pull_request": 2559,
+      "run_id": 46604434891,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B",
+        "C"
+      ],
+      "jobs": [
+        {
+          "id": 142507535417,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142507535423,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142507535563,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142507535615,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142507535656,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142507535774,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142532089836,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142532191586,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "d15fc6a57c60dced381041172ea8469a948864f9",
+      "pull_request": 2556,
+      "run_id": 46649661062,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B",
+        "C"
+      ],
+      "jobs": [
+        {
+          "id": 142650298845,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142650298866,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142650298921,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142650299060,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142650299139,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142650299197,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142659116347,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142660368412,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "de996d13904050bb0c3e3d83081b91bbdde25616",
+      "pull_request": 2579,
+      "run_id": 46653207149,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B",
+        "C"
+      ],
+      "jobs": [
+        {
+          "id": 142662817777,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142662817837,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142662817850,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142662817960,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142662817980,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142662817988,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142672170529,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142673176778,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "sha": "abc769134219b922aaec9d87814cd9c74194584e",
+      "pull_request": 2581,
+      "run_id": 46654027836,
+      "attempt": 1,
+      "conclusion": "failure",
+      "causes": [
+        "B",
+        "C"
+      ],
+      "jobs": [
+        {
+          "id": 142668527546,
+          "name": "Studio code health",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142668527563,
+          "name": "Studio backend (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142668527574,
+          "name": "Studio browser project (phone)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142668527588,
+          "name": "Studio browser project (desktop)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142668527631,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142668527641,
+          "name": "Studio backend Postgres (1/2)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142689742122,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 142689888034,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  ],
+  "changed_files": [
+    {
+      "path": "anteroom/server/tests/test_mcp_catalog_tools.py",
+      "kind": "test",
+      "cause": "A",
+      "red_sha": "8168b254565704235c7173f970b93a0d705e2039",
+      "red_blob": "c0b3fe562f5e06fd5c9b5f43d06e3b54be54cbfc",
+      "corrected_blob": "cef66a73978a17e069d708be8e8435129f617a9d",
+      "statement": "Expectations edited: Depop is expected on Chrome, not Cloud."
+    },
+    {
+      "path": "anteroom/server/tests/test_ebay_listings.py",
+      "kind": "test",
+      "cause": "B",
+      "red_sha": "abc769134219b922aaec9d87814cd9c74194584e",
+      "red_blob": "acc9082297fea43d4791617842ba3dc978150e60",
+      "corrected_blob": "ef388856b1b0cb1d5ef661793ee49afbea8b24d6",
+      "statement": "Assertion replaced: it required an error for General L against eBay 12; it now requires one for General 10 against eBay 12, with a new message."
+    },
+    {
+      "path": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "kind": "test",
+      "cause": "B",
+      "red_sha": "abc769134219b922aaec9d87814cd9c74194584e",
+      "red_blob": "c8a073d724747e4fd792cbb32ff396e3571efd66",
+      "corrected_blob": "6b5f14da97f5f4df9359c75c35cff776dc938fd2",
+      "statement": "Spec edited to expect the cross-marketplace size message."
+    },
+    {
+      "path": "anteroom/e2e/accessibility.e2e.ts",
+      "kind": "test",
+      "cause": "C",
+      "red_sha": "abc769134219b922aaec9d87814cd9c74194584e",
+      "red_blob": "f3c0ddfd9ca07fd6883179f608e0ddb949a3a342",
+      "corrected_blob": "e26bbddf2a1613cd82b3975138121fd023b646bc",
+      "statement": "Fixture edited: enables the custom description formula before measuring; assertions unchanged."
+    },
+    {
+      "path": "anteroom/server/anteroom/services/validation.py",
+      "kind": "product",
+      "cause": "B",
+      "red_sha": "abc769134219b922aaec9d87814cd9c74194584e",
+      "red_blob": "4366147dee2c238ad4111e36e0f5bf5175bc1429",
+      "corrected_blob": "3c4d47a5982535c307918bbefe82d4d50554c758",
+      "statement": "One unused assignment deleted; no behaviour change intended."
+    }
+  ],
+  "required_pytest": [
+    {
+      "cause": "A",
+      "database": "postgres",
+      "nodeid": "server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[signed_out-chrome]"
+    },
+    {
+      "cause": "A",
+      "database": "postgres",
+      "nodeid": "server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[expired-chrome]"
+    },
+    {
+      "cause": "A",
+      "database": "postgres",
+      "nodeid": "server/tests/test_mcp_catalog_tools.py::test_hosted_account_settings_distinguish_publishing_and_cloud[signed_in-cloud]"
+    },
+    {
+      "cause": "B",
+      "database": "postgres",
+      "nodeid": "server/tests/test_ebay_listings.py::EbayListingsTest::test_tagged_womens_jeans_size_validation_keeps_real_conflicts"
+    },
+    {
+      "cause": "B",
+      "database": "sqlite",
+      "nodeid": "server/tests/test_ebay_listings.py::EbayListingsTest::test_tagged_womens_jeans_size_validation_keeps_real_conflicts"
+    }
+  ],
+  "required_browser": [
+    {
+      "cause": "B",
+      "project": "desktop",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    },
+    {
+      "cause": "B",
+      "project": "phone",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    },
+    {
+      "cause": "B",
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    },
+    {
+      "cause": "C",
+      "project": "phone",
+      "file": "anteroom/e2e/accessibility.e2e.ts",
+      "title": "xs, icon-xs, and aligned buttons have centered 44 point hit areas on a phone"
+    },
+    {
+      "cause": "C",
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/accessibility.e2e.ts",
+      "title": "xs, icon-xs, and aligned buttons have centered 44 point hit areas on a phone"
+    }
+  ],
+  "supplemental_browser": [
+    {
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/reloadMarketplaceFields.e2e.ts",
+      "title": "a saved reload recovers from a failed form read by returning to the tab",
+      "unchanged_blob": "dfb38fd6130ae11e64e4f95d64538cd1fc40be57",
+      "observed": {
+        "sha": "ed0eba340e9f203f50815682b6c9b6eb8d3aee28",
+        "run_id": 46602652127,
+        "attempt": 1,
+        "job_id": 142497700400,
+        "first_attempt": "failed",
+        "retry": "passed"
+      },
+      "statement": "Not a failed job of its own: in the phone-webkit project on ed0eba34 this case failed its first attempt and passed on Playwright's retry, in a job that failed for cause B. The spec is unchanged since, and the verified target must pass it on the first attempt."
+    }
+  ],
+  "not_evidenced": [
+    "No push CI run passed at any of the 16 failed commits; each has one attempt and it failed.",
+    "The earlier assertion that a women's jeans draft with General size L and eBay size 12 is refused has not passed on any commit in this span. The corrected test asserts General 10 against eBay 12 instead (issue #2609 is open).",
+    "Causes A, B and C went green through edited tests, so the corrected-descendant results are for different assertions than the ones that failed.",
+    "The desktop browser project never ran its tests at c784e969 (cause D).",
+    "Failure fingerprints were read from job logs on 2026-12-01; this manifest records them and the verification run re-checks only run, attempt and job conclusions.",
+    "Native iPhone checks (Xcode Cloud) and live schema, image and backup state are outside this evidence."
+  ]
+}

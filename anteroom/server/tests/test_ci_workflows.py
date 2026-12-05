@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -95,23 +96,24 @@ def test_selector_failure_cannot_be_hidden_by_output_capture(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    ("changed", "frontend", "backend", "browser", "audit"),
+    ("changed", "frontend", "backend", "browser", "audit", "source_contracts"),
     [
-        ("anteroom/server/anteroom/routes/example.py", False, True, True, False),
-        ("anteroom/server/tests/test_example.py", False, True, False, False),
-        ("anteroom/src/App.tsx", True, True, True, False),
-        ("anteroom/uv.lock", False, True, True, True),
-        ("docs/example.md", False, False, False, False),
+        ("anteroom/server/anteroom/routes/example.py", False, True, True, False, False),
+        ("anteroom/server/tests/test_example.py", False, True, False, False, False),
+        ("anteroom/src/App.tsx", True, False, True, False, True),
+        ("anteroom/uv.lock", False, True, True, True, False),
+        ("docs/example.md", False, False, False, False, False),
     ],
 )
 def test_local_check_driver_uses_selected_groups(
-    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool,
+    tmp_path: Path, changed: str, frontend: bool, backend: bool, browser: bool, audit: bool, source_contracts: bool,
 ) -> None:
     repo = tmp_path / "repo"
     scripts = repo / ".github" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(ROOT / "check.sh", repo)
     shutil.copy(ROOT / ".github" / "scripts" / "changed-components.py", scripts)
+    shutil.copy(ROOT / ".github" / "scripts" / "source-contract-tests.py", scripts)
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
@@ -154,10 +156,34 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest" in invoked) == backend
+    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
     assert ("-m pip_audit" in invoked) == audit
+
+
+@pytest.mark.parametrize("stage", ["Anteroom backend", "Anteroom backend on Postgres"])
+def test_backend_check_commands_do_not_inherit_live_browser_ports(tmp_path: Path, stage: str) -> None:
+    # Execute the actual driver's command with a harmless Python stand-in:
+    # no suite or database, but real shell/environment handling.
+    probe = tmp_path / "python-probe"
+    probe.write_text(
+        f"#!{sys.executable}\nimport json, os\n"
+        "print(json.dumps({key: os.environ.get(key) for key in ('ANTEROOM_PORT', 'ANTEROOM_WEB_PORT')}))\n"
+    )
+    probe.chmod(0o755)
+    line = next(line for line in (ROOT / "check.sh").read_text().splitlines()
+                if line.strip().startswith(f'run "{stage}" bash -c "cd anteroom && ANTEROOM_DATA_DIR='))
+    result = subprocess.run(
+        ["/bin/bash", "-c", f'PY={shlex.quote(str(probe))}\nrun() {{ shift; "$@"; }}\n{line}'],
+        cwd=ROOT,
+        env={**os.environ, "ANTEROOM_PORT": "4459", "ANTEROOM_WEB_PORT": "5294", "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout) == {"ANTEROOM_PORT": None, "ANTEROOM_WEB_PORT": None}
 
 
 def test_pushes_to_main_never_cancel_each_others_ci() -> None:
@@ -169,6 +195,29 @@ def test_pushes_to_main_never_cancel_each_others_ci() -> None:
 def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     triggers = workflow("ci.yml")["on"]["pull_request"]["types"]
     assert set(triggers) == {"opened", "synchronize", "reopened", "auto_merge_enabled"}
+    assert "merge_group" in workflow("ci.yml")["on"]
+    changelog_step = workflow("ci.yml")["jobs"]["changelog"]["steps"][-1]["run"]
+    assert '--base "$MERGE_GROUP_BASE" --branch main' in changelog_step
+
+
+def test_conflict_autofix_skips_version_release_commits() -> None:
+    dispatch = workflow("claude-conflict-autofix.yml")["jobs"]["dispatch"]
+    assert "!startsWith(github.event.head_commit.message, 'Release Anteroom ')" in dispatch["if"]
+
+
+def test_queue_ready_prs_always_passes_boolean_handoff_variable(monkeypatch) -> None:
+    lane = _load_script("queue-ready-prs")
+    seen: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, **_kwargs):
+        seen.append(args)
+        return json.dumps({"data": {"repository": {"pullRequests": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}})
+
+    monkeypatch.setattr(lane, "gh", fake_gh)
+    assert lane.open_pull_requests("btxbtwn/anteroom") == []
+    assert lane.open_pull_requests("btxbtwn/anteroom", handoff=True) == []
+    assert "handoff=false" in seen[0]
+    assert "handoff=true" in seen[1]
 
 
 @pytest.mark.parametrize(
@@ -176,6 +225,7 @@ def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     [
         ("pull_request", "false", "quick", "Quick checks"),
         ("pull_request", "true", "full", "CI"),
+        ("merge_group", "false", "full", "CI"),
         ("push", "false", "full", "CI"),
         ("workflow_dispatch", "false", "full", "CI"),
     ],
@@ -428,9 +478,11 @@ def test_a_failed_merge_blocks_the_deploy_a_later_pass_starts(
 def test_only_passed_ci_for_a_push_to_this_repositorys_main_starts_a_deploy() -> None:
     deploy = workflow("deploy-hosted.yml")
     assert deploy["on"]["workflow_run"] == {"workflows": ["CI"], "types": ["completed"], "branches": ["main"]}
+    assert deploy["on"]["schedule"] == [{"cron": "17,47 * * * *"}]
     job = deploy["jobs"]["deploy"]
     assert " ".join(job["if"].split()) == (
         "github.event_name == 'workflow_dispatch' || "
+        "github.event_name == 'schedule' || "
         "(github.event.workflow_run.conclusion == 'success' && "
         "github.event.workflow_run.event == 'push' && "
         "github.event.workflow_run.head_branch == 'main' && "
@@ -439,9 +491,16 @@ def test_only_passed_ci_for_a_push_to_this_repositorys_main_starts_a_deploy() ->
     # The protected environment and its main-only rule still guard every secret.
     assert job["environment"] == "production"
     steps = job["steps"]
+    gate = next(step for step in steps if step.get("id") == "gate")
+    # Automatic and scheduled runs batch behind a cooldown and skip already-deployed commits;
+    # manual workflow_dispatch always deploys immediately.
+    assert gate["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    assert gate["env"]["DEPLOY_COOLDOWN_MINUTES"] == "${{ vars.DEPLOY_COOLDOWN_MINUTES || '45' }}"
+    assert 'if [ "$EVENT_NAME" != "workflow_dispatch" ]; then' in gate["run"]
+    assert "--cooldown-minutes" in gate["run"] and "--skip-if-deployed" in gate["run"]
     wait = next(step for step in steps if step.get("id") == "wait")
-    # Only a run CI started defers; a manual run waits as before.
-    assert wait["env"]["DEFER"] == "${{ github.event_name == 'workflow_run' && '--defer-pending' || '' }}"
+    # Automatic and scheduled runs defer on pending CI; a manual run waits as before.
+    assert wait["env"]["DEFER"] == "${{ github.event_name != 'workflow_dispatch' && '--defer-pending' || '' }}"
     assert wait["run"].endswith('--repo "$GITHUB_REPOSITORY" $DEFER')
     # The gate and the wait read GitHub with the read-only workflow token; no
     # step before them, and neither of them, sees a production secret.
@@ -735,6 +794,211 @@ def test_deploy_can_read_issues_for_the_production_hold() -> None:
     assert workflow("deploy-hosted.yml")["permissions"]["issues"] == "read"
 
 
+def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    repo = tmp_path / "repo"
+    (repo / "anteroom").mkdir(parents=True)
+    (repo / "changelog.d").mkdir()
+    (repo / "changelog.d" / "README.md").write_text("notes\n")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+            cwd=repo, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def commit(version: str, message: str) -> str:
+        (repo / "anteroom" / "VERSION").write_text(version + "\n")
+        git("add", "-A")
+        git("commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    deployed = commit("1.0.0", "Release Anteroom 1.0.0")
+    newer = commit("1.0.1", "Release Anteroom 1.0.1")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_file = tmp_path / "state.json"
+    (bin_dir / "gh").write_text(
+        f"#!{sys.executable}\nimport json, pathlib, re, sys\n"
+        f"state = json.loads(pathlib.Path({str(state_file)!r}).read_text())\n"
+        "path = sys.argv[2]\n"
+        "if '/issues?' in path:\n"
+        "    print(json.dumps(state.get('holds', [])))\n"
+        "elif 'ci.yml/runs?' in path:\n"
+        "    print(json.dumps({'workflow_runs': [{'status': 'completed', 'conclusion': 'success'}]}))\n"
+        "elif 'deploy-hosted.yml/runs?' in path:\n"
+        "    print(json.dumps({'workflow_runs': state.get('runs', [])}))\n"
+        "elif '/actions/runs/' in path and path.endswith('/jobs'):\n"
+        "    run_id = re.search('/actions/runs/([0-9]+)/jobs', path).group(1)\n"
+        "    print(json.dumps({'jobs': state.get('jobs', {}).get(run_id, [])}))\n"
+        "elif '/check-runs/' in path and path.endswith('/annotations'):\n"
+        "    job_id = re.search('/check-runs/([0-9]+)/annotations', path).group(1)\n"
+        "    print(json.dumps(state.get('annotations', {}).get(job_id, [])))\n"
+        "else:\n"
+        "    raise SystemExit(f'unexpected gh api path: {path}')\n"
+    )
+    (bin_dir / "gh").chmod(0o755)
+
+    def run_gate(trigger: str, *extra: str, runs: list, jobs: dict, annotations: dict, holds: list = ()):
+        git("checkout", "-q", "--detach", newer)
+        state_file.write_text(json.dumps({"holds": list(holds), "runs": runs, "jobs": jobs, "annotations": annotations}))
+        output = tmp_path / "output"
+        output.write_text("")
+        env = {**os.environ, "GITHUB_OUTPUT": str(output), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("HEALTH_URL", None)
+        res = subprocess.run(
+            [sys.executable, str(ROOT / ".github" / "scripts" / "deploy-gate.py"),
+             "--repo", "o/r", "--trigger", trigger, *extra],
+            cwd=repo, check=True, capture_output=True, text=True,
+            env=env,
+        )
+        return output.read_text(), res.stdout
+
+    now = datetime.now(UTC)
+    recent_ts = (now - timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+    old_ts = (now - timedelta(minutes=60)).isoformat().replace("+00:00", "Z")
+    skipped_run = {"id": 102, "updated_at": (now - timedelta(minutes=2)).isoformat().replace("+00:00", "Z")}
+    skipped_jobs = [{"id": 202, "steps": [{"name": "Record the deployed commit", "conclusion": "skipped"}]}]
+    real_jobs = [{"id": 201, "completed_at": recent_ts,
+                  "steps": [{"name": "Record the deployed commit", "conclusion": "success"}]}]
+    real_notes = [{"title": "Deployed commit", "message": deployed}]
+
+    # 1. Production deployed 10m ago (behind a newer skipped run): automatic run within 45m cooldown batches.
+    out, stdout = run_gate(
+        newer, "--cooldown-minutes", "45", "--skip-if-deployed",
+        runs=[skipped_run, {"id": 101, "updated_at": recent_ts}],
+        jobs={"102": skipped_jobs, "101": real_jobs},
+        annotations={"201": real_notes},
+    )
+    assert out == "skip=true\n"
+    assert "::notice title=Deploy batched::" in stdout
+
+    # 2. Manual workflow_dispatch (no --cooldown-minutes / --skip-if-deployed) bypasses cooldown immediately.
+    out, stdout = run_gate(
+        newer,
+        runs=[skipped_run, {"id": 101, "updated_at": recent_ts}],
+        jobs={"102": skipped_jobs, "101": real_jobs},
+        annotations={"201": real_notes},
+    )
+    assert out == "skip=false\nversion=1.0.1\n"
+
+    # 3. Once cooldown has elapsed (60m >= 45m), the scheduled/automatic sweep ships the batch.
+    old_jobs = [{"id": 201, "completed_at": old_ts,
+                 "steps": [{"name": "Record the deployed commit", "conclusion": "success"}]}]
+    out, stdout = run_gate(
+        newer, "--cooldown-minutes", "45", "--skip-if-deployed",
+        runs=[skipped_run, {"id": 101, "updated_at": old_ts}],
+        jobs={"102": skipped_jobs, "101": old_jobs},
+        annotations={"201": real_notes},
+    )
+    assert out == "skip=false\nversion=1.0.1\n"
+
+    # 4. If production already runs the chosen commit, automatic/scheduled runs skip cleanly.
+    out, stdout = run_gate(
+        newer, "--cooldown-minutes", "45", "--skip-if-deployed",
+        runs=[{"id": 103, "updated_at": old_ts}],
+        jobs={"103": old_jobs},
+        annotations={"201": [{"title": "Deployed commit", "message": newer}]},
+    )
+    assert out == "skip=true\n"
+    assert "::notice title=Already deployed::" in stdout
+
+    # 5. Manual dispatch can still redeploy an already-deployed commit when production-hold is absent.
+    out, stdout = run_gate(
+        newer,
+        runs=[{"id": 103, "updated_at": old_ts}],
+        jobs={"103": old_jobs},
+        annotations={"201": [{"title": "Deployed commit", "message": newer}]},
+    )
+    assert out == "skip=false\nversion=1.0.1\n"
+
+    # 6. Production hold still overrides manual dispatch.
+    out, stdout = run_gate(
+        newer,
+        runs=[], jobs={}, annotations={}, holds=[{"number": 99}],
+    )
+    assert out == "skip=true\n"
+    assert "::warning title=Production hold::" in stdout
+
+    # 7. Exhausted 300-run history (6 full pages of skipped runs) falls back to live /api/health.
+    # Without a reachable HTTPS HEALTH_URL, automatic runs still skip safely with a notice.
+    full_page = [{"id": 500 + idx, "updated_at": old_ts} for idx in range(50)]
+    full_jobs = {str(500 + idx): skipped_jobs for idx in range(50)}
+    out, stdout = run_gate(
+        newer, "--cooldown-minutes", "45", "--skip-if-deployed",
+        runs=full_page, jobs=full_jobs, annotations={},
+    )
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    # When /api/health reports the live version, automatic runs recover without manual intervention.
+    gate = _load_script("deploy-gate")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gate, "open_holds", lambda repo_name, label: [])
+    monkeypatch.setattr(gate, "ci_state", lambda repo_name, sha: ("completed", "success"))
+
+    def _unknown_history(*_args, **_kwargs):
+        raise gate.DeployedCommitUnknown("No 'Deployed commit' annotation found across 300 runs.")
+
+    monkeypatch.setattr(gate, "last_deployed", _unknown_history)
+
+    def run_inprocess(health_fn) -> tuple[str, str]:
+        git("checkout", "-q", "--detach", newer)
+        output = tmp_path / "inproc-output"
+        output.write_text("")
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        monkeypatch.setattr(gate, "live_health_version", health_fn)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "deploy-gate",
+                "--repo", "o/r",
+                "--trigger", newer,
+                "--cooldown-minutes", "45",
+                "--skip-if-deployed",
+                "--health-url", "https://example.test/api/health",
+            ],
+        )
+        capsys.readouterr()
+        assert gate.main() == 0
+        return output.read_text(), capsys.readouterr().out
+
+    # 7a. Live reports 1.0.0 while target is 1.0.1: automatic run deploys (cooldown skipped).
+    out, stdout = run_inprocess(lambda url: "1.0.0")
+    assert out == "skip=false\nversion=1.0.1\n"
+    assert "proceeding to deploy newer commit" in stdout
+
+    # 7b. Live already reports 1.0.1 (covers target): automatic run skips as Already deployed.
+    out, stdout = run_inprocess(lambda url: "1.0.1")
+    assert out == "skip=true\n"
+    assert "::notice title=Already deployed::" in stdout
+
+    # 7c. Health endpoint errors or returns an unknown version: automatic run keeps the safe skip.
+    def _health_error(_url: str) -> str:
+        raise ValueError("Live health endpoint could not be read.")
+
+    out, stdout = run_inprocess(_health_error)
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    out, stdout = run_inprocess(lambda url: "9.9.9")
+    assert out == "skip=true\n"
+    assert "::notice title=Deployed commit unknown::" in stdout
+
+    # Manual workflow_dispatch still deploys even when run history is exhausted and health is unavailable.
+    out, stdout = run_gate(
+        newer,
+        runs=full_page, jobs=full_jobs, annotations={},
+    )
+    assert out == "skip=false\nversion=1.0.1\n"
+
+
 def test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu() -> None:
     """Fly refuses a bigger one at rollout ("cannot exceed 2048 MiB", #2396); `fly config validate` does not."""
     import tomllib
@@ -958,3 +1222,37 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     assert 'head_revision(Path(args.versions)) if main_now == checkout_commit() else None' in script
     assert '"--auto", "--merge"' in script and "--match-head-commit" in script
     assert "--admin" not in script and "--squash" not in script and "--rebase" not in script
+
+
+def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    pg_options = jobs["studio-backend-postgres"]["services"]["postgres"]["options"]
+    assert "--tmpfs /var/lib/postgresql/data:" in pg_options
+    uv_steps = [
+        step
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert uv_steps
+    for step in uv_steps:
+        assert step["with"]["enable-cache"] == "true"
+        assert step["with"]["cache-dependency-glob"] == "anteroom/uv.lock"
+    installer = (ROOT / "anteroom" / "scripts" / "install-locked.sh").read_text()
+    assert "uv pip install" in installer
+    assert "--require-hashes" in installer
+    assert "--no-deps" in installer
+    assert "--no-build-isolation" in installer
+
+
+def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
+    hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
+    run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "--project=desktop" in run_step and "--project=phone" in run_step
+    assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
+    assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone" in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
+    assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step

@@ -13,7 +13,19 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # Sweeps merges that were batched during a deploy cooldown once the window
+  # ends (off the top of the hour to avoid GitHub Actions :00 queue spikes).
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      reconcile_live_release:
+        description: >-
+          Record the release production already runs (pinned in
+          wait-for-tested-code.py) after re-checking it and the seller. Builds,
+          migrates and deploys nothing.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +48,7 @@ jobs:
     # choose and check what ships.
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
@@ -69,12 +82,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGER: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          DEPLOY_COOLDOWN_MINUTES: ${{ vars.DEPLOY_COOLDOWN_MINUTES || '45' }}
+          # Set only on a manual run that asked to record an already-live
+          # release: this job then chooses nothing and every later step skips.
+          RECONCILE_ONLY: ${{ inputs.reconcile_live_release }}
         # Checks out the newest first-parent commit from the trigger to main's
         # tip that passed CI and has no pending changelog.d/ notes (their
         # "Release Anteroom" commit ships that code). Skips when there is none,
-        # and while an open issue carries the production-hold label.
+        # while an open issue carries the production-hold label, and (for
+        # automatic/scheduled runs) when production already runs the commit or
+        # deployed within the cooldown window. Manual workflow_dispatch always
+        # bypasses the cooldown and already-deployed check.
         run: |
-          python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER"
+          if [ "$RECONCILE_ONLY" = "true" ]; then
+            echo "::notice::Reconcile run: this job deploys nothing; see the reconcile job."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cooldown_args=()
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            cooldown_args=(--cooldown-minutes "$DEPLOY_COOLDOWN_MINUTES" --skip-if-deployed)
+          fi
+          python3 .github/scripts/deploy-gate.py --repo "$GITHUB_REPOSITORY" --trigger "$TRIGGER" "${cooldown_args[@]}"
           echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Wait for CI on the code being shipped
@@ -82,10 +112,10 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          # A deploy that CI started does not wait for CI that is queued or
-          # running: it ends here as deferred, and the CI run that passes last
-          # starts the deploy that ships. A manual run waits, as before.
-          DEFER: ${{ github.event_name == 'workflow_run' && '--defer-pending' || '' }}
+          # Automatic and scheduled runs do not wait for CI that is queued or
+          # running: they end here as deferred, and the CI run that passes last
+          # (or the next scheduled sweep) ships. A manual run waits, as before.
+          DEFER: ${{ github.event_name != 'workflow_dispatch' && '--defer-pending' || '' }}
         # Every merge since the commit production runs (the last "Deployed
         # commit" notice) must have passed CI: CI on main checks only what each
         # merge changed. A release commit's merge may still be running.
@@ -267,6 +297,127 @@ jobs:
       - name: Record the deployed commit
         if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         run: echo "::notice title=Deployed commit::$(git rev-parse HEAD)"
+
+  # Production can be serving a release whose deploy stopped after the rollout
+  # and before "Record the deployed commit" (run 46719796281: the release
+  # seller's account had been deleted). This records that one pinned commit,
+  # and only after proving production runs exactly it and passing the same
+  # seller check. It has no build, migration or rollout step.
+  reconcile:
+    name: Record the release production already runs
+    # After this run's deploy job, which chooses nothing in this mode: the two
+    # share one slot, and two jobs waiting for it at once would cancel each
+    # other. A queued deploy from another run can still replace this job while
+    # it waits; nothing is recorded then, and the run can be started again.
+    needs: deploy
+    if: github.event_name == 'workflow_dispatch' && inputs.reconcile_live_release
+    # The same one-at-a-time slot as a deploy: never beside a rollout.
+    concurrency:
+      group: deploy-hosted
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Start this from main; it records what production runs."
+            exit 1
+          fi
+
+      # The commit this run was started on, not whatever main has become while
+      # the job waited for the deploy slot: the scripts below are the ones that
+      # were reviewed and dispatched. Full history, so origin/main is there for
+      # the ancestry check.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check reconcile secrets
+        env:
+          HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ANTEROOM_MIGRATION_DATABASE_URL: ${{ secrets.ANTEROOM_MIGRATION_DATABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          missing=0
+          for name in HOSTED_SMOKE_ACCOUNT FLY_API_TOKEN ANTEROOM_MIGRATION_DATABASE_URL SUPABASE_PUBLISHABLE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set for the production environment."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.13"
+
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1.6
+
+      - name: Install the hosted server
+        working-directory: anteroom
+        run: ./scripts/install-locked.sh python hosted
+
+      # Read-only: recorded commit, the original rollout attempt, live version,
+      # both Machines' image and digest, and the database revision.
+      - name: Prove production runs the pinned release
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ANTEROOM_DATABASE_URL: ${{ secrets.ANTEROOM_MIGRATION_DATABASE_URL }}
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: ${{ github.workspace }}/deploy/fly/supabase-prod-ca-2021.crt
+        run: >-
+          python .github/scripts/wait-for-tested-code.py --repo "$GITHUB_REPOSITORY"
+          --reconcile-live-release before-check --fly-app "$FLY_APP" --alembic-cwd anteroom
+
+      # The seller check exactly as that release shipped it.
+      - name: Verify seller inventory and draft save
+        if: steps.identity.outputs.record == 'true'
+        timeout-minutes: 2
+        env:
+          HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          COMMIT: ${{ steps.identity.outputs.commit }}
+        # Only two files leave that commit, and each must be byte-for-byte the
+        # one Git holds there. Nothing else from the release is run, and this
+        # step sees no Fly or database secret.
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          git archive "$COMMIT" deploy/fly/release_smoke.py deploy/fly/fly.toml | tar -x -C "$RUNNER_TEMP/release"
+          for file in deploy/fly/release_smoke.py deploy/fly/fly.toml; do
+            test "$(git hash-object "$RUNNER_TEMP/release/$file")" = "$(git rev-parse "$COMMIT:$file")"
+          done
+          python "$RUNNER_TEMP/release/deploy/fly/release_smoke.py"
+
+      # Production must still be exactly that release once the seller check is done.
+      - name: Prove production still runs the pinned release
+        if: steps.identity.outputs.record == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ANTEROOM_DATABASE_URL: ${{ secrets.ANTEROOM_MIGRATION_DATABASE_URL }}
+          PGSSLMODE: verify-full
+          PGSSLROOTCERT: ${{ github.workspace }}/deploy/fly/supabase-prod-ca-2021.crt
+        run: >-
+          python .github/scripts/wait-for-tested-code.py --repo "$GITHUB_REPOSITORY"
+          --reconcile-live-release after-check --fly-app "$FLY_APP" --alembic-cwd anteroom
+
+      # The next deploy reads this notice to find the commit production runs.
+      - name: Record the deployed commit
+        if: steps.identity.outputs.record == 'true'
+        env:
+          COMMIT: ${{ steps.identity.outputs.commit }}
+        run: echo "::notice title=Deployed commit::$COMMIT"
 
   notify:
     name: Alert the hosted release owner

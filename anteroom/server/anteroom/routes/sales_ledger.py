@@ -44,13 +44,13 @@ async def hosted_records(request: Request, response: Response, start: date, end:
 
     def load(db):
         return _run(lambda: sales_ledger.list_sales(db, start, end, marketplace, conversation_id, page, q, attention, sort,
-                                                    tz_name=timezone))
+                                                    tz_name=timezone, release=True))
 
     if conversation_id is not None:
         return await in_seller_session(request, load)
     # The kind of each answer stays in the name; the search text is never logged.
     return await request.app.state.seller_reads.read(
-        f"ledger:{start}:{end}:{marketplace}:{page}:{attention}:{sort}:{timezone}:{q}", load, refresh_seconds=60)
+        f"ledger:{start}:{end}:{marketplace}:{page}:{attention}:{sort}:{timezone}:{q}", load)
 
 
 @router.get("/export/sales.csv")

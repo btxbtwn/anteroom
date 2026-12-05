@@ -25,6 +25,13 @@ starts no workflow from an event the workflow token causes, so the full stage
 would not start and the merge to main would start neither CI nor a release.
 Without that token this only reports what it would queue. It never merges,
 pushes, edits a pull request or resolves a thread.
+
+The optional handoff command is a read-only check of one operator-selected
+head and the preceding hosted release. Run it outside the queue workflow
+with --handoff PR --expected-head SHA --release-run RUN_ID. It needs read
+access to GitHub checks and the deployed Fly Machines. The coordinator still
+verifies independent/local evidence, dependencies and hold reasons, and
+rechecks the slot before using protected auto-merge.
 """
 
 from __future__ import annotations
@@ -41,25 +48,42 @@ VERSIONS = "anteroom/server/anteroom/migrations/versions"
 HOLD_LABEL = "hold-merge"
 QUICK, REVIEW, FULL = "Quick checks", "Claude review", "CI"
 BOTS = {"dependabot", "dependabot[bot]", "renovate", "renovate[bot]"}
+HOSTED_REPO = "btxbtwn/anteroom"
+HOSTED_APP = "peaceful-meadowstone-6944"
+HOSTED_URL = "https://myanteroom.com"
+RELEASE_STEPS = (
+    "Wait for CI on the code being shipped",
+    "Deploy to Fly.io",
+    "Confirm the live version",
+    "Confirm every Machine runs the new image",
+    "Verify seller inventory and draft save",
+    "Record the deployed commit",
+)
 
 QUERY = """
-query($owner: String!, $name: String!, $cursor: String) {
+query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = false) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 30, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number isDraft mergeable headRefOid baseRefName isCrossRepository
+        reviewDecision @include(if: $handoff)
         author { login }
         autoMergeRequest { enabledAt }
-        labels(first: 30) { nodes { name } }
+        labels(first: 30) { pageInfo @include(if: $handoff) { hasNextPage } nodes { name } }
+        closingIssuesReferences(first: 1) @include(if: $handoff) { nodes { number } }
         files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
         reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
         comments(last: 40) { pageInfo { hasPreviousPage } nodes { createdAt body } }
         commits(last: 1) { nodes { commit {
+          oid @include(if: $handoff)
           committedDate
           statusCheckRollup { contexts(first: 100) {
             pageInfo { hasNextPage }
-            nodes { ... on CheckRun { name status conclusion startedAt } }
+            nodes { ... on CheckRun {
+              name status conclusion startedAt
+              checkSuite @include(if: $handoff) { app { slug } }
+            } }
           } }
         } } }
       }
@@ -202,12 +226,13 @@ def gh(*args: str, token: str | None = None, stdin: str | None = None) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, env=env, input=stdin).stdout
 
 
-def open_pull_requests(repo: str) -> list[dict]:
+def open_pull_requests(repo: str, *, handoff: bool = False) -> list[dict]:
     owner, name = repo.split("/", 1)
     found: list[dict] = []
     cursor = None
     while True:
-        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
+        args = ["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"handoff={'true' if handoff else 'false'}"]
         if cursor:
             args += ["-f", f"cursor={cursor}"]
         page = json.loads(gh(*args))["data"]["repository"]["pullRequests"]
@@ -217,17 +242,200 @@ def open_pull_requests(repo: str) -> list[dict]:
         cursor = page["pageInfo"]["endCursor"]
 
 
+def api(repo: str, path: str):
+    return json.loads(gh("api", "--method", "GET", f"repos/{repo}/{path}"))
+
+
+def verify_handoff_candidate(prs: list[dict], number: int, head: str, main_head, revision_parents) -> None:
+    armed = sorted(pr["number"] for pr in prs if pr["autoMergeRequest"])
+    if armed:
+        raise ValueError("protected slot occupied by " + ", ".join(f"#{number}" for number in armed))
+    pr = next((pr for pr in prs if pr["number"] == number), None)
+    if pr is None or pr["headRefOid"] != head:
+        raise ValueError(f"#{number} is closed or its head moved")
+    commit = pr["commits"]["nodes"][0]["commit"]
+    if commit["oid"] != head:
+        raise ValueError("check rollup does not match the requested head")
+    if pr["labels"]["pageInfo"]["hasNextPage"]:
+        raise ValueError("PR labels could not be read in full")
+    if pr["reviewDecision"] in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
+        raise ValueError(f"review decision is {pr['reviewDecision']}")
+    queue, skipped = plan([pr], main_head, revision_parents)
+    if not queue:
+        raise ValueError(skipped[0][1])
+    contexts = commit["statusCheckRollup"]["contexts"]["nodes"]
+    actions_runs = [
+        item for item in contexts
+        if ((item.get("checkSuite") or {}).get("app") or {}).get("slug") == "github-actions"
+    ]
+    for item in actions_runs:
+        if item.get("name") in {QUICK, REVIEW, FULL, "Linked issue"} and item.get("status") != "COMPLETED":
+            raise ValueError(f"{item['name']} still has a pending check")
+    actions_checks = latest_checks(actions_runs)
+    if not pr["closingIssuesReferences"]["nodes"] or actions_checks.get("Linked issue") != "SUCCESS":
+        raise ValueError("a closing issue and its passing Linked issue check are required")
+    if any(actions_checks.get(name) != "SUCCESS" for name in (QUICK, REVIEW)):
+        raise ValueError("Quick checks and Claude review must come from GitHub Actions")
+    if actions_checks.get(FULL) not in (None, "SUCCESS"):
+        raise ValueError(f"{FULL} is {actions_checks[FULL]} in GitHub Actions")
+
+
+def verify_handoff_release(
+    repo: str, main_sha: str, run_id: int, *, verified_skipped: set[tuple[int, int]] | None = None
+) -> tuple[str, int]:
+    holds = api(repo, "issues?state=open&labels=production-hold&per_page=100")
+    if len(holds) >= 100 or any("pull_request" not in item for item in holds):
+        raise ValueError("production is held or its hold state could not be confirmed")
+    run = latest_hosted_run(repo, run_id, verified_skipped=verified_skipped)
+    if run["event"] not in {"workflow_run", "schedule"} or (
+        run["head_branch"], run["status"], run["conclusion"],
+    ) != ("main", "completed", "success"):
+        raise ValueError("normal hosted rollout has not succeeded")
+    jobs = api(repo, f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]
+    if jobs["total_count"] != len(jobs["jobs"]) or len(deploys) != 1 or deploys[0]["conclusion"] != "success":
+        raise ValueError("successful deploy job evidence is missing or incomplete")
+    deploy = deploys[0]
+    succeeded = {step["name"] for step in deploy["steps"] if step["conclusion"] == "success"}
+    if not set(RELEASE_STEPS) <= succeeded:
+        raise ValueError("hosted rollout, machine readiness or seller draft check did not run successfully")
+    notes = api(repo, f"check-runs/{deploy['id']}/annotations?per_page=100")
+    shipped = [note["message"].strip() for note in notes if note["title"] == "Deployed commit"]
+    if len(notes) >= 100 or shipped != [main_sha]:
+        raise ValueError("recorded deployment does not match current main")
+    version = gh("api", "--method", "GET", f"repos/{repo}/contents/anteroom/VERSION?ref={main_sha}",
+                 "-H", "Accept: application/vnd.github.raw").strip()
+    health = subprocess.run(["curl", "-fsS", "--max-time", "10", f"{HOSTED_URL}/api/health"],
+                            check=True, capture_output=True, text=True)
+    live = json.loads(health.stdout)
+    ready = subprocess.run(["curl", "-fsS", "--max-time", "10", "-o", os.devnull, "-w", "%{http_code}",
+                            f"{HOSTED_URL}/api/ready"], check=True, capture_output=True, text=True)
+    if not version or live.get("version") != version or live.get("status") != "ok" or ready.stdout != "200":
+        raise ValueError("live app version or readiness differs from the rollout")
+    machines = subprocess.run(["flyctl", "machines", "list", "--app", HOSTED_APP, "--json"],
+                              check=True, capture_output=True, text=True, timeout=20)
+    check = subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("check-fly-machines.py")), "--label", f"v{version}-{main_sha[:8]}",
+         "--require-group", "app", "--require-group", "worker", "/dev/stdin"],
+        input=machines.stdout, capture_output=True, text=True, timeout=10,
+    )
+    if check.returncode:
+        raise ValueError("current app and worker Machines are not started on the deployed image")
+    return version, run["run_attempt"]
+
+
+def _is_skipped_gate_run(repo: str, run: dict) -> bool:
+    """Whether a newer completed automatic run skipped at the gate without touching production."""
+    if run.get("event") not in {"workflow_run", "schedule"} or (
+        run.get("head_branch"), run.get("status"), run.get("conclusion"),
+    ) != ("main", "completed", "success"):
+        return False
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    deploys = [job for job in jobs["jobs"] if job["name"] == "Migrate and deploy"]
+    if jobs["total_count"] != len(jobs["jobs"]) or len(deploys) != 1 or deploys[0]["conclusion"] != "success":
+        return False
+    conclusions = {step["name"]: step["conclusion"] for step in deploys[0].get("steps") or []}
+    return all(conclusions.get(step) == "skipped" for step in RELEASE_STEPS)
+
+
+HOSTED_RUNS_PAGE = 100
+HOSTED_RUNS_PAGES = 6
+
+
+def latest_hosted_run(
+    repo: str,
+    run_id: int,
+    *,
+    page_size: int = HOSTED_RUNS_PAGE,
+    pages: int = HOSTED_RUNS_PAGES,
+    verified_skipped: set[tuple[int, int]] | None = None,
+) -> dict:
+    newer: list[dict] = []
+    target: dict | None = None
+    for page in range(1, pages + 1):
+        suffix = f"&page={page}" if page > 1 else ""
+        runs = api(
+            repo, f"actions/workflows/deploy-hosted.yml/runs?branch=main&per_page={page_size}{suffix}"
+        )["workflow_runs"]
+        for run in runs:
+            if run["id"] == run_id:
+                target = run
+                break
+            newer.append(run)
+        if target is not None or len(runs) < page_size:
+            break
+    if target is None:
+        raise ValueError("selected release is missing or a newer hosted run exists")
+    for run in newer:
+        key = (int(run["id"]), int(run["run_attempt"]))
+        if (
+            verified_skipped is not None
+            and key in verified_skipped
+            and run.get("event") in {"workflow_run", "schedule"}
+            and (run.get("head_branch"), run.get("status"), run.get("conclusion"))
+            == ("main", "completed", "success")
+        ):
+            continue
+        if not _is_skipped_gate_run(repo, run):
+            raise ValueError("selected release is missing or a newer hosted run exists")
+        if verified_skipped is not None:
+            verified_skipped.add(key)
+    return target
+
+
+def dry_run_handoff(args, revision_parents) -> int:
+    try:
+        main_sha = api(args.repo, "commits/main")["sha"]
+        main_head = head_revision(Path(args.versions)) if main_sha == checkout_commit() else None
+        verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
+                                 main_head, revision_parents)
+        verified_skipped: set[tuple[int, int]] = set()
+        version, attempt = verify_handoff_release(
+            args.repo, main_sha, args.release_run, verified_skipped=verified_skipped
+        )
+        verify_handoff_candidate(open_pull_requests(args.repo, handoff=True), args.handoff, args.expected_head,
+                                 main_head, revision_parents)
+        if api(args.repo, "commits/main")["sha"] != main_sha:
+            raise ValueError("main moved during the check")
+        live_run = latest_hosted_run(args.repo, args.release_run, verified_skipped=verified_skipped)
+        if (live_run["run_attempt"], live_run["status"], live_run["conclusion"]) != (attempt, "completed", "success"):
+            raise ValueError("the hosted attempt changed during the check")
+    except subprocess.CalledProcessError as error:
+        command = error.cmd[0] if isinstance(error.cmd, list) else "command"
+        print(f"Handoff blocked: {command} read failed. Check read access and retry.", file=sys.stderr)
+        return 1
+    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, AttributeError, IndexError) as error:
+        print(f"Handoff blocked: incomplete or unavailable evidence ({type(error).__name__}).", file=sys.stderr)
+        return 1
+    except ValueError as error:
+        print(f"Handoff blocked: {error}.", file=sys.stderr)
+        return 1
+    print(f"Dry run: #{args.handoff} at {args.expected_head} meets the checked conditions. "
+          f"Hosted {version}, main {main_sha}, release run {args.release_run}.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
     parser.add_argument("--versions", default=VERSIONS, help="main's revision directory in this checkout")
+    parser.add_argument("--handoff", type=int, metavar="PR", help="check one hosted handoff without writing")
+    parser.add_argument("--expected-head", help="full head SHA reviewed by the coordinator")
+    parser.add_argument("--release-run", type=int, help="latest normal Deploy hosted run ID")
     args = parser.parse_args()
-    token = os.environ.get("MERGE_LANE_TOKEN", "").strip()
 
     def revision_parents(pr: dict, path: str) -> list[str]:
         raw = gh("api", f"repos/{args.repo}/contents/{path}?ref={pr['headRefOid']}", "-H", "Accept: application/vnd.github.raw")
         return parents_of(raw)
 
+    if args.handoff is not None or args.expected_head is not None or args.release_run is not None:
+        if (args.repo != HOSTED_REPO or not args.handoff or args.handoff < 1
+                or not re.fullmatch(r"[a-f0-9]{40}", args.expected_head or "")
+                or not args.release_run or args.release_run < 1):
+            parser.error("handoff needs btxbtwn/anteroom, a positive PR and run ID, and a full head SHA")
+        return dry_run_handoff(args, revision_parents)
+
+    token = os.environ.get("MERGE_LANE_TOKEN", "").strip()
     prs = open_pull_requests(args.repo)
     # Read after the list: a queued revision that merged in between is no longer
     # open, and this checkout would still show the head from before it landed.

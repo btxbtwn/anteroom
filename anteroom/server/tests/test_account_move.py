@@ -152,7 +152,7 @@ def test_a_mac_moves_into_its_sellers_account_once(cloud, mac, vault, storage, s
     with engine.connect() as connection:
         big_key = connection.execute(select(account_import._table('photos').c.stored_filename)
                                      .where(account_import._table('photos').c.id == 'photo000mac4')).scalar_one()
-    assert Image.open(io.BytesIO(storage[big_key])).size == (2400, 2400)
+    assert Image.open(io.BytesIO(storage[big_key])).size == (hosted_photos.MAX_SIDE, hosted_photos.MAX_SIDE)
     photo = client.get('/api/conversations/coat0000mac1/photos/photo000mac1/bytes', headers=alice)
     assert photo.status_code == 200 and photo.content == storage[stored]
     assert client.get('/api/settings', headers=alice).status_code in {200, 404}

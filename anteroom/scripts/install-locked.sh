@@ -24,7 +24,11 @@ trap 'rm -f "$REQUIREMENTS"' EXIT
 # The build group is the locked build backend (setuptools) for the app itself.
 uv export --project "$ROOT" --frozen --no-emit-project --extra "$EXTRA" --group build \
   --format requirements-txt --hashes --quiet --output-file "$REQUIREMENTS"
-"$PYTHON" -m pip install --require-hashes --no-deps -r "$REQUIREMENTS"
+UV_TARGET=(--python "$PYTHON")
+if "$PYTHON" -c 'import sys; sys.exit(0 if sys.prefix == sys.base_prefix else 1)'; then
+  UV_TARGET+=(--system)
+fi
+uv pip install "${UV_TARGET[@]}" --require-hashes --no-deps -r "$REQUIREMENTS"
 # No build isolation: build with the locked setuptools just installed instead
 # of fetching an unpinned one.
-"$PYTHON" -m pip install --no-deps --no-build-isolation -e "$ROOT"
+uv pip install "${UV_TARGET[@]}" --no-deps --no-build-isolation -e "$ROOT"

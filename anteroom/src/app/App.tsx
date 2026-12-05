@@ -379,19 +379,14 @@ export function App() {
     closeMobileSidebar();
   };
 
-  // Today, Analytics and Automations toggle back to whichever of home or inventory was open.
-  const togglePage = (view: "home" | "analytics" | "automations") => {
+  const openPage = (view: "home" | "analytics" | "automations") => {
     if (!runtime.views.has(view)) return;
     setMobilePane(runtime.hosted ? "editor" : "workspace");
-    if (activeView === view) {
-      setActiveView(shell.current);
-      return;
-    }
     setActiveView(view);
     closeMobileSidebar();
   };
-  const openHome = () => togglePage("home");
-  const openAnalytics = () => togglePage("analytics");
+  const openHome = () => openPage("home");
+  const openAnalytics = () => openPage("analytics");
   const openAssistant = () => goAssistant();
   const openShipsFromZip = () => {
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
@@ -422,7 +417,7 @@ export function App() {
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     closeMobileSidebar();
   };
-  const openAutomations = () => togglePage("automations");
+  const openAutomations = () => openPage("automations");
   const openInventory = () => {
     if (!runtime.views.has("listings")) return;
     setMobilePane(runtime.hosted ? "editor" : "workspace");

@@ -35,6 +35,7 @@ let socketOpenedAt = 0;
 // and every request in flight is lost with it.
 let duplicateBridge = false;
 
+importScripts('background/bridge-config.js');
 importScripts('background/marketplace-tabs.js');
 importScripts('background/depop-native.js');
 importScripts('background/marketplace-fetch.js');
@@ -283,18 +284,39 @@ function scheduleReconnect() {
   }, delay);
 }
 
+const BRIDGE_CONFIG_ALARM = 'anteroom-bridge-config-refresh';
+const BRIDGE_CONFIG_ALARM_PERIOD_MINUTES = 360;
+
+function ensureBridgeConfigAlarm() {
+  if (!chrome.alarms?.create) return;
+  try {
+    chrome.alarms.create(BRIDGE_CONFIG_ALARM, { periodInMinutes: BRIDGE_CONFIG_ALARM_PERIOD_MINUTES });
+  } catch (err) {
+    log(`Could not register bridge config alarm: ${err.message}`);
+  }
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (!alarm || alarm.name !== RECONNECT_ALARM) return;
+  if (!alarm) return;
+  if (alarm.name === BRIDGE_CONFIG_ALARM) {
+    refreshBridgeConfig().catch(() => {});
+    return;
+  }
+  if (alarm.name !== RECONNECT_ALARM) return;
   ensureStudioConnection({ fromAlarm: true });
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureReconnectAlarm();
+  ensureBridgeConfigAlarm();
+  refreshBridgeConfig().catch(() => {});
   ensureStudioConnection({ resetBackoff: true });
 });
 
 chrome.runtime.onStartup.addListener(() => {
   ensureReconnectAlarm();
+  ensureBridgeConfigAlarm();
+  refreshBridgeConfig().catch(() => {});
   ensureStudioConnection({ resetBackoff: true });
 });
 

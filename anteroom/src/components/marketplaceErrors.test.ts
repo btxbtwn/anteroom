@@ -149,4 +149,46 @@ describe("marketplaceErrors", () => {
     expect(delistErrorKind({ state: "failed", error_code: "chrome_unavailable", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("connections");
     expect(delistErrorKind({ state: "failed", error_code: "rejected", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("retry");
   });
+
+  it("renders web-owned error copy from structured error_code and error_fields without Bridge prose", () => {
+    expect(humanizeMarketplaceError("", "depop", {
+      error_code: "missing_fields",
+      error_fields: [
+        { field: "depop_specifics.parcelSize", message: "" },
+        { field: "depop_specifics.size", message: "" },
+      ],
+    })).toBe("Depop needs Package size, Size.");
+
+    expect(humanizeMarketplaceError("missing_fields", "poshmark", {
+      error_code: "missing_fields",
+      error_fields: [{ field: "direct_category_ids.poshmark", message: "" }],
+    })).toBe("Poshmark needs Category.");
+
+    expect(humanizeMarketplaceError("", "mercari", { error_code: "signed_out" }))
+      .toBe("Sign in to Mercari in Chrome, then try again.");
+    expect(humanizeMarketplaceError("", "depop", { error_code: "challenge" }))
+      .toBe("Depop asked for a quick browser check. Open Depop in Chrome, complete it, then try again.");
+    expect(humanizeMarketplaceError("", "poshmark", { error_code: "rate_limited" }))
+      .toBe("Poshmark is busy right now. Wait a moment, then try again.");
+    expect(humanizeMarketplaceError("", "depop", { error_code: "chrome_unavailable" }))
+      .toBe("Chrome is disconnected. Open Chrome with Anteroom Bridge connected, then try again.");
+
+    // Specific server/Bridge prose still wins when present.
+    expect(humanizeMarketplaceError("Reconnect Etsy.", "etsy", { error_code: "signed_out" }))
+      .toBe("Reconnect Etsy.");
+
+    // recoveryFields supplies web-owned field hints when the Bridge omits prose.
+    expect(recoveryFields("depop", {
+      state: "published",
+      error: "Depop did not keep this listing's category, price. Check the live listing.",
+      error_code: "schema_drift",
+      error_fields: [
+        { field: "direct_category_ids.depop", message: "" },
+        { field: "price", message: "" },
+      ],
+    })).toEqual([
+      { field: "direct_category_ids.depop", message: "Check the Depop category." },
+      { field: "price", message: "Check or adjust the Depop price." },
+    ]);
+  });
 });

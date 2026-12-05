@@ -38,11 +38,12 @@ SALES_FIELDS = {
 
 def report(db: Session, start: date, end: date, mode: AccountingMode,
            sales: list[dict[str, Any]] | None = None, *,
-           after: datetime | None = None, before: datetime | None = None) -> list[CurrencyReport]:
+           after: datetime | None = None, before: datetime | None = None,
+           release: bool = False) -> list[CurrencyReport]:
     totals: defaultdict[str, defaultdict[str, int]] = defaultdict(lambda: defaultdict(int))
     incomplete: defaultdict[str, int] = defaultdict(int)
     fields = SALES_FIELDS if mode == "accrual" else {k: v for k, v in SALES_FIELDS.items() if k != "COGS"}
-    sales = sales_ledger.sale_records(db, start, end) if sales is None else sales
+    sales = sales_ledger.sale_records(db, start, end, release=release) if sales is None else sales
     lower = after or datetime.combine(start, time.min, UTC)
     upper = before or datetime.combine(end, time.max, UTC) + timedelta(microseconds=1)
     for sale in sales:

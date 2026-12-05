@@ -138,6 +138,48 @@ def test_mcp_every_tool_has_a_human_readable_title():
     assert len(set(titles)) == len(titles)
 
 
+def test_hosted_mcp_instructions_say_hosted_only(cloud, signing_keys):  # noqa: F811
+    """Hosted clients are told this MCP targets the hosted myanteroom.com account only."""
+    client, _ = cloud
+    init = _rpc(
+        client, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "pytest"}},
+        extra_headers=headers(signing_keys, USER_ID),
+    )
+    assert init.status_code == 200, init.text
+    instructions = init.json()["result"]["instructions"]
+    assert "hosted Anteroom account (myanteroom.com) only" in instructions
+    assert "not the Mac desktop app" in instructions
+
+    draft, is_error = _call_tool(
+        client, "create_draft_listing", {"title": "Hosted"}, extra_headers=headers(signing_keys, USER_ID),
+    )
+    assert not is_error, draft
+    assert "myanteroom.com" in draft["note"]
+
+
+def test_mcp_instructions_and_tool_copy_name_the_mac_database_on_desktop():
+    """The Mac app's own MCP must not claim to be the hosted account."""
+    import re
+
+    client = TestClient(app)
+    init = _rpc(client, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "pytest"}})
+    assert init.status_code == 200
+    instructions = init.json()["result"]["instructions"]
+    assert "this Mac's Anteroom database" in instructions
+    assert "hosted Anteroom account (myanteroom.com) only" not in instructions
+    assert "not the Mac desktop app" not in instructions
+
+    draft, is_error = _call_tool(client, "create_draft_listing", {"title": "Desktop"})
+    assert not is_error, draft
+    assert "myanteroom.com" not in draft["note"]
+
+    # Tool descriptions and schemas must not call Anteroom drafts/edits/photos "local",
+    # which misleads connected clients into assuming a local Mac desktop app.
+    for tool in mcp_http.tool_definitions():
+        blob = json.dumps({"description": tool["description"], "inputSchema": tool["inputSchema"]})
+        assert not re.search(r"\blocal(?:ly)?\b", blob, re.IGNORECASE), (tool["name"], blob)
+
+
 def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     client = TestClient(app)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -365,7 +407,7 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     # Safety invariant: delete_draft_listing MUST refuse live listings AND require confirm=True
     refuse_live, err = _call_tool(client, "delete_draft_listing", {"conversation_id": "conv-live", "confirm": True})
     assert err is True
-    assert "unsent local drafts" in refuse_live["error"]
+    assert "unsent Anteroom drafts" in refuse_live["error"]
 
     refuse_unconfirmed, err = _call_tool(client, "delete_draft_listing", {"conversation_id": draft_id, "confirm": False})
     assert err is True
@@ -695,7 +737,7 @@ READ_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items(
 LISTING_WRITE_TOOLS = {
     "create_draft_listing", "edit_listing", "manage_listing_photos",
     "manage_labels_and_notes", "delete_draft_listing", "set_favorite", "confirm_import_match", "reject_import_match",
-    "add_listing_photos", "create_photo_upload_url", "set_cover_photo",
+    "add_listing_photos", "create_photo_upload_url", "set_cover_photo", "crop_listing_photos",
 }
 LISTING_WRITE_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "write"}
 ATTENTION_WRITE_TOOLS = {"dismiss_attention_items", "resolve_attention_items", "restore_attention_items"}
@@ -1429,6 +1471,36 @@ def test_search_inventory_live_marketplaces_leave_out_delisted_and_sold_ones():
     assert not err and delisted["total"] == 0
     still_live, err = _call_tool(client, "search_inventory", {"marketplace": "etsy"})
     assert not err and still_live["total"] == 1
+
+
+@pytest.mark.parametrize("quantity", [1, 2])
+def test_search_inventory_uses_sales_ledger_for_sold_out_marketplaces(quantity):
+    notes = {
+        "vendooMarketplaces": ["ebay", "mercari"],
+        "vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m222/"},
+        "marketplaceDelists": {
+            "mercari": {"state": "deleted", "listing_id": "m222", "url": "https://www.mercari.com/us/item/m222/"},
+        },
+    }
+    with SessionLocal() as db:
+        conv = Conversation(id="ledger-jacket", title="Wool Ledger Jacket", status="active", notes=json.dumps(notes))
+        db.add(conv)
+        db.flush()
+        rev = ListingRevision(id="ledger-jacket-rev", conversation_id=conv.id,
+                              listing_json={"title": conv.title, "quantity": quantity}, source="test")
+        db.add(rev)
+        db.flush()
+        db.add(Listing(conversation_id=conv.id, current_revision_id=rev.id))
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="published", listing_id="123",
+                                  listing_url="https://www.ebay.com/itm/123", revision_id=rev.id))
+        db.add(MarketplaceSale(conversation_id=conv.id, marketplace="ebay", listing_id="123",
+                               order_id="ledger-jacket-order", line_id="ledger-jacket-line", quantity=1))
+        db.commit()
+
+    inv, err = _call_tool(TestClient(app), "search_inventory", {"query": "Wool Ledger Jacket"})
+    assert not err
+    assert inv["items"][0]["live_marketplaces"] == ([] if quantity == 1 else ["ebay"])
+    assert inv["items"][0]["sold_marketplaces"] == (["ebay"] if quantity == 1 else [])
 
 
 def test_an_mcp_write_that_finishes_after_the_timeout_is_not_saved(monkeypatch):

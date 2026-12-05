@@ -16,11 +16,30 @@ const { api } = vi.hoisted(() => ({
       resolveAttention: vi.fn(),
       restoreAttention: vi.fn(),
     },
+    conversations: {
+      get: vi.fn(),
+      photos: vi.fn(),
+    },
+    listings: {
+      get: vi.fn(),
+    },
+    similarItems: {
+      merge: vi.fn(),
+    },
   },
 }));
 vi.mock("../api/client", async () => {
   const actual = await vi.importActual<typeof import("../api/client")>("../api/client");
-  return { ...actual, api: { ...actual.api, home: api.home } };
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      home: api.home,
+      conversations: { ...actual.api.conversations, ...api.conversations },
+      listings: { ...actual.api.listings, ...api.listings },
+      similarItems: { ...actual.api.similarItems, ...api.similarItems },
+    },
+  };
 });
 
 import { HomePage } from "./HomePage";
@@ -559,6 +578,229 @@ describe("HomePage", () => {
     expect(text).toContain("$16.27");
     expect(text).toContain("Partial: fees missing on 1 sale, shipping missing on 1 sale");
     expect(text).not.toContain("All today's sales have cost recorded");
+  });
+
+  it("opens a side-by-side comparison dialog when clicking Review duplicates instead of navigating to Settings", async () => {
+    const dupAlert = {
+      key: "duplicate:conv_left:conv_right",
+      kind: "duplicate_listing" as const,
+      priority: "low" as const,
+      title: "Possible duplicate: Vintage Carhartt Jacket",
+      detail: "Matches “Carhartt Detroit Jacket Brown” (same photo, similar title).",
+      action_label: "Review duplicates",
+      target: { view: "settings" as const, settings_section: "listings" as const, target_id: "similar-items" },
+      occurred_at: null,
+      fingerprint: "fp-carhartt",
+    };
+    api.home.summary.mockResolvedValueOnce({
+      ...sampleHome,
+      needs_attention: [dupAlert],
+      counts: { active: 1, dismissed: 1, resolved: 1, by_kind: { duplicate_listing: 1 } },
+    });
+    api.conversations.get.mockImplementation(async (id: string) => (
+      id === "conv_left"
+        ? {
+          id: "conv_left",
+          title: "Vintage Carhartt Jacket",
+          status: "active",
+          sku: "JKT-01",
+          price: 95,
+          created_at: "2026-11-10T10:00:00Z",
+          updated_at: "2026-11-20T10:00:00Z",
+          cover_photo_url: "/api/photos/p_left_1/thumb?size=160",
+          direct_marketplaces: ["ebay", "depop"],
+          vendoo_marketplaces: [],
+        }
+        : {
+          id: "conv_right",
+          title: "Carhartt Detroit Jacket Brown",
+          status: "draft",
+          sku: "JKT-02",
+          price: 110,
+          created_at: "2026-11-18T10:00:00Z",
+          updated_at: "2026-11-21T10:00:00Z",
+          cover_photo_url: "/api/photos/p_right_1/thumb?size=160",
+          direct_marketplaces: ["poshmark"],
+          vendoo_marketplaces: [],
+        }
+    ));
+    api.listings.get.mockImplementation(async (id: string) => (
+      id === "conv_left"
+        ? {
+          conversation_id: "conv_left",
+          current_revision_id: "rev_1",
+          revision_count: 1,
+          can_send: true,
+          listing: {
+            title: "Vintage Carhartt Jacket",
+            brand: "Carhartt",
+            size: "L",
+            condition: "Good",
+            color: "Brown",
+            price: 95,
+            description: "Heavyweight duck canvas jacket with blanket lining.",
+          },
+        }
+        : {
+          conversation_id: "conv_right",
+          current_revision_id: "rev_2",
+          revision_count: 1,
+          can_send: true,
+          listing: {
+            title: "Carhartt Detroit Jacket Brown",
+            brand: "Carhartt",
+            size: "XL",
+            condition: "Very Good",
+            color: "Tan",
+            price: 110,
+            description: "Classic Detroit workwear jacket, minor fade on cuffs.",
+          },
+        }
+    ));
+    api.conversations.photos.mockImplementation(async (id: string) => (
+      id === "conv_left"
+        ? [
+          { id: "p_left_1", conversation_id: "conv_left", original_filename: "front.jpg", mime_type: "image/jpeg", size_bytes: 1000, display_order: 0, width: 800, height: 800, created_at: "2026-11-10T10:00:00Z", url: "/api/photos/p_left_1" },
+          { id: "p_left_2", conversation_id: "conv_left", original_filename: "tag.jpg", mime_type: "image/jpeg", size_bytes: 1000, display_order: 1, width: 800, height: 800, created_at: "2026-11-10T10:01:00Z", url: "/api/photos/p_left_2" },
+        ]
+        : [
+          { id: "p_right_1", conversation_id: "conv_right", original_filename: "front.jpg", mime_type: "image/jpeg", size_bytes: 1000, display_order: 0, width: 800, height: 800, created_at: "2026-11-18T10:00:00Z", url: "/api/photos/p_right_1" },
+        ]
+    ));
+
+    const { onNavigateAttention } = await renderHome();
+    const reviewBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Review duplicates"));
+    expect(reviewBtn).toBeDefined();
+
+    await act(async () => {
+      reviewBtn!.click();
+    });
+    await settle();
+
+    expect(onNavigateAttention).not.toHaveBeenCalled();
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("Vintage Carhartt Jacket");
+    expect(dialog!.textContent).toContain("Carhartt Detroit Jacket Brown");
+    expect(dialog!.textContent).toContain("$95");
+    expect(dialog!.textContent).toContain("$110");
+    expect(dialog!.textContent).toContain("JKT-01");
+    expect(dialog!.textContent).toContain("JKT-02");
+    expect(dialog!.textContent).toContain("Same photo");
+    expect(dialog!.textContent).toContain("Similar title");
+
+    // Clicking Open listing from the dialog closes it and opens that specific listing.
+    const openRight = dialog!.querySelector<HTMLButtonElement>('button[aria-label="Open Carhartt Detroit Jacket Brown"]')!;
+    await act(async () => {
+      openRight.click();
+    });
+    await settle();
+    expect(onNavigateAttention).toHaveBeenCalledWith({ view: "listings", conversation_id: "conv_right" });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // Reopen and merge one listing into the other right from the popup.
+    api.similarItems.merge.mockResolvedValueOnce({
+      kept_id: "conv_left",
+      merged_id: "conv_right",
+      marketplaces: ["poshmark"],
+      sales: 0,
+      labels: [],
+    });
+    await act(async () => {
+      reviewBtn!.click();
+    });
+    await settle();
+    const reopened = document.body.querySelector('[role="dialog"]')!;
+    const keepLeft = reopened.querySelector<HTMLButtonElement>(
+      'button[aria-label="Keep Vintage Carhartt Jacket and merge Carhartt Detroit Jacket Brown into it"]',
+    )!;
+    await act(async () => {
+      keepLeft.click();
+    });
+    await settle();
+    const mergeBtn = [...reopened.querySelectorAll("button")].find((b) => b.textContent?.includes("Merge listings"))!;
+    await act(async () => {
+      mergeBtn.click();
+    });
+    await settle();
+
+    expect(api.similarItems.merge).toHaveBeenCalledWith("conv_left", "conv_right");
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).not.toContain("Possible duplicate: Vintage Carhartt Jacket");
+  });
+
+  it("opens the side-by-side comparison popup for snoozed duplicates and supports marking Not duplicates", async () => {
+    const snoozedDup = {
+      key: "duplicate:conv_s1:conv_s2",
+      kind: "duplicate_listing" as const,
+      priority: "low" as const,
+      title: "Possible duplicate: Nike Windbreaker",
+      detail: "Matches “Nike Running Windbreaker” (same sku).",
+      action_label: "Review duplicates",
+      target: { view: "settings" as const, settings_section: "listings" as const, target_id: "similar-items" },
+      occurred_at: null,
+      fingerprint: "fp-nike",
+      dismissed_at: "2026-11-22T07:00:00Z",
+      expires_at: "2026-11-29T07:00:00Z",
+      reappears_in_days: 7,
+    };
+    api.home.summary.mockResolvedValueOnce({
+      ...sampleHome,
+      needs_attention: [],
+      dismissed: [snoozedDup],
+      counts: { active: 0, dismissed: 1, resolved: 1, by_kind: {} },
+    });
+    api.conversations.get.mockImplementation(async (id: string) => ({
+      id,
+      title: id === "conv_s1" ? "Nike Windbreaker" : "Nike Running Windbreaker",
+      status: "draft",
+      sku: "NK-77",
+      price: 38,
+      created_at: "2026-11-10T10:00:00Z",
+      updated_at: "2026-11-20T10:00:00Z",
+      direct_marketplaces: [],
+      vendoo_marketplaces: [],
+    }));
+    api.listings.get.mockImplementation(async (id: string) => ({
+      conversation_id: id,
+      current_revision_id: "rev",
+      revision_count: 1,
+      can_send: false,
+      listing: { brand: "Nike", size: "M", price: 38 },
+    }));
+    api.conversations.photos.mockResolvedValue([]);
+    api.home.resolveAttention.mockResolvedValueOnce({
+      ok: true,
+      resolution: { item_key: snoozedDup.key, kind: "duplicate_listing", resolved_at: "2026-11-22T12:00:00Z" },
+    });
+
+    const { onNavigateAttention } = await renderHome();
+    const snoozedTab = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Snoozed")!;
+    await act(async () => {
+      snoozedTab.click();
+    });
+    await settle();
+
+    const reviewBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Review duplicates"))!;
+    await act(async () => {
+      reviewBtn.click();
+    });
+    await settle();
+
+    expect(onNavigateAttention).not.toHaveBeenCalled();
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("Nike Windbreaker");
+    expect(dialog.textContent).toContain("Nike Running Windbreaker");
+
+    const notDupBtn = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Not duplicates"))!;
+    await act(async () => {
+      notDupBtn.click();
+    });
+    await settle();
+
+    expect(api.home.resolveAttention).toHaveBeenCalledWith(expect.objectContaining({ key: snoozedDup.key }));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
 });

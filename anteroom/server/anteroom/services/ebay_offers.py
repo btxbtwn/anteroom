@@ -548,6 +548,8 @@ async def run_automation() -> None:
         if policy is not None:
             approval, discount, minimum, policy_steps = policy
             eligible = await ebay_api.eligible_items()
+            if not eligible:
+                return
             # Discover anew each round so future imports/listings need no manual selection.
             listings = (await in_worker_session(status))["listings"]
             for item in listings:
@@ -581,6 +583,8 @@ async def run_automation() -> None:
             return
         # One eligibility read for the sweep; recheck immediately before each send.
         eligible = await ebay_api.eligible_items()
+        if not eligible:
+            return
         for rule_id in rule_ids:
             try:
                 target = await in_worker_session(_rule_target, rule_id, eligible)

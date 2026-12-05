@@ -311,9 +311,13 @@ describe("Playwright GitHub Actions reporter configuration (#2343)", () => {
     expect(script).not.toMatch(/--shard="\$shard\/2"[^\n]*--reporter/);
 
     const ciWorkflow = readFileSync(join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-    expect(ciWorkflow).toContain('npm run e2e -- --project="$PROJECT" --workers=1 --output="$RUNNER_TEMP/sandbox-results"');
-    expect(ciWorkflow).toContain("npm run e2e -- --list --reporter=../.github/scripts/browser-evidence-reporter.mjs");
-    expect(ciWorkflow).not.toMatch(/--project="\$PROJECT"[^\n]*--reporter/);
+    expect(ciWorkflow).toContain("project: [desktop, phone, phone-webkit]");
+    expect(ciWorkflow).toContain('run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"');
+    const runner = readFileSync(join(REPO_ROOT, ".github", "scripts", "run-browser-project.mjs"), "utf8");
+    expect(runner).toContain('["npm", "run", "e2e", "--", `--project=${project}`, "--workers=1",');
+    expect(runner).toContain('["npm", "run", "e2e", "--", `--project=${project}`, `--shard=${shard}/${shardCount}`, "--workers=1",');
+    expect(runner).toContain('"--list", "--reporter=../.github/scripts/browser-evidence-reporter.mjs"');
+    expect(runner).not.toMatch(/`--project=\$\{project\}`[^\n]*--reporter/);
     expect(ciWorkflow).toContain("npm run e2e:hosted");
   });
 

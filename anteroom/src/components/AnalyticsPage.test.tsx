@@ -203,6 +203,45 @@ describe("InventoryAnalyticsView", () => {
     expect(html).toContain("no date and isn&#x27;t charted");
   });
 
+  it("shows expense-linked label pools with spent, returned, profit, ROI, live $/item, and warnings", () => {
+    const html = render({
+      ...data,
+      label_pools: [
+        {
+          id: "inpersonthrifting",
+          label: "InPersonThrifting",
+          color: "teal",
+          currency: "USD",
+          currencies: ["USD"],
+          mixed_currencies: false,
+          expense_count: 2,
+          total_spent_cents: 10000,
+          spent: 100,
+          item_count: 10,
+          total_units: 10,
+          sold_units: 4,
+          pooled_units: 10,
+          overridden_units: 0,
+          cost_per_item: 10,
+          pool_exceeded: false,
+          multi_label_item_count: 0,
+          returned: 145,
+          profit: 45,
+          roi: 0.45,
+          warnings: ["1 item wears multiple expense-linked labels; each item uses one label deterministically."],
+        },
+      ],
+    });
+    expect(html).toContain("Expense-linked labels");
+    expect(html).toContain("InPersonThrifting");
+    expect(html).toContain("$10.00/item");
+    expect(html).toContain("$100.00 spent");
+    expect(html).toContain("$145.00 returned");
+    expect(html).toContain("$45.00");
+    expect(html).toContain("+45% ROI");
+    expect(html).toContain("multiple expense-linked labels");
+  });
+
 });
 
 describe("AnalyticsPage", () => {

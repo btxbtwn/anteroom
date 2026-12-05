@@ -14,6 +14,7 @@ from unittest.mock import patch
 import verification_evidence as evidence
 from test_recovery_evidence import RecoveryEvidenceTests  # unittest collects the offline consumer contract.
 from test_wait_for_tested_code import (  # unittest collects the deploy-gate contracts.
+    LiveReleaseReconcileTests,
     WaitForTestedCodePushCoverageTests,
     WaitForTestedCodeRecoveryTests,
 )
@@ -28,6 +29,37 @@ MANIFEST = {
     'attempt': '2',
     'browser_regression_blob': evidence.BROWSER_REGRESSION_BLOB,
 }
+
+
+SECOND_FAILURE = 'd1' * 20
+INCIDENT_BLOB = '9' * 40
+CHANGED_PATH = 'anteroom/server/tests/test_fixed.py'
+REQUIRED_NODEID = 'server/tests/test_fixed.py::test_fixed'
+
+
+def incident_manifest():
+    """A two-failure incident shaped like .github/recovery/incident-2617.json."""
+    cause = {'summary': 's', 'fingerprints': ['f'], 'correction': 'c'}
+    case = {'cause': 'B', 'file': 'anteroom/e2e/fixed.e2e.ts', 'title': 'fixed case'}
+    return {
+        'schema': 1, 'incident': 'test', 'repository': 'owner/repo', 'production_base': BASE,
+        'final_correction': evidence.CORRECTED,
+        'corrections': [{'cause': 'A', 'sha': evidence.CORRECTED, 'pull_request': 3}],
+        'causes': {name: dict(cause) for name in evidence.INCIDENT_CAUSES},
+        'failures': [
+            {'sha': evidence.HISTORICAL, 'pull_request': 1, 'run_id': 501, 'attempt': 1, 'conclusion': 'failure',
+             'causes': ['A', 'D'], 'jobs': [{'id': 5011, 'name': 'Studio backend Postgres (2/2)', 'conclusion': 'failure'},
+                                             {'id': 5012, 'name': 'CI', 'conclusion': 'failure'}]},
+            {'sha': SECOND_FAILURE, 'pull_request': 2, 'run_id': 502, 'attempt': 1, 'conclusion': 'failure',
+             'causes': ['B', 'C'], 'jobs': [{'id': 5021, 'name': 'Studio code health', 'conclusion': 'failure'},
+                                             {'id': 5022, 'name': 'CI', 'conclusion': 'failure'}]}],
+        'changed_files': [{'path': CHANGED_PATH, 'kind': 'test', 'cause': 'A', 'red_sha': evidence.HISTORICAL,
+                           'red_blob': 'a' * 40, 'corrected_blob': 'f' * 40, 'statement': 'Assertion replaced.'}],
+        'required_pytest': [{'cause': 'A', 'database': db, 'nodeid': REQUIRED_NODEID} for db in ('sqlite', 'postgres')],
+        'required_browser': [{**case, 'project': 'desktop'}, {**case, 'project': 'phone-webkit'}],
+        'supplemental_browser': [],
+        'not_evidenced': ['The earlier assertion has not passed on any commit.'],
+    }
 
 
 def current_jobs(value):
@@ -240,6 +272,18 @@ class VerificationEvidence(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     evidence.validate_jobs(value, 'f' * 40, lambda *args: text)
 
+    def test_single_vm_and_three_vm_contracts_are_selected_only_by_workflow_identity(self):
+        single_vm = [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
+                     for i, name in enumerate(sorted(evidence.SINGLE_VM_CHECKS), 1)]
+        for contract, valid, invalid in [('browser-projects-v1', jobs(), single_vm),
+                                         ('browser-single-vm-v2', single_vm, jobs())]:
+            read = lambda *args: '# verification-job-contract: ' + contract
+            evidence.validate_jobs(valid, 'f' * 40, read)
+            for value in (invalid, valid[:-1], valid + [valid[0]],
+                          valid + [{'id': 999, 'name': 'checks / unknown', 'status': 'completed', 'conclusion': 'success'}]):
+                with self.subTest(contract=contract), self.assertRaises(ValueError):
+                    evidence.validate_jobs(value, 'f' * 40, read)
+
     def test_pagination_uses_exact_attempt_and_keeps_all_jobs(self):
         first = [{'id': n} for n in range(100)]
         pages = [{'total_count': 101, 'jobs': first}, {'total_count': 101, 'jobs': [{'id': 100}]}]
@@ -270,19 +314,23 @@ class VerificationEvidence(unittest.TestCase):
         if args == ('rev-parse', 'HEAD'):
             return TARGET
         if args == ('rev-list', '--first-parent', 'origin/main'):
-            return '\n'.join((TARGET, BASE))
+            return '\n'.join((TARGET, evidence.CORRECTED, SECOND_FAILURE, evidence.HISTORICAL, BASE))
         if args[0] == 'merge-base':
             return ''
-        if args in (
-            ('rev-parse', f'HEAD:{evidence.BROWSER_REGRESSION_FILE}'),
-            ('rev-parse', f'{evidence.HISTORICAL}:{evidence.BROWSER_REGRESSION_FILE}'),
-        ):
-            return evidence.BROWSER_REGRESSION_BLOB
-        if args[:2] == ('diff', '--name-only'):
+        if args == ('rev-parse', f'{TARGET}:{evidence.INCIDENT_MANIFEST}'):
+            return INCIDENT_BLOB
+        if args == ('cat-file', 'blob', INCIDENT_BLOB):
+            return json.dumps(self.incident)
+        if args[0] == 'rev-parse' and args[1].endswith(':' + CHANGED_PATH):
+            return 'a' * 40 if args[1].startswith(evidence.HISTORICAL) else 'f' * 40
+        if args == ('diff', '--name-only', '--no-renames', '-z', f'{BASE}..{TARGET}'):
             return 'anteroom-ios/Sources/Foo.swift\0server/migrations/versions/new.py\0'
         if args[:2] == ('rev-list', '--first-parent'):
-            return TARGET
+            return '\n'.join((evidence.HISTORICAL, SECOND_FAILURE, evidence.CORRECTED, TARGET))
         return 'c'*40
+
+    def setUp(self):
+        self.incident = incident_manifest()
 
     @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
                             'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
@@ -290,23 +338,335 @@ class VerificationEvidence(unittest.TestCase):
     def test_preparation_pins_source_and_discloses_unverified_live_and_native(self):
         with patch.object(evidence, 'git', self.fake_git):
             result = evidence.prepare(TARGET, BASE)
-        self.assertEqual(result['schema'], 2)
-        self.assertEqual(result['browser_regression_blob'], evidence.BROWSER_REGRESSION_BLOB)
+        self.assertEqual(result['schema'], 3)
+        self.assertEqual(result['incident_blob'], INCIDENT_BLOB)
+        self.assertEqual([f['sha'] for f in result['failures']], [evidence.HISTORICAL, SECOND_FAILURE])
+        self.assertEqual(result['historical_failure'], evidence.HISTORICAL)
+        self.assertEqual(result['correcting_merge'], evidence.CORRECTED)
+        # Edited expectations are published with what changed, never as "unchanged".
+        self.assertEqual(result['changed_files'], [{
+            'path': CHANGED_PATH, 'kind': 'test', 'red_blob': 'a' * 40, 'corrected_blob': 'f' * 40,
+            'statement': 'Assertion replaced.'}])
+        self.assertEqual(result['not_evidenced'], self.incident['not_evidenced'])
+        # Test names are published only as digests.
+        self.assertEqual(result['required_pytest_sha256'],
+                         {'sqlite': [evidence.digest(REQUIRED_NODEID)], 'postgres': [evidence.digest(REQUIRED_NODEID)]})
+        self.assertNotIn(REQUIRED_NODEID, json.dumps(result['required_pytest_sha256']))
+        self.assertEqual({c['project'] for c in result['required_browser']}, {'desktop', 'phone-webkit'})
         self.assertFalse(result['deployment_authorized'])
         self.assertFalse(result['production_base_is_live_verified'])
         self.assertEqual(result['native_changes'], ['anteroom-ios/Sources/Foo.swift'])
-        self.assertTrue(result['migration_changes'])
+        self.assertEqual(result['migration_changes'], ['server/migrations/versions/new.py'])
 
     @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
                             'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
                             'GITHUB_EVENT_NAME': 'workflow_dispatch'})
-    def test_preparation_rejects_modified_browser_regression_test(self):
+    def test_preparation_rejects_a_target_whose_corrected_tests_changed_again(self):
+        # A later merge that edits a declared file (for example another change to
+        # the jeans validation) makes the reviewed manifest stale: no receipt.
         def modified_git(*args):
-            if args == ('rev-parse', f'HEAD:{evidence.BROWSER_REGRESSION_FILE}'):
-                return 'f' * 40
+            if args == ('rev-parse', f'{TARGET}:{CHANGED_PATH}'):
+                return 'e' * 40
             return self.fake_git(*args)
-        with patch.object(evidence, 'git', modified_git), self.assertRaisesRegex(ValueError, 'remain unchanged'):
+        with patch.object(evidence, 'git', modified_git), self.assertRaisesRegex(ValueError, 'reviewed corrected file'):
             evidence.prepare(TARGET, BASE)
+
+    @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
+                            'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
+                            'GITHUB_EVENT_NAME': 'workflow_dispatch'})
+    def test_preparation_rejects_a_manifest_that_does_not_match_history(self):
+        def with_manifest(change):
+            self.incident = incident_manifest()
+            change(self.incident)
+            with patch.object(evidence, 'git', self.fake_git), self.assertRaises(ValueError):
+                evidence.prepare(TARGET, BASE)
+        with_manifest(lambda m: m.update(production_base='d' * 40))
+        with_manifest(lambda m: m['failures'].reverse())
+        with_manifest(lambda m: m['failures'].__setitem__(1, {**m['failures'][1], 'sha': 'd' * 40}))
+        with_manifest(lambda m: m.update(final_correction='d' * 40))
+        with_manifest(lambda m: m['corrections'].__setitem__(0, {**m['corrections'][0], 'sha': TARGET}))
+        with_manifest(lambda m: m['changed_files'].__setitem__(0, {**m['changed_files'][0], 'red_blob': 'd' * 40}))
+        # The red file must be recorded as it was at a failed commit of this incident.
+        with_manifest(lambda m: m['changed_files'].__setitem__(0, {**m['changed_files'][0], 'red_sha': 'd' * 40}))
+
+    def test_incident_manifest_shape_fails_closed(self):
+        evidence.validate_incident(incident_manifest())
+        def rejected(change):
+            manifest = incident_manifest()
+            change(manifest)
+            with self.assertRaises(ValueError):
+                evidence.validate_incident(manifest)
+        rejected(lambda m: m.pop('not_evidenced'))
+        rejected(lambda m: m.update(not_evidenced=[]))
+        rejected(lambda m: m.update(extra='x'))
+        rejected(lambda m: m['failures'].append(copy.deepcopy(m['failures'][0])))
+        rejected(lambda m: m['failures'][0].update(conclusion='success'))
+        rejected(lambda m: m['failures'][0].update(attempt=0))
+        rejected(lambda m: m['failures'][0].update(jobs=[]))
+        rejected(lambda m: m['failures'][0]['jobs'].pop())  # the failed aggregate CI job is required
+        rejected(lambda m: m['failures'][0].update(causes=['Z']))
+        rejected(lambda m: m['failures'][1].update(causes=['B']))  # cause C would then never occur
+        rejected(lambda m: m['changed_files'][0].update(statement=''))
+        rejected(lambda m: m['changed_files'][0].update(corrected_blob=m['changed_files'][0]['red_blob']))
+        rejected(lambda m: m['changed_files'][0].update(path='../outside'))
+        rejected(lambda m: m.update(required_pytest=[]))
+        # Both browser engines must be represented.
+        rejected(lambda m: m.update(required_browser=[c for c in m['required_browser'] if c['project'] != 'phone-webkit']))
+        rejected(lambda m: m.update(required_browser=[c for c in m['required_browser'] if c['project'] == 'phone-webkit']))
+        with self.assertRaises(ValueError):
+            evidence._strict_json('{"schema": 1, "schema": 1}')
+        # Wrong JSON types are refused as ValueError, never a TypeError traceback.
+        rejected(lambda m: m['failures'][0].update(causes=[['A']]))
+        rejected(lambda m: m['corrections'][0].update(cause=['A']))
+        rejected(lambda m: m['changed_files'][0].update(cause={'A': 1}))
+        rejected(lambda m: m['changed_files'][0].update(kind=['test']))
+        rejected(lambda m: m['required_pytest'][0].update(database=['postgres']))
+        rejected(lambda m: m['required_browser'][0].update(project=['desktop']))
+        rejected(lambda m: m['failures'][0].update(attempt=True))
+        rejected(lambda m: m['failures'][0].update(run_id=501.0))
+
+    @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
+                            'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',
+                            'GITHUB_EVENT_NAME': 'workflow_dispatch'})
+    def test_a_declared_product_file_may_change_after_the_correction_but_a_test_may_not(self):
+        self.incident['changed_files'].append({
+            'path': 'anteroom/server/anteroom/services/product.py', 'kind': 'product', 'cause': 'A',
+            'red_sha': evidence.HISTORICAL, 'red_blob': 'a' * 40, 'corrected_blob': 'b' * 40,
+            'statement': 'One unused line deleted.'})
+        def git_with(target_blob, corrected_blob='b' * 40):
+            def read(*args):
+                if args[0] == 'rev-parse' and args[1].endswith(':anteroom/server/anteroom/services/product.py'):
+                    ref = args[1].split(':')[0]
+                    return {evidence.HISTORICAL: 'a' * 40, evidence.CORRECTED: corrected_blob}.get(ref, target_blob)
+                return self.fake_git(*args)
+            return read
+        with patch.object(evidence, 'git', git_with('e' * 40)):
+            self.assertEqual(len(evidence.prepare(TARGET, BASE)['changed_files']), 2)
+        # Its recorded change is still bound at the failed commit and the correction.
+        with patch.object(evidence, 'git', git_with('b' * 40, corrected_blob='e' * 40)), self.assertRaises(ValueError):
+            evidence.prepare(TARGET, BASE)
+
+    def test_committed_incident_manifest_states_what_is_not_evidenced(self):
+        manifest = evidence.validate_incident(json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text()))
+        self.assertEqual(len(manifest['failures']), 16)
+        self.assertEqual(manifest['failures'][0]['sha'], evidence.HISTORICAL)
+        self.assertEqual(manifest['final_correction'], evidence.CORRECTED)
+        self.assertEqual({f['attempt'] for f in manifest['failures']}, {1})
+        missing = ' '.join(manifest['not_evidenced'])
+        # The replaced jeans assertion is never claimed as passed.
+        self.assertIn('General size L and eBay size 12', missing)
+        self.assertIn('has not passed', missing)
+        self.assertIn('No push CI run passed at any of the 16 failed commits', missing)
+        jeans = next(c for c in manifest['changed_files'] if c['path'].endswith('test_ebay_listings.py'))
+        self.assertIn('Assertion replaced', jeans['statement'])
+        self.assertEqual({c['kind'] for c in manifest['changed_files']}, {'test', 'product'})
+        # Both engines and both databases are required to pass at the target.
+        self.assertEqual({c['project'] for c in manifest['required_browser']}, set(evidence.BROWSER_PROJECTS))
+        self.assertEqual(len(manifest['required_browser']) + len(manifest['supplemental_browser']), 6)
+        self.assertEqual({c['database'] for c in manifest['required_pytest']}, {'sqlite', 'postgres'})
+
+    def test_committed_incident_manifest_matches_the_browser_cases_node_requires(self):
+        manifest = json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text())
+        script = ('import { BROWSER_REGRESSIONS, regressionKey } from "./.github/scripts/verify-browser-evidence.mjs";'
+                  'console.log(JSON.stringify(BROWSER_REGRESSIONS.map(regressionKey).sort()))')
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not installed')
+        keys = json.loads(subprocess.run([node, '--input-type=module', '-e', script], cwd=ROOT, check=True,
+                                         capture_output=True, text=True, timeout=30).stdout)
+        self.assertEqual(keys, sorted(evidence.browser_key(c) for c in
+                                      [*manifest['required_browser'], *manifest['supplemental_browser']]))
+
+    def test_supplemental_retry_is_required_first_time_without_becoming_a_failed_job(self):
+        manifest = evidence.validate_incident(json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text()))
+        (reload,) = manifest['supplemental_browser']
+        self.assertEqual((reload['project'], reload['file']),
+                         ('phone-webkit', 'anteroom/e2e/reloadMarketplaceFields.e2e.ts'))
+        self.assertEqual(reload['title'], 'a saved reload recovers from a failed form read by returning to the tab')
+        self.assertEqual((reload['observed']['first_attempt'], reload['observed']['retry']), ('failed', 'passed'))
+        self.assertIn('Not a failed job of its own', reload['statement'])
+        # It is recorded inside an already-failed job of ed0eba34, and adds no job to any failure.
+        failure = next(f for f in manifest['failures'] if f['sha'] == reload['observed']['sha'])
+        self.assertTrue(failure['sha'].startswith('ed0eba34'))
+        self.assertIn(reload['observed']['job_id'], [j['id'] for j in failure['jobs']])
+        self.assertEqual(sum(len(f['jobs']) for f in manifest['failures']), 100)
+        self.assertNotIn('E', manifest['causes'])
+
+        self.incident['supplemental_browser'] = [{
+            'project': 'phone-webkit', 'file': 'anteroom/e2e/retried.e2e.ts', 'title': 'retried case',
+            'unchanged_blob': 'c' * 40,
+            'observed': {'sha': SECOND_FAILURE, 'run_id': 502, 'attempt': 1, 'job_id': 5021,
+                         'first_attempt': 'failed', 'retry': 'passed'},
+            'statement': 'Passed on retry.'}]
+        source = evidence.build_source(self.fake_git, TARGET, BASE, 'owner/repo', '42', '2')
+        key = evidence.browser_key(self.incident['supplemental_browser'][0])
+        # Required on the first attempt like the corrected cases, and disclosed separately.
+        self.assertIn({'key_sha256': key, 'project': 'phone-webkit'}, source['required_browser'])
+        self.assertEqual(len(source['required_browser']), 3)
+        self.assertEqual(source['supplemental_browser'][0]['observed']['retry'], 'passed')
+        self.assertEqual(len(source['failures'][1]['jobs']), 2)
+        rows = [{'id': evidence.digest(c['key_sha256']), 'project': c['project'], 'file': evidence.digest('f'),
+                 'expected': 'passed'} for c in source['required_browser']]
+        rows.append({'id': evidence.digest('phone'), 'project': 'phone', 'file': evidence.digest('f'), 'expected': 'passed'})
+        ok = [{'status': 'passed', 'duration': 5, 'retry': 0}]
+        retried = [{'status': 'failed', 'duration': 5, 'retry': 0}, {'status': 'passed', 'duration': 5, 'retry': 1}]
+        def inventory(attempts_for_supplemental):
+            return {'schema': 2, **{k: source[k] for k in ('target', 'tree', 'ci_blob', 'run_id', 'attempt')},
+                    'regressions': [{**c, 'case_id': evidence.digest(c['key_sha256'])} for c in source['required_browser']],
+                    'full': rows,
+                    'cases': [{**row, 'shard': 1, 'attempts': attempts_for_supplemental
+                               if row['id'] == evidence.digest(key) else ok} for row in rows]}
+        self.assertEqual(len(evidence.validate_browser_inventory(inventory(ok), source)['regressions']), 3)
+        # The same retry that happened on the failed commit is not accepted at the target.
+        with self.assertRaisesRegex(ValueError, 'first attempt'):
+            evidence.validate_browser_inventory(inventory(retried), source)
+
+        def rejected(change):
+            manifest = incident_manifest()
+            manifest['supplemental_browser'] = copy.deepcopy(self.incident['supplemental_browser'])
+            change(manifest['supplemental_browser'][0])
+            with self.assertRaises(ValueError):
+                evidence.validate_incident(manifest)
+        rejected(lambda c: c['observed'].update(job_id=999))            # not a job of that failed run
+        rejected(lambda c: c['observed'].update(sha='d' * 40))          # not a failed commit of the incident
+        rejected(lambda c: c['observed'].update(run_id=501))            # another commit's run
+        rejected(lambda c: c['observed'].update(first_attempt='passed'))
+        rejected(lambda c: c['observed'].update(retry='failed'))
+        rejected(lambda c: c['observed'].update(attempt=True))
+        rejected(lambda c: c['observed'].update(job_id=[5021]))
+        rejected(lambda c: c.update(project=['phone-webkit']))
+        rejected(lambda c: c.update(statement=''))
+        rejected(lambda c: c.update(project='desktop', file='anteroom/e2e/fixed.e2e.ts', title='fixed case'))
+        # The spec must be byte-identical between the observed retry and the target.
+        def drifted(*args):
+            if args == ('rev-parse', f'{TARGET}:anteroom/e2e/retried.e2e.ts'):
+                return 'e' * 40
+            return self.fake_git(*args)
+        with self.assertRaisesRegex(ValueError, 'must be unchanged'):
+            evidence.build_source(drifted, TARGET, BASE, 'owner/repo', '42', '2')
+
+    def test_committed_incident_manifest_matches_this_repository_history(self):
+        import subprocess
+        def real(*args):
+            return subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True, text=True, timeout=30)
+        manifest = json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text())
+        known = real('cat-file', '-e', manifest['final_correction'] + '^{commit}').returncode == 0
+        head = real('rev-parse', 'HEAD').stdout.strip()
+        if not known or real('merge-base', '--is-ancestor', manifest['final_correction'], head).returncode:
+            self.skipTest('this checkout does not contain the incident history')
+        if real('rev-parse', f'HEAD:{evidence.INCIDENT_MANIFEST}').returncode:
+            self.skipTest('the manifest is not committed in this checkout yet')
+        def read_git(*args):
+            # main's first-parent line as this checkout sees it; no ref is fetched or moved.
+            args = tuple('HEAD' if a == 'origin/main' else a for a in args)
+            result = real(*args)
+            if result.returncode:
+                raise ValueError('git failed')
+            return result.stdout.rstrip('\n')
+        committed = json.loads(read_git('show', f'HEAD:{evidence.INCIDENT_MANIFEST}'))
+        if committed != manifest:
+            self.skipTest('the manifest has uncommitted edits')
+        source = evidence.build_source(read_git, head, manifest['production_base'], manifest['repository'], '1', '1')
+        self.assertEqual(source['schema'], 3)
+        self.assertEqual(len(source['failures']), 16)
+        self.assertTrue(all(f['sha'] in source['span'] for f in source['failures']))
+        self.assertEqual(len(source['changed_files']), 5)
+
+        def migrations_through(target):
+            paths = read_git('diff', '--name-only', '--no-renames', '-z', f"{manifest['production_base']}..{target}")
+            return [path for path in paths.split('\0') if '/migrations/' in path]
+
+        # The incident list ends at the recorded correction. Candidate evidence
+        # still reports the full migration list through the checkout under test.
+        self.assertEqual(migrations_through(manifest['final_correction']),
+                         ['anteroom/server/anteroom/migrations/versions/5d83c1a9f4e2_remove_depop_cloud_sessions.py'])
+        self.assertEqual(source['migration_changes'], migrations_through(head))
+
+    def test_failed_commit_runs_must_still_be_exactly_as_recorded(self):
+        failures = incident_manifest()['failures']
+        runs = {f['sha']: [{'id': f['run_id'], 'run_attempt': f['attempt'], 'head_sha': f['sha'], 'head_branch': 'main',
+                            'event': 'push', 'status': 'completed', 'conclusion': 'failure'}] for f in failures}
+        jobs = {f['run_id']: [*({**j, 'status': 'completed'} for j in f['jobs']),
+                              {'id': f['run_id'] * 10 + 9, 'name': 'Repo checks', 'status': 'completed',
+                               'conclusion': 'success'},
+                              {'id': f['run_id'] * 10 + 8, 'name': 'Extension', 'status': 'completed',
+                               'conclusion': 'skipped'}] for f in failures}
+        def fetch(path):
+            for sha, found in runs.items():
+                if path == f'actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100':
+                    return {'total_count': len(found), 'workflow_runs': copy.deepcopy(found)}
+            for run_id, found in jobs.items():
+                if path == f'actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1':
+                    return {'total_count': len(found), 'jobs': copy.deepcopy(found)}
+            raise AssertionError(path)
+        observed = evidence.observe_failures(fetch, failures)
+        self.assertEqual([o['sha'] for o in observed], [f['sha'] for f in failures])
+        self.assertEqual(observed[0], {'sha': failures[0]['sha'], 'run_id': 501, 'attempt': 1, 'conclusion': 'failure',
+                                       'non_passing_jobs': 2, 'passed_jobs': 1, 'skipped_jobs': 1})
+        first = failures[0]['sha']
+        def rejected(change, restore):
+            change()
+            with self.assertRaises(ValueError):
+                evidence.observe_failures(fetch, failures)
+            restore()
+        original = copy.deepcopy(runs[first][0])
+        reset = lambda: runs.__setitem__(first, [copy.deepcopy(original)])
+        rejected(lambda: runs[first][0].update(run_attempt=2), reset)            # someone re-ran it
+        rejected(lambda: runs[first][0].update(conclusion='success'), reset)     # it is no longer a failure
+        rejected(lambda: runs[first][0].update(status='in_progress'), reset)
+        rejected(lambda: runs[first][0].update(id=999), reset)
+        rejected(lambda: runs[first][0].update(event='workflow_dispatch'), reset)
+        rejected(lambda: runs[first].append(copy.deepcopy(original)), reset)     # a second push run
+        rejected(lambda: runs.__setitem__(first, []), reset)                     # the run is gone
+        saved = copy.deepcopy(jobs[501])
+        restore_jobs = lambda: jobs.__setitem__(501, copy.deepcopy(saved))
+        rejected(lambda: jobs[501][0].update(conclusion='success'), restore_jobs)  # a recorded failure now passes
+        rejected(lambda: jobs[501][2].update(conclusion='failure'), restore_jobs)  # an unrecorded job failed
+        rejected(lambda: jobs[501][2].update(status='in_progress'), restore_jobs)
+
+    def test_incident_backend_and_browser_cases_must_pass_not_skip(self):
+        with patch.object(evidence, 'git', self.fake_git):
+            source = evidence.build_source(self.fake_git, TARGET, BASE, 'owner/repo', '42', '2')
+        required, other = evidence.digest(REQUIRED_NODEID), evidence.digest('other-test')
+        def shards(skip_in=None):
+            return [{**{k: source[k] for k in ('target', 'tree', 'run_id', 'attempt')}, 'database': db, 'group': group,
+                     'expected': [required, other], 'selected': [[required, other][group - 1]],
+                     'passed': [] if (db == skip_in and group == 1) else [[required, other][group - 1]],
+                     'skipped': [required] if (db == skip_in and group == 1) else []}
+                    for db in ('sqlite', 'postgres') for group in (1, 2)]
+        self.assertEqual(evidence.validate_inventory(shards(), source)['postgres']['passed'], 2)
+        for database in ('sqlite', 'postgres'):
+            with self.subTest(database=database), self.assertRaisesRegex(ValueError, 'actually pass'):
+                evidence.validate_inventory(shards(skip_in=database), source)
+        rows = [{'id': evidence.digest(p), 'project': p, 'file': evidence.digest('f'), 'expected': 'passed'}
+                for p in evidence.BROWSER_PROJECTS]
+        ok = [{'status': 'passed', 'duration': 5, 'retry': 0}]
+        def inventory(**change):
+            payload = {
+                'schema': 2, **{k: source[k] for k in ('target', 'tree', 'ci_blob', 'run_id', 'attempt')},
+                'regressions': [{**required_case, 'case_id': evidence.digest(required_case['project'])}
+                                for required_case in source['required_browser']],
+                'full': rows, 'cases': [{**row, 'shard': index + 1, 'attempts': ok} for index, row in enumerate(rows)]}
+            payload.update(change)
+            return payload
+        summary = evidence.validate_browser_inventory(inventory(), source)
+        self.assertEqual([r['attempts'] for r in summary['regressions']], [1, 1])
+        self.assertEqual({r['project'] for r in summary['regressions']}, {'desktop', 'phone-webkit'})
+        retried = [{'status': 'failed', 'duration': 5, 'retry': 0}, {'status': 'passed', 'duration': 5, 'retry': 1}]
+        for index in (0, 2):  # desktop (Chromium) and phone-webkit (WebKit)
+            cases = inventory()['cases']
+            cases[index] = {**cases[index], 'attempts': retried}
+            with self.subTest(project=rows[index]['project']), self.assertRaisesRegex(ValueError, 'first attempt'):
+                evidence.validate_browser_inventory(inventory(cases=cases), source)
+        with self.assertRaisesRegex(ValueError, 'binding mismatch'):
+            evidence.validate_browser_inventory(inventory(regressions=inventory()['regressions'][:1]), source)
+        with self.assertRaisesRegex(ValueError, 'binding mismatch'):
+            swapped = [{**r, 'project': 'phone'} for r in inventory()['regressions']]
+            evidence.validate_browser_inventory(inventory(regressions=swapped), source)
+        with self.assertRaisesRegex(ValueError, 'schema'):
+            evidence.validate_browser_inventory(inventory(schema=1), source)
 
     @patch.dict(os.environ, {'GITHUB_SHA': TARGET, 'GITHUB_REPOSITORY': 'owner/repo',
                             'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2',

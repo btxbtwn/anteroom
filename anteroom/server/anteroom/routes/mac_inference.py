@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from sqlalchemy.exc import SQLAlchemyError
 
+from anteroom.services import process_handoff
 from anteroom.services.device_routes import claim, lookup, replay_instance
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.mac_inference import POLL_WAIT_S, ErrorKind, MacUnavailable, relay_for
@@ -74,7 +75,7 @@ async def next_call(body: Poll):
             raise HTTPException(409, 'Another Mac is already connected to this account') from None
         if command is not None:
             return command
-        if not body.available or asyncio.get_running_loop().time() >= deadline:
+        if not body.available or process_handoff.draining() or asyncio.get_running_loop().time() >= deadline:
             break
         # Long polls must not occupy the request thread pool needed by replies.
         await asyncio.sleep(.25)

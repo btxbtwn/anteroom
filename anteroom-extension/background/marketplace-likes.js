@@ -8,7 +8,7 @@ async function readMarketplaceLikes(payload) {
     let rows;
     if (payload.marketplace === 'poshmark') {
       const account = await poshmarkAccount();
-      const { data } = await marketplaceFetch(`${POSHMARK}/vm-rest/users/${account.user_id}/newsfeed/all?pm_version=vue3.2026.43.00`,
+      const { data } = await marketplaceFetch(`${POSHMARK}/vm-rest/users/${account.user_id}/newsfeed/all?pm_version=${poshmarkVersionConfig().likes_pm_version}`,
         { marketplace: 'poshmark', step: 'like-events', credentials: 'include', deadline });
       if (!Array.isArray(data?.data)) throw marketplaceError('Poshmark’s recent-like feed changed.', { code: 'schema_drift' });
       rows = data.data.filter(story => story.story_type === 'PersonLikePost').flatMap(story => {

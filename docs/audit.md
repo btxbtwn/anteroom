@@ -282,7 +282,11 @@ Every run, in this order:
    it on web against the running sandbox. It prints one JSON line (edit kept,
    publish statuses, Bob's isolation on hosted, page errors) and saves a
    screenshot per step. Run it from a worktree with `anteroom/node_modules`
-   installed. Fix the script when the UI changes, in the same PR as the
+   installed. For sandboxes on other ports, set `AUDIT_LOCAL_API`,
+   `AUDIT_LOCAL_UI`, `AUDIT_HOSTED_API` or `AUDIT_HOSTED_UI` to the port
+   number; `AUDIT_BROWSER=webkit` runs it in WebKit (phone browser tests run
+   there). It refuses port 4318 and any server that doesn't report itself as a
+   sandbox. Fix the script when the UI changes, in the same PR as the
    change if you can. Drive by hand only what it doesn't cover. Surfaces:
    - local web (`./sandbox.sh`, UI 5174) at desktop and phone sizes. If the
      browser tools cannot connect, drive it with a Playwright script kept
@@ -438,8 +442,9 @@ Follow **How to Work on a Change** in `AGENTS.md` for each bug:
   bug with reproduction steps instead.
 - Before opening a PR, check open PRs and issues for the same bug. Do not
   duplicate one.
-- Queue a fix PR to merge itself (`gh pr merge <n> --auto --merge`) only
-  when all of these hold:
+- Apply `hold-merge` before marking a fix PR ready for review. Send it to
+  the release coordinator for the [protected handoff](ci.md#protected-merge-and-release-handoff)
+  only when all of these hold:
   - it has a test that failed before the fix and passes after, both runs
     recorded in the PR;
   - it changes nothing in publishing, delisting or marketplace actions

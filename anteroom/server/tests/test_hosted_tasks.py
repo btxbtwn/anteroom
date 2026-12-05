@@ -11,17 +11,15 @@ from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, headers
 from test_hosted_service_storage import storage  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import PROJECT_URL, USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.hosted import create_app
 from anteroom.models.background_task import BackgroundTask, BackgroundTaskEvent
 from anteroom.models.conversation import Message, Photo
-from anteroom.services import schema_migrations
 
 
 @pytest.mark.parametrize('kind', ['generate', 'chat'])
 def test_submission_releases_connection_before_resolving_seller_provider(
-        kind, migration_engine, monkeypatch):  # noqa: F811
+        kind, migrated_engine, monkeypatch):
     from sqlalchemy import create_engine
 
     from anteroom.models.conversation import Conversation
@@ -30,14 +28,13 @@ def test_submission_releases_connection_before_resolving_seller_provider(
     from anteroom.services.hosted_context import for_seller
     from anteroom.services.service_context import use
 
-    if migration_engine.dialect.name != 'postgresql':
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
     # Even one submission used to deadlock when its ownership read took the
     # last connection and provider selection requested another for settings.
-    engine = create_engine(migration_engine.url, pool_size=1, max_overflow=0, pool_timeout=.2)
+    engine = create_engine(migrated_engine.url, pool_size=1, max_overflow=0, pool_timeout=.2)
     monkeypatch.setattr('anteroom.database.engine', engine)
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         for owner, primary in [(USER_ID, 'chatgpt'), (BOB, 'mimo')]:
             db.add(Conversation(id=owner, user_id=owner, title='Coat'))
             db.add(Photo(user_id=owner, conversation_id=owner, original_filename='coat.jpg',
@@ -76,15 +73,14 @@ def test_submission_releases_connection_before_resolving_seller_provider(
 
 
 def test_three_drafts_overlap_across_sellers_while_reads_and_cancellation_work(
-        migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+        migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
     from anteroom.database import SessionLocal
     from anteroom.repositories.queries import ConversationRepo
     from anteroom.services.service_context import current
 
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
     ready, release = threading.Condition(), threading.Event()
@@ -111,7 +107,7 @@ def test_three_drafts_overlap_across_sellers_while_reads_and_cancellation_work(
                                    json={'title': f'Concurrent draft {index}'})
             assert response.status_code == 200
             drafts.append(response.json()['id'])
-        with Session(migration_engine) as session:
+        with Session(migrated_engine) as session:
             for identity, owner in zip(drafts, owners, strict=True):
                 session.add(Photo(user_id=owner, conversation_id=identity, original_filename='photo.jpg',
                                   stored_filename=f'{owner}/{identity}/{"a" * 32}.jpg',
@@ -132,7 +128,7 @@ def test_three_drafts_overlap_across_sellers_while_reads_and_cancellation_work(
             finally:
                 release.set()
             assert [response.result(timeout=10).status_code for response in responses] == [200] * 3
-        with Session(migration_engine) as session:
+        with Session(migrated_engine) as session:
             statuses = {task.conversation_id: task.status for task in session.scalars(select(BackgroundTask))}
             assert statuses == {drafts[0]: 'cancelled', drafts[1]: 'completed', drafts[2]: 'completed'}
             assert set(session.execute(select(Message.conversation_id, Message.user_id)).all()) == {
@@ -141,11 +137,10 @@ def test_three_drafts_overlap_across_sellers_while_reads_and_cancellation_work(
 
 
 def test_durable_chat_finishes_preparation_before_done_and_isolates_other_accounts(
-        migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+        migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
 
@@ -177,7 +172,7 @@ def test_durable_chat_finishes_preparation_before_done_and_isolates_other_accoun
         assert 'generation' not in client.get('/api/runtime', headers=alice).json()['features']
         client.app.state.background_worker_enabled = True
         identity = client.post('/api/conversations', headers=alice, json={'title': 'My coat'}).json()['id']
-        with Session(migration_engine) as db:
+        with Session(migrated_engine) as db:
             db.add(Photo(user_id=USER_ID, conversation_id=identity, original_filename='photo.jpg',
                          stored_filename=f'{USER_ID}/{identity}/{"a" * 32}.jpg', size_bytes=1, mime_type='image/jpeg'))
             db.commit()
@@ -192,7 +187,7 @@ def test_durable_chat_finishes_preparation_before_done_and_isolates_other_accoun
         assert response.status_code == 200, response.text
         assert 'Preparing fields' in response.text
         assert response.text.count('data: [DONE]') == 1
-        with Session(migration_engine) as db:
+        with Session(migrated_engine) as db:
             task = db.scalar(select(BackgroundTask).where(BackgroundTask.conversation_id == identity))
             assert task.status == 'completed'
             assert task.lease_token is None
@@ -291,18 +286,17 @@ def test_a_task_waits_past_the_deadline_while_the_worker_is_processing_its_batch
         assert db.get(BackgroundTask, waiting_id).status == 'failed'
 
 
-def test_a_task_no_worker_claims_ends_its_stream_and_frees_the_draft(migration_engine, monkeypatch):  # noqa: F811
+def test_a_task_no_worker_claims_ends_its_stream_and_frees_the_draft(migrated_engine, monkeypatch):
     from datetime import UTC, datetime, timedelta
     from anteroom.models.conversation import Conversation
     from anteroom.routes import hosted_tasks
     from anteroom.services.hosted_context import for_seller
     from anteroom.services.service_context import use
 
-    if migration_engine.dialect.name != 'postgresql':
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
-    with Session(migration_engine) as session:
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
+    with Session(migrated_engine) as session:
         session.add_all([Conversation(id=name, title='Coat', user_id=USER_ID) for name in ('stale', 'fresh')])
         session.commit()
         stale = BackgroundTask(user_id=USER_ID, conversation_id='stale', kind='generate',
@@ -329,13 +323,13 @@ def test_a_task_no_worker_claims_ends_its_stream_and_frees_the_draft(migration_e
     assert ended.endswith('data: [DONE]\n\n')
     waiting = asyncio.run(follow(fresh_id, 1))
     assert 'event: error' not in waiting and '[DONE]' not in waiting
-    with Session(migration_engine) as session:
+    with Session(migrated_engine) as session:
         statuses = {task.id: task.status for task in session.scalars(select(BackgroundTask))}
     # Failed, not left queued: a worker that comes back never runs work the seller was told stopped.
     assert statuses == {stale_id: 'failed', fresh_id: 'queued'}
 
 
-def test_overlapping_seller_key_submissions_release_settings_before_vault(migration_engine, monkeypatch):  # noqa: F811
+def test_overlapping_seller_key_submissions_release_settings_before_vault(migrated_engine, monkeypatch):
     from sqlalchemy import create_engine, literal
     from anteroom.models.conversation import Conversation
     from anteroom.models.user_preference import UserPreference
@@ -343,15 +337,14 @@ def test_overlapping_seller_key_submissions_release_settings_before_vault(migrat
     from anteroom.services.hosted_context import VaultSecretStore, for_seller
     from anteroom.services.service_context import use
 
-    if migration_engine.dialect.name != 'postgresql':
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         for owner in (USER_ID, BOB):
             db.add(Conversation(id=owner, user_id=owner, title='Coat'))
             db.add(UserPreference(user_id=owner, key='settings', value={'listing_provider': {'primary': 'openai'}}))
         db.commit()
-    engine = create_engine(migration_engine.url, pool_size=2, max_overflow=0, pool_timeout=.5)
+    engine = create_engine(migrated_engine.url, pool_size=2, max_overflow=0, pool_timeout=.5)
     monkeypatch.setattr('anteroom.database.engine', engine)
     monkeypatch.setattr('anteroom.services.hosted_provider.managed_ai_enabled', lambda: False)
     together = threading.Barrier(2, timeout=5)
@@ -376,11 +369,10 @@ def test_overlapping_seller_key_submissions_release_settings_before_vault(migrat
 
 
 def test_a_dropped_chat_answer_is_followed_again_by_its_task(
-        migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+        migrated_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
 
@@ -407,7 +399,7 @@ def test_a_dropped_chat_answer_is_followed_again_by_its_task(
         assert resumed.text.endswith('data: [DONE]\n\n')
         assert client.post(path + f'/messages/resume?task_id={task_id}', headers=bob).status_code == 404
         assert client.post(path + '/messages/resume?task_id=missing', headers=alice).status_code == 404
-        with Session(migration_engine) as db:
+        with Session(migrated_engine) as db:
             generate = BackgroundTask(user_id=USER_ID, conversation_id=identity, kind='generate',
                                       status='completed', payload={})
             db.add(generate)

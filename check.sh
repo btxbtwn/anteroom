@@ -101,11 +101,13 @@ if component backend; then
     fi
   "
   run "Anteroom cloud runner" node --test anteroom/server/anteroom/cloud_runner/*.test.cjs
-  run "Anteroom backend" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) '$PY' -m pytest -q -n auto"
+  # Browser ports isolate the later live sandboxes, not the in-process backend
+  # fixtures, which exercise the app's normal configured loopback origins.
+  run "Anteroom backend" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n auto"
   if [[ "$FAST" == "1" ]]; then
     skip "Anteroom backend on Postgres" "--fast"
   elif [[ -n "${ANTEROOM_TEST_DATABASE_URL:-}" ]]; then
-    run "Anteroom backend on Postgres" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) '$PY' -m pytest -q -n auto"
+    run "Anteroom backend on Postgres" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n auto"
   else
     # pgserver (a dev dependency) runs a private Postgres 16 for the run.
     run "Anteroom backend on Postgres" bash -c "cd anteroom && '$PY' - <<'PY'
@@ -118,7 +120,8 @@ signal.signal(signal.SIGTERM, terminate)
 with tempfile.TemporaryDirectory(prefix='anteroom-check-postgres-') as root:
     server = get_server(Path(root) / 'postgres', cleanup_mode='delete')
     try:
-        env = {**os.environ, 'ANTEROOM_TEST_DATABASE_URL': server.get_uri(), 'ANTEROOM_DATA_DIR': str(Path(root) / 'data')}
+        env = {key: value for key, value in os.environ.items() if key not in ('ANTEROOM_PORT', 'ANTEROOM_WEB_PORT')}
+        env.update(ANTEROOM_TEST_DATABASE_URL=server.get_uri(), ANTEROOM_DATA_DIR=str(Path(root) / 'data'))
         sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto'], env=env))
     finally:
         # pgserver's atexit hook runs too late: stop/wait before removing root.
@@ -130,6 +133,9 @@ fi
 if component health; then
   run "Anteroom code health" bash -c "cd anteroom && '$PY' -m ruff check server && '$BIN/lint-imports' && '$PY' scripts/check-dead-code.py && '$PY' scripts/check-design.py"
   run "Anteroom types" bash -c "cd anteroom && CI=true '$PY' -m basedpyright"
+  if component source_contracts && ! component backend; then
+    run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
+  fi
 fi
 
 if component audit; then

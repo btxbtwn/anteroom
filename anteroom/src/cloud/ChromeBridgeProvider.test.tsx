@@ -4,13 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChromeBridge } from "../app/chromeBridge";
 
-const { status, startChromeRelay, stopRelay } = vi.hoisted(() => ({
+const { status, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
   status: vi.fn(),
+  markLiveBridge: vi.fn(),
   startChromeRelay: vi.fn(),
   stopRelay: vi.fn(),
 }));
 vi.mock("../api/cloudExtension", () => ({
   cloudExtension: () => ({ status, connect: vi.fn(), disconnect: vi.fn() }),
+  markLiveBridge,
 }));
 vi.mock("./chromeRelay", async (original) => ({
   ...await original<typeof import("./chromeRelay")>(),
@@ -68,4 +70,35 @@ it("checks Chrome and relays once for the whole workspace, whichever pages read 
 it("reads as no Bridge outside the signed-in web workspace", async () => {
   await act(async () => { root.render(<Reader name="mac" />); });
   expect(container.querySelector('[data-reader="mac"]')?.textContent).toBe("waiting");
+});
+
+it("rechecks Chrome immediately when a newly injected Bridge announces ready on the hosted origin", async () => {
+  status
+    .mockResolvedValueOnce({ ok: false, state: "unavailable", extensionVersion: "" })
+    .mockResolvedValueOnce({ ok: true, state: "connected", extensionVersion: "0.2.112", supportedActions: ["marketplace.actions"] });
+  await render(["account-menu"]);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("waiting");
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://evil.example",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(status).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://myanteroom.com",
+      source: window,
+      data: { source: "anteroom-extension", version: 1, event: "ready" },
+    }));
+    await Promise.resolve();
+  });
+  expect(markLiveBridge).toHaveBeenCalledTimes(1);
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
 });

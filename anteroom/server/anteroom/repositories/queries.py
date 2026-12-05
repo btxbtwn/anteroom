@@ -1,15 +1,17 @@
 from __future__ import annotations
-from typing import cast as type_cast
-from sqlalchemy.engine import CursorResult
+from collections import OrderedDict
+import threading
+import time
+from typing import Any, NamedTuple, cast as type_cast
+from sqlalchemy.engine import Connection, CursorResult
 
 from types import SimpleNamespace
 from datetime import datetime
 import logging
-from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, event, func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from anteroom.database import json_value
 from anteroom.models.conversation import (
@@ -289,7 +291,7 @@ class ConversationRepo:
         own = statuses(self.db, list(notes.items()))
         self.reconcile_item_statuses(conversations, notes, own)
 
-    def reconcile_item_statuses(self, conversations, notes, own) -> None:
+    def reconcile_item_statuses(self, conversations, notes, own) -> bool:
         """Persist already-derived inventory statuses without repeating their reads."""
         from anteroom.services import activity
         from anteroom.services.streaming import active_generation
@@ -315,6 +317,7 @@ class ConversationRepo:
                 changed = True
         if changed:
             self.db.commit()
+        return changed
 
     def add_message(
         self,
@@ -1005,9 +1008,133 @@ def _merge_selectors(existing: list, new: list) -> list[dict]:
     return merged[:20]
 
 
+class CachedFieldEntry(NamedTuple):
+    """Immutable 4-column projection of a FieldRegistry row for cached reads (#2653)."""
+
+    marketplace: str
+    category_path: str | None
+    normalized_label: str
+    known_options: tuple[str, ...]
+
+
+_FIELD_REGISTRY_TTL_SECONDS = 60.0
+_FIELD_REGISTRY_CACHE_SIZE = 64
+_field_registry_lock = threading.Lock()
+_field_registry_generation = 0
+_field_registry_cache: OrderedDict[tuple[int, str, str | None], tuple[float, tuple[CachedFieldEntry, ...]]] = OrderedDict()
+
+
+def _registry_cache_scope(session: Session) -> tuple[int, str, str | None] | None:
+    bind = session.get_bind()
+    if bind is None:
+        return None
+    engine = bind.engine if isinstance(bind, Connection) else bind
+    return (id(engine), str(engine.url), getattr(session, "user_id", None))
+
+
+def _session_has_uncommitted_registry_writes(session: Session) -> bool:
+    if session.info.get("_field_registry_dirty"):
+        return True
+    return any(
+        isinstance(obj, FieldRegistry)
+        for obj in (*session.new, *session.dirty, *session.deleted)
+    )
+
+
+def clear_field_registry_cache(scope: tuple[int, str, str | None] | None = None) -> None:
+    """Drop cached field_registry rows for one seller/bind scope, or everything when scope is None."""
+    global _field_registry_generation
+    with _field_registry_lock:
+        _field_registry_generation += 1
+        if scope is None:
+            _field_registry_cache.clear()
+            return
+        bind_id, url, user_id = scope
+        stale = [
+            key for key in _field_registry_cache
+            if key[0] == bind_id and key[1] == url and (user_id is None or key[2] == user_id)
+        ]
+        for key in stale:
+            _field_registry_cache.pop(key, None)
+
+
+@event.listens_for(Session, "after_flush")
+def _field_registry_after_flush(session: Session, _context) -> None:
+    if any(isinstance(obj, FieldRegistry) for obj in (*session.new, *session.dirty, *session.deleted)):
+        session.info["_field_registry_dirty"] = True
+        clear_field_registry_cache(_registry_cache_scope(session))
+
+
+@event.listens_for(Session, "after_commit")
+def _field_registry_after_commit(session: Session) -> None:
+    if session.info.pop("_field_registry_dirty", False):
+        clear_field_registry_cache(_registry_cache_scope(session))
+
+
+@event.listens_for(Session, "after_rollback")
+def _field_registry_after_rollback(session: Session) -> None:
+    if session.info.pop("_field_registry_dirty", False):
+        clear_field_registry_cache(_registry_cache_scope(session))
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _field_registry_bulk_write(state) -> None:
+    if not (state.is_insert or state.is_update or state.is_delete):
+        return
+    tables = {getattr(mapper, "local_table", None) for mapper in state.all_mappers}
+    stmt_table = getattr(state.statement, "table", None)
+    if FieldRegistry.__table__ in tables or stmt_table is FieldRegistry.__table__:
+        state.session.info["_field_registry_dirty"] = True
+        clear_field_registry_cache(_registry_cache_scope(state.session))
+
+
 class RegistryRepo:
     def __init__(self, db: Session):
         self.db = db
+
+    def _all_entries(self) -> tuple[CachedFieldEntry, ...]:
+        """All field_registry rows for the current seller (4 columns only), cached per seller (#2653)."""
+        use_cache = not _session_has_uncommitted_registry_writes(self.db)
+        scope = _registry_cache_scope(self.db) if use_cache else None
+        with _field_registry_lock:
+            generation = _field_registry_generation
+            if scope is not None:
+                hit = _field_registry_cache.get(scope)
+                if hit is not None:
+                    stored_at, entries = hit
+                    if time.monotonic() - stored_at < _FIELD_REGISTRY_TTL_SECONDS:
+                        _field_registry_cache.move_to_end(scope)
+                        return entries
+                    _field_registry_cache.pop(scope, None)
+        rows = self.db.execute(
+            select(
+                FieldRegistry.marketplace,
+                FieldRegistry.category_path,
+                FieldRegistry.normalized_label,
+                FieldRegistry.known_options,
+            ).order_by(
+                FieldRegistry.marketplace,
+                FieldRegistry.category_path,
+                FieldRegistry.normalized_label,
+            )
+        ).all()
+        entries = tuple(
+            CachedFieldEntry(
+                marketplace=str(marketplace),
+                category_path=category_path,
+                normalized_label=str(label),
+                known_options=tuple(sorted(str(opt) for opt in (known or ()))),
+            )
+            for marketplace, category_path, label, known in rows
+        )
+        if scope is not None:
+            with _field_registry_lock:
+                if generation == _field_registry_generation:
+                    _field_registry_cache[scope] = (time.monotonic(), entries)
+                    _field_registry_cache.move_to_end(scope)
+                    while len(_field_registry_cache) > _FIELD_REGISTRY_CACHE_SIZE:
+                        _field_registry_cache.popitem(last=False)
+        return entries
 
     def get_by_identity(self, marketplace: str, category_path: str | None, normalized_label: str) -> FieldRegistry | None:
         if category_path:
@@ -1039,16 +1166,15 @@ class RegistryRepo:
         return self.valid_options(category_path).get((marketplace, _normalize_label(field_label)), [])
 
     def valid_options(self, category_path: str | None = None) -> dict[tuple[str, str], list[str]]:
-        """Every marketplace's known choices by (marketplace, label), in one query.
+        """Every marketplace's known choices by (marketplace, label), from the per-seller cache.
         The category's own entry wins over the general one."""
-        scope = FieldRegistry.category_path.is_(None)
-        if category_path:
-            scope = or_(scope, FieldRegistry.category_path == category_path)
-        rows = self.db.query(FieldRegistry.marketplace, FieldRegistry.normalized_label, FieldRegistry.category_path,
-                             FieldRegistry.known_options).filter(scope).all()
+        matched = [
+            entry for entry in self._all_entries()
+            if entry.category_path is None or (category_path and entry.category_path == category_path)
+        ]
         options: dict[tuple[str, str], list[str]] = {}
-        for marketplace, label, _path, known in sorted(rows, key=lambda row: row[2] is not None):
-            options[(marketplace, label)] = sorted(known or [])
+        for entry in sorted(matched, key=lambda row: row.category_path is not None):
+            options[(entry.marketplace, entry.normalized_label)] = list(entry.known_options)
         return options
 
     def upsert_schema_fields(
@@ -1194,32 +1320,25 @@ class RegistryRepo:
         category_path: str | None = None,
         *,
         all_categories: bool = False,
-    ) -> list[FieldRegistry]:
-        query = self.db.query(FieldRegistry)
-        if marketplace:
-            query = query.filter(FieldRegistry.marketplace == marketplace)
-        if category_path:
-            query = query.filter(
-                (FieldRegistry.category_path == category_path) |
-                (FieldRegistry.category_path.is_(None))
-            )
-        elif not all_categories:
-            query = query.filter(FieldRegistry.category_path.is_(None))
-        return query.order_by(
-            FieldRegistry.marketplace,
-            FieldRegistry.category_path,
-            FieldRegistry.normalized_label,
-        ).all()
+    ) -> list[CachedFieldEntry]:
+        out: list[CachedFieldEntry] = []
+        for entry in self._all_entries():
+            if marketplace and entry.marketplace != marketplace:
+                continue
+            if category_path:
+                if entry.category_path is not None and entry.category_path != category_path:
+                    continue
+            elif not all_categories and entry.category_path is not None:
+                continue
+            out.append(entry)
+        return out
 
-    def fields_for_categories(self, paths: set[str]) -> list[FieldRegistry]:
+    def fields_for_categories(self, paths: set[str]) -> list[CachedFieldEntry]:
         """General fields and the requested categories' own fields."""
-        return list(self.db.scalars(
-            select(FieldRegistry).options(load_only(
-                FieldRegistry.marketplace, FieldRegistry.category_path,
-                FieldRegistry.normalized_label, FieldRegistry.known_options,
-            )).where(or_(FieldRegistry.category_path.is_(None), FieldRegistry.category_path.in_(paths)))
-            .order_by(FieldRegistry.marketplace, FieldRegistry.category_path, FieldRegistry.normalized_label)
-        ))
+        return [
+            entry for entry in self._all_entries()
+            if entry.category_path is None or (paths and entry.category_path in paths)
+        ]
 
 
 class FillLogRepo:

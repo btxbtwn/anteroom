@@ -6,6 +6,148 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1434 — 2026-12-04
+
+- Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.
+
+## 0.1.1433 — 2026-12-04
+
+- Read freshly uploaded photos from the web Machine's local cache over Fly's private network before downloading them from cloud storage in background jobs.
+
+## 0.1.1432 — 2026-12-04
+
+- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.
+
+## 0.1.1431 — 2026-12-04
+
+- Added a server-signed remote config endpoint (`/api/bridge-config`) and dedicated extension verifier for safe, non-executable Anteroom Bridge parameters (Poshmark query version tokens and emergency marketplace kill-switches) with bundled offline defaults and per-operation pinning.
+
+## 0.1.1430 — 2026-12-04
+
+- Moved Depop condition and color normalization to the Anteroom server and seller-facing marketplace error copy to the web app so future mapping or wording updates no longer require an Anteroom Bridge extension release.
+
+## 0.1.1429 — 2026-12-04
+
+- Guard hosted background loops and open-tab refreshes against unexpected database egress, and avoid unnecessary background database work on idle accounts.
+
+## 0.1.1428 — 2026-12-04
+
+- Reduce stored hosted photo file sizes using optimized progressive JPEG encoding and a 2048px maximum dimension.
+
+## 0.1.1427 — 2026-12-04
+
+- Prevent brief 503 errors during hosted updates by keeping the old server open for a short drain window while traffic shifts to the new one, and batch rapid consecutive hosted deploys into fewer updates.
+
+## 0.1.1426 — 2026-12-04
+
+- Stabilize the hosted assistant shop-snapshot idle-deadline test so CI runner pauses no longer trip its timeout.
+
+## 0.1.1425 — 2026-12-04
+
+- Speed up sandbox browser verification during releases by running desktop, phone, and WebKit checks across parallel runners with two shards each.
+
+## 0.1.1424 — 2026-12-04
+
+- Speed up database verification during releases by reusing the pre-migrated test template across the remaining hosted test suites.
+
+## 0.1.1423 — 2026-12-04
+
+- Verify saved Vendoo edits survive a reload without competing navigation.
+
+## 0.1.1422 — 2026-12-04
+
+- Speed up hosted browser verification during releases by running desktop and phone checks in parallel.
+
+## 0.1.1421 — 2026-12-04
+
+- Faster internal checks for interface and browser-extension updates; no change to how Anteroom works.
+
+## 0.1.1420 — 2026-12-04
+
+- Faster, more reliable internal releases and update checks; no change to how Anteroom works.
+
+## 0.1.1419 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1418 — 2026-12-04
+
+- Faster internal testing and builds; no change to how Anteroom works.
+
+## 0.1.1417 — 2026-12-04
+
+- Open `myanteroom.com` tabs now reconnect automatically when Anteroom Bridge installs or updates in Chrome, without needing a manual page refresh.
+
+## 0.1.1416 — 2026-12-04
+
+- Added an external Google Cloud hosted watchdog (`deploy/gcp-watchdog/`) and Cloud Monitoring uptime alert setup for `#2373` so Fly OOM kills, Machine exits, failing health/readiness checks, and broken alert mail reach the operator from outside Fly.io.
+
+## 0.1.1415 — 2026-12-03
+
+- Cut repeated hosted shop refreshes during draft generation, marketplace jobs, and automated promotion rounds so open tabs stay responsive and use much less database bandwidth.
+
+## 0.1.1414 — 2026-12-03
+
+- Clicking **Review duplicates** in Today → Needs attention now opens a side-by-side comparison popup showing both flagged listings' photos and details, where you can merge them, mark them as not duplicates, or open either listing instead of navigating to Listings settings.
+
+## 0.1.1413 — 2026-12-03
+
+- Inventory search no longer reports sold-out items as live on the marketplace where they sold.
+
+## 0.1.1412 — 2026-12-03
+
+- Clicking the current page in the navigation rail now keeps that page open.
+
+## 0.1.1411 — 2026-12-03
+
+- Upload hosted photos to cloud storage with long-lived CDN cache headers instead of `no-store`, so photos are served from cache instead of re-downloaded every time. Videos stay uncached.
+
+## 0.1.1410 — 2026-12-03
+
+- Hosted Inventory, Analytics and Sales Ledger read fewer rows when building your shop. Profit & Loss shares repeated requests for the same report.
+
+## 0.1.1409 — 2026-12-03
+
+- Fixed Poshmark order-history imports double-counting selling fees (e.g. $5.90 instead of $2.95, or 40% instead of 20%) and automatically refresh affected settled Poshmark orders on the next sync.
+
+## 0.1.1408 — 2026-12-03
+
+- Hosted operator alert, database watch, and feedback emails now deliver through Resend's HTTPS API instead of Google Workspace SMTP, with documented Resend Custom SMTP setup for Supabase Auth.
+
+## 0.1.1407 — 2026-12-03
+
+- Attach inventory purchase expenses to an inventory label to automatically calculate rolling-average cost of goods across tagged drafts, active listings, and sold items, with residual splitting after manual overrides.
+- Show linked label cost pools, live per-item cost, and warnings on Business Expenses, Item Details, Inventory Analytics, and MCP tools, and keep linked expenses updated when renaming a label.
+
+## 0.1.1406 — 2026-12-03
+
+- Hosted listing generation and scheduled automations now cache per-seller learned field options in memory and read compact listing projections instead of full listing documents, cutting repeated database transfers.
+
+## 0.1.1405 — 2026-12-03
+
+- Make Anteroom MCP server instructions, tool descriptions, and hosted setup prompts explicitly state that the MCP connects to the seller's hosted Anteroom account (myanteroom.com) only, not the Mac desktop app.
+
+## 0.1.1404 — 2026-12-03
+
+- Add `crop_listing_photos` to Anteroom MCP so connected AI assistants can apply centered preset crops (such as `1:1` square), custom single-photo crop boxes, or crop resets without dropping rotations or AI Studio edits, and include photo dimensions and crop status in `get_listing_photos`.
+
+## 0.1.1403 — 2026-12-03
+
+- Keep all three browser checks on the same runner image while retaining their individual results and diagnostics.
+
+## 0.1.1402 — 2026-12-02
+
+- Fixed Anteroom Bridge's Chrome Web Store link and automated store release ID (`pdpgcemeaaldpbncpaejkoebenjfdofe`) so Chrome Web Store releases and install links reach the published extension.
+- Stopped cancelling in-review Chrome Web Store submissions when newer changes land, and stopped prompting web sellers to update Bridge before a required capability is missing.
+
+## 0.1.1401 — 2026-12-02
+
+- Preparing a saved listing reads its learned marketplace fields once, reducing hosted database traffic.
+
+## 0.1.1400 — 2026-12-02
+
+- Listing generation no longer searches sold and live comps unless you turn on **Sold and live comps during generation** in Settings → Listings → Comps. It starts off. On the Mac it uses your own AI provider. Hosted plans can't turn it on yet because it will cost extra Smart Credits, and that rate is still being reviewed. **Search sold comps** in Regenerate still works whenever you click it.
+
 ## 0.1.1399 — 2026-12-01
 
 - Test mobile accessibility for custom listing formulas with the feature explicitly enabled.

@@ -154,12 +154,31 @@ These lines hold only fixed names and numbers: no seller, listing, cookie,
 photo or error text. Reading them costs one `/proc` scan a minute and no
 database or network I/O. Where `/proc` is absent (macOS), memory fields read `-`.
 
-### Health signal from Fly data and these lines
+### External hosted watchdog (GCP, #2373)
 
-`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) reads saved
-files and prints one JSON report. It is detection only: it calls nothing, sends
-nothing and writes nothing, and **nothing runs it on a schedule yet**, so today
-still nobody is told. An operator can run it by hand on files they saved:
+`deploy/gcp-watchdog/watchdog.py` runs outside Fly.io as a Google Cloud Run Job
+triggered every 5 minutes by Cloud Scheduler (`deploy/gcp-watchdog/deploy.sh`),
+paired with a Google Cloud Monitoring external HTTPS uptime check on
+`https://myanteroom.com/api/ready` and a Cloud Monitoring alert policy on job
+failures. It is strictly read-only against production: it uses a read-only Fly
+token (`GET /v1/apps/peaceful-meadowstone-6944/machines`), public `/api/health`
+and `/api/ready` probes, Resend send-only mail, and a GitHub `issues:write`
+token. No credential in the job can change capacity, restart Machines, read
+Postgres, or act on listings.
+
+- **Verified Fly capture (2026-12-03):** live `GET /v1/apps/peaceful-meadowstone-6944/machines`
+  confirmed `state`, `config.metadata.fly_process_group` (`app`, `worker`),
+  `image_ref.tag`, `checks` (`servicecheck-00-http-8080`, `worker_alive`), and
+  integer millisecond `events[].timestamp` match `.github/scripts/hosted-health-signal.py`.
+- **Watched signals and thresholds:**
+  - `oom_kill`, `unexpected_exit`: immediate `act_now` email (Resend) + deduplicated GitHub issue (`hosted-watchdog` label).
+  - `health_check_failing`, `not_running`, `endpoint_unhealthy` (`/api/health`), `readiness_failing` (`/api/ready`), `fly_api_unreachable`: `watch` GitHub issue on first snapshot (capped at 3 new watch issues per run), escalating to `act_now` email once persisting for 2 minutes (`120 s`) across snapshots.
+  - **Daily proof that alerts arrive:** sends one daily Resend heartbeat if no alert email succeeded in the last 24 hours; if Resend fails on any alert or heartbeat, opens/updates `alert_delivery_broken:watchdog` on GitHub and exits non-zero so GCP Cloud Monitoring also alerts by email.
+  - Closed GitHub issues stay closed on the same release and reopen only when the signal recurs on a newer release.
+- **Still not watched by this job:** live `fly logs` stream parsing (`work_stalled`, `restart_without_stop` — Machine `exit` events cover OOM kills and crashes instead), memory pressure before a kill, Supabase plan limits, and monthly restore drills (tracked as follow-ups in #2373).
+
+`.github/scripts/hosted-health-signal.py` (#2430, part of #2373) remains usable
+as a standalone read-only CLI on saved captures:
 
 ```bash
 python3 .github/scripts/hosted-health-signal.py \
@@ -576,17 +595,24 @@ and run on either worker Machine. Each lease lasts 30 s and is renewed every
 10 s (`services/process_handoff.py`).
 
 Fly sends SIGTERM with a 300-second grace period. On the signal
-(`anteroom.hosted_server`) the old Machine at once releases its Mac and
-Chrome routes (its listening socket is closed, so the new Machine takes the
-devices over on their next request), stops claiming drafts, and Auto-Relist and scheduled publishing start no new listing. A relist or
+(`anteroom.hosted_server`) the web Machine keeps its listening socket open for
+10 s (`hosted_server.CUTOVER_DRAIN_S`) and adds `Connection: close` to responses
+while Fly's edge proxies finish converging away from it, preventing cutover
+`ECONNREFUSED` / 503s (#2519); the `worker` role has no public proxy service
+and skips that delay, and a crashed worker (`worker_failed`) skips it too.
+At once on SIGTERM, the old Machine releases its Mac and Chrome routes (and
+refuses new claims while draining, so late polls `fly-replay` to the new
+Machine or receive an immediate `204` instead of holding a long-poll), stops
+claiming drafts, and Auto-Relist and scheduled publishing start no new listing. A relist or
 scheduled publish already talking to a marketplace gets up to 75 s
 (`process_handoff.DRAIN_GRACE_S`) to finish while the old Machine keeps
 renewing the lease; then it stops its schedulers and releases the lease, so
 the new Machine takes it over within about 10 s
-(at once when nothing was running). Uvicorn meanwhile allows active requests
-120 seconds; then the app waits for the handoff and the current draft (up to
-120 seconds each, side by side). Work past that window keeps its lease and is
-not marked complete or replayed.
+(at once when nothing was running). After the 10-second cutover drain, Uvicorn
+closes the listening socket and allows active requests 120 seconds; then the
+app waits for the handoff and the current draft (up to 120 seconds each, side
+by side) and stops background loops (20 s), staying under 300 s. Work past that
+window keeps its lease and is not marked complete or replayed.
 
 The server listens on one dual-stack socket: IPv4 for Fly's proxy and IPv6 for
 the private network. Until 2026-11-07 it listened on IPv4 only, so
@@ -665,6 +691,24 @@ Bridge released with the new key refuses writes signed with the old one: deploy
 the API with the new secret first, then release the Bridge promptly. Without the
 secret the API logs a warning for each command and sends it unsigned, which a
 current Bridge refuses.
+
+### Bridge remote config key
+
+Safe, non-executable Bridge parameters (Poshmark query version strings and
+emergency marketplace kill-switches, served from `GET /api/bridge-config`) use a
+**separate** ECDSA P-256 keypair (`ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY` on Fly
+and `BRIDGE_CONFIG_PUBLIC_KEY` in `anteroom-extension/background/bridge-config.js`)
+so config publishing never carries command-approval authority:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out bridge-config-signing.pem
+fly secrets set ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY="$(cat bridge-config-signing.pem)" --stage
+openssl pkey -in bridge-config-signing.pem -pubout | sed '1d;$d' | tr -d '\n'; echo
+```
+
+Keep the private key off the Mac; when unset or offline, the Bridge safely runs
+with its bundled defaults. Optional overrides live in `ANTEROOM_BRIDGE_CONFIG_JSON`
+(with a required monotonic integer `rev` of 2 or more, or `ANTEROOM_BRIDGE_CONFIG_REV`; optional `min_bridge`/`max_bridge`, and `cfg`).
 
 ## 7. App sign-in for MCP (Claude, ChatGPT, Gemini)
 
@@ -783,28 +827,30 @@ Each message contains at most 20 groups; remaining groups stay pending. The
 outbox keeps the latest scrubbed report and occurrence count for each group.
 
 **Budget:** set `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` as a Fly secret (it is not
-set in `deploy/fly/fly.toml`) to an operator-selected allowance below the
-Workspace account's verified relay quota, leaving headroom for other senders.
+set in `deploy/fly/fly.toml`) to an operator-selected allowance within your
+Resend plan's daily limit (for example, below 100/day on Resend Free, leaving
+headroom for Supabase Auth emails, or higher on Resend Pro).
 Its default is zero (`services/error_alerts.py`): retain reports without sending
-until an allowance is configured. Google does not provide our customer-specific
-allowance in the rejection; confirm it with Workspace support rather than
-assuming the published maximum applies to this account.
-Every SMTP attempt, including failed or uncertain attempts, reserves one slot
+until an allowance is configured.
+Every delivery attempt, including failed or uncertain attempts, reserves one slot
 in the rolling 24-hour budget before network activity. A quarter of the budget
 (at least one slot) is reserved for errors. A shared 60/hour ceiling also
 applies. Accounting and backoff live in `error_email_state`. Pending groups
 and issue history live in `error_email_groups`. Both survive restarts and
-are locked transactionally across Machines. SMTP never
-holds a database connection. Only the API role can access this operator table;
+are locked transactionally across Machines. Outbound HTTP requests never
+hold a database connection. Only the API role can access this operator table;
 seller and Supabase client roles have no access.
 
-**Relay refusals:** a daily-quota rejection pauses all senders for 24 hours,
-retaining pending reports. Other permanent SMTP refusals wait an hour; transient
-failures wait five minutes. These are local retry times, not a promise that
-Google's quota has reset. No shutdown flush bypasses the budget. If the process
-dies during SMTP, its reservation remains charged; a 120-second lease prevents
-another sender from immediately repeating it. An uncertain delivery can be
-repeated after lease expiry, still charged against the budget.
+**Provider refusals:** a Resend `429` with `daily_quota_exceeded` or
+`monthly_quota_exceeded` pauses all senders for 24 hours, retaining pending
+reports. Other `429` rate-limit responses honor `Retry-After` (at least 5
+minutes, capped at 1 hour). Permanent `4xx` errors (`401`/`403` invalid API key
+or unverified sender domain, `422` validation errors) wait an hour; `5xx`,
+timeouts, and a missing `ANTEROOM_RESEND_API_KEY` wait five minutes. No
+shutdown flush bypasses the budget. If the process dies during a send, its
+reservation remains charged; a 120-second lease prevents another sender from
+immediately repeating it. An uncertain delivery can be repeated after lease
+expiry, still charged against the budget.
 
 **Seller feedback:** the MCP tool `send_feedback` (`services/mcp_feedback_tools.py`)
 saves each item to the seller's `mcp_feedback` table (row security on), then,
@@ -866,11 +912,29 @@ Resolve records the running server release by default. To specify a release,
 send JSON such as `{"resolved_release":"1.2.3"}`. Same, older, or unknown
 releases keep the issue quiet. A newer comparable release reopens it.
 
-**Delivery:** Google Workspace SMTP relay (`smtp-relay.gmail.com:587`, TLS
-required), which accepts mail only from the app's static egress addresses
-`209.71.113.242` and `2a09:8280:e633:1:0:1d6:a261:0` (`fly ips list`, region
-`sjc`). These are app-scoped, so they survive deploys. A new region needs its
-own egress address added to the relay rule.
+**Delivery:** Resend HTTPS API (`POST https://api.resend.com/emails`,
+redirects disabled so the bearer key is never forwarded), authenticated by the
+Fly secret `ANTEROOM_RESEND_API_KEY`. No static egress IPs or SMTP relay rules
+are needed across Fly regions.
+
+- Verify `myanteroom.com` in Resend (SPF + DKIM DNS records).
+- Set Fly secrets on `peaceful-meadowstone-6944`:
+  - `ANTEROOM_RESEND_API_KEY` — Resend API key scoped to sending on `myanteroom.com`.
+  - `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT` — rolling 24-hour cap (keep headroom for Supabase Auth on Free's 100/day cap).
+  - Optional: `ANTEROOM_EMAIL_FROM` (defaults to `alerts@myanteroom.com`), `ANTEROOM_OPERATOR_EMAIL` (defaults to `ccanizares@myanteroom.com`).
+
+**Supabase Auth Custom SMTP (Resend):** Supabase's built-in Auth mailer is
+rate-limited to 2 emails/hour and must be replaced before public onboarding. In
+the Supabase dashboard (**Authentication → SMTP Settings**), enable **Custom
+SMTP** with Resend on the same verified `myanteroom.com` domain:
+
+- **Host:** `smtp.resend.com`
+- **Port:** `465` (SSL) or `587` (STARTTLS)
+- **Username:** `resend`
+- **Password:** a Resend API key scoped to sending on `myanteroom.com`
+- **Sender email:** `auth@myanteroom.com` (Sender name: `Anteroom`)
+- Review **Authentication → Rate Limits** (`rate_limit_email_sent`) to match
+  your Resend tier's sending allowance.
 
 **Not covered:** the Mac app (its errors stay in Settings → Logs), the iPhone
 app, the Chrome extension, the webhook relay, and errors that code catches

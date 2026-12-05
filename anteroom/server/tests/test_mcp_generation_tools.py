@@ -521,3 +521,47 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
             await streaming.reset_generations()
 
     asyncio.run(scenario())
+
+
+def test_mcp_generation_runs_no_comps_by_default(monkeypatch, tmp_path):
+    """An agent's generate_listings makes no comps calls unless the seller turned comps on (#2631)."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from anteroom import sandbox
+    from anteroom.providers.sandbox import LISTING as SANDBOX_LISTING
+    from anteroom.services import listing_generation, streaming, user_settings
+
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    monkeypatch.setattr(user_settings, "settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(listing_generation, "comps_search_available", lambda: True)
+    calls = {name: AsyncMock(side_effect=AssertionError(name))
+             for name in ("quick_identity_read", "research_comps_for_fields", "research_sold_comps")}
+    for name, mock in calls.items():
+        monkeypatch.setattr(listing_generation, name, mock)
+    _stub_sandbox_categories(monkeypatch, str(SANDBOX_LISTING["category_path"]))
+
+    async def scenario():
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
+            ) as client:
+                created, error = await _async_call(client, "create_draft_listing", {"sku": "C1"})
+                assert not error, created
+                conv_id = created["conversation_id"]
+                _added, error = await _async_call(client, "add_listing_photos", {
+                    "conversation_id": conv_id, "photos": [{"data": _jpeg()}],
+                })
+                assert not error
+                started, error = await _async_call(client, "generate_listings", {"conversation_ids": [conv_id]})
+                assert not error and started["started"] == [conv_id], started
+                detail = await _wait_for_generation(client, conv_id)
+                assert detail["listing"]["title"] == SANDBOX_LISTING["title"]
+        finally:
+            await streaming.reset_generations()
+
+    asyncio.run(scenario())
+    for mock in calls.values():
+        mock.assert_not_awaited()
