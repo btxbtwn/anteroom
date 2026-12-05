@@ -338,8 +338,10 @@ def list_auto_relist_logs(marketplace: str | None = None, limit: int = 100, db: 
 @router.put("/auto-relist/{marketplace}")
 def save_auto_relist_rule(marketplace: str, body: AutoRelistRuleBody, db: Session = Depends(get_db, scope="function")):
     """Update one marketplace's Auto-Relist / eBay Auto-Recreate rule."""
-    from anteroom.services import auto_relist
+    from anteroom.services import auto_relist, subscriptions
 
+    if body.enabled:
+        subscriptions.require_feature(db, "growth_automations")
     try:
         return auto_relist.save_rule(db, marketplace, body.model_dump(exclude={"confirm"}), confirm=body.confirm)
     except auto_relist.AutoRelistError as exc:
@@ -349,10 +351,12 @@ def save_auto_relist_rule(marketplace: str, body: AutoRelistRuleBody, db: Sessio
 @router.post("/auto-relist/run")
 async def run_auto_relist_now(body: AutoRelistRunBody | None = None):
     """Run an immediate auto-relist pass (or dry-run preview) for enabled marketplace rules."""
-    from anteroom.services import auto_relist
+    from anteroom.services import auto_relist, subscriptions
 
     marketplace = body.marketplace if body else None
     dry_run = bool(body.dry_run) if body else False
+    if not dry_run:
+        await in_worker_session(subscriptions.require_feature, "growth_automations")
     try:
         results = await auto_relist.run_auto_relist(
             marketplace=marketplace,
@@ -367,6 +371,10 @@ async def run_auto_relist_now(body: AutoRelistRunBody | None = None):
 @router.post("")
 def create_automation(body: AutomationBody, db: Session = Depends(get_db, scope="function")):
     """Save an automation. It runs only when activate is set and the task names its actions and marketplaces."""
+    from anteroom.services import subscriptions
+
+    if body.activate:
+        subscriptions.require_feature(db, "growth_automations")
     try:
         return automations.create_automation(db, _payload(body))
     except AutomationError as exc:
@@ -376,6 +384,10 @@ def create_automation(body: AutomationBody, db: Session = Depends(get_db, scope=
 @router.patch("/{automation_id}")
 def update_automation(automation_id: str, body: AutomationBody, db: Session = Depends(get_db, scope="function")):
     """Change a saved automation. Pass activate to confirm an edited draft."""
+    from anteroom.services import subscriptions
+
+    if body.activate:
+        subscriptions.require_feature(db, "growth_automations")
     try:
         return automations.update_automation(db, automation_id, _payload(body))
     except AutomationError as exc:
@@ -394,6 +406,9 @@ def pause_automation(automation_id: str, db: Session = Depends(get_db, scope="fu
 @router.post("/{automation_id}/resume")
 def resume_automation(automation_id: str, db: Session = Depends(get_db, scope="function")):
     """Let a paused automation run again at its next time. A missed time runs once."""
+    from anteroom.services import subscriptions
+
+    subscriptions.require_feature(db, "growth_automations")
     try:
         return automations.resume_automation(db, automation_id)
     except AutomationError as exc:
@@ -411,7 +426,10 @@ def delete_automation(automation_id: str, db: Session = Depends(get_db, scope="f
 
 def _open_run(db: Session, automation_id: str, dry_run: bool) -> str:
     from anteroom.models.automation import AutomationRun
+    from anteroom.services import subscriptions
 
+    if not dry_run:
+        subscriptions.require_feature(db, "growth_automations")
     row = automations.get_automation(db, automation_id)
     if db.query(AutomationRun).filter(AutomationRun.status.in_(("running", "waiting"))).first():
         raise AutomationError("Another automation is already running.", 409)

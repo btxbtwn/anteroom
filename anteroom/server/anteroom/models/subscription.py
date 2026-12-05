@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, PrimaryKeyConstraint, String
+from sqlalchemy import Boolean, DateTime, Index, Integer, PrimaryKeyConstraint, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from anteroom.database import Base
@@ -41,6 +41,8 @@ class PlanUsageEvent(SellerOwned, Base):
     refund when a photo call fails). ``listed_item`` events carry ``credits = 0``
     and record the first time a ``conversation_id`` is listed in a month so
     cross-listing the same item across marketplaces counts once.
+    Starter debits and their refunds have `starter_credit` set across all
+    periods, independently of the seller's current plan.
     """
 
     __tablename__ = "plan_usage_events"
@@ -53,6 +55,7 @@ class PlanUsageEvent(SellerOwned, Base):
     period: Mapped[str] = mapped_column(String(7), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     credits: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    starter_credit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     conversation_id: Mapped[str | None] = mapped_column(String, nullable=True)
     reference_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

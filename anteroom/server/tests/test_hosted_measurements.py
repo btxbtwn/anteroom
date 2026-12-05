@@ -28,8 +28,8 @@ def test_unsaved_photos_are_read_with_the_signed_in_sellers_provider(cloud, sign
         sellers.append(current().seller_id)
         return Provider()
 
-    async def read(_provider, paths, garment):
-        assert len(paths) == 2 and garment == 'top'
+    async def read(_provider, paths, garment, *, conversation_id=None):
+        assert len(paths) == 2 and garment == 'top' and conversation_id is None
         return {'photos_read': 2, 'measurements': {'pitToPit': {'status': 'accepted', 'value': 21, 'reads': [21, 21]}}}
 
     files = [('files', ('a.jpg', _photo(), 'image/jpeg')), ('files', ('b.jpg', _photo(), 'image/jpeg'))]
@@ -66,8 +66,8 @@ def test_a_saved_listing_is_read_from_its_own_photos_in_order(cloud, signing_key
 
     read_bytes = []
 
-    async def read(_provider, paths, garment):
-        assert garment == 'pants'
+    async def read(_provider, paths, garment, *, conversation_id=None):
+        assert garment == 'pants' and conversation_id == identity
         read_bytes.extend(path.read_bytes() for path in paths)
         return {'photos_read': len(paths), 'measurements': {'waist': {'status': 'accepted', 'value': 16, 'reads': [16, 16]}}}
 
@@ -141,7 +141,7 @@ def test_managed_ai_routes_measurements_to_measurement_model_and_size_tags_to_de
 
     seen_models: dict[str, str] = {}
 
-    async def read_measure(provider, _paths, _garment):
+    async def read_measure(provider, _paths, _garment, *, conversation_id=None):
         seen_models['measurement'] = provider.vision_model
         return {'photos_read': 1, 'measurements': {}}
 

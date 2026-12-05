@@ -259,8 +259,17 @@ async def _read_once(provider, photos: list[dict], garment: str, measures: list[
     )
 
 
-async def read_measurements(provider, paths: list[Path], garment: str) -> dict:
+async def read_measurements(
+    provider,
+    paths: list[Path],
+    garment: str,
+    *,
+    conversation_id: str | None = None,
+) -> dict:
     """Suggested measurements for one item, keyed like the bulk upload's fields."""
+    from anteroom.database import claim_in_worker_session, in_worker_session
+    from anteroom.services import subscriptions
+
     module = ruler()
     measures = [key for key, _ in module.MEASURES[garment]]
     with tempfile.TemporaryDirectory(prefix="measure-") as workdir:
@@ -268,14 +277,35 @@ async def read_measurements(provider, paths: list[Path], garment: str) -> dict:
         if not photos:
             log.info("measurement read: no yardstick photo among %d (%s)", len(paths), reader_name(provider))
             return {"photos_read": 0, "measurements": {}}
-        first, second = await asyncio.gather(
-            _read_once(provider, photos, garment, measures),
-            _read_once(provider, photos, garment, measures),
+
+        async def _refund(claimed: subscriptions.CreditCharge | None) -> None:
+            if claimed is None:
+                return
+            try:
+                await in_worker_session(
+                    lambda db: subscriptions.refund_measurement_credit(
+                        db, claimed, conversation_id=conversation_id, reference_id=garment,
+                    )
+                )
+            except Exception:
+                log.exception("failed to refund %d measurement credits for %s", claimed.credits, conversation_id)
+
+        claimed = await claim_in_worker_session(
+            lambda db: subscriptions.reserve_measurement_credit(db, conversation_id, reference_id=garment),
+            _refund,
         )
-        # When one read found a number and the other did not, a third independent read
-        # settles it: a value still needs two independent reads within a quarter inch.
-        split = [m for m in measures if (module.parse_inches(first.get(m)) is None) != (module.parse_inches(second.get(m)) is None)]
-        third = await _read_once(provider, photos, garment, split) if split else {}
+        try:
+            first, second = await asyncio.gather(
+                _read_once(provider, photos, garment, measures),
+                _read_once(provider, photos, garment, measures),
+            )
+            # When one read found a number and the other did not, a third independent read
+            # settles it: a value still needs two independent reads within a quarter inch.
+            split = [m for m in measures if (module.parse_inches(first.get(m)) is None) != (module.parse_inches(second.get(m)) is None)]
+            third = await _read_once(provider, photos, garment, split) if split else {}
+        except BaseException:
+            await asyncio.shield(_refund(claimed))
+            raise
     measurements = {}
     for measure in measures:
         reads = [first.get(measure, "cannot read"), second.get(measure, "cannot read")]

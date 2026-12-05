@@ -67,22 +67,36 @@ def _jpeg_bytes() -> bytes:
 
 
 def test_paid_tier_catalog_has_positive_worst_case_margins():
-    # Worst-case COGS is 100% credit consumption on AI listing generation ($0.11 / 5 cr = $0.022/cr)
-    # plus Stripe processing (2.9% + $0.30). Every paid tier must stay well above 35% gross margin.
+    # Worst-case COGS is 100% credit consumption at $0.02/credit (Photoroom Plus / heavy AI)
+    # plus Stripe processing (2.9% + $0.30). Both monthly and annual worst-case gross margins
+    # must remain healthy (>= 50% monthly, >= 45% annual) across every paid tier.
     for plan in subscriptions.PUBLIC_PLANS:
+        assert plan.monthly_listed_items == (10 if plan.id == "free" else None)
         if plan.monthly_price_cents == 0:
             assert plan.id == "free"
-            assert plan.monthly_credits == 50
-            assert plan.monthly_listed_items == 10
+            assert plan.monthly_credits == 25
+            assert plan.credits_one_time is True
+            assert not plan.has_feature("core_sync")
+            assert not plan.has_feature("growth_automations")
             continue
-        assert plan.monthly_listed_items is None
+        assert plan.credits_one_time is False
         assert plan.annual_price_cents == plan.monthly_price_cents * 10
         assert plan.monthly_credits is not None
-        revenue_usd = plan.monthly_price_cents / 100.0
-        stripe_fee = revenue_usd * 0.029 + 0.30
-        worst_case_cogs = plan.monthly_credits * 0.022
-        gross_margin = (revenue_usd - stripe_fee - worst_case_cogs) / revenue_usd
-        assert gross_margin >= 0.35, f"{plan.id} margin too low: {gross_margin:.2%}"
+        assert plan.has_feature("core_sync")
+        is_pro_plus = plan.id in {"pro", "business"}
+        assert plan.has_feature("growth_automations") is is_pro_plus
+        assert plan.has_feature("plaid_expenses") is is_pro_plus
+        assert plan.has_feature("mcp_access") is is_pro_plus
+
+        monthly_rev = plan.monthly_price_cents / 100.0
+        annual_monthly_rev = plan.annual_price_cents / 1200.0
+        monthly_stripe = monthly_rev * 0.029 + 0.30
+        annual_stripe = annual_monthly_rev * 0.029 + (0.30 / 12.0)
+        worst_case_cogs = plan.monthly_credits * 0.02
+        monthly_gm = (monthly_rev - monthly_stripe - worst_case_cogs) / monthly_rev
+        annual_gm = (annual_monthly_rev - annual_stripe - worst_case_cogs) / annual_monthly_rev
+        assert monthly_gm >= 0.55, f"{plan.id} monthly margin too low: {monthly_gm:.2%}"
+        assert annual_gm >= 0.48, f"{plan.id} annual margin too low: {annual_gm:.2%}"
 
 
 def test_photo_credit_weights_match_cutout_vs_studio():
@@ -156,17 +170,17 @@ def test_ai_listing_generation_charges_and_enforces_free_tier_when_enabled(db, m
 
     monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
     with service_context.use(_ctx(SELLER_A, SessionLocal)):
-        # Free tier gets 50 credits = 10 AI listing generations (5 credits each).
-        for idx in range(10):
+        # Free tier gets 25 one-time starter credits = 5 AI listing generations (5 credits each).
+        for idx in range(5):
             conv = Conversation(id=f"conv-{idx}", user_id=SELLER_A, title=f"Item {idx}")
             db.add(conv)
             db.commit()
             task = background_tasks.enqueue(db, conv.id, "generate", {"text": ""})
             assert task.kind == "generate"
 
-        assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 50
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 25
 
-        # 11th AI listing generation is refused with HTTP 402 + plan_credit_limit.
+        # 6th AI listing generation is refused with HTTP 402 + plan_credit_limit.
         extra = Conversation(id="conv-extra", user_id=SELLER_A, title="Extra")
         db.add(extra)
         db.commit()
@@ -206,13 +220,14 @@ def test_photo_studio_meters_and_refunds_past_free_threshold_when_limits_off(db,
         display_order=1,
     )
     db.add_all([conv, p1, p2])
-    # Pre-seed 50 spent credits (at the Free threshold).
+    # Seed Free starter usage past the threshold while enforcement is off.
     db.add(
         PlanUsageEvent(
             user_id=SELLER_A,
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
             credits=50,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -390,13 +405,14 @@ def test_photo_studio_charges_cutouts_and_refunds_on_failure_when_enabled(db, mo
         return png_bytes
 
     monkeypatch.setattr(photoroom, "edit", should_not_call)
-    # Spend 46 more credits (total 47/50); an advanced studio edit needs 5 credits -> rejected pre-flight!
+    # Spend 21 more credits (total 22/25); an advanced studio edit needs 5 credits -> rejected pre-flight!
     db.add(
         PlanUsageEvent(
             user_id=SELLER_A,
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
-            credits=46,
+            credits=21,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -449,6 +465,7 @@ def test_free_tier_monthly_listed_item_cap_allows_cross_listing_and_lister_is_un
             subscriptions.require_and_record_listed_item(db, "item-10", marketplace="ebay")
         assert exc_info.value.status_code == 402
         assert exc_info.value.reason == subscriptions.REASON_LISTING_LIMIT
+        assert "Paid plans include unlimited listings." in exc_info.value.detail
 
         # Upgrading to Lister unlocks unlimited distinct items at 0 credits.
         subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
@@ -529,7 +546,8 @@ def test_seller_and_operator_http_routes(db, monkeypatch):
     body = resp.json()
     assert body["plan"]["id"] == "free"
     assert body["limits_enforced"] is False
-    assert body["credits"]["limit"] == 50
+    assert body["credits"]["limit"] == 25
+    assert body["credits"]["one_time"] is True
     assert body["listed_items"]["limit"] == 10
     assert [p["id"] for p in body["plans"]] == ["free", "lister", "starter", "pro", "business"]
 
@@ -565,8 +583,10 @@ def test_seller_and_operator_http_routes(db, monkeypatch):
     assert updated.status_code == 200
     assert updated.json()["plan"]["id"] == "pro"
     assert updated.json()["plan"]["billing_interval"] == "annual"
-    assert updated.json()["credits"]["limit"] == 1200
+    assert updated.json()["credits"]["limit"] == 900
+    assert updated.json()["credits"]["one_time"] is False
     assert updated.json()["listed_items"]["limit"] is None
+    assert updated.json()["plan"]["features"]["growth_automations"] is True
 
     # 5. Approved owner email sees Unlimited / Unmetered summary on /api/settings/subscription.
     active_seller["seller"] = SellerIdentity(user_id=SELLER_B, email="cristianarielcanizares@gmail.com")
@@ -602,6 +622,14 @@ def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migrated_eng
                 conversation_id="conv-a",
             )
         )
+        db_a.add(PlanUsageEvent(
+            user_id=SELLER_A,
+            period="2026-10",
+            kind=subscriptions.KIND_AI_LISTING,
+            credits=10,
+            starter_credit=True,
+            conversation_id="conv-starter",
+        ))
         db_a.commit()
 
         # Attempt to self-upgrade to unlimited must fail under Postgres grants (no UPDATE/INSERT on seller_plans).
@@ -626,6 +654,12 @@ def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migrated_eng
     assert seller_a_row["plan_id"] == "pro"
     assert seller_a_row["credits_used"] == 5
 
+    subscriptions.set_seller_plan(SELLER_A, "free")
+    report = subscriptions.list_seller_plans(period="2026-11")
+    seller_a_row = next(row for row in report["sellers"] if row["user_id"] == SELLER_A)
+    assert seller_a_row["plan_id"] == "free"
+    assert seller_a_row["credits_used"] == 10
+
 
 def test_account_import_rejects_subscription_and_credit_tables(db):
     from fastapi import HTTPException
@@ -649,19 +683,26 @@ def test_photo_refund_stays_in_reserved_period_across_month_boundary(db):
 
     nov_end = datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC)
     dec_start = datetime(2026, 12, 1, 0, 0, 5, tzinfo=UTC)
+    subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
     with service_context.use(_ctx(SELLER_A, SessionLocal)):
-        cost, period = subscriptions.reserve_photo_credit(
+        charge = subscriptions.reserve_photo_credit(
             db, "conv-boundary", "photo-1", StudioOptions(ghost_mannequin=True), now=nov_end,
         )
-        assert cost == 5
-        assert period == "2026-11"
+        assert charge is not None
+        assert charge.credits == 5
+        assert charge.period == "2026-11"
         assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 5
 
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        subscriptions.charge_ai_listing(db, "free-listing", now=dec_start)
+        db.commit()
         subscriptions.refund_photo_credit(
-            db, "conv-boundary", "photo-1", cost, period=period, now=dec_start,
+            db, "conv-boundary", "photo-1", charge, now=dec_start,
         )
         assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 0
-        # December must remain completely clean (no negative credit spillover).
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=dec_start)["credits"]["used"] == 5
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        # December's monthly balance must exclude the refund and the starter debit.
         dec_summary = subscriptions.seller_subscription_summary(db, SELLER_A, now=dec_start)
         assert dec_summary["credits"]["used"] == 0
         assert dec_summary["credits"]["breakdown"]["photo_refund"]["count"] == 0
@@ -672,6 +713,10 @@ def test_hosted_enforcement_fails_closed_without_service_context(db, monkeypatch
     with pytest.raises(RuntimeError):
         subscriptions.charge_ai_listing(db, "conv-no-ctx")
     with pytest.raises(RuntimeError):
+        subscriptions.charge_comps_refresh(db, "conv-no-ctx")
+    with pytest.raises(RuntimeError):
+        subscriptions.reserve_measurement_credit(db, "conv-no-ctx")
+    with pytest.raises(RuntimeError):
         subscriptions.check_photo_batch(db, 1, StudioOptions(remove_background=True))
     with pytest.raises(RuntimeError):
         subscriptions.reserve_photo_credit(db, "conv-no-ctx", "p1", StudioOptions(remove_background=True))
@@ -679,6 +724,8 @@ def test_hosted_enforcement_fails_closed_without_service_context(db, monkeypatch
         subscriptions.check_listed_item_allowance(db, "conv-no-ctx")
     with pytest.raises(RuntimeError):
         subscriptions.require_and_record_listed_item(db, "conv-no-ctx", marketplace="ebay")
+    with pytest.raises(RuntimeError):
+        subscriptions.require_feature(db, "growth_automations")
 
 
 def test_native_marketplace_check_start_preserves_confirm_and_allows_past_free_threshold(db, monkeypatch):
@@ -758,6 +805,7 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
             period=subscriptions.current_period(),
             kind=subscriptions.KIND_AI_LISTING,
             credits=50,
+            starter_credit=True,
             conversation_id=conv.id,
         )
     )
@@ -826,5 +874,206 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
     assert len(resp.json()["photos"]) == 1
     assert resp.json()["errors"] == []
     assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 51
+    assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 51
+
+
+def test_saved_starter_assignment_resolves_to_growth(db):
+    db.add(SellerPlan(user_id=SELLER_A, plan_id="starter", billing_interval="annual"))
+    db.commit()
+
+    summary = subscriptions.seller_subscription_summary(db, SELLER_A)
+    assert summary["plan"]["name"] == "Growth"
+    assert summary["plan"]["billing_interval"] == "annual"
+    assert summary["listed_items"]["limit"] is None
+    operator = subscriptions.list_seller_plans(db=db)
+    assert operator["sellers"][0]["plan_name"] == "Growth"
+
+
+def test_legacy_monthly_usage_does_not_spend_new_starter_balance(migration_engine):  # noqa: F811
+    from alembic import command
+    from sqlalchemy.orm import Session
+
+    from anteroom.services import schema_migrations
+
+    config = schema_migrations.alembic_config(migration_engine.url.render_as_string(hide_password=False))
+    command.upgrade(config, "b4e2d9c71a05")
+    with migration_engine.begin() as connection:
+        connection.execute(
+            sa.text("""
+                INSERT INTO plan_usage_events (id, user_id, period, kind, credits, created_at)
+                VALUES ('legacy-debit', :owner, '2026-11', 'ai_listing', 25, CURRENT_TIMESTAMP)
+            """),
+            {"owner": SELLER_A},
+        )
+    schema_migrations.ensure_schema(migration_engine)
+
+    with Session(migration_engine) as migrated:
+        legacy = migrated.get(PlanUsageEvent, "legacy-debit")
+        assert legacy is not None
+        assert legacy.credits == 25
+        assert not legacy.starter_credit
+        assert subscriptions.seller_subscription_summary(migrated, SELLER_A)["credits"]["remaining"] == 25
+
+
+def test_free_balance_survives_assignment_edits_and_paid_cycles(db, monkeypatch):
+    from datetime import UTC, datetime
+
+    from anteroom.database import SessionLocal
+
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    nov = datetime(2026, 11, 15, tzinfo=UTC)
+    dec = datetime(2026, 12, 2, tzinfo=UTC)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        subscriptions.charge_ai_listing(db, "free-listing", now=nov)
+        db.commit()
+        subscriptions.set_seller_plan(SELLER_A, "free", note="Beta seller", db=db)
+        subscriptions.set_seller_plan(SELLER_A, "free", note="Updated note", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["remaining"] == 20
+
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["used"] == 0
+        subscriptions.charge_ai_listing(db, "paid-listing", now=nov)
+        db.commit()
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=nov)["credits"]["used"] == 5
+
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A, now=dec)["credits"]["remaining"] == 20
+        assert subscriptions.list_seller_plans(period="2026-12", db=db)["sellers"][0]["credits_used"] == 5
+
+
+def test_free_starter_credits_are_one_time_and_do_not_reset_next_month(db, monkeypatch):
+    from datetime import UTC, datetime
+
+    from anteroom.database import SessionLocal
+
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    nov = datetime(2026, 11, 15, tzinfo=UTC)
+    dec = datetime(2026, 12, 2, tzinfo=UTC)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        for idx in range(5):
+            subscriptions.charge_ai_listing(db, f"conv-nov-{idx}", now=nov)
+        db.commit()
+
+        # Next month, Free still has 25/25 used and cannot spend more credits.
+        dec_summary = subscriptions.seller_subscription_summary(db, SELLER_A, now=dec)
+        assert dec_summary["credits"]["one_time"] is True
+        assert dec_summary["credits"]["used"] == 25
+        assert dec_summary["credits"]["remaining"] == 0
+        with pytest.raises(subscriptions.PlanLimitError) as exc_info:
+            subscriptions.charge_ai_listing(db, "conv-dec-0", now=dec)
+        assert exc_info.value.reason == subscriptions.REASON_CREDIT_LIMIT
+
+        # Upgrading to Lister switches to a fresh monthly allowance in December.
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        lister_summary = subscriptions.seller_subscription_summary(db, SELLER_A, now=dec)
+        assert lister_summary["credits"]["one_time"] is False
+        assert lister_summary["credits"]["used"] == 0
+        assert lister_summary["credits"]["limit"] == 50
+        assert subscriptions.charge_ai_listing(db, "conv-dec-0", now=dec) == 5
+        db.commit()
+
+
+@pytest.mark.parametrize(("plan_id", "previous_cap"), [("lister", 100), ("starter", 350)])
+def test_paid_tiers_allow_new_items_past_previous_caps(db, monkeypatch, plan_id, previous_cap):
+    from anteroom.database import SessionLocal
+
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    subscriptions.set_seller_plan(SELLER_A, plan_id, db=db)
+    period = subscriptions.current_period()
+    db.add_all([
+        PlanUsageEvent(
+            user_id=SELLER_A,
+            period=period,
+            kind=subscriptions.KIND_LISTED_ITEM,
+            conversation_id=f"item-{idx}",
+        )
+        for idx in range(previous_cap)
+    ])
+    db.commit()
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        subscriptions.check_listed_item_allowance(db, "new-item")
+        subscriptions.require_and_record_listed_item(db, "new-item", marketplace="ebay")
+        db.commit()
+
+        summary = subscriptions.seller_subscription_summary(db, SELLER_A)
+        assert summary["listed_items"] == {"used": previous_cap + 1, "limit": None, "remaining": None}
+        assert summary["credits"]["used"] == 0
+
+
+def test_measure_read_meters_refunds_on_failure_and_skips_non_yardstick_photos(db, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from anteroom.database import SessionLocal
+    from anteroom.services import measure_read
+
+    fake_img = tmp_path / "item.jpg"
+    fake_img.write_bytes(_jpeg_bytes())
+
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+
+    # 1. No yardstick photo found -> 0 credits charged.
+    monkeypatch.setattr(measure_read, "_search_photos", lambda _paths, _workdir: [])
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        empty = asyncio.run(measure_read.read_measurements(object(), [Path(fake_img)], "top", conversation_id="c1"))
+    assert empty == {"photos_read": 0, "measurements": {}}
+    assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 0
+
+    # 2. Yardstick found + vision call fails -> reserved 4 credits are refunded automatically.
+    fake_photos = [{"number": 1, "overview": str(fake_img), "sticks": []}]
+    monkeypatch.setattr(measure_read, "_search_photos", lambda _paths, _workdir: fake_photos)
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("vision timeout")
+
+    monkeypatch.setattr(measure_read, "_read_once", boom)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        with pytest.raises(RuntimeError, match="vision timeout"):
+            asyncio.run(measure_read.read_measurements(object(), [Path(fake_img)], "top", conversation_id="c1"))
+    assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 0
+
+    # 3. Yardstick found + vision succeeds -> 4 credits charged.
+    async def ok_read(*_args, **_kwargs):
+        return {"pit_to_pit": 20.5, "length": 27.0}
+
+    monkeypatch.setattr(measure_read, "_read_once", ok_read)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        result = asyncio.run(measure_read.read_measurements(object(), [Path(fake_img)], "top", conversation_id="c1"))
+    assert result["photos_read"] == 1
+    assert subscriptions.credits_used(db, SELLER_A, subscriptions.current_period()) == 4
+
+
+def test_comps_refresh_and_feature_entitlements(db, monkeypatch):
+    from anteroom.database import SessionLocal
+
+    # While enforcement is off, feature gates do not block Lister/Growth/Free.
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        subscriptions.require_feature(db, "growth_automations")
+        subscriptions.require_feature(db, "plaid_expenses")
+        subscriptions.require_feature(db, "mcp_access")
+        charge = subscriptions.charge_comps_refresh(db, "conv-comps")
+        assert charge is not None
+        assert charge.credits == 2
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 2
+        subscriptions.set_seller_plan(SELLER_A, "lister", db=db)
+        subscriptions.refund_comps_refresh(db, "conv-comps", charge)
+        subscriptions.set_seller_plan(SELLER_A, "free", db=db)
+        assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 0
+
+    # When enforcement is active, Lister/Growth are blocked on Pro+ features; Pro & Unlimited pass.
+    monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+    subscriptions.set_seller_plan(SELLER_A, "starter", db=db)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        subscriptions.require_feature(db, "core_sync")
+        for gated in ("growth_automations", "plaid_expenses", "mcp_access"):
+            with pytest.raises(subscriptions.PlanLimitError) as exc_info:
+                subscriptions.require_feature(db, gated)
+            assert exc_info.value.status_code == 402
+            assert exc_info.value.reason == subscriptions.REASON_FEATURE_LOCKED
+
+        subscriptions.set_seller_plan(SELLER_A, "pro", db=db)
+        subscriptions.require_feature(db, "growth_automations")
+        subscriptions.require_feature(db, "plaid_expenses")
+        subscriptions.require_feature(db, "mcp_access")
 
 

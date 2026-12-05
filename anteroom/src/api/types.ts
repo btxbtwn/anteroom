@@ -323,6 +323,13 @@ export interface ProviderUsageLimits {
   plan?: string;
   unavailable?: { reason: "unsupported" | "probeFailed"; message?: string };
 }
+export interface SubscriptionPlanFeatures {
+  core_sync: boolean;
+  growth_automations: boolean;
+  plaid_expenses: boolean;
+  mcp_access: boolean;
+}
+
 export interface SubscriptionPlanOption {
   id: string;
   name: string;
@@ -330,7 +337,9 @@ export interface SubscriptionPlanOption {
   monthly_price_cents: number;
   annual_price_cents: number;
   monthly_credits: number | null;
+  credits_one_time: boolean;
   monthly_listed_items: number | null;
+  features: SubscriptionPlanFeatures;
   recommended: boolean;
 }
 
@@ -342,7 +351,9 @@ export interface SubscriptionSummary {
     monthly_price_cents: number;
     annual_price_cents: number;
     monthly_credits: number | null;
+    credits_one_time: boolean;
     monthly_listed_items: number | null;
+    features: SubscriptionPlanFeatures;
     billing_interval: "monthly" | "annual";
     unlimited: boolean;
   };
@@ -353,11 +364,16 @@ export interface SubscriptionSummary {
     used: number;
     limit: number | null;
     remaining: number | null;
+    one_time: boolean;
     breakdown: {
       ai_listing: { count: number; credits: number };
       photo_cutout: { count: number; credits: number };
       photo_studio: { count: number; credits: number };
       photo_refund: { count: number; credits: number };
+      measurement_read: { count: number; credits: number };
+      measurement_refund: { count: number; credits: number };
+      comps_refresh: { count: number; credits: number };
+      comps_refund: { count: number; credits: number };
     };
   };
   listed_items: {
@@ -369,6 +385,8 @@ export interface SubscriptionSummary {
     ai_listing: number;
     photo_cutout: number;
     photo_studio: number;
+    measurement_read: number;
+    comps_refresh: number;
     manual_listing: number;
   };
   plans: SubscriptionPlanOption[];

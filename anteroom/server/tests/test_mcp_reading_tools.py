@@ -288,8 +288,8 @@ def test_a_stalled_model_is_named_and_nothing_is_saved(model):
 def _measured(monkeypatch, measurements: dict, photos_read=1):
     seen = {}
 
-    async def read(provider, paths, garment):
-        seen.update(garment=garment, photos=len(paths))
+    async def read(provider, paths, garment, *, conversation_id=None):
+        seen.update(garment=garment, photos=len(paths), conversation_id=conversation_id)
         return {"photos_read": photos_read, "measurements": measurements}
 
     monkeypatch.setattr(measure_read, "read_measurements", read)
@@ -310,7 +310,7 @@ def test_read_measurements_fills_blank_fields_and_names_the_rest(model, monkeypa
     read, error = _call(client, "read_measurements", {"conversation_id": conv_id})
     assert not error, read
     # The garment Item Details shows, read from every saved photo in order.
-    assert seen == {"garment": "top", "photos": 2}
+    assert seen == {"garment": "top", "photos": 2, "conversation_id": conv_id}
     assert read["saved"] == {"pitToPit": "21.5"}
     assert read["item_details_measurements"] == {"pitToPit": "21.5", "sleeve": "9"}
     assert read["measure_by_hand"] == ["Length"]
