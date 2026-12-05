@@ -53,3 +53,16 @@ class ConfirmedJeansTagValidationTest(unittest.TestCase):
             "General size must match the confirmed jeans tag size 12.",
             [error["message"] for error in result.errors],
         )
+
+    def test_seller_first_explicit_size_from_blank_clears_stale_jeans_tag(self):
+        stored_blank = {**JEANS_BASE, "size": "", "_generation_size": {"value": "12", "source": "tag"}}
+        title_only = prepared_listing(stored_blank, {**stored_blank, "title": "Women's Jeans Blue"})
+        self.assertEqual(title_only["_generation_size"], {"value": "12", "source": "tag"})
+
+        filled = prepared_listing(stored_blank, {**stored_blank, "size": "14"})
+        self.assertNotIn("_generation_size", filled)
+        result = validate_listing(filled, require_photos=False, selected_marketplaces=["ebay"])
+        self.assertNotIn(
+            "General size must match the confirmed jeans tag size 12.",
+            [error["message"] for error in result.errors],
+        )

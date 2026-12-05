@@ -722,10 +722,11 @@ def reconcile_size_fields(previous: dict | None, submitted: dict) -> None:
 
 
 def drop_stale_generation_size(previous: dict, submitted: dict) -> None:
-    """A seller who changes General size overrides the size generation recorded.
+    """A seller who sets or changes General size overrides the size generation recorded.
 
     The recorded tag or estimate can be a misread, and the editor has no control
-    for it, so it stops counting as evidence once the seller picks another size.
+    for it, so it stops counting as evidence once the seller enters or changes
+    General size (including filling a previously blank size).
     """
     from anteroom.services.listing_generate import sanitize_size_value
 
@@ -733,7 +734,8 @@ def drop_stale_generation_size(previous: dict, submitted: dict) -> None:
     if recorded is None or recorded != previous.get("_generation_size"):
         return
     before = sanitize_size_value(previous.get("size"))
-    if before and sanitize_size_value(submitted.get("size")) != before:
+    after = sanitize_size_value(submitted.get("size"))
+    if after != before:
         submitted.pop("_generation_size", None)
 
 
