@@ -68,13 +68,8 @@ test("attaches an inventory purchase expense to a label and recalculates item CO
     await autoCog.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("item-details-auto-cog.png"), animations: "disabled" });
 
-    // 4) Enter a manual COG override ($8.80) in More details -> Cost as a seller would,
-    //    and confirm the remaining item B recalculates immediately to ($12.80 - $8.80) / 1 = $4.00/item!
-    const moreDetails = page.getByRole("button", { name: /More details/ });
-    if (await moreDetails.getAttribute("aria-expanded") !== "true") {
-      await moreDetails.click();
-    }
-    const costInput = page.getByLabel("Cost", { exact: true });
+    // A manual COG override changes the cost left for the other item.
+    const costInput = page.getByRole("group", { name: "Inventory details" }).getByLabel("Cost of goods", { exact: true });
     await expect(costInput).toHaveAttribute("placeholder", "6.40");
     await costInput.fill("8.80");
     await costInput.blur();

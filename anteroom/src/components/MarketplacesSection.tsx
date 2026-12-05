@@ -13,6 +13,7 @@ import { isBusyRefusal, useWaitlist, type WaitingAction } from "../lib/marketpla
 import { cn } from "../lib/utils";
 import { usePhoneLayout } from "../lib/usePhoneLayout";
 import { confirmDialog } from "../ui/confirmDialog";
+import { AnteroomLogo } from "./AnteroomLogo";
 import { ListEverywhereDialog, type ListChoice } from "./ListEverywhereDialog";
 import { waitlist } from "./MarketplaceActivity";
 import { MarketplaceLogo } from "./MarketplaceLogo";
@@ -347,7 +348,7 @@ export function useReportFixTargets(marketplace: string, fields: readonly FixTar
 
 export function MarketplacesLayout({
   convId, revisionId, title, disabled, etsyEligible, onAskChat, onEditField, onOpenConnections, savedListing,
-  ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, children,
+  ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, railInventory, children,
 }: MarketplaceProps & {
   ids: readonly string[];
   /** Listing-wide actions in the listing toolbar, before List everywhere, e.g. Regenerate. */
@@ -361,6 +362,7 @@ export function MarketplacesLayout({
   railMenuItems?: ReactNode;
   /** The listing's sync state, at the start of the toolbar. */
   railStatus?: ReactNode;
+  railInventory?: ReactNode;
   selected: string;
   onSelect: (id: string) => void;
   onPrepare?: (id: string) => void;
@@ -1265,9 +1267,11 @@ export function MarketplacesLayout({
     </>;
     return { status, check, line };
   }
-  const formIcon = (id: string) => MANAGED.has(id)
-    ? <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />
-    : <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  const formIcon = (id: string) => {
+    if (id === "general") return <AnteroomLogo className="size-4 shrink-0" />;
+    if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />;
+    return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  };
   const showListEverywhere = readyToList.length > 1;
   const showDelistEverywhere = removable.length > 1;
   // Scheduling is for a draft: nothing live, in review or sold anywhere.
@@ -1333,6 +1337,7 @@ export function MarketplacesLayout({
     {/* Content stops at a readable line length; the pane still scrolls edge to edge. */}
     <div ref={paneRef} onScroll={event => scrollPositions.current.set(selected, event.currentTarget.scrollTop)}
       className="marketplace-pane flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3 *:w-full *:max-w-3xl">
+      {phone && railInventory && <div className="border-b pb-3">{railInventory}</div>}
       {paneError && (
         <p role="alert" className="text-destructive-foreground text-xs">{paneError}</p>
       )}
@@ -1470,7 +1475,7 @@ export function MarketplacesLayout({
                   onPointerEnter={() => onPrepare?.(id)} onFocus={() => onPrepare?.(id)} onPointerDown={() => onPrepare?.(id)}
                   className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 pe-6 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     current && "bg-accent text-foreground")}>
-                  {marketplace ? <MarketplaceLogo id={marketplace} label={name} size={16} /> : <span aria-hidden className="size-4 shrink-0" />}
+                  {formIcon(id)}
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-foreground">{name}</span>
                     {line}
@@ -1488,6 +1493,7 @@ export function MarketplacesLayout({
             );
           })}
         </ul>
+        {railInventory && <div className="mt-3 border-t px-1 pt-3">{railInventory}</div>}
       </nav>
       {pane}
     </div>
