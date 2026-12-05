@@ -1,0 +1,1 @@
+- Flag a mismatched General size when a numeric women’s jeans tag is recorded.
