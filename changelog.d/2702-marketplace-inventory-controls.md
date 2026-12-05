@@ -1,1 +1,0 @@
-- Edit SKU, labels, cost of goods, and quantity directly below Marketplaces. General now shows the Anteroom logo.

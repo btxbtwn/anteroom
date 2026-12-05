@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1435 — 2026-12-05
+
+- Edit SKU, labels, cost of goods, and quantity directly below Marketplaces. General now shows the Anteroom logo.
+
 ## 0.1.1434 — 2026-12-04
 
 - Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.
