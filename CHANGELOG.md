@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1436 — 2026-12-05
+
+- Flag a mismatched General size when a numeric women’s jeans tag is recorded.
+
 ## 0.1.1435 — 2026-12-05
 
 - Edit SKU, labels, cost of goods, and quantity directly below Marketplaces. General now shows the Anteroom logo.
