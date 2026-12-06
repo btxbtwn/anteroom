@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1444 — 2026-12-06
+
+- Trim repository agent instructions and remove redundant per-component notes without changing app behavior.
+
 ## 0.1.1443 — 2026-12-06
 
 - Preview updated plans and Smart Credit allowances in Settings → Usage. Every paid plan includes unlimited manual and bulk cross-listing.
