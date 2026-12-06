@@ -1,0 +1,158 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { api } from "../../api/client";
+import type { SellerEmailPreferences, SellerEmailPreviewInput } from "../../api/contract.gen";
+import { useWorkspaceRuntime } from "../../app/runtime";
+import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
+import { SettingsNote, SettingsRow, SettingsSection, SettingsSelect } from "./SettingsLayout";
+
+type EmailExample = NonNullable<SellerEmailPreviewInput["example"]>;
+type Mode = NonNullable<SellerEmailPreferences["kinds"]>[string];
+
+const categories = [
+  { value: "item_sold", label: "Item sold" },
+  { value: "still_listed", label: "Sold item still listed" },
+  { value: "expired_session", label: "Marketplace needs to reconnect" },
+  { value: "relist_gap", label: "Auto-Relist needs attention" },
+  { value: "daily_digest", label: "Daily listing summary" },
+] as const;
+
+const deliveryModes = [
+  { value: "off", label: "Off" },
+  { value: "instant", label: "Instant" },
+  { value: "daily", label: "Daily digest" },
+] as const;
+const summaryModes = deliveryModes.filter(({ value }) => value !== "instant");
+const formats = [{ value: "html", label: "HTML" }, { value: "plain", label: "Plain text" }] as const;
+const content = [
+  { key: "include_sku", label: "SKU and bin" },
+  { key: "include_prices", label: "Prices and estimated profit" },
+  { key: "include_marketplace_status", label: "Marketplace status" },
+] as const;
+const hourFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const digestHours = Array.from({ length: 24 }, (_, hour) => ({
+  value: String(hour), label: hourFormat.format(new Date(Date.UTC(2026, 0, 1, hour))),
+}));
+
+
+export function NotificationsSettings({ hosted }: { hosted: boolean }) {
+  const { account } = useWorkspaceRuntime();
+  const cache = useQueryClient();
+  const key = ["seller-email-settings", account?.id];
+  const [draft, setDraft] = useState<SellerEmailPreferences | null>(null);
+  const [example, setExample] = useState<EmailExample>("item_sold");
+  const settings = useQuery({
+    queryKey: key, queryFn: ({ signal }) => api.sellerEmail.settings(signal), enabled: hosted,
+  });
+  const values = draft ?? settings.data?.preferences ?? {};
+  const appearance = {
+    format: values.format,
+    include_sku: values.include_sku,
+    include_prices: values.include_prices,
+    include_marketplace_status: values.include_marketplace_status,
+  };
+  const body = { preferences: appearance, example };
+  const preview = useQuery({
+    queryKey: ["seller-email-preview", account?.id, body],
+    queryFn: ({ signal }) => api.sellerEmail.preview(body, signal),
+    enabled: hosted && Boolean(settings.data),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const save = useMutation({
+    mutationFn: api.sellerEmail.save,
+    onSuccess: (result, submitted) => {
+      cache.setQueryData(key, result);
+      setDraft((current) => current === submitted ? null : current);
+    },
+  });
+  const send = useMutation({ mutationFn: api.sellerEmail.sendTest });
+  const update = (patch: Partial<SellerEmailPreferences>) =>
+    setDraft({ ...values, timezone: values.timezone ?? localTimezone, ...patch });
+
+  if (!hosted) return (
+    <SettingsSection id="seller-email-alerts" title="Seller email alerts">
+      <SettingsRow title="Email alerts are available for hosted accounts." />
+    </SettingsSection>
+  );
+  if (!settings.data) return (
+    <SettingsSection id="seller-email-alerts" title="Seller email alerts">
+      <SettingsRow title="Email preferences" status={
+        <SettingsNote tone={settings.error ? "error" : "muted"}>{settings.error?.message ?? "Reading email preferences…"}</SettingsNote>
+      } />
+    </SettingsSection>
+  );
+
+  return (
+    <>
+      <SettingsSection id="seller-email-alerts" title="Seller email alerts">
+        <SettingsRow
+          title="Email alerts"
+          description={settings.data.recipient ? `Emails go to ${settings.data.recipient}.` : "Verify your account email to receive alerts."}
+          inlineControl
+          control={<Switch size="sm" aria-label="Email alerts" checked={values.enabled ?? false}
+            onCheckedChange={(enabled) => update({ enabled })} />}
+        />
+        {categories.map(({ value, label }) => (
+          <SettingsRow key={value} title={label} control={
+            <SettingsSelect<Mode> aria-label={`${label} delivery`} value={values.kinds?.[value] ?? "off"}
+              options={value === "daily_digest" ? summaryModes : deliveryModes}
+              onChange={(mode) => update({ kinds: { ...values.kinds, [value]: mode } })} />
+          } />
+        ))}
+        <SettingsRow title="Digest time" description={values.timezone ?? localTimezone} control={
+          <SettingsSelect aria-label="Digest time" value={String(values.digest_hour ?? 8)} options={digestHours}
+            onChange={(hour) => update({ digest_hour: Number(hour) })} />
+        } />
+      </SettingsSection>
+
+      <SettingsSection title="Email appearance">
+        <SettingsRow title="Format" control={
+          <SettingsSelect aria-label="Email format" value={values.format ?? "html"} options={formats}
+            onChange={(format) => update({ format })} />
+        } />
+        {content.map(({ key: field, label }) => (
+          <SettingsRow key={field} title={label} inlineControl control={
+            <Switch size="sm" aria-label={label} checked={values[field] ?? false}
+              onCheckedChange={(include) => update({ [field]: include })} />
+          } />
+        ))}
+        <div className="flex min-h-12 items-center justify-end gap-3 px-3 py-3 sm:px-4">
+          {save.error ? <SettingsNote tone="error" className="mr-auto">{save.error.message}</SettingsNote>
+            : save.isSuccess && !draft ? <SettingsNote tone="success" role="status" className="mr-auto">Preferences saved.</SettingsNote> : null}
+          <Button size="sm" disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}>
+            {save.isPending ? "Saving…" : "Save preferences"}
+          </Button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title="Email preview">
+        <SettingsRow title="Example email" control={
+          <SettingsSelect<EmailExample> aria-label="Example email" value={example} options={categories} onChange={setExample} />
+        }>
+          <div aria-busy={preview.isFetching} className="overflow-hidden rounded-lg border border-border">
+            {preview.data?.html ? (
+              <iframe title="Email preview" srcDoc={preview.data.html} sandbox="" tabIndex={-1}
+                className="h-128 w-full pointer-events-none" />
+            ) : preview.data ? (
+              <pre className="whitespace-pre-wrap p-4 text-xs text-foreground">{preview.data.text}</pre>
+            ) : null}
+          </div>
+          {preview.error ? <SettingsNote tone="error">{preview.error.message}</SettingsNote>
+            : preview.isFetching ? <SettingsNote role="status">Updating preview…</SettingsNote> : null}
+        </SettingsRow>
+        <SettingsRow title="Test email" description="Send this example to your verified account email." control={
+          <Button size="sm" variant="outline" disabled={!settings.data.sending_available || send.isPending}
+            onClick={() => send.mutate(body)}>
+            {send.isPending ? "Sending…" : "Send test email"}
+          </Button>
+        } status={send.error ? <SettingsNote tone="error">{send.error.message}</SettingsNote>
+          : send.isSuccess ? <SettingsNote tone="success" role="status">Test email accepted by the provider.</SettingsNote>
+            : !settings.data.sending_available ? <SettingsNote>Sending is unavailable for this account.</SettingsNote> : null} />
+      </SettingsSection>
+    </>
+  );
+}

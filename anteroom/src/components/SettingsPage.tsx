@@ -16,6 +16,7 @@ import { GeneralSettings } from "./settings/GeneralSettings";
 import { HelpSettings } from "./settings/HelpSettings";
 import { ListingsSettings } from "./settings/ListingsSettings";
 import { LogsSettings } from "./settings/LogsSettings";
+import { NotificationsSettings } from "./settings/NotificationsSettings";
 import { PlanSettings } from "./settings/PlanSettings";
 import { ProvidersSettings } from "./settings/ProvidersSettings";
 import { UsageSettings } from "./settings/UsageSettings";
@@ -107,6 +108,7 @@ export function SettingsPage({
       {importing ? (
         <MarketplaceImportScreen marketplace={importing} onBack={() => onCloseImport?.()} onOpenListing={onOpenListing} />
       ) : section === "connections" ? <ConnectionsSettings onOpenImport={onOpenImport} /> : null}
+      {section === "notifications" ? <NotificationsSettings hosted={hosted} /> : null}
       {section === "agents" ? <AgentSettings /> : null}
       {section === "data" ? <DataSettings /> : null}
       {section === "logs" ? <LogsSettings /> : null}
