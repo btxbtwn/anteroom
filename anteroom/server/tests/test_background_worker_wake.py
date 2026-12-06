@@ -193,11 +193,14 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine
     listings_changed = select(SellerChange.changed_at).where(
         SellerChange.user_id == BOB, SellerChange.topic == 'listings',
     )
-    with SellerDatabaseSession(user_id=BOB, bind=engine) as db:
+    # The schema is still at an old revision, so row security for seller tables
+    # added since is not installed yet; prepare the task as the owner, as running_task does.
+    with Session(engine) as db:
         draft_id = db.get(BackgroundTask, interrupted_id).conversation_id
         db.get(Conversation, draft_id).status = 'in_progress'
         db.commit()
-        changed_before = db.scalar(listings_changed)
+        # The owner's writes announce nothing; only the sweep below may.
+        assert db.scalar(listings_changed) is None
 
     schema_migrations.ensure_schema(engine)
     monkeypatch.setattr(task_signals, 'FALLBACK_S', 30.0)
@@ -234,7 +237,7 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine
         assert interrupted.status == 'failed'
         assert interrupted.lease_token is None
         assert db.get(Conversation, draft_id).status == 'draft'
-        assert db.scalar(listings_changed) > changed_before
+        assert db.scalar(listings_changed) is not None
 
 
 def test_a_missed_queue_notice_only_delays_the_start_until_the_fallback(hosted, monkeypatch):  # noqa: F811
