@@ -721,6 +721,24 @@ def reconcile_size_fields(previous: dict | None, submitted: dict) -> None:
     _write_locks(submitted, locks)
 
 
+def drop_stale_generation_size(previous: dict, submitted: dict) -> None:
+    """A seller who sets or changes General size overrides the size generation recorded.
+
+    The recorded tag or estimate can be a misread, and the editor has no control
+    for it, so it stops counting as evidence once the seller enters or changes
+    General size (including filling a previously blank size).
+    """
+    from anteroom.services.listing_generate import sanitize_size_value
+
+    recorded = submitted.get("_generation_size")
+    if recorded is None or recorded != previous.get("_generation_size"):
+        return
+    before = sanitize_size_value(previous.get("size"))
+    after = sanitize_size_value(submitted.get("size"))
+    if after != before:
+        submitted.pop("_generation_size", None)
+
+
 def prepare_user_listing(previous: dict | None, submitted: dict, *, notes: dict | None = None) -> dict:
     """Apply one seller save: locks, followed prices, Depop style chips, measurements."""
     from anteroom.services.depop_measurements import sync_depop_measurements
@@ -735,6 +753,7 @@ def prepare_user_listing(previous: dict | None, submitted: dict, *, notes: dict 
     apply_price_policy(previous, submitted)
     reconcile_followed_fields(previous, submitted)
     reconcile_size_fields(previous, submitted)
+    drop_stale_generation_size(previous, submitted)
     if not is_locked(submitted, "depop_specifics.measurements"):
         sync_depop_measurements(submitted, notes)
     return submitted

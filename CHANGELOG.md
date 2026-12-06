@@ -6,6 +6,26 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1439 — 2026-12-06
+
+- Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
+
+## 0.1.1438 — 2026-12-06
+
+- Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
+
+## 0.1.1437 — 2026-12-06
+
+- The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat, the business assistant and the automations it drafts can only use a SKU you typed yourself.
+
+## 0.1.1436 — 2026-12-05
+
+- Flag a mismatched General size when a numeric women’s jeans tag is recorded.
+
+## 0.1.1435 — 2026-12-05
+
+- Edit SKU, labels, cost of goods, and quantity directly below Marketplaces. General now shows the Anteroom logo.
+
 ## 0.1.1434 — 2026-12-04
 
 - Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.

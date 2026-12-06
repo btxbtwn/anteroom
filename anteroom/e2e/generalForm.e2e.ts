@@ -21,7 +21,7 @@ test("the General form keeps its category-first order and quiet field tools", as
 
     // Preserve the category-first order from #1342; private notes come last.
     await expect(form.getByRole("heading")).toHaveText([
-      "Item", "Condition & details", "Pricing", "Description", "Color & department", "Measurements (in)", "Shipping", "More details", "Notes & Labels",
+      "Item", "Condition & details", "Pricing", "Description", "Color & department", "Measurements (in)", "Shipping", "Notes",
     ]);
     // Kept with CI's browser report, for reviewing the layout at desktop and phone sizes.
     await page.screenshot({ path: info.outputPath("general-top.png") });
