@@ -909,6 +909,12 @@ export interface ReportLine {
   amount_cents: number;
 }
 
+/** Reused Supabase Smart CDN signed URL negotiated by hosted photo routes. */
+export interface SignedPhotoUrlResponse {
+  url: string;
+  expires_in: number;
+}
+
 /** Clothing size from unsaved tag photos, never the shipping package size. */
 export interface SizeTagReadResult {
   photos_read: number;

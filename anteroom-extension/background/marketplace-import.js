@@ -123,7 +123,7 @@ async function poshmarkImportPage(cursor, deadline) {
   const { user_id: account } = await poshmarkAccount();
   const request = { filters: { department: 'All', inventory_status: ['available'] }, sort_by: 'added_desc', experience: 'all',
     count: IMPORT_PAGE_SIZE, ...(cursor ? { max_id: cursor } : {}) };
-  const body = await importGet('poshmark', `${POSHMARK}/vm-rest/users/${account}/posts/filtered?request=${encodeURIComponent(JSON.stringify(request))}&summarize=true&${POSHMARK_QUERY}`, deadline);
+  const body = await importGet('poshmark', `${POSHMARK}/vm-rest/users/${account}/posts/filtered?request=${encodeURIComponent(JSON.stringify(request))}&summarize=true&${poshmarkQuery()}`, deadline);
   if (!Array.isArray(body?.data)) throw marketplaceError('Poshmark answered in a way Anteroom does not recognise.', { code: 'schema_drift' });
   const rows = body.data.filter(post => IMPORT_LISTING_ID.poshmark.test(String(post?.id ?? ''))).map(post => ({
     id: String(post.id), url: poshmarkListingUrl(post.id), title: importText(post.title, 200) || String(post.id),
@@ -154,7 +154,7 @@ function poshmarkCategoryNames(post, catalog) {
 
 async function poshmarkImportListing(id, deadline) {
   const { user_id: account } = await poshmarkAccount();
-  const body = await importGet('poshmark', `${POSHMARK}/vm-rest/posts/${id}?${POSHMARK_QUERY}`, deadline);
+  const body = await importGet('poshmark', `${POSHMARK}/vm-rest/posts/${id}?${poshmarkQuery()}`, deadline);
   const post = body?.data || body;
   if (String(post?.id ?? '') !== id) throw importError('Poshmark did not return this listing.');
   if (!importSame(post.creator_id, account)) throw importError('This listing does not belong to the signed-in Poshmark account.');

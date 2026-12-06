@@ -294,9 +294,12 @@ def save_orders(
                                                          MarketplaceSale.order_id == order.order_id,
                                                          MarketplaceSale.line_id.in_(keys)).first())
             placeholders = [row for row in _placeholders(db, marketplace, [line.listing_id, *line.alt_ids]) if row is not sale]
-            owner = find_listing(db, marketplace, line.listing_id)
-            conversation_id = (sale.conversation_id if sale else None) or (owner.id if owner else None) \
-                or next((row.conversation_id for row in placeholders if row.conversation_id), None)
+            conversation_id = sale.conversation_id if sale else None
+            if not conversation_id:
+                owner = find_listing(db, marketplace, line.listing_id)
+                conversation_id = (owner.id if owner else None) or next(
+                    (row.conversation_id for row in placeholders if row.conversation_id), None
+                )
             for row in placeholders:
                 db.delete(row)
             db.flush()

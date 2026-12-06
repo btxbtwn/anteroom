@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PhotoLoadError, cachedPrivateImage, forgetDeviceImages, forgetPrivateImage, loadPrivateImage } from "./privateImages";
-import { installHostedApiSession } from "./transport";
+import { SIGNED_PHOTO_CDN_TIMEOUT_MS, installHostedApiSession } from "./transport";
 
 let uninstall: () => void = () => {};
 let created = 0;
@@ -313,4 +313,123 @@ it("holds background slots until thumbnail bodies finish downloading", async () 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   } finally { release(); await photos; }
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it("fetches hosted photos directly from reused signed CDN URLs with cache: no-store and no Authorization", async () => {
+  const device = deviceCaches();
+  vi.stubGlobal("caches", device.api);
+  const signedUrl = "https://project.supabase.co/storage/v1/object/sign/anteroom-photos/alice/c1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg?token=sig1";
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  fetchMock.mockImplementation((async (input: string, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    if (String(input).startsWith("https://anteroom.test/api/")) {
+      return new Response(JSON.stringify({ url: signedUrl, expires_in: 3600 }), {
+        status: 200,
+        headers: { "Content-Type": "application/vnd.anteroom.signed-url+json" },
+      });
+    }
+    return new Response(new Blob(["cdn-jpeg"], { type: "image/jpeg" }), { status: 200 });
+  }) as never);
+
+  const src = "/api/conversations/c1/photos/p1/bytes?v=abc123";
+  const objectUrl = await loadPrivateImage(src);
+  expect(objectUrl).toMatch(/^blob:/);
+  expect(calls).toHaveLength(2);
+  // First call negotiates signed URL on the authenticated API route.
+  const apiHeaders = new Headers(calls[0].init?.headers);
+  expect(apiHeaders.get("Authorization")).toBe("Bearer token");
+  expect(apiHeaders.get("Accept")).toContain("application/vnd.anteroom.signed-url+json");
+  // Second call goes directly to Supabase CDN without Authorization and with cache: no-store.
+  expect(calls[1].url).toBe(signedUrl);
+  expect(calls[1].init?.cache).toBe("no-store");
+  expect(calls[1].init?.credentials).toBe("omit");
+  expect(calls[1].init?.referrerPolicy).toBe("no-referrer");
+  expect(new Headers(calls[1].init?.headers).has("Authorization")).toBe(false);
+  // Stored in per-seller Cache Storage under the canonical /api/... URL so reload avoids network.
+  await vi.waitFor(() => expect(device.stores.get("anteroom-photos:alice")?.has(src)).toBe(true));
+});
+
+it("falls back to proxying bytes when the signed CDN download stalls past its deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const signedUrl = "https://project.supabase.co/storage/v1/object/sign/anteroom-photos/alice/c1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg?token=slow";
+    const calls: string[] = [];
+    fetchMock.mockImplementation((async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (new Headers(init?.headers).get("Accept")?.includes("application/vnd.anteroom.signed-url+json")) {
+        return new Response(JSON.stringify({ url: signedUrl, expires_in: 60 }), {
+          status: 200,
+          headers: { "Content-Type": "application/vnd.anteroom.signed-url+json" },
+        });
+      }
+      if (url === signedUrl) {
+        // Headers arrive, then the body never finishes.
+        return { ok: true, status: 200, blob: () => new Promise<Blob>(() => {}) };
+      }
+      return new Response(new Blob(["proxy-jpeg"]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+    }) as never);
+
+    const loading = loadPrivateImage("/api/photos/stall/thumb?size=96&v=abc");
+    await vi.advanceTimersByTimeAsync(SIGNED_PHOTO_CDN_TIMEOUT_MS + 1);
+    expect(await loading).toMatch(/^blob:/);
+    expect(calls).toEqual([
+      "https://anteroom.test/api/photos/stall/thumb?size=96&v=abc",
+      signedUrl,
+      "https://anteroom.test/api/photos/stall/thumb?size=96&v=abc",
+    ]);
+  } finally {
+    vi.useRealTimers();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => new Response(new Blob(["jpeg"]), { status: 200 }));
+  }
+});
+
+it("falls back to proxying bytes when the signed CDN URL fails or is untrusted", async () => {
+  const signedUrl = "https://project.supabase.co/storage/v1/object/sign/anteroom-photos/alice/c1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg?token=expired";
+  const calls: Array<{ url: string; accept: string | null }> = [];
+  fetchMock.mockImplementation((async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    const accept = new Headers(init?.headers).get("Accept");
+    calls.push({ url, accept });
+    if (url.startsWith("https://anteroom.test/api/") && accept?.includes("application/vnd.anteroom.signed-url+json")) {
+      return new Response(JSON.stringify({ url: signedUrl, expires_in: 60 }), {
+        status: 200,
+        headers: { "Content-Type": "application/vnd.anteroom.signed-url+json" },
+      });
+    }
+    if (url === signedUrl) {
+      return new Response("Invalid signature", { status: 400 });
+    }
+    return new Response(new Blob(["proxy-jpeg"]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+  }) as never);
+
+  const objectUrl = await loadPrivateImage("/api/photos/p1/thumb?size=96&v=abc");
+  expect(objectUrl).toMatch(/^blob:/);
+  expect(calls).toHaveLength(3);
+  expect(calls[1].url).toBe(signedUrl);
+  expect(calls[2].url).toBe("https://anteroom.test/api/photos/p1/thumb?size=96&v=abc");
+  expect(calls[2].accept).not.toContain("application/vnd.anteroom.signed-url+json");
+
+  // Untrusted URLs (wrong host/path) are never fetched; client falls back straight to proxy.
+  calls.length = 0;
+  fetchMock.mockImplementation((async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    const accept = new Headers(init?.headers).get("Accept");
+    calls.push({ url, accept });
+    if (accept?.includes("application/vnd.anteroom.signed-url+json")) {
+      return new Response(JSON.stringify({ url: "https://evil.example/steal?token=x", expires_in: 60 }), {
+        status: 200,
+        headers: { "Content-Type": "application/vnd.anteroom.signed-url+json" },
+      });
+    }
+    return new Response(new Blob(["proxy-jpeg"]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+  }) as never);
+
+  const safeUrl = await loadPrivateImage("/api/photos/p2/thumb?size=96&v=def");
+  expect(safeUrl).toMatch(/^blob:/);
+  expect(calls.map(c => c.url)).toEqual([
+    "https://anteroom.test/api/photos/p2/thumb?size=96&v=def",
+    "https://anteroom.test/api/photos/p2/thumb?size=96&v=def",
+  ]);
 });

@@ -16,6 +16,7 @@ from anteroom.services.listing_generate import (
 )
 from anteroom.services.listing_patch import apply_json_patch, extract_json_patch
 from anteroom.services.registry import align_listing_gender
+from anteroom.services.sku_guard import keep_trusted_skus, seller_typed_sku
 
 
 def _sync_category_override(db: Session, conv_id: str, listing: dict) -> None:
@@ -34,40 +35,24 @@ def _sync_category_override(db: Session, conv_id: str, listing: dict) -> None:
     db.commit()
 
 
-def _seller_asked_for_sku(user_message: str) -> bool:
-    """The seller typed a request about the SKU. Ask chat's generated fill
-    prompt does not count: it asks the model to make values up."""
-    import re
+def _is_sku_command(command: dict) -> bool:
+    from anteroom.services.sku_guard import is_sku_key
 
-    from anteroom.services.fill_log import is_missing_fields_request
-
-    return bool(re.search(r"\bskus?\b", user_message or "", re.IGNORECASE)) and not is_missing_fields_request(
-        user_message)
+    return is_sku_key(str(command.get("path") or "").strip(".").split(".")[-1])
 
 
-def _sku_key(path: object, separator: str) -> str | None:
-    """The SKU key a path names directly: "sku" or "depop_specifics", else None."""
-    parts = str(path or "").strip(separator).split(separator)
-    if parts == ["sku"]:
-        return "sku"
-    if len(parts) == 2 and parts[0].endswith("_specifics") and parts[1] == "sku":
-        return parts[0]
-    return None
-
-
-def _patched_sku_keys(operations: list[dict]) -> set[str]:
-    """The SKU keys a JSON Patch names directly, like /sku or /depop_specifics/sku."""
-    keys = {_sku_key(operation.get("path"), "/") for operation in operations if isinstance(operation, dict)}
-    return {key for key in keys if key}
+def _sku_market(name: object) -> str:
+    market = str(name or "").casefold()
+    return market if market in {"ebay", "etsy", "poshmark", "mercari", "depop"} else ""
 
 
 def save_listing_revision(
     db: Session, conv_id: str, listing: dict, *, operations: list[dict] | None = None,
-    sku_keys: set[str] | frozenset[str] = frozenset(),
+    user_message: str = "",
     expected_revision_id: str | None = None, depop_notes: dict | None = None,
 ) -> dict:
-    """Save chat output. ``sku_keys`` names the SKUs ("sku", "depop_specifics")
-    the seller's request set field by field; every other SKU stays the seller's."""
+    """Save chat output. Every SKU stays as saved unless ``user_message``, the
+    seller's own words, holds the exact value the model wrote into it."""
     from anteroom.services.validation import normalize_listing_dropdowns
     from anteroom.services.listing_generate import align_size_fields, clear_not_applicable_values
 
@@ -76,22 +61,8 @@ def save_listing_revision(
     revisions = ListingRepo(db).get_revisions(conv_id)
     previous = revisions[0].listing_json if revisions else {}
     # Chat may rewrite copy, but SKUs belong to the seller.
-    for key in {"sku", *(key for key in stamped.keys() | previous.keys() if key.endswith("_specifics"))}:
-        if key in sku_keys:
-            continue
-        if key == "sku":
-            if key in previous:
-                stamped[key] = previous[key]
-            else:
-                stamped.pop(key, None)
-        else:
-            seller_block = previous.get(key) or {}
-            if isinstance(seller_block, dict) and "sku" in seller_block:
-                if not isinstance(stamped.get(key), dict):
-                    stamped[key] = {}
-                stamped[key]["sku"] = seller_block["sku"]
-            elif isinstance(stamped.get(key), dict):
-                stamped[key].pop("sku", None)
+    kept: list[str] = []
+    stamped = keep_trusted_skus(stamped, previous, allowed=seller_typed_sku(user_message), kept=kept)
     previous_size = None
     if revisions and isinstance(revisions[0].listing_json, dict):
         previous_size = revisions[0].listing_json.get("size")
@@ -114,6 +85,18 @@ def save_listing_revision(
         depop_notes=depop_notes,
     )
     _sync_category_override(db, conv_id, revision.listing_json)
+    _note_kept_rows(db, conv_id, kept)
+    if revision.listing_json.get("sku") != previous.get("sku"):
+        # Regenerate takes the SKU from Item Details, so one the seller gave goes there too.
+        from anteroom.services.vendoo_import import merge_note_changes
+
+        repo = ConversationRepo(db)
+        conv = repo.get(conv_id)
+        if conv:
+            db.refresh(conv, with_for_update=True)
+            if repo.current_revision_id(conv_id) != revision.id:
+                return revision.listing_json  # a newer save owns Item Details now
+            repo.write_notes(conv_id, merge_note_changes(conv.notes, {"sku": str(revision.listing_json.get("sku") or "")}))
     return revision.listing_json
 
 
@@ -145,6 +128,14 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
         remember_chat_clears,
         write_values_into_listing,
     )
+    from anteroom.services.sku_guard import is_sku_key
+
+    # A SKU is the seller's: Ask chat cannot fill or clear one with a value the
+    # seller did not type.
+    typed = seller_typed_sku(user_message)
+    missing_fields = [field for field in missing_fields if not is_sku_key(
+        field_lookup_key(field.get("field") or "").replace(" ", "")) or typed(
+            field.get("value"), _sku_market(field.get("marketplace")))]
 
     revisions = ListingRepo(db).get_revisions(conv_id)
     if not revisions:
@@ -212,12 +203,8 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
                 if value:
                     accepted[index] = {**field, "value": value}
         updated = remember_chat_clears(updated, [f for f in accepted if f in listing_missing_fields])
-        sku_keys = {
-            "sku" if field.get("marketplace", "general") in {"", "general", "unknown"} else f"{field['marketplace']}_specifics"
-            for field in accepted if field in listing_missing_fields and field_lookup_key(field.get("field") or "") == "sku"
-        } if _seller_asked_for_sku(user_message) else set()
         if _save_chat_candidate(
-            db, conv_id, updated, sku_keys=sku_keys,
+            db, conv_id, updated, user_message=user_message,
             expected_revision_id=revisions[0].id, depop_notes=depop_notes,
         ) is None:
             return False
@@ -349,9 +336,12 @@ def apply_listing_payload(
     from anteroom.services.seller_overrides import apply_field_updates
 
     commands = _field_commands(full_text)
-    if commands and not _seller_asked_for_sku(user_message):
-        # SKUs belong to the seller: chat sets one only when asked to.
-        commands = [command for command in commands if not _sku_key(command["path"], ".")]
+    if commands:
+        # SKUs belong to the seller: chat sets one only to the value the seller typed.
+        typed = seller_typed_sku(user_message)
+        commands = [command for command in commands if not _is_sku_command(command)
+                    or (command.get("clear") is not True and typed(
+                        command.get("value"), _sku_market(str(command["path"]).split(".")[0].removesuffix("_specifics"))))]
         if not commands:
             ConversationRepo(db).add_message(
                 conv_id, "system", "No proposed field changes were accepted.", provider="system", model="",
@@ -384,6 +374,8 @@ def apply_listing_payload(
             return None, False
         updated = copy.deepcopy(latest_listing)
         apply_field_updates(updated, listing_commands)
+        kept: list[str] = []
+        updated = keep_trusted_skus(updated, latest_listing, allowed=seller_typed_sku(user_message), kept=kept)
         from anteroom.services.listing_editor import save_listing_edit
         from anteroom.repositories.queries import RevisionConflict
 
@@ -398,6 +390,7 @@ def apply_listing_payload(
             db.rollback()
             ConversationRepo(db).add_message(conv_id, "system", str(exc.detail), provider="system", model="")
             return commands, False
+        _note_kept_rows(db, conv_id, kept)
         ConversationRepo(db).add_message(
             conv_id, "system", "Saved those field changes to the listing.", provider="system", model="",
         )
@@ -443,9 +436,8 @@ def apply_listing_payload(
         if _reject_best_offer(db, conv_id, updated):
             return parsed_ops, False
         _, depop_notes = _apply_measurement_notes(db, conv_id, measurement_ops, updated, commit=False)
-        sku_keys = _patched_sku_keys(listing_ops) if _seller_asked_for_sku(user_message) else set()
         if _save_chat_candidate(
-            db, conv_id, updated, operations=listing_ops, sku_keys=sku_keys,
+            db, conv_id, updated, operations=listing_ops, user_message=user_message,
             expected_revision_id=revisions[0].id, depop_notes=depop_notes,
         ) is None:
             return parsed_ops, False
@@ -462,7 +454,7 @@ def apply_listing_payload(
     if parsed:
         if _reject_best_offer(db, conv_id, parsed):
             return None, False
-        saved = _save_chat_candidate(db, conv_id, parsed)
+        saved = _save_chat_candidate(db, conv_id, parsed, user_message=user_message)
         if saved is None:
             return None, False
         ConversationRepo(db).add_message(
@@ -478,6 +470,13 @@ def apply_listing_payload(
 
 def _system_note(db: Session, conv_id: str, text: str) -> None:
     ConversationRepo(db).add_message(conv_id, "system", text, provider="system", model="")
+
+
+def _note_kept_rows(db: Session, conv_id: str, kept: list[str]) -> None:
+    """Tell the seller which rows chat could not change because they hold SKUs."""
+    if kept:
+        _system_note(db, conv_id, f"Kept {', '.join(dict.fromkeys(kept))} as saved because rows with SKUs "
+                                  "were removed or renamed. Change those rows in the editor.")
 
 
 def _save_repaired_listing(db: Session, conv_id: str, repaired: dict) -> bool:

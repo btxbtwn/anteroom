@@ -6,6 +6,54 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1439 — 2026-12-06
+
+- Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
+
+## 0.1.1438 — 2026-12-06
+
+- Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
+
+## 0.1.1437 — 2026-12-06
+
+- The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat, the business assistant and the automations it drafts can only use a SKU you typed yourself.
+
+## 0.1.1436 — 2026-12-05
+
+- Flag a mismatched General size when a numeric women’s jeans tag is recorded.
+
+## 0.1.1435 — 2026-12-05
+
+- Edit SKU, labels, cost of goods, and quantity directly below Marketplaces. General now shows the Anteroom logo.
+
+## 0.1.1434 — 2026-12-04
+
+- Load hosted listing photos and kept thumbnails directly through reused short-lived Storage CDN links instead of proxying image bytes through the API server, while preserving per-seller device caching and automatic fallback.
+
+## 0.1.1433 — 2026-12-04
+
+- Read freshly uploaded photos from the web Machine's local cache over Fly's private network before downloading them from cloud storage in background jobs.
+
+## 0.1.1432 — 2026-12-04
+
+- Photo thumbnails on myanteroom.com appear faster after you upload a photo and after the app updates.
+
+## 0.1.1431 — 2026-12-04
+
+- Added a server-signed remote config endpoint (`/api/bridge-config`) and dedicated extension verifier for safe, non-executable Anteroom Bridge parameters (Poshmark query version tokens and emergency marketplace kill-switches) with bundled offline defaults and per-operation pinning.
+
+## 0.1.1430 — 2026-12-04
+
+- Moved Depop condition and color normalization to the Anteroom server and seller-facing marketplace error copy to the web app so future mapping or wording updates no longer require an Anteroom Bridge extension release.
+
+## 0.1.1429 — 2026-12-04
+
+- Guard hosted background loops and open-tab refreshes against unexpected database egress, and avoid unnecessary background database work on idle accounts.
+
+## 0.1.1428 — 2026-12-04
+
+- Reduce stored hosted photo file sizes using optimized progressive JPEG encoding and a 2048px maximum dimension.
+
 ## 0.1.1427 — 2026-12-04
 
 - Prevent brief 503 errors during hosted updates by keeping the old server open for a short drain window while traffic shifts to the new one, and batch rapid consecutive hosted deploys into fewer updates.

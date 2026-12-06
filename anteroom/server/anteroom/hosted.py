@@ -83,6 +83,9 @@ def _skip_client_warning(scope, route, status: int, *, fly_replay: bool) -> bool
         return True
     if template == "/api/marketplaces/sessions" and status == 409:
         return True
+    if template == "/internal/photo-cache/{key:path}" and scope["method"] == "GET" and status == 404:
+        # Routine cache miss (or refused internal request) on a peer Machine.
+        return True
     if status == 402:
         return True
     return False
@@ -239,7 +242,7 @@ class SellerSessionMiddleware:
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
         if scope["type"] != "http" or (
-            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config", "/api/bridge-config"} and scope["method"] == "GET")
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
             or (
@@ -430,8 +433,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # Memory, children and runner queues once a minute, for #2358.
         stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
-        if app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
-            # Open draft and assistant streams wait for Postgres to announce new progress.
+        if database_engine.dialect.name == 'postgresql':
+            # Postgres announces queued tasks to the draft worker, and their progress to open streams.
             task_signals.start(database_engine.url)
         stop_database_watch = None
         if alerting and app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
@@ -802,6 +805,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         return {"supabase_url": os.environ.get("SUPABASE_URL", ""),
                 "publishable_key": os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")}
 
+    @app.get("/api/bridge-config")
+    def bridge_config_route():
+        from anteroom.services import bridge_config
+
+        return JSONResponse(
+            {"token": bridge_config.signed_token()},
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     @app.get("/api/health")
     def health():
         from anteroom.services import task_signals
@@ -810,7 +822,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         body = {
             "status": "ok", "version": app_version(), "service": "anteroom-hosted",
             "role": app.state.process_role, "background_worker": running,
-            # Whether open streams hear about new progress, or read on a timer meanwhile.
+            # Whether this process hears about queued tasks and progress, or reads on a timer meanwhile.
             "progress_listener": task_signals.health(),
         }
         if app.state.background_worker_enabled and worker is not None and worker.done():

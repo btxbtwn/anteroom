@@ -1,6 +1,6 @@
 // Uses the same native builder as the Mac. Catalog and account reads only.
 async function readCloudPoshmarkForm(listing) {
-  const operation = claimNativeOperation('*', `cloud-form-${crypto.randomUUID()}`);
+  const operation = await claimNativeOperationReady('*', `cloud-form-${crypto.randomUUID()}`);
   if (!operation) return { ok: false, error_code: 'busy' };
   try {
     const form = CloudMarketplaceProtocol.form(await readPoshmarkEditorForm(listing, Date.now() + 25000));

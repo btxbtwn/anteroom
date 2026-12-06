@@ -1078,6 +1078,15 @@ def _for_chrome(snapshot: dict, marketplace: str) -> dict:
         listing[block] = {**(listing[block] if isinstance(listing.get(block), dict) else {}), key: price}
         if marketplace == "depop":
             listing["price"] = price
+    if marketplace == "depop":
+        from anteroom.services.depop_form import normalized_depop_fields
+
+        normalized = normalized_depop_fields(listing)
+        if normalized:
+            existing_depop = listing.get("depop_specifics")
+            depop_spec: dict = dict(existing_depop) if isinstance(existing_depop, dict) else {}
+            depop_spec.update(normalized)
+            listing["depop_specifics"] = depop_spec
     region = seller_region().country
     if region != "US":
         listing["_seller_region"] = region

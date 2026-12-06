@@ -1778,6 +1778,17 @@ struct ReportLine: Codable, Hashable, Sendable {
     }
 }
 
+/// Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.
+struct SignedPhotoUrlResponse: Codable, Hashable, Sendable {
+    var url: String
+    var expiresIn: Int
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case expiresIn = "expires_in"
+    }
+}
+
 /// Clothing size from unsaved tag photos, never the shipping package size.
 struct SizeTagReadResult: Codable, Hashable, Sendable {
     var photosRead: Int
