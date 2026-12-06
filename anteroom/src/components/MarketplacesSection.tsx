@@ -1219,6 +1219,10 @@ export function MarketplacesLayout({
   const detail = absorbDraftError ? undefined : rawDetail;
   const said = absorbDraftError ? undefined : rawSaid;
   const absorbedRefusal = absorbDraftError ? { detail: rawDetail, said: rawSaid } : null;
+  // Built before the effect below reads selectedMarketplace, so the React
+  // compiler sees no value change after an effect depends on it.
+  const selectedPreflightNotice = selectedMarketplace
+    ? preflightNotice(selectedMarketplace, selectedGaps, absorbedRefusal) : null;
   const seenAbsorbedError = useRef<string | null>(null);
   const absorbedErrorKey = absorbDraftError && selectedMarketplace && selectedDraft?.error
     ? `${convId}|${selectedMarketplace}|${selectedDraft.error}|${selectedDraft.marketplace_message ?? ""}`
@@ -1332,7 +1336,7 @@ export function MarketplacesLayout({
       }}
       onEditField={onEditField} />}
     {selectedMarketplace && <HeldWhileChecking checking={rechecking} holdKey={selectedMarketplace}>
-      {preflightNotice(selectedMarketplace, selectedGaps, absorbedRefusal)}
+      {selectedPreflightNotice}
     </HeldWhileChecking>}
     {/* Content stops at a readable line length; the pane still scrolls edge to edge. */}
     <div ref={paneRef} onScroll={event => scrollPositions.current.set(selected, event.currentTarget.scrollTop)}
