@@ -1,7 +1,7 @@
 """Add seller email preferences and deliveries
 
 Revision ID: 8d7fd4bc4427
-Revises: b4e2d9c71a05
+Revises: b7d40e2a95c1
 Create Date: 2026-12-01 00:24:35.821793
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 
 revision = '8d7fd4bc4427'
-down_revision = 'b4e2d9c71a05'
+down_revision = 'b7d40e2a95c1'
 branch_labels = None
 depends_on = None
 
