@@ -896,7 +896,7 @@ def test_legacy_monthly_usage_does_not_spend_new_starter_balance(migration_engin
     from anteroom.services import schema_migrations
 
     config = schema_migrations.alembic_config(migration_engine.url.render_as_string(hide_password=False))
-    command.upgrade(config, "b4e2d9c71a05")
+    command.upgrade(config, "8d7fd4bc4427")
     with migration_engine.begin() as connection:
         connection.execute(
             sa.text("""

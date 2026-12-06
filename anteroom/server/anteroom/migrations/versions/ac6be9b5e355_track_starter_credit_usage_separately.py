@@ -1,7 +1,7 @@
 """Track starter credit usage separately.
 
 Revision ID: ac6be9b5e355
-Revises: b4e2d9c71a05
+Revises: 8d7fd4bc4427
 Create Date: 2026-12-01 00:56:25.197183
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 
 revision = 'ac6be9b5e355'
-down_revision = 'b4e2d9c71a05'
+down_revision = '8d7fd4bc4427'
 branch_labels = None
 depends_on = None
 
