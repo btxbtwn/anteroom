@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1443 — 2026-12-06
+
+- Preview updated plans and Smart Credit allowances in Settings → Usage. Every paid plan includes unlimited manual and bulk cross-listing.
+
 ## 0.1.1442 — 2026-12-06
 
 - Get optional email alerts for sales, sold items still listed, marketplace sign-ins, and Auto-Relist problems. Choose instant alerts or a daily digest and preview your email in Settings → Notifications on the web and iPhone.

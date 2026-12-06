@@ -1,1 +1,0 @@
-- Preview updated plans and Smart Credit allowances in Settings → Usage. Every paid plan includes unlimited manual and bulk cross-listing.
