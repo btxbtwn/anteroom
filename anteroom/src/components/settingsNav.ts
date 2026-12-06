@@ -100,7 +100,7 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   { id: "seller-email-alerts", title: "Seller email alerts", section: "notifications", targetId: "seller-email-alerts",
     searchTerms: ["email", "notifications", "sales", "outstanding", "needs attention", "digest", "unsubscribe"] },
   { id: "subscription-plan", title: "Plan & Smart Credits", section: "usage", targetId: "subscription-plan",
-    searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "starter", "pro", "business"] },
+    searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "growth", "pro", "business"] },
   { id: "managed-usage", title: "Metered usage", section: "usage", targetId: "managed-usage",
     searchTerms: ["cost", "billing", "OpenRouter", "Photoroom"] },
   { id: "listing-quality", title: "Help improve listings", section: "listings", targetId: "listing-quality",

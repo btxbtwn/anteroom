@@ -13,7 +13,8 @@ from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.models.job import Job
 from anteroom.models.listing import ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.services import hosted_photos
+from anteroom.models.subscription import PlanUsageEvent
+from anteroom.services import hosted_photos, subscriptions
 from anteroom.services.listing_generate import notes_fingerprint, photo_fingerprint
 
 
@@ -62,10 +63,20 @@ def test_regenerate_and_clear_wipe_only_owned_idle_items(cloud, signing_keys, mo
         for event in ():
             yield event
 
+    monkeypatch.setattr('anteroom.services.comp_research.comps_search_available', lambda: True)
     monkeypatch.setattr('anteroom.services.comp_research.stream_sold_comps', no_comps)
     comps = client.post(path + '/price-drop/comps', headers=alice)
     assert comps.status_code == 200, comps.text
     assert 'data: [DONE]' in comps.text
+    with Session(engine) as db:
+        events = {event.kind: event for event in db.query(PlanUsageEvent).filter_by(
+            user_id=USER_ID, conversation_id=identity)}
+        charge = events[subscriptions.KIND_COMPS_REFRESH]
+        refund = events[subscriptions.KIND_COMPS_REFUND]
+        assert charge.credits == subscriptions.COMPS_REFRESH_CREDITS
+        assert refund.credits == -charge.credits
+        assert refund.period == charge.period
+        assert charge.starter_credit and refund.starter_credit
     assert client.post(path + '/price-drop/comps', headers=bob).status_code == 404
     assert client.post(path + '/price-drop/comps').status_code == 401
 

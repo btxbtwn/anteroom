@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -33,6 +34,7 @@ from anteroom.services.price_drop import build_preview
 from anteroom.services.price_markdown import PriceDropError, current_listing, listing_busy
 
 router = APIRouter(tags=["listings"])
+log = logging.getLogger(__name__)
 
 
 @router.get("/api/generation-feedback")
@@ -218,13 +220,15 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
     state and counts), ``preview`` (JSON: the full preview with the comps so
     far), then ``[DONE]``. Does not change the listing.
     """
-    from anteroom.services import live_trace
-    from anteroom.services.comp_research import stream_sold_comps
+    from anteroom.database import in_worker_session
+    from anteroom.services import live_trace, subscriptions
+    from anteroom.services.comp_research import comps_search_available, stream_sold_comps
     from anteroom.services.price_drop import fields_from_listing
     from anteroom.services.streaming import KEEPALIVE, SSE_HEADERS, sse_event
 
     listing, revisions, analysis, outcomes, age_days = _preview_inputs(conv_id, db)
     evidence = fields_from_listing(listing)
+    charge = subscriptions.charge_comps_refresh(db, conv_id) if comps_search_available() else None
     # Sold comps run for minutes; do not pin a pool connection for the stream.
     db.close()
 
@@ -237,6 +241,7 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
         forwarded: dict[str, str] = {}
+        got_results = False
 
         def trace(kind: str, text: str) -> None:
             if kind == "step":
@@ -251,10 +256,13 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
                     queue.put_nowait(sse_event("step", detail))
 
         async def research() -> None:
+            nonlocal got_results
             live_trace.bind(trace)
             try:
                 async for event in stream_sold_comps(analysis, evidence):
                     if event.kind == "source":
+                        if (event.sold or 0) > 0 or (event.live or 0) > 0:
+                            got_results = True
                         queue.put_nowait(sse_event("source", json.dumps({
                             "source": event.source,
                             "state": event.state,
@@ -283,6 +291,15 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
             yield "data: [DONE]\n\n"
         finally:
             task.cancel()
+            if charge is not None and not got_results:
+                try:
+                    await asyncio.shield(
+                        in_worker_session(
+                            subscriptions.refund_comps_refresh, conv_id, charge,
+                        )
+                    )
+                except Exception:
+                    log.exception("failed to refund %d sold comps credits for %s", charge.credits, conv_id)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
 

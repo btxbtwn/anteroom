@@ -51,6 +51,10 @@ def status(db: Session = Depends(get_db, scope="function")) -> expenses.PlaidSta
 
 @router.post("/link-token")
 async def link_token(connection_id: str | None = None) -> PlaidLinkToken:
+    from anteroom.database import in_worker_session
+    from anteroom.services import subscriptions
+
+    await in_worker_session(subscriptions.require_feature, "plaid_expenses")
     client = _client()
     redirect_uri = client.redirect_uri() if current() else None
     token = await _call(expenses.link_token(client, redirect_uri, connection_id))
@@ -59,11 +63,19 @@ async def link_token(connection_id: str | None = None) -> PlaidLinkToken:
 
 @router.post("/exchange", status_code=201)
 async def exchange(body: PlaidExchange) -> expenses.ConnectionStatus:
+    from anteroom.database import in_worker_session
+    from anteroom.services import subscriptions
+
+    await in_worker_session(subscriptions.require_feature, "plaid_expenses")
     return await _call(expenses.exchange(_client(), body.public_token, body.institution_name))
 
 
 @router.post("/connections/{connection_id}/sync")
 async def sync(connection_id: str) -> expenses.ConnectionStatus:
+    from anteroom.database import in_worker_session
+    from anteroom.services import subscriptions
+
+    await in_worker_session(subscriptions.require_feature, "plaid_expenses")
     return await _call(expenses.sync(_client(), connection_id))
 
 

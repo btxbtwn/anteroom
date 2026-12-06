@@ -787,6 +787,12 @@ def _handle_single(
             return _rpc_error(msg_id, -32602, f"Unknown tool: {name}"), None
         if not _tool_allowed(name, permissions):
             return _rpc_result(msg_id, _tool_error_result(_refusal(name, permissions))), None
+        from anteroom.services import subscriptions
+
+        try:
+            subscriptions.require_feature(db, "mcp_access")
+        except subscriptions.PlanLimitError as exc:
+            return _rpc_result(msg_id, _tool_error_result(str(exc.detail))), None
         try:
             result_data = _dispatch_tool(
                 db,
