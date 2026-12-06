@@ -17,7 +17,6 @@ from anteroom.services.background_loop import BackgroundLoop
 from anteroom.services.service_context import current, use
 
 DEFAULT_WORKER_CONCURRENCY = 4
-IDLE_POLL_SECONDS = 0.25
 
 # Handlers for queued work that is not a draft task, by kind. The assistant's
 # route registers its answer here, so this service never imports a route.
@@ -229,7 +228,7 @@ async def run_claimed(task_id, owner, token, *, heartbeat_loop: BackgroundLoop):
 
 
 async def serve(engine, stopping, *, max_concurrency: int | None = None):
-    from anteroom.services import shared_http, worker_pressure
+    from anteroom.services import shared_http, task_signals, worker_pressure
 
     shared_http.keep_connection_on_this_loop()
     limit = _worker_concurrency(max_concurrency)
@@ -246,44 +245,47 @@ async def serve(engine, stopping, *, max_concurrency: int | None = None):
             logging.getLogger(__name__).error('Draft task worker stopped unexpectedly')
 
     try:
-        while not stopping.is_set():
-            # Acquire a concurrency slot before claiming so queued tasks stay
-            # unclaimed instead of sitting claimed and expiring their lease.
-            if slots.locked():
-                if active:
-                    if any(task.done() for task in active):
-                        await asyncio.sleep(0)
+        with task_signals.subscribe_queue() as new_task:
+            while not stopping.is_set():
+                # Acquire a concurrency slot before claiming so queued tasks stay
+                # unclaimed instead of sitting claimed and expiring their lease.
+                if slots.locked():
+                    if active:
+                        if any(task.done() for task in active):
+                            await asyncio.sleep(0)
+                        else:
+                            await asyncio.wait(active, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
                     else:
-                        await asyncio.wait(active, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
-                else:
-                    await asyncio.sleep(0)
-                continue
-            await slots.acquire()
-            handed_off = False
-            sleep_s = 0.0
-            try:
-                if stopping.is_set():
-                    break
+                        await asyncio.sleep(0)
+                    continue
+                await slots.acquire()
+                handed_off = False
+                unavailable = False
                 try:
-                    claimed = await asyncio.to_thread(queue.claim, engine)
-                except SQLAlchemyError:
-                    # Retry queue availability, never a claimed task or marketplace action.
-                    logging.getLogger(__name__).warning('Draft queue database is temporarily unavailable')
-                    sleep_s = 5.0
-                    claimed = None
-                if claimed is None:
-                    sleep_s = sleep_s or IDLE_POLL_SECONDS
-                else:
-                    task = asyncio.create_task(run_claimed(*claimed, heartbeat_loop=heartbeats))
-                    active.add(task)
-                    worker_pressure.set_gauge('drafts', len(active))
-                    task.add_done_callback(settled)
-                    handed_off = True
-            finally:
-                if not handed_off:
-                    slots.release()
-            if sleep_s:
-                await asyncio.sleep(sleep_s)
+                    if stopping.is_set():
+                        break
+                    # A task queued during the claim wakes the wait below.
+                    new_task.clear()
+                    try:
+                        claimed = await asyncio.to_thread(queue.claim, engine)
+                    except SQLAlchemyError:
+                        # Retry queue availability, never a claimed task or marketplace action.
+                        logging.getLogger(__name__).warning('Draft queue database is temporarily unavailable')
+                        unavailable = True
+                        claimed = None
+                    if claimed is not None:
+                        task = asyncio.create_task(run_claimed(*claimed, heartbeat_loop=heartbeats))
+                        active.add(task)
+                        worker_pressure.set_gauge('drafts', len(active))
+                        task.add_done_callback(settled)
+                        handed_off = True
+                finally:
+                    if not handed_off:
+                        slots.release()
+                if unavailable:
+                    await asyncio.sleep(5.0)
+                elif claimed is None:
+                    await new_task.wait(stopping)
         # Stop claiming on shutdown, but let every claimed draft save first.
         await asyncio.gather(*active, return_exceptions=True)
     finally:
