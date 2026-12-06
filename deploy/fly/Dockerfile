@@ -2,7 +2,7 @@
 # Python (3.12) and Node LTS (22) stay on the versions CI tests (and basedpyright
 # targets for Python); moving either is a deliberate change across CI and the
 # image (tests/test_hosted_image_runtime.py).
-FROM node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS web
+FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS web
 WORKDIR /src/anteroom
 COPY anteroom/package.json anteroom/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -16,22 +16,22 @@ RUN node -e 'if (!process.env.VITE_SUPABASE_URL || !process.env.VITE_SUPABASE_PU
     && ANTEROOM_HOSTED_BUILD=1 npm run build \
     && test -s dist/assets/theme-boot.js
 
-FROM node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS cloud-runner
+FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS cloud-runner
 WORKDIR /src/cloud_runner
 COPY anteroom/server/anteroom/cloud_runner/package.json anteroom/server/anteroom/cloud_runner/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 # The hosted packages exactly as uv.lock pins them, with their hashes.
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS requirements
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS requirements
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /src
 COPY anteroom/pyproject.toml anteroom/uv.lock ./
 RUN uv export --frozen --no-emit-project --extra hosted --format requirements-txt --hashes \
     --output-file /requirements.txt
 
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ANTEROOM_HOSTED=1 \
