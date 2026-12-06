@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1442 — 2026-12-06
+
+- Get optional email alerts for sales, sold items still listed, marketplace sign-ins, and Auto-Relist problems. Choose instant alerts or a daily digest and preview your email in Settings → Notifications on the web and iPhone.
+
 ## 0.1.1441 — 2026-12-06
 
 - Reject malformed non-finite numbers cleanly on the desktop API and require strict boolean confirmation on direct marketplace actions.
