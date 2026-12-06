@@ -27,8 +27,7 @@ The context directory named in the prompt holds:
 The checkout is the PR branch at `head`. When `conflict-files.json` is
 non-empty, a merge of `origin/main` is already in progress with conflict
 markers in those files. When `merge_clean` is true, the merge commit already
-exists locally and only needs to be pushed. Follow AGENTS.md and the AGENTS.md
-of each component you touch. Do not treat Claude review or Claude auto-fix job
+exists locally and only needs to be pushed. Follow AGENTS.md. Do not treat Claude review or Claude auto-fix job
 failures as something to fix here — only the product `CI` workflow. Do not
 update the branch merely because it is behind `main` — only finish the merge
 that was started for a real conflict.

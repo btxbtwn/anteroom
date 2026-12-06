@@ -1,0 +1,1 @@
+- Trim repository agent instructions and remove redundant per-component notes without changing app behavior.
