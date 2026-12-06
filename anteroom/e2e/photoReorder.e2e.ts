@@ -31,6 +31,11 @@ async function order(strip: Locator): Promise<string[]> {
 
 /** Press and hold a photo, then drag it, the way a finger reorders on an iPad or iPhone. */
 async function touchDrag(page: Page, from: Locator, to: Locator) {
+  // CDP touch coordinates won't scroll the photo strip into view.
+  await from.scrollIntoViewIfNeeded();
+  await to.scrollIntoViewIfNeeded();
+  await expect(from).toBeInViewport({ ratio: 0.75 });
+  await expect(to).toBeInViewport({ ratio: 0.75 });
   const start = (await from.boundingBox())!;
   const end = (await to.boundingBox())!;
   const client = await page.context().newCDPSession(page);

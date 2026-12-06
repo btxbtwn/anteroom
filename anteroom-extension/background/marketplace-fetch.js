@@ -150,6 +150,12 @@ async function marketplaceFetch(url, { marketplace, step, method = 'GET', header
   deadline, timeoutMs = 25000, retry = method === 'GET', expect = 'json', guard = true, cache } = {}) {
   const label = marketplaceLabel(marketplace);
   const write = !['GET', 'HEAD'].includes(method);
+  if (typeof hydrateBridgeConfig === 'function') await hydrateBridgeConfig();
+  const activeConfig = typeof pinnedBridgeConfig === 'function' ? pinnedBridgeConfig(marketplace) : null;
+  if (guard && marketplace && activeConfig?.disabled_marketplaces?.includes(marketplace)) {
+    throw marketplaceError(`${label} is temporarily paused while Anteroom updates its connection. Try again shortly.`,
+      { code: 'rejected', rejected: true });
+  }
   await ensureMarketplaceRequestContext();
   const operation = guard ? nativeOperationFor(marketplace) : null;
   for (let attempt = 0; ; attempt += 1) {

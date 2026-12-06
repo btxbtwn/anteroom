@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from sqlalchemy import event
 from starlette.datastructures import Headers, MutableHeaders
 from anteroom import app_module_path
-from anteroom.services import mcp_oauth
+from anteroom.services import mcp_oauth, process_handoff
 from anteroom.services.request_timing import RequestTimingMiddleware
 
 from anteroom.services.seller_sessions import (
@@ -82,6 +82,9 @@ def _skip_client_warning(scope, route, status: int, *, fly_replay: bool) -> bool
         # MCP explicitly returns 405 when unsolicited SSE is unsupported.
         return True
     if template == "/api/marketplaces/sessions" and status == 409:
+        return True
+    if template == "/internal/photo-cache/{key:path}" and scope["method"] == "GET" and status == 404:
+        # Routine cache miss (or refused internal request) on a peer Machine.
         return True
     if status == 402:
         return True
@@ -210,6 +213,10 @@ class ResponseHeadersMiddleware:
                 # Browsers honor this only over HTTPS, so local HTTP sandboxes are unaffected.
                 headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
                 headers["Content-Security-Policy"] = self._csp()
+                if process_handoff.draining():
+                    # Tell Fly's HTTP/1.1 edge proxy to close keep-alive sockets after this
+                    # response so subsequent requests route to the replacement Machine.
+                    headers["Connection"] = "close"
             await send(message)
 
         await self.app(scope, receive, with_headers)
@@ -235,7 +242,7 @@ class SellerSessionMiddleware:
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
         if scope["type"] != "http" or (
-            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config", "/api/bridge-config"} and scope["method"] == "GET")
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
             or (
@@ -797,6 +804,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # app sign in to the same project when it moves its listings.
         return {"supabase_url": os.environ.get("SUPABASE_URL", ""),
                 "publishable_key": os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")}
+
+    @app.get("/api/bridge-config")
+    def bridge_config_route():
+        from anteroom.services import bridge_config
+
+        return JSONResponse(
+            {"token": bridge_config.signed_token()},
+            headers={"Cache-Control": "public, max-age=300"},
+        )
 
     @app.get("/api/health")
     def health():

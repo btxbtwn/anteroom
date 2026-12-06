@@ -24,8 +24,8 @@ import { toggleVariants } from "./ui/toggle";
 
 interface Props {
   convId: string;
-  /** Measurements sit with the item's details; notes and labels close the form. */
-  part: "measurements" | "notes";
+  part: "measurements" | "notes" | "labels";
+  labelsInRail?: boolean;
   /** The listing's category and title, which pick the garment until the seller chooses one. */
   garmentHint?: { category?: string; title?: string };
   /** Current manual Cost of Goods from the General listing editor, if set. */
@@ -69,7 +69,7 @@ function clearLegacyStoredLabels() {
   }
 }
 
-export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
+export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRail = false }: Props) {
   const queryClient = useQueryClient();
   const runtime = useWorkspaceRuntime();
   const edits = useMemo(() => itemDetailsEdits(queryClient, convId), [queryClient, convId]);
@@ -84,6 +84,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
   const [tagSizeShown, setTagSizeShown] = useState(false);
   const labelInputRef = useRef<HTMLInputElement | null>(null);
   const migratedLabelsRef = useRef(false);
+  const showsLabels = part === "labels" || (part === "notes" && !labelsInRail);
 
   const { data: conv } = useQuery({
     queryKey: ["conversation", convId],
@@ -93,23 +94,26 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
   const { data: conversations } = useQuery({
     queryKey: ["conversations"],
     queryFn: ({ signal }) => api.conversations.list({ signal }),
+    enabled: showsLabels,
   });
 
   const { data: uiPrefs } = useQuery({
     queryKey: ["settings-ui"],
     queryFn: api.settings.ui,
+    enabled: showsLabels,
   });
 
   const { data: packageDimensionSettings } = useQuery({
     queryKey: ["settings-package-dimensions"],
     queryFn: api.settings.packageDimensions,
+    enabled: part !== "labels",
   });
   const defaultPackageDimensions = packageDimensionSettings
     ? `${packageDimensionSettings.length}x${packageDimensionSettings.width}x${packageDimensionSettings.height}`
     : DEFAULTS.packageDimensions;
 
   useEffect(() => {
-    if (part !== "notes" || !uiPrefs || migratedLabelsRef.current) return;
+    if (!showsLabels || !uiPrefs || migratedLabelsRef.current) return;
     migratedLabelsRef.current = true;
     const legacy = readLegacyStoredLabels();
     if (!legacy.length) return;
@@ -126,7 +130,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
       .catch(() => {
         migratedLabelsRef.current = false;
       });
-  }, [part, uiPrefs, queryClient]);
+  }, [showsLabels, uiPrefs, queryClient]);
 
   const hiddenLabelKeys = useMemo(
     () => new Set((uiPrefs?.hidden_vendoo_labels || []).map((label) => label.toLowerCase())),
@@ -221,13 +225,13 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
     setReading(null);
   };
 
-  const { data: boxData } = useQuery({ queryKey: BOXES_QUERY_KEY, queryFn: api.boxes.list, enabled: part === "notes" });
+  const { data: boxData } = useQuery({ queryKey: BOXES_QUERY_KEY, queryFn: api.boxes.list, enabled: part !== "measurements" });
   const boxes = boxData?.boxes ?? [];
   const box = boxes.find((row) => row.id === conv?.box_id);
   const { data: labelCostData } = useQuery({
     queryKey: LABEL_COSTS_QUERY_KEY,
     queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
-    enabled: part === "notes",
+    enabled: showsLabels,
   });
   const chooseBox = async (boxId: string) => {
     try {
@@ -324,9 +328,158 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
     )}
   </>;
 
+  const labels = (
+    <div>
+      <FieldLabel htmlFor={`item-labels-${convId}`}>Labels</FieldLabel>
+      <div
+        className="relative flex min-h-8.5 w-full cursor-text flex-wrap items-center gap-1 rounded-lg border border-input bg-background px-1.5 py-1 not-dark:bg-clip-padding text-base shadow-xs/5 ring-ring/24 transition-shadow has-focus-visible:border-ring has-focus-visible:ring-[3px] has-focus-visible:ring-inset sm:min-h-7.5 sm:text-sm dark:bg-input/32"
+        onClick={() => labelInputRef.current?.focus()}
+      >
+        {currentLabels.map((label) => (
+          <Badge key={label} variant="outline" size="lg" className="max-w-full gap-0.5 pe-0.5">
+            {labelColor(uiPrefs?.label_colors, label) ? <span aria-hidden className={`me-1 size-2 shrink-0 rounded-full ${labelDotClass(labelColor(uiPrefs?.label_colors, label)!)}`} /> : null}
+            <span className="truncate">{label}</span>
+            <button
+              type="button"
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label={`Remove ${label} from this item`}
+              title="Remove from this item"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeCommittedLabel(label);
+              }}
+            >
+              <XIcon className="size-3" />
+            </button>
+          </Badge>
+        ))}
+        <input
+          id={`item-labels-${convId}`}
+          ref={labelInputRef}
+          className="h-6 min-w-18 flex-[1_1_4.5rem] bg-transparent px-1 outline-none placeholder:text-placeholder"
+          type="text"
+          value={labelDraft}
+          placeholder={currentLabels.length ? "Add another" : "Add labels"}
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={labelMenuOpen && labelSuggestions.length > 0}
+          aria-controls={`label-history-${convId}`}
+          aria-autocomplete="list"
+          onChange={(e) => {
+            labelDraftRef.current = e.target.value;
+            setLabelDraft(e.target.value);
+            setLabelMenuOpen(true);
+            setActiveSuggestion(0);
+          }}
+          onFocus={() => { setLabelMenuOpen(true); setActiveSuggestion(0); }}
+          onClick={() => { setLabelMenuOpen(true); setActiveSuggestion(0); }}
+          onBlur={() => {
+            setTimeout(() => {
+              setLabelMenuOpen(false);
+              commitDraft();
+            }, 120);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Backspace" && !labelDraft && currentLabels.length) {
+              e.preventDefault();
+              removeCommittedLabel(currentLabels[currentLabels.length - 1]);
+              return;
+            }
+            if (e.key === "," || e.key === "Enter") {
+              if (labelDraft.trim()) {
+                e.preventDefault();
+                if (e.key === "Enter" && labelMenuOpen && labelSuggestions.length) {
+                  chooseLabel(labelSuggestions[activeSuggestion] || labelSuggestions[0]);
+                } else {
+                  commitDraft();
+                }
+                return;
+              }
+              if (e.key === "Enter" && labelMenuOpen && labelSuggestions.length) {
+                e.preventDefault();
+                chooseLabel(labelSuggestions[activeSuggestion] || labelSuggestions[0]);
+              }
+              return;
+            }
+            if (!labelMenuOpen && e.key === "ArrowDown") {
+              setLabelMenuOpen(true);
+              return;
+            }
+            if (!labelSuggestions.length) return;
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setLabelMenuOpen(true);
+              setActiveSuggestion((i) => (i + 1) % labelSuggestions.length);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveSuggestion((i) => (i - 1 + labelSuggestions.length) % labelSuggestions.length);
+            } else if (e.key === "Escape") {
+              setLabelMenuOpen(false);
+            }
+          }}
+        />
+      </div>
+      {labelMenuOpen && labelSuggestions.length > 0 && (
+        <div
+          className="mt-1.5 flex max-h-42 flex-col gap-0.5 overflow-y-auto rounded-lg border bg-popover p-1 shadow-xs/5"
+          id={`label-history-${convId}`}
+          role="listbox"
+        >
+          {labelSuggestions.map((label, i) => (
+            <div
+              key={label}
+              className={cn("group/label flex items-center rounded-sm", i === activeSuggestion && "bg-accent")}
+              onMouseEnter={() => setActiveSuggestion(i)}
+            >
+              <button
+                type="button"
+                role="option"
+                aria-selected={i === activeSuggestion}
+                className="min-w-0 flex-1 cursor-pointer truncate px-2 py-1 text-left text-sm"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => chooseLabel(label)}
+              >
+                {label}
+              </button>
+              <Button
+                variant="ghost-muted"
+                size="sm"
+                className="me-0.5 shrink-0"
+                aria-label={`Delete "${label}" from saved labels`}
+                title="Delete saved suggestion; labels on items are kept"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => forgetLabel(label)}
+              >
+                Delete
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {resolvedCost.primaryPool && resolvedCost.source === "label" && resolvedCost.effectiveCost != null && (
+        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+          {formatPoolAmount(resolvedCost.effectiveCost, resolvedCost.primaryPool.currency)} · auto from {resolvedCost.primaryPool.label}
+        </p>
+      )}
+      {resolvedCost.primaryPool && resolvedCost.source === "manual" && resolvedCost.manualCostValue != null && (
+        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+          Manual cost {formatPoolAmount(resolvedCost.manualCostValue, resolvedCost.primaryPool.currency)} overrides {resolvedCost.primaryPool.label}
+          {resolvedCost.primaryPool.cost_per_unit != null
+            ? ` (${formatPoolAmount(resolvedCost.primaryPool.cost_per_unit, resolvedCost.primaryPool.currency)}/item for other items)`
+            : ""}.
+        </p>
+      )}
+      {resolvedCost.warnings.map((warning) => (
+        <p key={warning} role="status" className="mt-1 text-xs text-warning-foreground">{warning}</p>
+      ))}
+    </div>
+  );
+
+  if (part === "labels") return <div className="relative min-w-0">{labels}{status}</div>;
+
   // Each part is a section of the General form, spaced like the sections around it.
   return part === "notes" ? (
-      <InspectorSection title="Notes & Labels" titleId={`item-section-listing-${convId}`} className="relative gap-3 py-4">
+      <InspectorSection title={labelsInRail ? "Notes" : "Notes & Labels"} titleId={`item-section-listing-${convId}`} className="relative gap-3 py-4">
         <div>
           <FieldLabel htmlFor={`item-notes-${convId}`}>Notes</FieldLabel>
           <Textarea
@@ -366,150 +519,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost }: Props) {
             </p>
           </div>
         ) : null}
-        <div>
-          <FieldLabel htmlFor={`item-labels-${convId}`}>Labels</FieldLabel>
-          <div
-            className="relative flex min-h-8.5 w-full cursor-text flex-wrap items-center gap-1 rounded-lg border border-input bg-background px-1.5 py-1 not-dark:bg-clip-padding text-base shadow-xs/5 ring-ring/24 transition-shadow has-focus-visible:border-ring has-focus-visible:ring-[3px] has-focus-visible:ring-inset sm:min-h-7.5 sm:text-sm dark:bg-input/32"
-            onClick={() => labelInputRef.current?.focus()}
-          >
-            {currentLabels.map((label) => (
-              <Badge key={label} variant="outline" size="lg" className="max-w-full gap-0.5 pe-0.5">
-                {labelColor(uiPrefs?.label_colors, label) ? <span aria-hidden className={`me-1 size-2 shrink-0 rounded-full ${labelDotClass(labelColor(uiPrefs?.label_colors, label)!)}`} /> : null}
-                <span className="truncate">{label}</span>
-                <button
-                  type="button"
-                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-                  aria-label={`Remove ${label} from this item`}
-                  title="Remove from this item"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeCommittedLabel(label);
-                  }}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </Badge>
-            ))}
-            <input
-              id={`item-labels-${convId}`}
-              ref={labelInputRef}
-              className="h-6 min-w-18 flex-[1_1_4.5rem] bg-transparent px-1 outline-none placeholder:text-placeholder"
-              type="text"
-              value={labelDraft}
-              placeholder={currentLabels.length ? "Add another" : "Add labels"}
-              autoComplete="off"
-              role="combobox"
-              aria-expanded={labelMenuOpen && labelSuggestions.length > 0}
-              aria-controls={`label-history-${convId}`}
-              aria-autocomplete="list"
-              onChange={(e) => {
-                labelDraftRef.current = e.target.value;
-                setLabelDraft(e.target.value);
-                setLabelMenuOpen(true);
-                setActiveSuggestion(0);
-              }}
-              onFocus={() => { setLabelMenuOpen(true); setActiveSuggestion(0); }}
-              onClick={() => { setLabelMenuOpen(true); setActiveSuggestion(0); }}
-              onBlur={() => {
-                setTimeout(() => {
-                  setLabelMenuOpen(false);
-                  commitDraft();
-                }, 120);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Backspace" && !labelDraft && currentLabels.length) {
-                  e.preventDefault();
-                  removeCommittedLabel(currentLabels[currentLabels.length - 1]);
-                  return;
-                }
-                if (e.key === "," || e.key === "Enter") {
-                  if (labelDraft.trim()) {
-                    e.preventDefault();
-                    if (e.key === "Enter" && labelMenuOpen && labelSuggestions.length) {
-                      chooseLabel(labelSuggestions[activeSuggestion] || labelSuggestions[0]);
-                    } else {
-                      commitDraft();
-                    }
-                    return;
-                  }
-                  if (e.key === "Enter" && labelMenuOpen && labelSuggestions.length) {
-                    e.preventDefault();
-                    chooseLabel(labelSuggestions[activeSuggestion] || labelSuggestions[0]);
-                  }
-                  return;
-                }
-                if (!labelMenuOpen && e.key === "ArrowDown") {
-                  setLabelMenuOpen(true);
-                  return;
-                }
-                if (!labelSuggestions.length) return;
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setLabelMenuOpen(true);
-                  setActiveSuggestion((i) => (i + 1) % labelSuggestions.length);
-                } else if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setActiveSuggestion((i) => (i - 1 + labelSuggestions.length) % labelSuggestions.length);
-                } else if (e.key === "Escape") {
-                  setLabelMenuOpen(false);
-                }
-              }}
-            />
-          </div>
-          {labelMenuOpen && labelSuggestions.length > 0 && (
-            <div
-              className="mt-1.5 flex max-h-42 flex-col gap-0.5 overflow-y-auto rounded-lg border bg-popover p-1 shadow-xs/5"
-              id={`label-history-${convId}`}
-              role="listbox"
-            >
-              {labelSuggestions.map((label, i) => (
-                <div
-                  key={label}
-                  className={cn("group/label flex items-center rounded-sm", i === activeSuggestion && "bg-accent")}
-                  onMouseEnter={() => setActiveSuggestion(i)}
-                >
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={i === activeSuggestion}
-                    className="min-w-0 flex-1 cursor-pointer truncate px-2 py-1 text-left text-sm"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => chooseLabel(label)}
-                  >
-                    {label}
-                  </button>
-                  <Button
-                    variant="ghost-muted"
-                    size="sm"
-                    className="me-0.5 shrink-0"
-                    aria-label={`Delete "${label}" from saved labels`}
-                    title="Delete saved suggestion; labels on items are kept"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => forgetLabel(label)}
-                  >
-                    Delete
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-          {resolvedCost.primaryPool && resolvedCost.source === "label" && resolvedCost.effectiveCost != null && (
-            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-              {formatPoolAmount(resolvedCost.effectiveCost, resolvedCost.primaryPool.currency)} · auto from {resolvedCost.primaryPool.label}
-            </p>
-          )}
-          {resolvedCost.primaryPool && resolvedCost.source === "manual" && resolvedCost.manualCostValue != null && (
-            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-              Manual cost {formatPoolAmount(resolvedCost.manualCostValue, resolvedCost.primaryPool.currency)} overrides {resolvedCost.primaryPool.label}
-              {resolvedCost.primaryPool.cost_per_unit != null
-                ? ` (${formatPoolAmount(resolvedCost.primaryPool.cost_per_unit, resolvedCost.primaryPool.currency)}/item for other items)`
-                : ""}.
-            </p>
-          )}
-          {resolvedCost.warnings.map((warning) => (
-            <p key={warning} role="status" className="mt-1 text-xs text-warning-foreground">{warning}</p>
-          ))}
-        </div>
+        {showsLabels && labels}
         {boxes.length ? (
           <div>
             <FieldLabel htmlFor={`item-box-${convId}`}>Box</FieldLabel>

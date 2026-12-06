@@ -48,6 +48,16 @@ def _colour_slug(value: Any) -> str:
     return name if name in DEPOP_COLOURS else ""
 
 
+def normalize_condition(value: Any) -> str:
+    """Canonical Depop condition slug, or empty string when unrecognized."""
+    return _condition_from_text(value)
+
+
+def normalize_colour(value: Any) -> str:
+    """Canonical Depop colour slug, or empty string when unrecognized."""
+    return _colour_slug(value)
+
+
 def general_colours(listing: dict) -> list[str]:
     """Up to two Depop colour slugs from General colors, matching depop-native.js."""
     colours = list(dict.fromkeys(
@@ -55,6 +65,35 @@ def general_colours(listing: dict) -> list[str]:
         if (slug := _colour_slug(raw))
     ))
     return colours[:2]
+
+
+def normalized_depop_fields(listing: dict) -> dict[str, Any]:
+    """Server-owned canonical Depop condition and colour slugs for Chrome payloads.
+
+    Honors explicit seller clears (``condition == ""`` or ``colour == []``) on
+    ``depop_specifics`` instead of re-inheriting General values.
+    """
+    raw_specifics = listing.get("depop_specifics")
+    specifics: dict[str, Any] = raw_specifics if isinstance(raw_specifics, dict) else {}
+    out: dict[str, Any] = {}
+    if "condition" in specifics and specifics["condition"] is not None:
+        raw_condition = specifics["condition"]
+        out["condition"] = "" if str(raw_condition).strip() == "" else normalize_condition(raw_condition)
+    else:
+        cond = general_condition(listing)
+        if cond:
+            out["condition"] = cond
+    raw_colour = specifics.get("colour")
+    if isinstance(raw_colour, list):
+        colours = list(dict.fromkeys(
+            slug for raw in raw_colour if (slug := normalize_colour(raw))
+        ))
+        out["colour"] = colours[:2]
+    else:
+        colours = general_colours(listing)
+        if colours:
+            out["colour"] = colours
+    return out
 
 
 @lru_cache(maxsize=1)

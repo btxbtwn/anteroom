@@ -13,6 +13,7 @@ import { isBusyRefusal, useWaitlist, type WaitingAction } from "../lib/marketpla
 import { cn } from "../lib/utils";
 import { usePhoneLayout } from "../lib/usePhoneLayout";
 import { confirmDialog } from "../ui/confirmDialog";
+import { AnteroomLogo } from "./AnteroomLogo";
 import { ListEverywhereDialog, type ListChoice } from "./ListEverywhereDialog";
 import { waitlist } from "./MarketplaceActivity";
 import { MarketplaceLogo } from "./MarketplaceLogo";
@@ -73,7 +74,10 @@ function shippingRecovery(marketplace: Marketplace, draft: NativeDraft): string 
 /** The words chat gets for a refused List: which marketplace, plain-English explanations, and the fields to fix. */
 export function askChatPrompt(marketplace: Marketplace, draft: NativeDraft): string {
   const name = marketplaceName(marketplace);
-  const primary = humanizeMarketplaceError(draft.error, marketplace) || "the listing was refused.";
+  const primary = humanizeMarketplaceError(draft.error, marketplace, {
+    error_code: draft.error_code,
+    error_fields: draft.error_fields,
+  }) || "the listing was refused.";
   const lines = [`Listing this item on ${name} failed. Anteroom said: ${primary}`];
   const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
   if (detail) lines.push(`${name} said: ${detail}`);
@@ -189,7 +193,10 @@ export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | u
   _revisionId: string | null, etsyEligible: boolean): Status {
   if (live?.sold_here) return { tone: "sold", label: "Sold here", href: live.url ?? undefined, hrefLabel: "View" };
   const name = marketplaceName(marketplace);
-  const draftError = humanizeMarketplaceError(draft?.error, marketplace);
+  const draftError = humanizeMarketplaceError(draft?.error, marketplace, {
+    error_code: draft?.error_code,
+    error_fields: draft?.error_fields,
+  });
   const formatSaid = (raw: string | null | undefined, primary: string | null | undefined) => {
     const clean = humanizeMarketplaceDetail(raw, marketplace, primary);
     if (!clean) return null;
@@ -241,7 +248,7 @@ export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | u
       detail: `Reconnect ${name} in Settings → Connections to check this removal.` };
     if (live.verification === "needs_review") return { tone: "attention", label: "Removal unconfirmed",
       href: live.url ?? undefined, hrefLabel: "View", detail: "Check whether the original listing is still live." };
-    const detail = humanizeMarketplaceError(live.error, marketplace);
+    const detail = humanizeMarketplaceError(live.error, marketplace, { error_code: live.error_code });
     return { tone: "failed", label: "Not delisted", href: live.url ?? undefined, hrefLabel: "View", detail,
       said: formatSaid(live.marketplace_message, detail), hasError: true };
   }
@@ -341,7 +348,7 @@ export function useReportFixTargets(marketplace: string, fields: readonly FixTar
 
 export function MarketplacesLayout({
   convId, revisionId, title, disabled, etsyEligible, onAskChat, onEditField, onOpenConnections, savedListing,
-  ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, children,
+  ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, railInventory, children,
 }: MarketplaceProps & {
   ids: readonly string[];
   /** Listing-wide actions in the listing toolbar, before List everywhere, e.g. Regenerate. */
@@ -355,6 +362,7 @@ export function MarketplacesLayout({
   railMenuItems?: ReactNode;
   /** The listing's sync state, at the start of the toolbar. */
   railStatus?: ReactNode;
+  railInventory?: ReactNode;
   selected: string;
   onSelect: (id: string) => void;
   onPrepare?: (id: string) => void;
@@ -864,7 +872,10 @@ export function MarketplacesLayout({
           const fieldNames = issue.target?.label
             ?? [...new Set(issue.errorFields.map((item) => marketplaceFieldLabel(item.field)))].join(", ");
           const fieldSummary = issue.errorFields.map((item) => `${item.field} (${item.message})`).join("; ");
-          const primary = humanizeMarketplaceError(draft.error, marketplace);
+          const primary = humanizeMarketplaceError(draft.error, marketplace, {
+            error_code: draft.error_code,
+            error_fields: draft.error_fields,
+          });
           const detail = humanizeMarketplaceDetail(draft.marketplace_message, marketplace, primary);
           const lines = [
             `Listing this item on ${name} failed. Fix only ${fieldNames} in this listing so ${name} accepts it; leave other fields unchanged.`,
@@ -1208,6 +1219,10 @@ export function MarketplacesLayout({
   const detail = absorbDraftError ? undefined : rawDetail;
   const said = absorbDraftError ? undefined : rawSaid;
   const absorbedRefusal = absorbDraftError ? { detail: rawDetail, said: rawSaid } : null;
+  // Built before the effect below reads selectedMarketplace, so the React
+  // compiler sees no value change after an effect depends on it.
+  const selectedPreflightNotice = selectedMarketplace
+    ? preflightNotice(selectedMarketplace, selectedGaps, absorbedRefusal) : null;
   const seenAbsorbedError = useRef<string | null>(null);
   const absorbedErrorKey = absorbDraftError && selectedMarketplace && selectedDraft?.error
     ? `${convId}|${selectedMarketplace}|${selectedDraft.error}|${selectedDraft.marketplace_message ?? ""}`
@@ -1256,9 +1271,11 @@ export function MarketplacesLayout({
     </>;
     return { status, check, line };
   }
-  const formIcon = (id: string) => MANAGED.has(id)
-    ? <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />
-    : <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  const formIcon = (id: string) => {
+    if (id === "general") return <AnteroomLogo className="size-4 shrink-0" />;
+    if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />;
+    return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  };
   const showListEverywhere = readyToList.length > 1;
   const showDelistEverywhere = removable.length > 1;
   // Scheduling is for a draft: nothing live, in review or sold anywhere.
@@ -1319,11 +1336,12 @@ export function MarketplacesLayout({
       }}
       onEditField={onEditField} />}
     {selectedMarketplace && <HeldWhileChecking checking={rechecking} holdKey={selectedMarketplace}>
-      {preflightNotice(selectedMarketplace, selectedGaps, absorbedRefusal)}
+      {selectedPreflightNotice}
     </HeldWhileChecking>}
     {/* Content stops at a readable line length; the pane still scrolls edge to edge. */}
     <div ref={paneRef} onScroll={event => scrollPositions.current.set(selected, event.currentTarget.scrollTop)}
       className="marketplace-pane flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3 *:w-full *:max-w-3xl">
+      {phone && railInventory && <div className="border-b pb-3">{railInventory}</div>}
       {paneError && (
         <p role="alert" className="text-destructive-foreground text-xs">{paneError}</p>
       )}
@@ -1461,7 +1479,7 @@ export function MarketplacesLayout({
                   onPointerEnter={() => onPrepare?.(id)} onFocus={() => onPrepare?.(id)} onPointerDown={() => onPrepare?.(id)}
                   className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 pe-6 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     current && "bg-accent text-foreground")}>
-                  {marketplace ? <MarketplaceLogo id={marketplace} label={name} size={16} /> : <span aria-hidden className="size-4 shrink-0" />}
+                  {formIcon(id)}
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-foreground">{name}</span>
                     {line}
@@ -1479,6 +1497,7 @@ export function MarketplacesLayout({
             );
           })}
         </ul>
+        {railInventory && <div className="mt-3 border-t px-1 pt-3">{railInventory}</div>}
       </nav>
       {pane}
     </div>

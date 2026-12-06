@@ -29,7 +29,6 @@ from anteroom.services import (
 )
 from anteroom.services.photoroom import PhotoroomError, StudioOptions, VirtualModel
 from anteroom.services.seller_sessions import SellerIdentity
-from test_seller_ownership import migration_engine  # noqa: F401
 
 SELLER_A = "11111111-1111-1111-1111-111111111111"
 SELLER_B = "22222222-2222-2222-2222-222222222222"
@@ -578,22 +577,20 @@ def test_seller_and_operator_http_routes(db, monkeypatch):
     assert owner_resp.json()["limits_enforced"] is False
 
 
-def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migration_engine, monkeypatch):  # noqa: F811
-    if migration_engine.dialect.name != "postgresql":
+def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migrated_engine, monkeypatch):
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("Postgres RLS isolation test requires PostgreSQL")
 
-    from anteroom.services import schema_migrations
     from anteroom.services.hosted_database import SellerDatabaseSession
 
-    schema_migrations.ensure_schema(migration_engine)
-    monkeypatch.setattr("anteroom.database.engine", migration_engine)
+    monkeypatch.setattr("anteroom.database.engine", migrated_engine)
 
     # Operator assigns Seller A to Pro via anteroom_private.set_seller_plan.
     assigned = subscriptions.set_seller_plan(SELLER_A, "pro", billing_interval="monthly", note="Verified")
     assert assigned["plan_id"] == "pro"
 
     # Seller A reads their own plan, inserts usage, and CANNOT self-upgrade seller_plans.
-    with SellerDatabaseSession(user_id=SELLER_A, bind=migration_engine) as db_a:
+    with SellerDatabaseSession(user_id=SELLER_A, bind=migrated_engine) as db_a:
         plan_a, _ = subscriptions.resolve_plan(db_a, SELLER_A, email="a@example.com")
         assert plan_a.id == "pro"
         db_a.add(
@@ -616,7 +613,7 @@ def test_postgres_rls_isolates_seller_plans_and_blocks_self_upgrade(migration_en
         db_a.rollback()
 
     # Seller B cannot see Seller A's plan or usage events.
-    with SellerDatabaseSession(user_id=SELLER_B, bind=migration_engine) as db_b:
+    with SellerDatabaseSession(user_id=SELLER_B, bind=migrated_engine) as db_b:
         assert db_b.scalars(select(SellerPlan)).all() == []
         assert db_b.scalars(select(PlanUsageEvent)).all() == []
         plan_b, _ = subscriptions.resolve_plan(db_b, SELLER_B, email="b@example.com")

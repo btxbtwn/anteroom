@@ -63,7 +63,8 @@ def test_photo_lifecycle_checks_owner_and_never_uses_local_files(cloud, signing_
         assert key.startswith(USER_ID + '/' + draft['id'] + '/')
         assert token == alice['Authorization'].partition(' ')[2]
         calls.append(method)
-        if method == 'POST':
+        # Uploads also keep thumbnails (#2710); this test follows the photos only.
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
             stored[key] = data
         if method == 'DELETE':
             stored.pop(key, None)

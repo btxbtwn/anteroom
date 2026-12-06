@@ -1,5 +1,5 @@
 name: CI
-# verification-job-contract: browser-single-vm-v2
+# verification-job-contract: browser-projects-v1
 
 on:
   pull_request:
@@ -254,14 +254,18 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: "public-build-validation"
         run: ./node_modules/.bin/vite build
 
-  studio-browser-sandbox:
-    name: Studio browser execution (sandbox)
+  studio-browser-projects:
+    name: Studio browser project (${{ matrix.project }})
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"sandbox"')
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [desktop, phone, phone-webkit]
     env:
-      PLAYWRIGHT_ENGINES: chromium webkit
+      PLAYWRIGHT_ENGINES: ${{ matrix.project == 'phone-webkit' && 'webkit' || 'chromium' }}
     defaults:
       run:
         working-directory: anteroom
@@ -297,94 +301,37 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
       - name: Compile Bridge network rules in Chromium
+        if: matrix.project == 'desktop'
         run: node scripts/check-bridge-network.mjs
       - name: Verify remembered Bridge approval in Chromium
+        if: matrix.project == 'desktop'
         run: node scripts/check-bridge-connection.mjs
-      - name: Build frontend bundle for sandbox browser projects
+      - name: Build frontend bundle for sandbox browser project
         run: ./node_modules/.bin/vite build
-      - name: Record single-VM execution identity
-        run: node ../.github/scripts/browser-project-evidence.mjs start-single-vm "$RUNNER_TEMP/sandbox-browser"
-      - name: Run sandbox projects concurrently (desktop, phone, phone-webkit)
+      - name: Run sharded sandbox project (${{ matrix.project }})
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         env:
           ANTEROOM_SANDBOX_PREBUILT: "1"
-        run: |
-          set +e
-          node ../.github/scripts/run-browser-project.mjs desktop "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/desktop.log" 2>&1 &
-          pid_desktop=$!
-          node ../.github/scripts/run-browser-project.mjs phone "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/phone.log" 2>&1 &
-          pid_phone=$!
-          node ../.github/scripts/run-browser-project.mjs phone-webkit "$RUNNER_TEMP/sandbox-browser" > "$RUNNER_TEMP/sandbox-browser/phone-webkit.log" 2>&1 &
-          pid_webkit=$!
-          wait "$pid_desktop"; rc_desktop=$?
-          wait "$pid_phone"; rc_phone=$?
-          wait "$pid_webkit"; rc_webkit=$?
-          for project in desktop phone phone-webkit; do
-            echo "::group::Sandbox project ${project}"
-            cat "$RUNNER_TEMP/sandbox-browser/${project}.log" || true
-            echo "::endgroup::"
-          done
-          if [ "$rc_desktop" -ne 0 ] || [ "$rc_phone" -ne 0 ] || [ "$rc_webkit" -ne 0 ]; then
-            echo "Sandbox browser project exit codes: desktop=$rc_desktop phone=$rc_phone phone-webkit=$rc_webkit" >&2
-            exit 1
-          fi
-      - name: Retain desktop collection and execution
+        run: node ../.github/scripts/run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"
+      - name: Retain exact project collection and execution
         if: always()
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}/*.json
+          name: sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/*.json
           if-no-files-found: error
           retention-days: 7
-      - name: Keep desktop diagnostics
+      - name: Keep project diagnostics
         if: always()
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: studio-browser-report-sandbox-desktop
+          name: studio-browser-report-sandbox-${{ matrix.project }}
           path: |
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}/report
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-desktop-attempt-${{ github.run_attempt }}/results
-          retention-days: 7
-      - name: Retain phone collection and execution
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sandbox-browser-project-phone-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-attempt-${{ github.run_attempt }}/*.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Keep phone diagnostics
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: studio-browser-report-sandbox-phone
-          path: |
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-attempt-${{ github.run_attempt }}/report
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-attempt-${{ github.run_attempt }}/results
-          retention-days: 7
-      - name: Retain phone-webkit collection and execution
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sandbox-browser-project-phone-webkit-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-webkit-attempt-${{ github.run_attempt }}/*.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Keep phone-webkit diagnostics
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: studio-browser-report-sandbox-phone-webkit
-          path: |
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-webkit-attempt-${{ github.run_attempt }}/report
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-phone-webkit-attempt-${{ github.run_attempt }}/results
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/report
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/results
           retention-days: 7
 
   studio-browser-hosted:
@@ -480,7 +427,7 @@ jobs:
 
   studio-browser:
     name: Studio browser tests (${{ matrix.suite.name }})
-    needs: [changes, studio-browser-sandbox, studio-browser-hosted]
+    needs: [changes, studio-browser-projects, studio-browser-hosted]
     if: always() && needs.changes.result == 'success' && needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -513,9 +460,9 @@ jobs:
         if: matrix.suite.name == 'sandbox'
         timeout-minutes: 40
         env:
-          PROJECTS_RESULT: ${{ needs.studio-browser-sandbox.result }}
+          PROJECTS_RESULT: ${{ needs.studio-browser-projects.result }}
           VERIFICATION_BROWSER_INVENTORY_PATH: ${{ inputs.full_verification && format('{0}/verification-browser.json', runner.temp) || '' }}
-        run: node ../.github/scripts/browser-project-evidence.mjs verify-single-vm "$RUNNER_TEMP/sandbox-browser"
+        run: node ../.github/scripts/browser-project-evidence.mjs verify "$RUNNER_TEMP/sandbox-browser"
       - name: Upload verified sandbox browser profile
         if: matrix.suite.name == 'sandbox'
         timeout-minutes: 10

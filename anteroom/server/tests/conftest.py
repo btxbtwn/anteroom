@@ -90,10 +90,11 @@ def _chrome_wait_check_stays_on(_no_connection_held_during_chrome_waits):
 
 @pytest.fixture(autouse=True)
 def _empty_photo_cache(tmp_path_factory):
-    """The hosted photo cache lives for a process; every test starts with an empty one of its own."""
-    from anteroom.services import hosted_photo_cache
+    """The hosted photo and signed-URL caches live for a process; every test starts empty."""
+    from anteroom.services import hosted_photo_cache, hosted_photos
 
     hosted_photo_cache.configure(tmp_path_factory.mktemp("photo-cache"))
+    hosted_photos.reset_signed_url_cache()
 
 
 @pytest.fixture(autouse=True)

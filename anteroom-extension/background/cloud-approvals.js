@@ -142,7 +142,7 @@
         header = JSON.parse(new TextDecoder().decode(bytes(head)));
         claims = JSON.parse(new TextDecoder().decode(bytes(body)));
       } catch { return 'invalid'; }
-      if (header?.alg !== 'ES256' || !claims || typeof claims !== 'object') return 'invalid';
+      if (header?.alg !== 'ES256' || (header?.typ !== undefined && header.typ !== 'JWT') || !claims || typeof claims !== 'object') return 'invalid';
       try {
         key ||= subtle.importKey('spki', bytes(publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
         const valid = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await key, bytes(signature),

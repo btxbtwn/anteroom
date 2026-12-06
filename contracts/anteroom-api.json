@@ -4593,6 +4593,25 @@
         "title": "ReportLine",
         "type": "object"
       },
+      "SignedPhotoUrlResponse": {
+        "description": "Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.",
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "SignedPhotoUrlResponse",
+        "type": "object"
+      },
       "SizeTagReadResult": {
         "description": "Clothing size from unsaved tag photos, never the shipping package size.",
         "properties": {
@@ -6812,6 +6831,84 @@
         "summary": "Photos"
       }
     },
+    "/api/conversations/{identity}/photos/{photo_id}/bytes": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "identity",
+            "required": true,
+            "schema": {
+              "title": "Identity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo Bytes"
+      }
+    },
     "/api/home": {
       "get": {
         "parameters": [
@@ -7235,6 +7332,156 @@
           }
         },
         "summary": "Sheet"
+      }
+    },
+    "/api/photos/{photo_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo By Id"
+      }
+    },
+    "/api/photos/{photo_id}/thumb": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 192,
+              "maximum": 512,
+              "minimum": 32,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo Thumbnail"
       }
     },
     "/api/runtime": {
