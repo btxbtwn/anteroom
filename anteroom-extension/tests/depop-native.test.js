@@ -338,6 +338,26 @@ test('Depop draft sends the slug Studio already chose', async () => {
   assert.equal(JSON.parse(requests.find(request => request.method === 'PUT').body).condition, 'used_like_new');
 });
 
+test('Depop honors server-normalized canonical slugs and explicit clears in depop_specifics', () => {
+  const c = loadWorker();
+  const normalized = call(c, 'depopFormFields', {
+    condition: 'Pre-Owned - Good',
+    primaryColor: 'Red',
+    depop_specifics: { condition: 'used_excellent', colour: ['cream', 'navy'] },
+  });
+  assert.equal(normalized.condition, 'used_excellent');
+  assert.deepEqual(normalized.colour, ['cream', 'navy']);
+
+  // An explicit empty condition clear from the server stays omitted instead of re-inheriting General.
+  const cleared = call(c, 'depopFormFields', {
+    condition: 'Pre-Owned - Good',
+    primaryColor: 'Red',
+    depop_specifics: { condition: '', colour: [] },
+  });
+  assert.equal(cleared.condition, undefined);
+  assert.deepEqual(cleared.colour, []);
+});
+
 test('Depop keeps a draft whose read-back uses object quantities and picture ids', async () => {
   const c = loadWorker();
   c.chrome.cookies = { get: async () => ({ value: 'private-session' }) };
@@ -1725,7 +1745,7 @@ test('a live Depop update that Depop never applies names the category after ever
   assert.equal(result.safe_to_retry, false);
   assert.match(result.error, /did not keep this listing's category/);
   assert.doesNotMatch(result.error, /price/);
-  assert.deepEqual(JSON.parse(JSON.stringify(result.fields)), [{ field: 'direct_category_ids.depop', message: 'Check the Depop category.' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.fields)), [{ field: 'direct_category_ids.depop', message: '' }]);
   assert.match(result.marketplace_message, /read back: price=\? product_type=vests-tanks-camis/);
   assert.match(result.marketplace_message, /wanted: price=6 product_type=crop-top/);
   const gets = ignored.requests.filter(item => item.method === 'GET' && item.pathname.includes('/products/by-slug/'));
@@ -1735,7 +1755,7 @@ test('a live Depop update that Depop never applies names the category after ever
     stored: (product, body) => ({ ...keepAll(product, body), price_amount: '5.00' }) });
   const priced = await cheaper.update(CROP_MOVE);
   assert.match(priced.error, /did not keep this listing's price/);
-  assert.deepEqual(JSON.parse(JSON.stringify(priced.fields)), [{ field: 'price', message: 'Check or adjust the Depop price.' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(priced.fields)), [{ field: 'price', message: '' }]);
 });
 
 test('Depop treats object quantities and attribute lists as the fields it kept', () => {

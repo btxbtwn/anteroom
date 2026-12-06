@@ -251,6 +251,36 @@ def test_parallel_readers_share_one_cache_safely(storage):
     assert sum(storage.gets.values()) == before
 
 
+def test_stored_thumbnail_uses_disk_cache_after_memory_eviction(storage, monkeypatch):
+    """Evicting the 64 MB RAM thumbnail LRU must fall back to the 1 GB disk cache, not Supabase Storage (#2710)."""
+    monkeypatch.setattr(hosted_photos, '_thumbs', type(hosted_photos._thumbs)())
+    monkeypatch.setattr(hosted_photos, '_thumbs_bytes', 0)
+    monkeypatch.setattr(hosted_photos, '_building', {})
+    key = _stored(storage)
+    thumb_key = hosted_photos.rendition_key(key, 96)
+    storage.objects[thumb_key] = _jpeg((10, 120, 200))
+
+    first = hosted_photos.thumbnail(key, 'v1', 96, f'token-{ALICE}', owner=ALICE)
+    assert storage.gets[thumb_key] == 1
+    assert storage.gets[key] == 0
+
+    # Simulate RAM LRU eviction: the 1 GB disk cache must still answer without a second Storage GET.
+    hosted_photos._thumbs.clear()
+    hosted_photos._thumbs_bytes = 0
+    second = hosted_photos.thumbnail(key, 'v1', 96, f'token-{ALICE}', owner=ALICE)
+    assert second == first
+    assert storage.gets[thumb_key] == 1
+    assert storage.gets[key] == 0
+
+    # Another seller can never read Alice's disk-cached thumbnail.
+    hosted_photos._thumbs.clear()
+    hosted_photos._thumbs_bytes = 0
+    with pytest.raises(HTTPException) as error:
+        hosted_photos.thumbnail(key, 'v1', 96, f'token-{BOB}', owner=BOB)
+    assert error.value.status_code == 404
+    assert storage.gets[thumb_key] == 1
+
+
 def test_a_kept_photo_expires_after_its_maximum_age(storage, tmp_path, monkeypatch):
     """A delete on another Machine never reaches this cache, so no copy outlives a day."""
     now = [1000.0]

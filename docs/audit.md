@@ -2,17 +2,13 @@
 
 A scheduled agent runs this audit on the seller's Mac every day at 3 AM. It
 tests the web app (local and hosted), the iPhone app and the Mac app end to end,
-checks every feature merged since the last run, files one report, and opens fix
-PRs for the bugs it finds. It never merges.
+checks every feature merged since the last run, and files issues: one daily
+report and one `audit-finding` issue per new bug. It never changes code, tests
+or docs, and never opens, pushes or merges a PR. Fixes are separate work.
 
 This file holds **instructions only**. Results go in the daily GitHub issue.
-Change this file through a PR (see **Keeping this file current**).
-
-**Unresolved for Cristian:** the merge permission in **Fixing bugs** and the
-daily test/flake quota in **Each run** conflict with the scheduled audit brief,
-which forbids auto-merge and daily quotas. This PR leaves that policy decision
-open; follow the stricter brief until Cristian resolves it. These instructions
-do not grant new merge permissions or expand quotas.
+People change this file in a PR (see **Keeping this file current**); the
+audit itself only proposes changes in its report.
 
 ## Safety rules
 
@@ -26,13 +22,15 @@ These override everything below.
 - Never publish, delist, update or delete a live listing. The sandbox refuses
   those routes, and the audit confirms that it does. Never call a real
   marketplace, eBay or Etsy API.
-- Never deploy, release, bump the version or edit `CHANGELOG.md`. Merge
-  only through the rule in **Fixing bugs**; leave every other PR for the
-  seller.
+- Never deploy, release, bump the version or edit `CHANGELOG.md`. Never
+  change code, tests or docs, push a branch, open a PR, merge, or turn on
+  auto-merge.
+- Never read the seller's real logs or data. The Mac app check in **Smoke**
+  step 5 compares only file size, time and a count of sandbox markers.
 - Work in your own worktree off a fresh `origin/main`:
   `git fetch origin && git worktree add -b audit/<YYYY-MM-DD> ../anteroom-audit-<YYYY-MM-DD> origin/main`.
-  Other sessions share the main checkout. Remove the worktree at the end unless
-  a PR branch still needs it.
+  Other sessions share the main checkout. Stop every sandbox you started and
+  remove the worktree and your scratch files at the end.
 - Never start the installed app's binary yourself, not even with `--version`:
   without `ANTEROOM_SANDBOX=1` it opens the seller's real data, connects their
   Chrome and the relay, and reads marketplaces. Read the installed version
@@ -61,16 +59,15 @@ These override everything below.
 - Run heavy suites one at a time. On 2026-11-12, four fix branches running
   `./check.sh --fast` alongside `./check.sh --all` pushed the load past 19:
   Playwright's web server missed its 120 s start, every iPhone test timed
-  out, and the backend run took two hours. Finish the smoke first, then
-  check fix branches one after another. When other workers' suites hold the
+  out, and the backend run took two hours. When other workers' suites hold the
   slot, `./check.sh --all` can outlast a 2-hour background limit: on
   2026-11-24 it waited 53 minutes between its SQLite and Postgres steps at
   load 24 and was stopped. Run the light steps (code health, extension,
   relay, skills, lock audit) directly, give each heavy step its own run, and
   record any step that never got a slot as **not run (machine busy)** with
   the holders and wait time.
-- Give each fix worktree its own `anteroom/.venv` and npm install. Run this
-  from the fix worktree root. It removes any links left by the old shared
+- Give the audit worktree its own `anteroom/.venv` and npm install. Run this
+  from the worktree root. It removes any links left by the old shared
   setup and keeps your shell at the root for `./check.sh --fast`.
 
   ```bash
@@ -89,7 +86,7 @@ These override everything below.
   separate install: `cp -c -R <worktree>/anteroom/.venv anteroom/.venv` (and
   the same for `node_modules`) from a worktree on the same `uv.lock` and
   `package-lock.json`, then `.venv/bin/python -m pip install --no-deps -e .`
-  in the fix worktree so the editable install points at its own code. Leave
+  in the audit worktree so the editable install points at its own code. Leave
   out `--no-build-isolation`: the venv has no setuptools, so it fails with
   "Cannot import 'setuptools.build_meta'" and leaves the install pointing at
   the source worktree (2026-11-25). Then rewrite the console scripts' shebangs, which
@@ -101,13 +98,13 @@ These override everything below.
   lock tests other packages (2026-11-23).
 
   Do not symlink another worktree's venv: pytest imports
-  the fix worktree's `server`, but tests that start a subprocess (the
+  the audit worktree's `server`, but tests that start a subprocess (the
   `test_config.py` adoption tests) import the editable install, which is
   the other worktree's code. That gave a false backend failure on #1698
   (2026-11-20). A hosted test needs Postgres: run it with
   `ANTEROOM_TEST_DATABASE_URL` from a private `pgserver` (see `check.sh`);
-  on SQLite it is skipped. Keep fix worktrees on a short path
-  (`../anteroom-fix-<name>`), not the scratchpad: macOS caps Unix socket
+  on SQLite it is skipped. Keep the worktree on a short path
+  (`../anteroom-audit-<YYYY-MM-DD>`), not the scratchpad: macOS caps Unix socket
   paths at 104 bytes.
 
 ## Each run
@@ -116,37 +113,50 @@ These override everything below.
    `audit` records the commit it audited. Run `git log <that sha>..origin/main`
    and read each merged PR (`gh pr list --state merged --search "merged:>=<date>"`).
    With no earlier issue, treat the last 7 days as new.
-2. **Smoke.** Do this every day (see **Smoke**).
+2. **Smoke.** The daily light pass every day, and the weekly deep pass on
+   Sunday (see **Smoke**).
 3. **New features.** Test each feature merged since the last run (see
    **New features**).
 4. **Deep rotation.** Test today's area from **Rotation** (weekday by local
    date).
 5. **Review.** Read the diff of every PR merged since the last run, split by
    area among subagents when there are many. This finds more bugs than the
-   hand checks. Confirm each suspected bug with a failing test or a sandbox
-   reproduction before reporting it, and give its confidence.
-6. **Fix.** Open a PR for each bug you can fix (see **Fixing bugs**).
-7. **Grow the tests.** Turn one hand check from today into a Playwright,
-   XCUITest or pytest test in CI, and fix one test from **Flaky tests**. Each
-   goes in its own PR.
-8. **Report.** File one issue, and one `audit-finding` issue per unfixed bug
-   (see **Report**).
-9. **Update this file** when a run teaches something (see **Keeping this file
-   current**).
+   hand checks. Confirm each suspected bug with a failing test you run
+   locally (not committed) or a sandbox reproduction before reporting it, and
+   give its confidence.
+6. **Open findings.** Retest each `audit-finding` issue whose fix merged
+   since the last run. Re-run the steps of each open finding nobody owns once
+   a week, not daily. Comment only when the result changes.
+7. **Report.** File the daily issue and one `audit-finding` issue per new bug
+   (see **Report**). Missing tests, flaky tests and needed changes to this
+   file go in the report as proposals.
 
 If a step cannot run (Xcode missing, Simulator broken, sandbox will not start),
 record it as **not run** with the error and keep going. Never report a step as
 passing when it did not run.
 
-File the daily issue before the run ends, even a partial one, and push every
-fix branch or name it in the issue as unpushed. On 2026-11-21 a run filed two
-findings but no daily issue, and left its fix branches (`fix/audit-etsy-styles`,
-`fix/audit-fair-claim`) unpushed; the next run found them only in local
-worktrees, and one had meanwhile been superseded by #1764.
+File the daily issue before the run ends, even a partial one. On 2026-11-21
+a run filed two findings but no daily issue, so the next run had no record of
+what it covered.
 
 ## Smoke
 
-Every run, in this order:
+The Mac has 8 GB of memory and other sessions share it, so the full suites
+can't run every day. Every day is a **light pass**: steps 0, 5 and 6, the
+hosted deploy check from step 1 (one `gh run list`, no suite), plus
+the iPhone core flow (`ANTEROOM_TEST_ONLY=AnteroomUITests/CoreFlowSandboxTests`
+with step 4's script) and the test files the merged PRs changed. Sunday is the
+**deep pass**: steps 1 to 4 too, one suite at a time, in about 90 minutes.
+Suites that don't fit carry over to Monday to Friday, never Saturday, whose
+load test is heavy. Before each heavy suite (full pytest, `npm run e2e`,
+`npm run e2e:hosted`, `test-sandbox.sh`, the load test), check that disk free
+is at least 15 GB, swap used is at most 8 GB and `memory_pressure -Q` shows
+at least 20% free. macOS grows swap 1 GB at a time, so its "free" figure
+means nothing. A suite that doesn't fit is **not run (resources)**, with the
+numbers. Run Playwright with `CI=true` so it never reuses another worktree's
+server on its default ports.
+
+In this order:
 
 0. **Check disk and swap first:** run `df -h /` and `sysctl vm.swapusage`.
    macOS keeps its swap files in the same APFS container as the data volume,
@@ -205,7 +215,7 @@ Every run, in this order:
    to fail in a full run while passing alone (2026-11-16). The cause was
    verified with private test clusters. Preserve the API access and
    seller-denial assertions when diagnosing a recurrence.
-   Then check the hosted deploy: `gh run list --workflow deploy-hosted.yml --branch main --limit 5`.
+   Then check the hosted deploy (every day, in the light pass too): `gh run list --workflow deploy-hosted.yml --branch main --limit 5`.
    CI never builds the hosted image, so a base-image bump can pass CI and
    fail every deploy (2026-11-16: Python 3.15 from Dependabot's #1547 broke
    deploys for five hours). Report a failed latest run with its log line.
@@ -263,16 +273,12 @@ Every run, in this order:
    `~/Library/Application Support/Anteroom/logs/Anteroom.log` was not created
    or updated (sandbox must keep logs under `ANTEROOM_DATA_DIR`). The
    seller's own app may be running and writing that log, so compare its size
-   and time with `stat` and look for sandbox paths in any new lines. Also
-   read the `ERROR` lines since the last audit in that log and in
-   `logs/anteroom.jsonl` beside it (`"level": "error"`), read only. On
-   2026-11-19 the text log had been silent for a day while the app kept
-   writing the JSON log, so reading only `Anteroom.log` misses errors. They show
-   live marketplace failures no sandbox can reproduce (on 2026-11-15 a
-   Mercari HTTP 400 on every delist, #1539). Quote only the error, never
-   buyer or listing details. `ebay eligible_items failed: Reconnect eBay`
-   every 15 minutes means the seller's eBay sign-in expired: list it once
-   under **Needs the seller**, not as a finding (2026-11-17). Unset
+   and time with `stat`, for it and `logs/anteroom.jsonl` beside it. Do not
+   read either log: they hold the seller's real activity. If one grew, count
+   sandbox markers in the new bytes only
+   (`tail -c <growth> <file> | grep -cE 'anteroom-package-smoke|ANTEROOM_SANDBOX'`);
+   0 means the growth came from the seller's own app. Live marketplace errors
+   belong to the production error triage, not the audit. Unset
    any leftover `ANTEROOM_PORT` / `ANTEROOM_SANDBOX` from that run before
    starting `./sandbox.sh --hosted` (hosted defaults to 4320; an inherited
    `4321` makes it fail to bind).
@@ -282,7 +288,11 @@ Every run, in this order:
    it on web against the running sandbox. It prints one JSON line (edit kept,
    publish statuses, Bob's isolation on hosted, page errors) and saves a
    screenshot per step. Run it from a worktree with `anteroom/node_modules`
-   installed. Fix the script when the UI changes, in the same PR as the
+   installed. For sandboxes on other ports, set `AUDIT_LOCAL_API`,
+   `AUDIT_LOCAL_UI`, `AUDIT_HOSTED_API` or `AUDIT_HOSTED_UI` to the port
+   number; `AUDIT_BROWSER=webkit` runs it in WebKit (phone browser tests run
+   there). It refuses port 4318 and any server that doesn't report itself as a
+   sandbox. Fix the script when the UI changes, in the same PR as the
    change if you can. Drive by hand only what it doesn't cover. Surfaces:
    - local web (`./sandbox.sh`, UI 5174) at desktop and phone sizes. If the
      browser tools cannot connect, drive it with a Playwright script kept
@@ -338,9 +348,9 @@ For each PR merged since the last run:
 - If the feature should exist on a platform and does not (check
   `docs/iphone-parity.md` and `docs/cloud-parity.md`), report the gap.
 - If the PR added no e2e test and the behavior can be tested in Playwright or
-  XCUITest, add one in a PR.
-- Add a line for it under **Feature checks** if it needs ongoing checking that
-  CI does not cover.
+  XCUITest, say so in the report.
+- If it needs ongoing checking that CI does not cover, propose a line for
+  **Feature checks** in the report.
 
 ## Rotation
 
@@ -392,11 +402,11 @@ test in CI covers it.
 ## Flaky tests
 
 Tests that fail some runs and pass on rerun. Each line says the test, how it
-fails and the likely cause. Fix one per run (see **Each run**), then delete
-its line. Before calling a failure flaky, rerun it alone and check it fails in
+fails and the likely cause. Fixes happen outside the audit; the line goes
+once a fix merges. Before calling a failure flaky, rerun it alone and check it fails in
 code the PR didn't change. Reproduce a flaky Playwright test with
 `--repeat-each 30` (one project with `--project desktop`), and record the
-failure rate before and after the fix in its PR. For a focus or popover
+failure rate in the report. For a focus or popover
 flake, an init script that logs `focusin`/`focusout` with `new Error().stack`
 names the code that moved focus.
 
@@ -424,46 +434,18 @@ names the code that moved focus.
   passed 6 of 6 alone (2026-11-14). Cause unknown; read the trace in
   `e2e/results` the next time it fails.
 
-## Fixing bugs
-
-Follow **How to Work on a Change** in `AGENTS.md` for each bug:
-
-- State the root cause in one sentence, write a failing test, fix the root
-  cause, run `./check.sh`, then open the PR from its own branch and worktree
-  (`fix/audit-<short-name>`).
-- UI fixes go to web and iPhone in the same PR.
-- A PR that changes `anteroom/` adds `changelog.d/<branch-slug>.md`.
-- Stay with each PR until CI is green or you have recorded why it is not.
-- Do not open a PR for a guess. If you cannot find the root cause, report the
-  bug with reproduction steps instead.
-- Before opening a PR, check open PRs and issues for the same bug. Do not
-  duplicate one.
-- Apply `hold-merge` before marking a fix PR ready for review. Send it to
-  the release coordinator for the [protected handoff](ci.md#protected-merge-and-release-handoff)
-  only when all of these hold:
-  - it has a test that failed before the fix and passes after, both runs
-    recorded in the PR;
-  - it changes nothing in publishing, delisting or marketplace actions
-    (`routes/native_marketplaces.py`, `routes/marketplace_listings.py`,
-    `anteroom-extension/background/`), in deploys or releases (`.github/`,
-    `deploy/`, `fly.toml`), or in the database schema (`migrations/`, models);
-  - `./check.sh` passed locally.
-
-  Leave every other PR, including `Update daily audit instructions`, for the
-  seller. Never merge by hand, never bypass a check.
-
 ## Report
 
 File one issue per run, labelled `audit`, titled `Daily audit <YYYY-MM-DD>`,
 and close the previous run's issue. Keep it to about a page: details live in
-the finding issues and PRs.
+the finding issues.
 
 **Findings.** Each bug that has no merged fix gets its own issue, labelled
 `audit-finding`, titled with the symptom in the seller's words. It holds the
 platform, steps, expected and actual results, root cause or best guess with
 confidence, `file:line`, and a screenshot path. Before filing, search open
-`audit-finding` issues and update the one that matches instead. A fix PR says
-`Fixes #<n>` so merging closes it. The daily issue links findings; it doesn't
+`audit-finding` issues, open PRs and recent commits, and update the one that
+matches instead. The daily issue links findings; it doesn't
 repeat them or carry them over.
 
 The daily issue contains, in this order:
@@ -471,19 +453,21 @@ The daily issue contains, in this order:
 - **Decisions for the seller:** each open question as one line with the
   options and a recommendation, linked to its finding. Put these first; they
   are what blocks the most work.
-- **Audited:** the `origin/main` commit SHA, the installed Mac app version, and
-  the rotation area.
+- **Audited:** the `origin/main` commit SHA, whether `main` moved during the
+  run, the installed Mac app version, and the rotation area.
 - **Summary:** passed, failed, not run, in one or two lines.
-- **New findings** and **fixed today**: links, one line each.
+- **Coverage by surface:** a table of each surface, the last SHA where it
+  passed, and today's result (passed, failed, or not run with the reason).
+  Phone-size Chromium, phone-size WebKit and the iPhone app are separate rows.
+- **New findings** and **retested findings**: links, one line each.
 - **New features tested**, with their PRs and results per platform.
 - **Rotation:** what was checked and what it found, linked to findings.
 - **Measurements** on Saturdays only: load, p50/p95, errors.
 - **Not run**, with the reason.
 - **Needs the seller:** things only the seller can do (extension form sweeps
   on a signed-in Chrome, real model quality with
-  `scripts/evaluate-generation.py`, live Supabase and Fly checks, merging the
-  PRs the merge rule leaves out).
-- **PRs from this run** and their CI state.
+  `scripts/evaluate-generation.py`, live Supabase and Fly checks).
+- **Proposals:** tests worth adding, flaky tests and changes to this file.
 
 ## Keeping this file current
 
@@ -495,5 +479,6 @@ This file should get shorter as the test suites grow.
   it: write that test first, in a PR, then delete the line.
 - **Fix** any instruction that turned out wrong (a renamed path, a changed
   port, a command that no longer exists).
-- Make these edits in a PR titled `Update daily audit instructions`, separate
-  from bug fixes, and say in its description why each line changed.
+- These edits are made outside the audit, from its **Proposals**, in a PR
+  titled `Update daily audit instructions`, separate from bug fixes, that
+  says why each line changed.

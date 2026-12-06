@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from anteroom.services.photo_edits import PhotoEdits
 from anteroom.services.photoroom import MAX_BATCH, StudioOptions
+from anteroom.services.seller_email_preferences import EmailAlertKind, SellerEmailPreferences
 
 # (method, path) of every operation in the shared contract, in the hosted
 # app's path spelling. The desktop app serves the same ones (except
@@ -61,6 +62,9 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/update"),
     ("get", "/api/conversations/{identity}/photos"),
+    ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
+    ("get", "/api/photos/{photo_id}"),
+    ("get", "/api/photos/{photo_id}/thumb"),
     ("get", "/api/listing-sheet"),
     ("post", "/api/conversations/{conv_id}/photos/studio"),
     ("get", "/api/assistant/name"),
@@ -79,18 +83,50 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/home/attention/restore"),
     ("get", "/api/settings/formulas"),
     ("put", "/api/settings/formulas"),
+    ("get", "/api/settings/email-alerts"),
+    ("put", "/api/settings/email-alerts"),
+    ("post", "/api/settings/email-alerts/preview"),
+    ("post", "/api/settings/email-alerts/test"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
     ("get", "/api/cloud-sessions"),
     ("post", "/api/cloud-sessions/{marketplace}/verify"),
     ("delete", "/api/cloud-sessions/{marketplace}"),
+    ("get", "/api/settings/email-alerts"),
+    ("put", "/api/settings/email-alerts"),
+    ("post", "/api/settings/email-alerts/preview"),
+    ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
+    ("get", "/api/photos/{photo_id}"),
+    ("get", "/api/photos/{photo_id}/thumb"),
 }
 
 
 class ContractModel(BaseModel):
     # A docstring under a field becomes its description, and a doc comment in both clients.
     model_config = ConfigDict(use_attribute_docstrings=True)
+
+
+class SellerEmailSettings(ContractModel):
+    preferences: SellerEmailPreferences
+    recipient: str | None
+    sending_available: bool
+
+
+class SellerEmailPreviewInput(ContractModel):
+    preferences: SellerEmailPreferences
+    example: EmailAlertKind = "item_sold"
+
+
+class SellerEmailPreview(ContractModel):
+    subject: str
+    text: str
+    html: str | None
+
+
+class SellerEmailTestResult(ContractModel):
+    accepted: bool
 
 
 class MarketplaceCloudStatus(ContractModel):
@@ -123,9 +159,29 @@ class ErrorDetail(ContractModel):
     detail: str
 
 
+class SignedPhotoUrlResponse(ContractModel):
+    """Reused Supabase Smart CDN signed URL negotiated by hosted photo routes."""
+
+    url: str
+    expires_in: int
+
+
 # The error answers a contract operation may give, by status code: what
 # either server answers, so a client handles both.
 Responses = dict[int | str, dict[str, Any]]
+SIGNED_PHOTO_RESPONSES: Responses = {
+    200: {
+        "model": SignedPhotoUrlResponse,
+        "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept.",
+        "content": {
+            "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+            "application/vnd.anteroom.signed-url+json": {
+                "schema": {"$ref": "#/components/schemas/SignedPhotoUrlResponse"},
+            },
+        },
+    },
+    404: {"model": ErrorDetail, "description": "The photo does not exist for this seller."},
+}
 NOT_FOUND: Responses = {404: {"model": ErrorDetail, "description": "The listing does not exist for this seller."}}
 GOAL_NOT_FOUND: Responses = {404: {"model": ErrorDetail, "description": "The goal does not exist for this seller."}}
 SCHEDULE_REFUSED: Responses = {

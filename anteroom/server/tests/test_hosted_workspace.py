@@ -405,7 +405,9 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     rotated = client.post(path + '/rotate', headers=alice, json={'degrees': 90})
     assert rotated.status_code == 200, rotated.text
     assert (rotated.json()['width'], rotated.json()['height']) == (100, 200)
-    assert len(stored) == 2
+    # Uploading also keeps the original's thumbnails (#2710); count the photos.
+    thumbnails = set(hosted_photos.with_renditions(original_key)) - {original_key}
+    assert len(set(stored) - thumbnails) == 2
     assert original_key in stored
     url = client.get(f'/api/conversations/{identity}/photos', headers=alice).json()[0]['url']
     assert '?v=' in url
@@ -418,7 +420,7 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     reset = client.delete(path + '/edits', headers=alice)
     assert reset.status_code == 200, reset.text
     assert (reset.json()['width'], reset.json()['height']) == (200, 100)
-    assert list(stored) == [original_key]
+    assert [key for key in stored if key not in thumbnails] == [original_key]
     with Session(engine) as db:
         photo = db.get(Photo, photo_id)
         assert photo.source_filename is None
@@ -499,11 +501,297 @@ def test_cover_thumbnails_are_made_once(cloud, signing_keys, monkeypatch):  # no
     assert first.content == again.content
     with Image.open(io.BytesIO(first.content)) as result:
         assert result.size == (96, 48)
-    assert len(reads) == 1
+    # Upload pre-generated the kept thumbnails, so neither 96px nor 192px reads the full photo (#2710).
+    assert reads == []
     # The cache never answers for a seller who does not own the photo.
     assert client.get(cover_url, headers=bob).status_code == 404
     assert client.get('/api/photos/' + photo + '/thumb?size=192', headers=alice).status_code == 200
-    assert len(reads) == 2
+    assert reads == []
+
+
+def test_upload_succeeds_even_if_thumbnail_pregeneration_fails(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """A Storage hiccup while uploading pre-generated thumbnails must not fail the photo upload (#2710)."""
+    from fastapi import HTTPException
+
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+
+    def storage(method, key, _token, data=None, **_kw):
+        if method == 'POST':
+            if '.t' in key:
+                raise HTTPException(503, 'Storage temporarily unavailable')
+            stored[key] = data
+        return stored.get(key, b'')
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (400, 200), 'blue').save(image, 'JPEG')
+    uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+    assert uploaded.status_code == 201
+    photo = uploaded.json()['id']
+    assert len(stored) == 1
+    thumb = client.get('/api/photos/' + photo + '/thumb?size=96', headers=alice)
+    assert thumb.status_code == 200
+
+
+def test_upload_answers_before_thumbnails_reach_storage(migration_engine, jwks, signing_keys, monkeypatch):  # noqa: F811
+    """The saved photo is answered without waiting for thumbnail writes to Storage (#2710)."""
+    import threading
+
+    from fastapi.testclient import TestClient
+    from test_hosted_drafts import PROJECT_URL
+    from anteroom.hosted import create_app
+    from anteroom.services import schema_migrations
+
+    if migration_engine.dialect.name != 'postgresql':
+        pytest.skip('Hosted data routes require PostgreSQL')
+    schema_migrations.ensure_schema(migration_engine)
+    monkeypatch.setattr('anteroom.database.engine', migration_engine)
+    app = create_app(PROJECT_URL)
+    answered = threading.Event()
+
+    async def watch_upload(scope, receive, send):
+        upload = scope['type'] == 'http' and scope['method'] == 'POST' and scope['path'].endswith('/photos')
+
+        async def watched(message):
+            await send(message)
+            if upload and message['type'] == 'http.response.body' and not message.get('more_body'):
+                answered.set()
+        await app(scope, receive, watched)
+
+    stored, answered_first = {}, []
+
+    def storage(method, key, _token, data=None, **_kw):
+        if method == 'POST':
+            if '.t' in key.rsplit('/', 1)[-1]:
+                # A thumbnail write: the seller must already have the 201 by now.
+                answered_first.append(answered.wait(5))
+            stored[key] = data
+        return stored.get(key, b'')
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    image = io.BytesIO()
+    Image.new('RGB', (400, 200), 'green').save(image, 'JPEG')
+    with TestClient(watch_upload) as client:
+        alice = headers(signing_keys)
+        identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+        uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
+
+    assert uploaded.status_code == 201
+    assert answered_first == [True] * len(hosted_photos.KEPT_THUMB_SIZES)
+
+
+def _install_fake_bucket(monkeypatch, engine, *, on_request=None):
+    """Fake Supabase Storage behind hosted_photos._storage, tracking objects and DB checkout state."""
+    import json as _json
+    import threading
+    import httpx
+    from sqlalchemy import event as sa_event
+
+    monkeypatch.setenv('SUPABASE_URL', 'https://project.supabase.co')
+    monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'publishable')
+    objects: dict[str, bytes] = {}
+    calls: list[tuple[str, str, bool]] = []
+    lock = threading.Lock()
+    active_conns: set = set()
+
+    def on_checkout(conn, *_args):
+        active_conns.add(conn)
+
+    def on_checkin(conn, *_args):
+        active_conns.discard(conn)
+
+    sa_event.listen(engine, 'checkout', on_checkout)
+    sa_event.listen(engine, 'checkin', on_checkin)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        prefix = f'/storage/v1/object/{hosted_photos.BUCKET}'
+        if on_request is not None:
+            on_request(request)
+        with lock:
+            held_db = bool(active_conns)
+            if request.method == 'DELETE':
+                prefixes = _json.loads(request.content)['prefixes']
+                calls.append(('DELETE', ','.join(prefixes), held_db))
+                for name in prefixes:
+                    objects.pop(name, None)
+                return httpx.Response(200, json=[])
+            key = request.url.path.removeprefix(prefix + '/')
+            calls.append((request.method, key, held_db))
+            if request.method == 'POST':
+                objects[key] = request.content
+                return httpx.Response(200, json={'Key': key})
+            if key not in objects:
+                return httpx.Response(404, json={'error': 'not_found'})
+            return httpx.Response(200, content=objects[key])
+
+    monkeypatch.setattr(hosted_photos, '_storage', httpx.Client(transport=httpx.MockTransport(handle)))
+    return objects, calls, lambda: (
+        sa_event.remove(engine, 'checkout', on_checkout),
+        sa_event.remove(engine, 'checkin', on_checkin),
+    )
+
+
+def test_delayed_thumbnail_pregeneration_after_delete_leaves_no_orphans(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """Deleting a photo before its post-201 thumbnail task runs must not recreate orphaned renditions (#2710)."""
+    from fastapi import BackgroundTasks
+
+    from anteroom.services import hosted_photo_cache
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    objects, calls, detach = _install_fake_bucket(monkeypatch, engine)
+    deferred = []
+    real_add_task = BackgroundTasks.add_task
+
+    def defer_thumbs(self, func, *args, **kwargs):
+        if func is hosted_photos.store_thumbnails:
+            deferred.append((func, args, kwargs))
+            return
+        real_add_task(self, func, *args, **kwargs)
+
+    monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
+    try:
+        image = io.BytesIO()
+        Image.new('RGB', (400, 200), 'blue').save(image, 'JPEG')
+        uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+        photo_id = uploaded.json()['id']
+        assert len(deferred) == 1
+        assert len(objects) == 1
+        photo_key = next(iter(objects))
+
+        # Seller deletes immediately after 201, before the background task runs.
+        assert client.delete(f'/api/drafts/{identity}/photos/{photo_id}', headers=alice).status_code == 204
+        assert objects == {}
+
+        # Now the delayed background task runs: it must see the photo is gone and write nothing.
+        func, args, kwargs = deferred[0]
+        func(*args, **kwargs)
+
+        assert objects == {}, f'Orphaned renditions left in Storage: {sorted(objects)}'
+        assert not any(k[0] == photo_key for k in hosted_photos._thumbs)
+        for size in hosted_photos.KEPT_THUMB_SIZES:
+            assert hosted_photo_cache.cache().read(hosted_photos.rendition_key(photo_key, size), USER_ID) is None
+        assert all(not held_db for _method, _key, held_db in calls), calls
+    finally:
+        detach()
+
+
+def test_concurrent_delete_during_thumbnail_pregeneration_cleans_up_renditions(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """A delete that races mid-flight with post-201 thumbnail writes must leave zero orphaned renditions (#2710)."""
+    import threading
+    from fastapi import BackgroundTasks
+
+    from anteroom.services import hosted_photo_cache
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    thumb_started = threading.Event()
+    allow_thumb_write = threading.Event()
+    deferred = []
+    real_add_task = BackgroundTasks.add_task
+
+    def defer_thumbs(self, func, *args, **kwargs):
+        if func is hosted_photos.store_thumbnails:
+            deferred.append((func, args, kwargs))
+            return
+        real_add_task(self, func, *args, **kwargs)
+
+    def pause_first_thumb(request):
+        if request.method == 'POST' and '.t' in request.url.path.rsplit('/', 1)[-1]:
+            thumb_started.set()
+            assert allow_thumb_write.wait(10), 'timed out waiting for concurrent delete'
+
+    objects, calls, detach = _install_fake_bucket(monkeypatch, engine, on_request=pause_first_thumb)
+    monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
+    try:
+        image = io.BytesIO()
+        Image.new('RGB', (400, 200), 'purple').save(image, 'JPEG')
+        uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+        photo_id = uploaded.json()['id']
+        photo_key = next(iter(objects))
+
+        func, args, kwargs = deferred[0]
+        worker = threading.Thread(target=func, args=args, kwargs=kwargs)
+        worker.start()
+        assert thumb_started.wait(10), 'background pre-generation never started writing'
+
+        # Delete commits and clears Storage while the thumbnail POSTs are paused mid-flight.
+        assert client.delete(f'/api/drafts/{identity}/photos/{photo_id}', headers=alice).status_code == 204
+        allow_thumb_write.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+
+        assert objects == {}, f'Late thumbnail writes left orphaned renditions in Storage: {sorted(objects)}'
+        assert not any(k[0] == photo_key for k in hosted_photos._thumbs)
+        for size in hosted_photos.KEPT_THUMB_SIZES:
+            assert hosted_photo_cache.cache().read(hosted_photos.rendition_key(photo_key, size), USER_ID) is None
+        assert all(not held_db for _method, _key, held_db in calls), calls
+    finally:
+        allow_thumb_write.set()
+        detach()
+
+
+def test_delayed_thumbnail_pregeneration_after_photo_replace_preserves_source_and_leaves_no_orphans(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """Rotating/replacing a photo before or during post-201 pregen cleans up old renditions without deleting source_filename (#2710)."""
+    import threading
+    from fastapi import BackgroundTasks
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    thumb_started = threading.Event()
+    allow_thumb_write = threading.Event()
+    deferred = []
+    real_add_task = BackgroundTasks.add_task
+
+    def defer_thumbs(self, func, *args, **kwargs):
+        if func is hosted_photos.store_thumbnails:
+            deferred.append((func, args, kwargs))
+            return
+        real_add_task(self, func, *args, **kwargs)
+
+    def pause_first_thumb(request):
+        if request.method == 'POST' and '.t' in request.url.path.rsplit('/', 1)[-1]:
+            thumb_started.set()
+            assert allow_thumb_write.wait(10), 'timed out waiting for concurrent rotate'
+
+    objects, calls, detach = _install_fake_bucket(monkeypatch, engine, on_request=pause_first_thumb)
+    monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
+    try:
+        image = io.BytesIO()
+        Image.new('RGB', (200, 100), 'orange').save(image, 'JPEG')
+        uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+        photo_id = uploaded.json()['id']
+        original_key = next(iter(objects))
+
+        func, args, kwargs = deferred[0]
+        worker = threading.Thread(target=func, args=args, kwargs=kwargs)
+        worker.start()
+        assert thumb_started.wait(10)
+
+        # Rotate replaces stored_filename with a new edited key while keeping original_key as source_filename.
+        rotated = client.post(f'/api/conversations/{identity}/photos/{photo_id}/rotate', headers=alice, json={'degrees': 90})
+        assert rotated.status_code == 200, rotated.text
+        allow_thumb_write.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+
+        old_renditions = {hosted_photos.rendition_key(original_key, size) for size in hosted_photos.KEPT_THUMB_SIZES}
+        assert not (old_renditions & set(objects)), f'Old renditions left behind: {sorted(old_renditions & set(objects))}'
+        assert original_key in objects, 'Parent source_filename object must not be deleted by rendition cleanup'
+        assert len(objects) == 2  # original source_filename + new rotated stored_filename
+        assert all(not held_db for _method, _key, held_db in calls), calls
+    finally:
+        allow_thumb_write.set()
+        detach()
 
 
 

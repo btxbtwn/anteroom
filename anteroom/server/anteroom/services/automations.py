@@ -219,8 +219,26 @@ def history(db: Session, automation_id: str) -> dict:
     return {"automation_id": row.id, "runs": [run_view(item) for item in runs]}
 
 
-def proposal_from_block(db: Session, block: str, *, now: datetime | None = None) -> dict:
-    """The assistant tool: a fenced JSON block becomes a draft the seller still has to confirm."""
+def proposal_from_block(db: Session, block: str, *, question: str = "", now: datetime | None = None) -> dict:
+    """The assistant tool: a fenced JSON block becomes a draft the seller still has to confirm.
+
+    A SKU is the seller's: one neither in ``question``, their own words, nor
+    already saved on the automation leaves nothing to confirm.
+    """
+    from anteroom.services.sku_guard import typed_verbatim
+
+    proposal = _proposal_from_block(db, block, now=now)
+    task = db.get(Automation, proposal["id"]) if proposal.get("op") == "update" and proposal.get("id") else None
+    saved = {action["fields"]["sku"] for action in (task.actions if task else []) if (action.get("fields") or {}).get("sku")}
+    for action in proposal.get("actions") or []:
+        sku = str((action.get("fields") or {}).get("sku") or "")
+        if sku and sku not in saved and not typed_verbatim(sku, question):
+            return {"op": proposal.get("op"), "ready": False, "actions": [],
+                    "issues": ["Type the SKU yourself. Anteroom does not make one up."]}
+    return proposal
+
+
+def _proposal_from_block(db: Session, block: str, *, now: datetime | None = None) -> dict:
     import json
 
     try:

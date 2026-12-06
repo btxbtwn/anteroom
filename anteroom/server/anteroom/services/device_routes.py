@@ -29,8 +29,17 @@ _CACHE_TTL_FRACTION = 1 / 3
 _cache_generation = 0
 _route_cache_lock = threading.Lock()
 _route_cache: dict[tuple[str, int, str, str], tuple[float, DeviceRoute]] = {}
+_draining = threading.Event()
 _MACHINE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 _URL = re.compile(r'^http://(\[[0-9a-f:]+\]|127\.0\.0\.1):[0-9]{2,5}$')
+
+
+def set_draining(draining: bool) -> None:
+    """Mark this process as draining (lock-free, safe to call from a signal handler)."""
+    if draining:
+        _draining.set()
+    else:
+        _draining.clear()
 
 
 class RoutingUnavailable(RuntimeError):
@@ -121,6 +130,14 @@ def claim(owner: str, device: str, engine=None) -> DeviceRoute | None:
     """Record that this process holds the seller's device, or None when routing is idle."""
     if not routing_enabled() or device not in STALE_SECONDS:
         return None
+    if _draining.is_set():
+        # Never re-claim a device on a Machine that is draining during blue-green
+        # cutover; read-only lookup still lets a late poll fly-replay to the new Machine.
+        try:
+            return lookup(owner, device, engine=engine)
+        except SQLAlchemyError as exc:
+            _warn_route('Device route could not be read while draining', exc)
+            return None
     identity = _owner(owner)
     url = local_base_url()
     current = machine_id()
@@ -161,9 +178,10 @@ def lookup(owner: str, device: str, engine=None) -> DeviceRoute | None:
     cache_key = (current, id(target_engine), identity, device)
     # Only heartbeats populate this cache: a lookup miss costs a read, but
     # cannot postpone the next seen_at renewal or outlive the database row.
-    cached, _ = _cached_owned_route(cache_key)
-    if cached is not None:
-        return cached
+    if not _draining.is_set():
+        cached, _ = _cached_owned_route(cache_key)
+        if cached is not None:
+            return cached
     with target_engine.begin() as connection:
         row = connection.execute(text(
             'SELECT machine_id, base_url FROM anteroom_private.device_route(:owner, :device, :stale)'

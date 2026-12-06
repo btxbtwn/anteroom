@@ -153,7 +153,7 @@ async def _forget_relay_device(device: dict | None = None) -> None:
 
 async def delete_account(owner: str, token: str) -> None:
     from anteroom.services.hosted_context import CredentialStorageUnavailable, forget_catalog_state
-    from anteroom.services.hosted_photos import remove_objects
+    from anteroom.services.hosted_photos import remove_objects, signed_url_cache
 
     # Capture cleanup keys under the locked active-job check. The durable
     # receipt survives deletion of listing rows and a restart of this request.
@@ -177,6 +177,7 @@ async def delete_account(owner: str, token: str) -> None:
                                               'Try deleting your account again in a minute.') from None
     keys = await asyncio.to_thread(_delete_records, owner)
     forget_catalog_state(owner)
+    signed_url_cache().drop_seller(owner)
     if relay_device:
         await _forget_relay_device(relay_device)
     if keys:

@@ -234,3 +234,37 @@ def test_a_waiting_request_gives_up_when_the_build_outlasts_its_deadline(monkeyp
             release.set()
         assert isinstance(refused, HTTPException) and refused.status_code == 503
         assert isinstance(builder.result(WAIT), bytes), 'the build itself still finishes'
+
+
+def test_store_thumbnails_pregenerates_and_warms_all_kept_sizes(storage):
+    hosted_photos.store_thumbnails(KEY, _jpeg(), 'token', version='v1')
+
+    expected_keys = {hosted_photos.rendition_key(KEY, size) for size in hosted_photos.KEPT_THUMB_SIZES}
+    assert set(storage.stored) == expected_keys
+    for size in hosted_photos.KEPT_THUMB_SIZES:
+        with Image.open(io.BytesIO(storage.stored[hosted_photos.rendition_key(KEY, size)])) as thumb:
+            assert max(thumb.size) == size
+
+    # Warm RAM cache answers immediately without any Storage GETs.
+    calls_after_store = len(storage.calls)
+    for size in hosted_photos.KEPT_THUMB_SIZES:
+        assert _ask(size=size) == storage.stored[hosted_photos.rendition_key(KEY, size)]
+    assert len(storage.calls) == calls_after_store
+
+    # After a deploy clears RAM cache, thumbnails come straight from Storage without reading the full photo.
+    hosted_photos._thumbs.clear()
+    hosted_photos._thumbs_bytes = 0
+    for size in hosted_photos.KEPT_THUMB_SIZES:
+        assert _ask(size=size) == storage.stored[hosted_photos.rendition_key(KEY, size)]
+    assert storage.count('GET', KEY) == 0
+
+
+def test_store_thumbnails_swallows_storage_failures(storage):
+    storage.refuse_stores = True
+    # Must never raise or break a committed upload, while still warming RAM cache.
+    hosted_photos.store_thumbnails(KEY, _jpeg(), 'token', version='v1')
+    assert not storage.stored
+    for size in hosted_photos.KEPT_THUMB_SIZES:
+        got = _ask(size=size)
+        assert isinstance(got, bytes) and len(got) > 0
+    assert storage.count('GET', KEY) == 0

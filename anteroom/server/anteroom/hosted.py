@@ -20,6 +20,7 @@ from pathlib import Path
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from functools import partial
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Request
@@ -30,8 +31,9 @@ from pydantic import BaseModel
 from sqlalchemy import event
 from starlette.datastructures import Headers, MutableHeaders
 from anteroom import app_module_path
-from anteroom.services import mcp_oauth
+from anteroom.services import mcp_oauth, process_handoff
 from anteroom.services.request_timing import RequestTimingMiddleware
+from anteroom.services.seller_email_unsubscribe import UNSUBSCRIBE_PATH
 
 from anteroom.services.seller_sessions import (
     InvalidSession,
@@ -82,6 +84,9 @@ def _skip_client_warning(scope, route, status: int, *, fly_replay: bool) -> bool
         # MCP explicitly returns 405 when unsolicited SSE is unsupported.
         return True
     if template == "/api/marketplaces/sessions" and status == 409:
+        return True
+    if template == "/internal/photo-cache/{key:path}" and scope["method"] == "GET" and status == 404:
+        # Routine cache miss (or refused internal request) on a peer Machine.
         return True
     if status == 402:
         return True
@@ -210,6 +215,10 @@ class ResponseHeadersMiddleware:
                 # Browsers honor this only over HTTPS, so local HTTP sandboxes are unaffected.
                 headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
                 headers["Content-Security-Policy"] = self._csp()
+                if process_handoff.draining():
+                    # Tell Fly's HTTP/1.1 edge proxy to close keep-alive sockets after this
+                    # response so subsequent requests route to the replacement Machine.
+                    headers["Connection"] = "close"
             await send(message)
 
         await self.app(scope, receive, with_headers)
@@ -235,7 +244,10 @@ class SellerSessionMiddleware:
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
         if scope["type"] != "http" or (
-            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config"} and scope["method"] == "GET")
+            (scope["path"] in {"/api/health", "/api/ready", "/api/auth-config", "/api/bridge-config"} and scope["method"] == "GET")
+            # The seller email link authorizes only opt-out with its signed token.
+            or (scope["method"] in {"GET", "POST"} and scope["path"].startswith(UNSUBSCRIBE_PATH)
+                and scope["path"].count("/") == 4)
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
             or (
@@ -426,8 +438,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # Memory, children and runner queues once a minute, for #2358.
         stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
-        if app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
-            # Open draft and assistant streams wait for Postgres to announce new progress.
+        if database_engine.dialect.name == 'postgresql':
+            # Postgres announces queued tasks to the draft worker, and their progress to open streams.
             task_signals.start(database_engine.url)
         stop_database_watch = None
         if alerting and app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
@@ -463,6 +475,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                     )
 
                 for serve, name in jobs:
+                    if serve is None:
+                        continue
                     loop = BackgroundLoop(name)
                     loop.run(serve()).add_done_callback(lambda done, name=name: watch_scheduler(done, name))
                     loops.append(loop)
@@ -482,7 +496,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
                 hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
-                plaid_expenses,
+                hosted_seller_email, plaid_expenses,
             )
             from anteroom.services import background_tasks as queue
             from anteroom.routes.assistant import answer_task
@@ -506,6 +520,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                     handler(exc)
 
             worker.add_done_callback(_watch_worker)
+            sender = hosted_seller_email.available_sender()
+            email_job = partial(hosted_seller_email.serve, engine, sender) if sender is not None else None
             starts[process_handoff.LEASE] = scheduler_set([
                 # Automations still submit regenerations through the same durable queue.
                 (lambda: hosted_automation_scheduler.serve(engine), 'anteroom-automations'),
@@ -518,6 +534,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
+                (email_job, 'anteroom-seller-email'),
             ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
             from anteroom.services import hosted_promotion_scheduler, hosted_sale_checks
@@ -653,6 +670,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     from anteroom.routes.hosted_settings import router as settings_router, keys_router
     app.include_router(settings_router)
     app.include_router(keys_router)
+    from anteroom.routes.seller_email_alerts import public_router as email_unsubscribe_router, router as seller_email_router
+    app.include_router(seller_email_router)
+    app.include_router(email_unsubscribe_router)
     from anteroom.routes.hosted_tasks import router as task_router
     app.include_router(task_router)
     from anteroom.routes.mac_inference import router as mac_ai_router
@@ -798,6 +818,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         return {"supabase_url": os.environ.get("SUPABASE_URL", ""),
                 "publishable_key": os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")}
 
+    @app.get("/api/bridge-config")
+    def bridge_config_route():
+        from anteroom.services import bridge_config
+
+        return JSONResponse(
+            {"token": bridge_config.signed_token()},
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     @app.get("/api/health")
     def health():
         from anteroom.services import task_signals
@@ -806,7 +835,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         body = {
             "status": "ok", "version": app_version(), "service": "anteroom-hosted",
             "role": app.state.process_role, "background_worker": running,
-            # Whether open streams hear about new progress, or read on a timer meanwhile.
+            # Whether this process hears about queued tasks and progress, or reads on a timer meanwhile.
             "progress_listener": task_signals.health(),
         }
         if app.state.background_worker_enabled and worker is not None and worker.done():

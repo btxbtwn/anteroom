@@ -31,6 +31,9 @@ struct SettingsRootView: View {
                         NavigationLink { ListingsSettingsView(api: api) } label: {
                             Label("Listings", systemImage: "tag")
                         }
+                        NavigationLink { NotificationsSettingsView(api: api) } label: {
+                            Label("Notifications", systemImage: "bell")
+                        }
                         if !managedAI {
                             NavigationLink { ProvidersSettingsView(api: api) } label: {
                                 Label("AI providers", systemImage: "sparkles")

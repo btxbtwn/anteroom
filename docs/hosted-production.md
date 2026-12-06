@@ -392,7 +392,7 @@ Open streams now read only when Postgres says there is something new
 `background_tasks` (status change) call `pg_notify('anteroom_task_events',
 <task id>)`, which Postgres delivers when the writing transaction commits,
 through the transaction pooler as well. The notice carries only the task id.
-Each web process (role `web` or `all`) keeps one connection that runs `LISTEN`
+Each hosted process keeps one connection that runs `LISTEN`
 on a thread and wakes the streams in that process that follow the task. The
 stream then reads through its own seller session as before, so row security
 still decides what it sees, and the durable journal still serves a resume. The
@@ -400,7 +400,8 @@ transaction pooler cannot `LISTEN`, so the listener uses the session pooler on
 the same host: `ANTEROOM_DATABASE_URL` with port 6543 changed to 5432 (any
 other URL is used as it is), with the same login. `LISTEN` touches no table, so
 the restricted `anteroom_api` login can run it; it costs one session-mode
-connection per web process (two while a blue-green deploy overlaps). The
+connection per process, so one for `app` and one for `worker` (twice that while
+a blue-green deploy overlaps). The
 listener connects with a 10 s deadline and TCP keepalives, checks an idle
 connection every 30 s, and reconnects with backoff from 1 to 30 s. A stream
 that hears nothing reads again after 10 s anyway, so a lost notice only delays
@@ -426,6 +427,19 @@ At about 24 ms a round trip from the Machine, an idle stream went from about
 after deploy: whether Supabase's session pooler accepts the listener (until it
 does, `/api/health` shows `listening: false` and streams poll as before), and
 pool use with several sellers following drafts.
+
+The draft worker waits on the same listener instead of polling the queue
+(#2511). From 2026-11-25 to 2026-12-01 `pg_stat_statements` counted 1.48
+million claim queries for 266 tasks: the idle worker asked every 0.25 s, about
+65% of all idle transactions. A trigger on inserting a queued task (revision
+`b7d40e2a95c1`) now calls `pg_notify('anteroom_task_queued', '')`, delivered at
+commit, so the `worker` process claims a task the `app` process queued at once;
+the process that commits a task also wakes its own worker. An idle worker reads
+the queue again after 10 s anyway, which bounds a lost notice and the sweep that
+settles expired leases, and every 0.5 s while its listener is down. Idle claims
+therefore drop from about 3 to 0.1 a second per worker. Not yet measured after
+deploy: the claim count in `pg_stat_statements`, and `progress_listener` in the
+`worker` Machine's `/api/health`.
 
 The same incident had a CPU cost as well. Samples a few minutes after the
 error found all 12 connections `idle in transaction` for 1 to 7 s between
@@ -595,17 +609,24 @@ and run on either worker Machine. Each lease lasts 30 s and is renewed every
 10 s (`services/process_handoff.py`).
 
 Fly sends SIGTERM with a 300-second grace period. On the signal
-(`anteroom.hosted_server`) the old Machine at once releases its Mac and
-Chrome routes (its listening socket is closed, so the new Machine takes the
-devices over on their next request), stops claiming drafts, and Auto-Relist and scheduled publishing start no new listing. A relist or
+(`anteroom.hosted_server`) the web Machine keeps its listening socket open for
+10 s (`hosted_server.CUTOVER_DRAIN_S`) and adds `Connection: close` to responses
+while Fly's edge proxies finish converging away from it, preventing cutover
+`ECONNREFUSED` / 503s (#2519); the `worker` role has no public proxy service
+and skips that delay, and a crashed worker (`worker_failed`) skips it too.
+At once on SIGTERM, the old Machine releases its Mac and Chrome routes (and
+refuses new claims while draining, so late polls `fly-replay` to the new
+Machine or receive an immediate `204` instead of holding a long-poll), stops
+claiming drafts, and Auto-Relist and scheduled publishing start no new listing. A relist or
 scheduled publish already talking to a marketplace gets up to 75 s
 (`process_handoff.DRAIN_GRACE_S`) to finish while the old Machine keeps
 renewing the lease; then it stops its schedulers and releases the lease, so
 the new Machine takes it over within about 10 s
-(at once when nothing was running). Uvicorn meanwhile allows active requests
-120 seconds; then the app waits for the handoff and the current draft (up to
-120 seconds each, side by side). Work past that window keeps its lease and is
-not marked complete or replayed.
+(at once when nothing was running). After the 10-second cutover drain, Uvicorn
+closes the listening socket and allows active requests 120 seconds; then the
+app waits for the handoff and the current draft (up to 120 seconds each, side
+by side) and stops background loops (20 s), staying under 300 s. Work past that
+window keeps its lease and is not marked complete or replayed.
 
 The server listens on one dual-stack socket: IPv4 for Fly's proxy and IPv6 for
 the private network. Until 2026-11-07 it listened on IPv4 only, so
@@ -684,6 +705,24 @@ Bridge released with the new key refuses writes signed with the old one: deploy
 the API with the new secret first, then release the Bridge promptly. Without the
 secret the API logs a warning for each command and sends it unsigned, which a
 current Bridge refuses.
+
+### Bridge remote config key
+
+Safe, non-executable Bridge parameters (Poshmark query version strings and
+emergency marketplace kill-switches, served from `GET /api/bridge-config`) use a
+**separate** ECDSA P-256 keypair (`ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY` on Fly
+and `BRIDGE_CONFIG_PUBLIC_KEY` in `anteroom-extension/background/bridge-config.js`)
+so config publishing never carries command-approval authority:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out bridge-config-signing.pem
+fly secrets set ANTEROOM_BRIDGE_CONFIG_SIGNING_KEY="$(cat bridge-config-signing.pem)" --stage
+openssl pkey -in bridge-config-signing.pem -pubout | sed '1d;$d' | tr -d '\n'; echo
+```
+
+Keep the private key off the Mac; when unset or offline, the Bridge safely runs
+with its bundled defaults. Optional overrides live in `ANTEROOM_BRIDGE_CONFIG_JSON`
+(with a required monotonic integer `rev` of 2 or more, or `ANTEROOM_BRIDGE_CONFIG_REV`; optional `min_bridge`/`max_bridge`, and `cfg`).
 
 ## 7. App sign-in for MCP (Claude, ChatGPT, Gemini)
 

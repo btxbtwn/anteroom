@@ -17,7 +17,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.models.cloud_session import (
@@ -28,7 +27,7 @@ from anteroom.models.cloud_session import (
 from anteroom.models.conversation import Conversation, utcnow
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.routes.internal_devices import CloudMarketplaceExecute
-from anteroom.services import cloud_marketplace, cloud_sessions, native_marketplaces, order_history, schema_migrations
+from anteroom.services import cloud_marketplace, cloud_sessions, native_marketplaces, order_history
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.hosted_database import SellerDatabaseSession
 from anteroom.services.service_context import use
@@ -608,15 +607,14 @@ def test_real_node_runner_enforces_confirm_true_for_writes(cloud, monkeypatch): 
             assert result["error_code"] == "rejected"
 
 
-def test_postgres_rls_isolates_cloud_session_tables_and_blocks_private_functions(migration_engine):  # noqa: F811
-    if migration_engine.dialect.name != "postgresql":
+def test_postgres_rls_isolates_cloud_session_tables_and_blocks_private_functions(migrated_engine):
+    if migrated_engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL enforces hosted row security")
-    schema_migrations.ensure_schema(migration_engine)
 
     alice_id = str(uuid.uuid4())
     bob_id = str(uuid.uuid4())
 
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         db.add_all([
             CloudMarketplaceSession(
                 user_id=alice_id,
@@ -652,7 +650,7 @@ def test_postgres_rls_isolates_cloud_session_tables_and_blocks_private_functions
         db.commit()
 
     # Alice can only see and modify Alice's rows across all three tables
-    with SellerDatabaseSession(bind=migration_engine, user_id=alice_id) as db:
+    with SellerDatabaseSession(bind=migrated_engine, user_id=alice_id) as db:
         sessions = db.scalars(select(CloudMarketplaceSession)).all()
         assert [s.account_label for s in sessions] == ["alice_closet"]
         audits = db.scalars(select(CloudSessionAudit)).all()
@@ -676,7 +674,7 @@ def test_postgres_rls_isolates_cloud_session_tables_and_blocks_private_functions
             ).scalar()
         db.rollback()
 
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         bob_session = db.execute(
             select(CloudMarketplaceSession).where(CloudMarketplaceSession.user_id == bob_id)
         ).scalar_one()

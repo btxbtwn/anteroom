@@ -18,10 +18,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_seller_ownership import migration_engine  # noqa: F401
-
 from anteroom.models.listing import Listing, ListingRevision
-from anteroom.services import inventory_facets, listing_persistence, schema_migrations
+from anteroom.services import inventory_facets, listing_persistence
 from anteroom.database import Base, get_db, load_models
 from anteroom.main import app
 from anteroom.services.etsy_fields import (
@@ -293,8 +291,7 @@ class NotAllowedReportTest(unittest.TestCase):
         self.assertEqual(client.post("/api/etsy/not-allowed").status_code, 405)
 
 
-def test_projected_etsy_eligibility_matches_stored_legacy_listings(migration_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migration_engine)
+def test_projected_etsy_eligibility_matches_stored_legacy_listings(migrated_engine):
     cases = (
         ("Nested year", {"category_specifics": {"Year Manufactured": "1988"}}, True),
         ("Variant year", {"YeAr-Manufactured": "1988"}, True),
@@ -303,7 +300,7 @@ def test_projected_etsy_eligibility_matches_stored_legacy_listings(migration_eng
         ("Flat before nested", {"Year manufactured": "2022", "category_specifics": {"yearManufactured": "1988"}}, False),
         ("Malformed nested block", {"category_specifics": ["1988"]}, False),
     )
-    with Session(migration_engine) as db:
+    with Session(migrated_engine) as db:
         expected = {}
         for title, specifics, eligible in cases:
             conv = ConversationRepo(db).create(title=title, notes=json.dumps({"vendooMarketplaces": ["etsy"]}))

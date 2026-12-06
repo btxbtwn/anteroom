@@ -31,6 +31,7 @@ from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
+from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
@@ -618,16 +619,22 @@ def _collect_failed_automation_runs(db: Session, *, now_utc: datetime) -> list[d
     return items
 
 
-def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: set[str]) -> list[dict[str, Any]]:
-    from anteroom.services import marketplace_accounts, sale_delist_followup, similar_items
-    from anteroom.services.unsent_edits import unsent_edits
+def _still_listed_items(
+    db: Session, *, strict: bool, received_by: datetime | None = None,
+) -> list[dict[str, Any]]:
+    from anteroom.services import sale_delist_followup
 
     items: list[dict[str, Any]] = []
-
     # 1. Sold elsewhere / still listed alerts
     try:
         with db.begin_nested():
             alerts = sale_delist_followup.still_listed(db)
+            if received_by is not None and alerts:
+                settling = set(db.scalars(select(MarketplaceSale.id).where(
+                    MarketplaceSale.id.in_([alert["saleId"] for alert in alerts]),
+                    MarketplaceSale.received_at > received_by,
+                )))
+                alerts = [alert for alert in alerts if alert["saleId"] not in settling]
         for alert in alerts:
             conv_id = str(alert["conversationId"])
             sale_id = str(alert["saleId"])
@@ -649,8 +656,16 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
                 ),
             })
     except Exception:
-        pass
+        if strict:
+            raise
 
+    return items
+
+
+def _connection_items(db: Session, now_utc: datetime, *, strict: bool) -> list[dict[str, Any]]:
+    from anteroom.services import marketplace_accounts
+
+    items: list[dict[str, Any]] = []
     # 2. Expired or disconnected marketplace sessions/connections
     seen_session_markets: set[str] = set()
     try:
@@ -681,7 +696,8 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
                     "fingerprint": _fingerprint(row.state, _iso(row.expires_at), _iso(row.updated_at), row.last_error),
                 })
     except Exception:
-        pass
+        if strict:
+            raise
 
     try:
         with db.begin_nested():
@@ -709,7 +725,48 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
                     "fingerprint": _fingerprint(error, connected_at),
                 })
     except Exception:
-        pass
+        if strict:
+            raise
+
+    return items
+
+
+def _relist_gap_items(db: Session) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
+    items: list[dict[str, Any]] = []
+    covered_pairs: set[tuple[str, str]] = set()
+    # 5b. Unresolved relist gaps (down, needs relist)
+    relist_gaps = (
+        db.query(AutomationRelistGap)
+        .filter(AutomationRelistGap.resolved_at.is_(None))
+        .order_by(AutomationRelistGap.created_at.desc())
+        .all()
+    )
+    for gap in relist_gaps:
+        if gap.conversation_id and gap.marketplace:
+            covered_pairs.add((str(gap.conversation_id), str(gap.marketplace).strip().lower()))
+        items.append({
+            "key": f"relist-gap:{gap.id}",
+            "kind": "relist_gap",
+            "priority": "high",
+            "title": gap.title or "Listing down, needs relist",
+            "detail": f"Down on {_market_name(gap.marketplace)} — {gap.error or gap.state or 'needs relist'}.",
+            "action_label": "Open Automations",
+            "target": {"view": "automations", "conversation_id": gap.conversation_id},
+            "occurred_at": _iso(gap.created_at),
+            "fingerprint": _fingerprint(gap.state, gap.error),
+        })
+
+    return items, covered_pairs
+
+
+def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: set[str]) -> list[dict[str, Any]]:
+    from anteroom.services import similar_items
+    from anteroom.services.unsent_edits import unsent_edits
+
+    items: list[dict[str, Any]] = []
+
+    items.extend(_still_listed_items(db, strict=False))
+    items.extend(_connection_items(db, now_utc, strict=False))
 
     conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at, Conversation.status).all()
     conv_by_id = {conv.id: conv for conv in conversations}
@@ -861,28 +918,8 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
             "fingerprint": _fingerprint(approval.status, approval.review_basis, _iso(approval.created_at)),
         })
 
-    # 5b. Unresolved relist gaps (down, needs relist)
-    relist_gaps = (
-        db.query(AutomationRelistGap)
-        .filter(AutomationRelistGap.resolved_at.is_(None))
-        .order_by(AutomationRelistGap.created_at.desc())
-        .all()
-    )
-    covered_relist_pairs: set[tuple[str, str]] = set()
-    for gap in relist_gaps:
-        if gap.conversation_id and gap.marketplace:
-            covered_relist_pairs.add((str(gap.conversation_id), str(gap.marketplace).strip().lower()))
-        items.append({
-            "key": f"relist-gap:{gap.id}",
-            "kind": "relist_gap",
-            "priority": "high",
-            "title": gap.title or "Listing down, needs relist",
-            "detail": f"Down on {_market_name(gap.marketplace)} — {gap.error or gap.state or 'needs relist'}.",
-            "action_label": "Open Automations",
-            "target": {"view": "automations", "conversation_id": gap.conversation_id},
-            "occurred_at": _iso(gap.created_at),
-            "fingerprint": _fingerprint(gap.state, gap.error),
-        })
+    gaps, covered_relist_pairs = _relist_gap_items(db)
+    items.extend(gaps)
 
     # 5c. Unresolved Auto-Relist failures and unconfirmed outcomes (#2356)
     try:
@@ -1008,6 +1045,27 @@ def _resolved_duplicates(db: Session) -> list[dict[str, Any]]:
             "resolved_at": _iso(row.created_at),
         }
         for row in rows
+    ]
+
+
+def email_attention_items(
+    db: Session, kinds: set[str], *, now: datetime, sales_received_by: datetime,
+) -> list[dict[str, Any]]:
+    """Read only email-enabled categories during frequent checks."""
+    clock = _utc(now) or datetime.now(UTC)
+    snoozed, resolved = _hidden_rows(db, clock)
+    items: list[dict[str, Any]] = []
+    if "still_listed" in kinds:
+        items.extend(_still_listed_items(db, strict=True, received_by=sales_received_by))
+    if "expired_session" in kinds:
+        items.extend(_connection_items(db, clock, strict=True))
+    if "relist_gap" in kinds:
+        gaps, _ = _relist_gap_items(db)
+        items.extend(gaps)
+    return [
+        item for item in items
+        if item["key"] not in snoozed
+        and (item["key"] not in resolved or resolved[item["key"]].fingerprint != item["fingerprint"])
     ]
 
 

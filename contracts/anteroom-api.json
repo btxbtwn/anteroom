@@ -4593,6 +4593,188 @@
         "title": "ReportLine",
         "type": "object"
       },
+      "SellerEmailPreferences": {
+        "additionalProperties": false,
+        "properties": {
+          "digest_hour": {
+            "default": 8,
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Digest Hour",
+            "type": "integer"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "format": {
+            "default": "html",
+            "enum": [
+              "html",
+              "plain"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "include_marketplace_status": {
+            "default": false,
+            "title": "Include Marketplace Status",
+            "type": "boolean"
+          },
+          "include_prices": {
+            "default": false,
+            "title": "Include Prices",
+            "type": "boolean"
+          },
+          "include_sku": {
+            "default": false,
+            "title": "Include Sku",
+            "type": "boolean"
+          },
+          "kinds": {
+            "additionalProperties": {
+              "enum": [
+                "off",
+                "instant",
+                "daily"
+              ],
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "object"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "title": "SellerEmailPreferences",
+        "type": "object"
+      },
+      "SellerEmailPreview": {
+        "properties": {
+          "html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "text",
+          "html"
+        ],
+        "title": "SellerEmailPreview",
+        "type": "object"
+      },
+      "SellerEmailPreviewInput": {
+        "properties": {
+          "example": {
+            "default": "item_sold",
+            "enum": [
+              "item_sold",
+              "still_listed",
+              "expired_session",
+              "relist_gap",
+              "daily_digest"
+            ],
+            "title": "Example",
+            "type": "string"
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/SellerEmailPreferences"
+          }
+        },
+        "required": [
+          "preferences"
+        ],
+        "title": "SellerEmailPreviewInput",
+        "type": "object"
+      },
+      "SellerEmailSettings": {
+        "properties": {
+          "preferences": {
+            "$ref": "#/components/schemas/SellerEmailPreferences"
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient"
+          },
+          "sending_available": {
+            "title": "Sending Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preferences",
+          "recipient",
+          "sending_available"
+        ],
+        "title": "SellerEmailSettings",
+        "type": "object"
+      },
+      "SellerEmailTestResult": {
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "title": "SellerEmailTestResult",
+        "type": "object"
+      },
+      "SignedPhotoUrlResponse": {
+        "description": "Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.",
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "SignedPhotoUrlResponse",
+        "type": "object"
+      },
       "SizeTagReadResult": {
         "description": "Clothing size from unsaved tag photos, never the shipping package size.",
         "properties": {
@@ -6812,6 +6994,84 @@
         "summary": "Photos"
       }
     },
+    "/api/conversations/{identity}/photos/{photo_id}/bytes": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "identity",
+            "required": true,
+            "schema": {
+              "title": "Identity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo Bytes"
+      }
+    },
     "/api/home": {
       "get": {
         "parameters": [
@@ -7237,6 +7497,156 @@
         "summary": "Sheet"
       }
     },
+    "/api/photos/{photo_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo By Id"
+      }
+    },
+    "/api/photos/{photo_id}/thumb": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "photo_id",
+            "required": true,
+            "schema": {
+              "title": "Photo Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 192,
+              "maximum": 512,
+              "minimum": 32,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "v",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "V",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "application/vnd.anteroom.signed-url+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedPhotoUrlResponse"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "JPEG photo bytes, or a reused Supabase Smart CDN signed URL when negotiated via Accept."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The photo does not exist for this seller."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Photo Thumbnail"
+      }
+    },
     "/api/runtime": {
       "get": {
         "responses": {
@@ -7252,6 +7662,132 @@
           }
         },
         "summary": "Runtime"
+      }
+    },
+    "/api/settings/email-alerts": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerEmailSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Email Settings"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerEmailPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerEmailSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Email Settings"
+      }
+    },
+    "/api/settings/email-alerts/preview": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerEmailPreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerEmailPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Email"
+      }
+    },
+    "/api/settings/email-alerts/test": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerEmailPreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerEmailTestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Test Email"
       }
     },
     "/api/settings/formulas": {

@@ -909,6 +909,44 @@ export interface ReportLine {
   amount_cents: number;
 }
 
+export interface SellerEmailPreferences {
+  enabled?: boolean;
+  kinds?: Record<string, "off" | "instant" | "daily">;
+  format?: "html" | "plain";
+  include_sku?: boolean;
+  include_prices?: boolean;
+  include_marketplace_status?: boolean;
+  digest_hour?: number;
+  timezone?: string | null;
+}
+
+export interface SellerEmailPreview {
+  subject: string;
+  text: string;
+  html: string | null;
+}
+
+export interface SellerEmailPreviewInput {
+  preferences: SellerEmailPreferences;
+  example?: "item_sold" | "still_listed" | "expired_session" | "relist_gap" | "daily_digest";
+}
+
+export interface SellerEmailSettings {
+  preferences: SellerEmailPreferences;
+  recipient: string | null;
+  sending_available: boolean;
+}
+
+export interface SellerEmailTestResult {
+  accepted: boolean;
+}
+
+/** Reused Supabase Smart CDN signed URL negotiated by hosted photo routes. */
+export interface SignedPhotoUrlResponse {
+  url: string;
+  expires_in: number;
+}
+
 /** Clothing size from unsaved tag photos, never the shipping package size. */
 export interface SizeTagReadResult {
   photos_read: number;

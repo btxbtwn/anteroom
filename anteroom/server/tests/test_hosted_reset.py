@@ -25,7 +25,8 @@ def test_regenerate_and_clear_wipe_only_owned_idle_items(cloud, signing_keys, mo
 
     def storage(method, key, token, data=None, **_kw):
         assert key.startswith(f'{USER_ID}/')
-        if method == 'POST':
+        # Uploads also keep thumbnails (#2710); this test follows the photos only.
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
             stored[key] = data
         if method == 'DELETE':
             stored.pop(key, None)

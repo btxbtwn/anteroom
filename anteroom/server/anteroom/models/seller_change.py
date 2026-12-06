@@ -53,6 +53,9 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "mcp_feedback": None,
     "mcp_photo_uploads": None,
     "seller_goals": "settings",
+    # The email scheduler updates the next check regularly. Those writes do not refresh other screens.
+    "seller_email_preferences": None,
+    "seller_email_deliveries": None,
     "attention_dismissals": "settings",
     "listing_templates": "settings",
     "assistant_threads": "assistant",
@@ -117,6 +120,8 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
 UNANNOUNCED: dict[str, dict[str, tuple[str, ...] | None]] = {
     # Every cloud marketplace call notes when the session was last used.
     "cloud_marketplace_sessions": {"last_used_at": None, "updated_at": None},
+    # Every scheduled auto-relist check stamps last_run_at even when nothing is due.
+    "marketplace_relist_rules": {"last_run_at": None, "updated_at": None},
     # Every order-history read notes when it saw each open order, and the
     # order's amounts note when and against which reading they were saved.
     "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis", "fee_parser_version")},
