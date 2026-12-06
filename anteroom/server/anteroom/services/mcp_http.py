@@ -505,6 +505,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "or release seller-field locks with unlock_fields so generate_listings can "
                 "write those fields again. Any field set in fields is recorded in seller_fields "
                 "and kept by generation unless also listed in unlock_fields. "
+                "Set sku (or a marketplace SKU) only to a value the seller gave; never make one up. "
                 "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
                 "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
                 + mcp_catalog_tools.WRITE_GUIDANCE

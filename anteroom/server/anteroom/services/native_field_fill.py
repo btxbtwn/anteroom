@@ -863,6 +863,9 @@ def _save_fill(db: Session, conv_id: str, revision_id: str, fingerprint: str, li
             updated.setdefault(native_contract.EVIDENCE_KEY, {})[path] = {
                 "value": copy.deepcopy(value), "quote": quotes[path]}
     _keep_depop_tags(updated, rows)
+    from anteroom.services.sku_guard import keep_trusted_skus
+
+    updated = keep_trusted_skus(updated, listing)
     if updated == listing:
         return updated if strict else None
     revision = listing_persistence.save_revision(db, conv_id, updated, source="native_categories" if categories else "native_fields", parent_revision_id=revision_id, expected_revision_id=revision_id)
