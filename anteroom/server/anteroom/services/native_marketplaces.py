@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
@@ -102,7 +102,7 @@ class EtsyPackage(BaseModel):
 
 class ListRequest(BaseModel):
     revision_id: str
-    confirm: bool = False
+    confirm: StrictBool = False
     confirmed_ebay_ad_rate: str | None = None
     shipping_profile_id: str | None = None
     readiness_state_id: str | None = None

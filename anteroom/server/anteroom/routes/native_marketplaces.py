@@ -5,7 +5,7 @@ from collections.abc import Awaitable
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/conversations/{conv_id}/native-marketplaces", ta
 
 class ResetRequest(BaseModel):
     """The seller confirms they looked on the marketplace themselves."""
-    confirm: bool = False
+    confirm: StrictBool = False
 
 
 class SaveDraftRequest(BaseModel):

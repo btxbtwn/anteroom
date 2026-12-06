@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import os
 import asyncio
+import math
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.middleware.gzip import GZipMiddleware
@@ -201,6 +204,26 @@ app = FastAPI(
     description="Local web app for generating and listing marketplace items",
     lifespan=lifespan,
 )
+
+
+def _sanitize_validation_value(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _sanitize_validation_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_validation_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_validation_value(item) for item in value)
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def _handle_request_validation_error(_request, exc: RequestValidationError):
+    # Starlette's JSONResponse rejects non-finite floats (NaN/Infinity) that
+    # Pydantic can echo inside error inputs, turning bad input into a 500.
+    detail = jsonable_encoder(_sanitize_validation_value(exc.errors()))
+    return JSONResponse({"detail": detail}, status_code=422)
 
 class _SandboxMiddleware:
     """In sandbox mode, refuse anything that would change a live listing or leave the machine."""
