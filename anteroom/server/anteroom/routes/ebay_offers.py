@@ -73,6 +73,9 @@ async def send(body: Approval):
 
 @router.post("/enable")
 def enable(body: Approval, db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import subscriptions
+
+    subscriptions.require_feature(db, "growth_automations")
     try:
         return ebay_offers.enable(db, list(dict.fromkeys(body.attempt_ids)))
     except (ValueError, SignInRequired) as exc:
@@ -89,6 +92,9 @@ def pause_all(db: Session = Depends(get_db, scope="function")):
 
 @router.post("/enable-all")
 def enable_all(body: AllListingsApproval, db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import subscriptions
+
+    subscriptions.require_feature(db, "growth_automations")
     try:
         steps = [s.model_dump() for s in body.waterfall_steps] if body.waterfall_steps else None
         return ebay_offers.enable_all(db, body.discount_percent, body.minimum_price, waterfall_steps=steps)

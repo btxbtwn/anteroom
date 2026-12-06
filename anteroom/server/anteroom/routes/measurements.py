@@ -116,8 +116,12 @@ async def _explained(reading: Awaitable[dict], what: str, provider=None) -> dict
         raise HTTPException(500, f"{who} could not read the {what} in these photos.") from exc
 
 
-async def _read(provider, paths: list[Path], garment: str) -> dict:
-    return await _explained(measure_read.read_measurements(provider, paths, garment), "measurements", provider)
+async def _read(provider, paths: list[Path], garment: str, *, conversation_id: str | None = None) -> dict:
+    return await _explained(
+        measure_read.read_measurements(provider, paths, garment, conversation_id=conversation_id),
+        "measurements",
+        provider,
+    )
 
 
 async def _read_size_tag(provider, paths: list[Path]) -> dict:
@@ -155,7 +159,7 @@ async def read_saved_measurements(conv_id: str, body: ReadSavedRequest):
     provider = await run_worker_db_step(_provider, body.garment)
     filenames = await in_worker_session(_photo_filenames, conv_id)
     paths = await asyncio.to_thread(photo_store().local_paths, filenames)
-    return await _read(provider, paths, body.garment)
+    return await _read(provider, paths, body.garment, conversation_id=conv_id)
 
 
 @router.post(
@@ -200,7 +204,7 @@ async def read_hosted_saved_measurements(conv_id: str, body: ReadSavedRequest, r
     token = request.headers["authorization"].partition(" ")[2]
     with tempfile.TemporaryDirectory(prefix="measure-saved-") as workdir:
         paths = await _download_hosted_photos(workdir, keys, token, request.state.seller.user_id)
-        return await _read(provider, paths, body.garment)
+        return await _read(provider, paths, body.garment, conversation_id=conv_id)
 
 
 @hosted_router.post(

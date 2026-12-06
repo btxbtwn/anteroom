@@ -126,16 +126,16 @@ async def _one(
 
     served, mime_type = await run_db(_read_photo, conv_id, photo_id, reviewed_version, scheduled_confirmed_at)
     data = await asyncio.to_thread(photo_store().read, served)
-    charged, charged_period = await run_db(subscriptions.reserve_photo_credit, conv_id, photo_id, options)
+    charge = await run_db(subscriptions.reserve_photo_credit, conv_id, photo_id, options)
     try:
         result = await photoroom.edit(data, options)
     except Exception:
         # Only refund provider/network errors; client disconnect (CancelledError) after
         # dispatching to Photoroom can still incur provider billing.
-        if charged > 0:
+        if charge is not None:
             try:
                 await asyncio.shield(
-                    run_db(subscriptions.refund_photo_credit, conv_id, photo_id, charged, charged_period)
+                    run_db(subscriptions.refund_photo_credit, conv_id, photo_id, charge)
                 )
             except Exception:  # noqa: BLE001 - refund failure must not mask the primary error
                 log.warning("Could not refund AI Studio credits for photo %s", photo_id)

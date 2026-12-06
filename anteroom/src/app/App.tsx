@@ -110,15 +110,20 @@ export function App() {
   const clearListingWorkspace = (id: string) => dispatchOpenListing({ type: "clear", id });
   const shellView = selectedConvId || !runtime.views.has("assistant") ? "listings" : "assistant";
   const launchView = !selectedConvId && runtime.views.has("home") ? "home" : shellView;
+  const requestedSettings = new URLSearchParams(window.location.search).get("settings");
+  const linkedSettingsSection = runtime.hosted && runtime.views.has("settings") && !selectedConvId
+    && (requestedSettings === "notifications" || requestedSettings === "connections") ? requestedSettings : null;
   const [activeView, setActiveView] = useState<WorkspaceView>(() =>
     runtime.hosted && runtime.views.has("analytics") && new URLSearchParams(window.location.search).has("oauth_state_id")
-      ? "analytics" : launchView,
+      ? "analytics" : linkedSettingsSection ? "settings" : launchView,
   );
   /** Where Analytics, Settings and the rest return: the most recent inventory or Assistant view. */
   const shell = useRef<"listings" | "assistant">(shellView);
   const viewBeforeSettings = useRef<WorkspaceView>(launchView);
   const [pickedThreadId, setPickedThreadId] = useState<string | null>(null);
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(DEFAULT_SETTINGS_SECTION);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(
+    linkedSettingsSection ?? DEFAULT_SETTINGS_SECTION,
+  );
   const [settingsTargetId, setSettingsTargetId] = useState<string | null>(null);
   /** Settings → Connections → Import from this marketplace, shown in place of Connections. */
   const [settingsImport, setSettingsImport] = useState<ImportMarketplace | null>(null);

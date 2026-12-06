@@ -1,7 +1,7 @@
 /** T3 Code-style settings categories for Anteroom. */
 import type { ImportMarketplace } from "../api/inventoryImport";
 
-export type SettingsSectionId = "general" | "usage" | "listings" | "assistant" | "providers" | "connections" | "agents" | "data" | "logs" | "experimental" | "help";
+export type SettingsSectionId = "general" | "usage" | "listings" | "assistant" | "providers" | "connections" | "notifications" | "agents" | "data" | "logs" | "experimental" | "help";
 
 export type SettingsNavItem = {
   id: SettingsSectionId;
@@ -27,6 +27,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: "assistant", label: "Assistant" },
   { id: "providers", label: "Providers" },
   { id: "connections", label: "Connections" },
+  { id: "notifications", label: "Notifications" },
   { id: "agents", label: "Agents" },
   { id: "data", label: "Data" },
   { id: "logs", label: "Logs" },
@@ -41,6 +42,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsSectionId, string>
   assistant: "Assistant",
   providers: "Providers",
   connections: "Connections",
+  notifications: "Notifications",
   agents: "Agents",
   data: "Data",
   logs: "Logs",
@@ -51,7 +53,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsSectionId, string>
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "general";
 
 /** Sections the web app has; the others need the Mac. */
-export const HOSTED_SETTINGS_SECTIONS: readonly SettingsSectionId[] = ["general", "usage", "listings", "providers", "connections", "agents", "experimental", "help"];
+export const HOSTED_SETTINGS_SECTIONS: readonly SettingsSectionId[] = ["general", "usage", "listings", "providers", "connections", "notifications", "agents", "experimental", "help"];
 
 /** Sections the hosted web app offers; managed AI handles the model automatically so Providers is hidden. */
 export function hostedSettingsSections(managedAI = false): readonly SettingsSectionId[] {
@@ -84,6 +86,7 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false, chrom
       (item.section === "general" && item.id !== "setup-guide") ||
       item.section === "usage" ||
       item.section === "listings" ||
+      item.section === "notifications" ||
       item.section === "agents" ||
       item.section === "experimental" ||
       item.section === "help" ||
@@ -94,8 +97,10 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false, chrom
 }
 
 export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
+  { id: "seller-email-alerts", title: "Seller email alerts", section: "notifications", targetId: "seller-email-alerts",
+    searchTerms: ["email", "notifications", "sales", "outstanding", "needs attention", "digest", "unsubscribe"] },
   { id: "subscription-plan", title: "Plan & Smart Credits", section: "usage", targetId: "subscription-plan",
-    searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "starter", "pro", "business"] },
+    searchTerms: ["plan", "subscription", "tier", "credits", "smart credits", "upgrade", "free", "lister", "growth", "pro", "business"] },
   { id: "managed-usage", title: "Metered usage", section: "usage", targetId: "managed-usage",
     searchTerms: ["cost", "billing", "OpenRouter", "Photoroom"] },
   { id: "listing-quality", title: "Help improve listings", section: "listings", targetId: "listing-quality",

@@ -6,6 +6,38 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1444 — 2026-12-06
+
+- Trim repository agent instructions and remove redundant per-component notes without changing app behavior.
+
+## 0.1.1443 — 2026-12-06
+
+- Preview updated plans and Smart Credit allowances in Settings → Usage. Every paid plan includes unlimited manual and bulk cross-listing.
+
+## 0.1.1442 — 2026-12-06
+
+- Get optional email alerts for sales, sold items still listed, marketplace sign-ins, and Auto-Relist problems. Choose instant alerts or a daily digest and preview your email in Settings → Notifications on the web and iPhone.
+
+## 0.1.1441 — 2026-12-06
+
+- Reject malformed non-finite numbers cleanly on the desktop API and require strict boolean confirmation on direct marketplace actions.
+
+## 0.1.1440 — 2026-12-06
+
+- Add opt-in GitHub Merge Queue support behind `MERGE_QUEUE_ENABLED` for eligible organization repositories (kept off on `btxbtwn/anteroom`).
+
+## 0.1.1439 — 2026-12-06
+
+- Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
+
+## 0.1.1438 — 2026-12-06
+
+- Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
+
+## 0.1.1437 — 2026-12-06
+
+- The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat, the business assistant and the automations it drafts can only use a SKU you typed yourself.
+
 ## 0.1.1436 — 2026-12-05
 
 - Flag a mismatched General size when a numeric women’s jeans tag is recorded.

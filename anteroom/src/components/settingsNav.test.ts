@@ -32,7 +32,7 @@ describe("searchSettings", () => {
 
   it("only points at real sections", () => {
     for (const item of SETTINGS_SEARCH_ITEMS) expect(isSettingsSectionId(item.section)).toBe(true);
-    expect(SETTINGS_NAV_ITEMS.map((item) => item.id)).toEqual(["general", "usage", "listings", "assistant", "providers", "connections", "agents", "data", "logs", "experimental", "help"]);
+    expect(SETTINGS_NAV_ITEMS.map((item) => item.id)).toEqual(["general", "usage", "listings", "assistant", "providers", "connections", "notifications", "agents", "data", "logs", "experimental", "help"]);
     expect(searchSettings("mcp").map((item) => item.id)).toEqual(["agent-cli"]);
     expect(searchSettings("claude desktop").map((item) => item.id)).toEqual(["agent-cli"]);
     expect(searchSettings("vendoo")).toContainEqual(expect.objectContaining({section: "experimental", targetId: "listing-mode"}));

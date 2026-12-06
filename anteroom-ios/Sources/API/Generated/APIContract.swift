@@ -1778,6 +1778,75 @@ struct ReportLine: Codable, Hashable, Sendable {
     }
 }
 
+struct SellerEmailPreferences: Codable, Hashable, Sendable {
+    var enabled: Bool = false
+    var kinds: [String: String]?
+    /// One of: html, plain.
+    var format: String = "html"
+    var includeSku: Bool = false
+    var includePrices: Bool = false
+    var includeMarketplaceStatus: Bool = false
+    var digestHour: Int = 8
+    var timezone: String?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, kinds, format, timezone
+        case includeSku = "include_sku"
+        case includePrices = "include_prices"
+        case includeMarketplaceStatus = "include_marketplace_status"
+        case digestHour = "digest_hour"
+    }
+}
+
+extension SellerEmailPreferences {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        kinds = try values.decodeIfPresent([String: String].self, forKey: .kinds)
+        format = try values.decodeIfPresent(String.self, forKey: .format) ?? "html"
+        includeSku = try values.decodeIfPresent(Bool.self, forKey: .includeSku) ?? false
+        includePrices = try values.decodeIfPresent(Bool.self, forKey: .includePrices) ?? false
+        includeMarketplaceStatus = try values.decodeIfPresent(Bool.self, forKey: .includeMarketplaceStatus) ?? false
+        digestHour = try values.decodeIfPresent(Int.self, forKey: .digestHour) ?? 8
+        timezone = try values.decodeIfPresent(String.self, forKey: .timezone)
+    }
+}
+
+struct SellerEmailPreview: Codable, Hashable, Sendable {
+    var subject: String
+    var text: String
+    var html: String?
+}
+
+struct SellerEmailPreviewInput: Codable, Hashable, Sendable {
+    var preferences: SellerEmailPreferences
+    /// One of: item_sold, still_listed, expired_session, relist_gap, daily_digest.
+    var example: String = "item_sold"
+}
+
+extension SellerEmailPreviewInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        preferences = try values.decode(SellerEmailPreferences.self, forKey: .preferences)
+        example = try values.decodeIfPresent(String.self, forKey: .example) ?? "item_sold"
+    }
+}
+
+struct SellerEmailSettings: Codable, Hashable, Sendable {
+    var preferences: SellerEmailPreferences
+    var recipient: String?
+    var sendingAvailable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case preferences, recipient
+        case sendingAvailable = "sending_available"
+    }
+}
+
+struct SellerEmailTestResult: Codable, Hashable, Sendable {
+    var accepted: Bool
+}
+
 /// Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.
 struct SignedPhotoUrlResponse: Codable, Hashable, Sendable {
     var url: String

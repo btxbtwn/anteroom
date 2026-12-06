@@ -338,6 +338,34 @@ this increment; draft data lives in Postgres. The API dependency refuses local
 SQLite if the cloud database is missing.
 
 
+## Seller email alerts
+
+Seller alert delivery is off unless a seller opts in under Settings → Notifications.
+The hosted worker checks due accounts for sales and listing alerts. The hosted
+web process handles settings, test emails and signed one-click unsubscribe. Local
+mode and sandboxes disable Resend delivery.
+
+Enable delivery by configuring these variables on the hosted app so both
+process roles receive them. Seller alerts use the same Resend API key as
+operator email. Set the seller From address on a domain that key can send
+from. The seller limit defaults to zero and covers test emails and automatic
+alerts. Choose a limit that leaves room within the shared Resend quota for
+operator and account email.
+
+- `ANTEROOM_RESEND_API_KEY`
+- `ANTEROOM_SELLER_EMAIL_FROM` (for example `Anteroom <alerts@myanteroom.com>`)
+- `ANTEROOM_SELLER_EMAIL_REPLY_TO` (optional)
+- `ANTEROOM_SELLER_EMAIL_DAILY_LIMIT` (rolling 24-hour maximum)
+- `ANTEROOM_SELLER_EMAIL_UNSUBSCRIBE_SECRET` (at least 32 random bytes, shared across hosted processes)
+
+The seller-scoped `anteroom_private.seller_email_address()` function must be
+owned by a role that can read `auth.users.email` and `email_confirmed_at`. Check
+on a throwaway hosted account with a verified address. On staging, set a small
+daily limit and use **Send test email** to verify receipt, DKIM and the one-click
+unsubscribe headers before enabling a production budget. Set the daily limit to zero to pause delivery. Anteroom
+stores event references and send outcomes and omits message bodies and
+destinations from its delivery records.
+
 ## Private draft photos and General fields
 
 Apply the canonical Alembic head before deploying. Revision `c25ff7e26196`
@@ -479,7 +507,13 @@ anteroom api request GET /api/operator/usage --query format=csv
 
 ### Subscription tiers & Smart Credits
 
-Hosted accounts default to the **Free** tier (10 distinct items listed/month, 50 Smart Credits/month) unless assigned a paid or internal tier in `seller_plans` or matched by `ANTEROOM_UNLIMITED_EMAILS` (comma-separated emails; defaults to the two approved owner accounts). Local desktop accounts are never metered or limited.
+Hosted accounts default to the **Free** tier (10 distinct items listed/month, 25 one-time starter Smart Credits) unless assigned a paid or internal tier in `seller_plans` or matched by `ANTEROOM_UNLIMITED_EMAILS` (comma-separated emails; defaults to the two approved owner accounts). Local desktop accounts are never metered or limited.
+
+All paid tiers include unlimited new items and cross-listing, plus core post-sale auto-delist and quantity sync. Monthly Smart Credit allowances are 50 for Lister, 400 for Growth, 900 for Pro, and 1,400 for Business. Growth uses the existing `starter` plan ID. Pro ($59.99/mo) and Business ($99.99/mo) also include marketplace growth automations (sharing, auto-offers, auto-relist/eBay auto-recreate, scheduled automations), Plaid expense sync, and MCP access.
+
+The revised starter balance includes only Free-plan credits recorded after the ledger upgrade. It carries across months and plan changes. Refunds go back to the balance charged for the original action.
+
+Yardstick measurement reads meter 4 Smart Credits (only when a yardstick photo is detected, refunded on failure) and standalone price-drop comp refreshes meter 2 Smart Credits (refunded on failure or empty results).
 
 **Enforcement status:** Tier visibility, operator plan assignments (`seller_plans`), and monthly usage/refund metering (`plan_usage_events`) are active, while **cap enforcement is OFF by default** (`PLAN_LIMITS_ENFORCED = False` in `anteroom/server/anteroom/services/subscriptions.py`) across hosted web, iPhone/API, MCP, and background processing. No seller is blocked with HTTP `402` while enforcement is off, and there is no live environment flag to flip caps on without a release.
 
@@ -497,7 +531,7 @@ Operators (`ANTEROOM_OPERATOR_USER_ID`) can inspect and assign plans:
 curl -sS -H "Authorization: Bearer <operator-access-token>" \
   "https://api.myanteroom.com/api/operator/plans"
 
-# Assign a seller to a tier (free, lister, starter, pro, business, unlimited)
+# Assign a seller to a tier (free, lister, starter [Growth], pro, business, unlimited)
 curl -sS -X PUT -H "Authorization: Bearer <operator-access-token>" \
   -H "Content-Type: application/json" \
   -d '{"plan_id":"pro","billing_interval":"monthly","note":"Beta subscriber"}' \

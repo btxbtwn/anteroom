@@ -505,6 +505,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "or release seller-field locks with unlock_fields so generate_listings can "
                 "write those fields again. Any field set in fields is recorded in seller_fields "
                 "and kept by generation unless also listed in unlock_fields. "
+                "Set sku (or a marketplace SKU) only to a value the seller gave; never make one up. "
                 "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
                 "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
                 + mcp_catalog_tools.WRITE_GUIDANCE
@@ -786,6 +787,12 @@ def _handle_single(
             return _rpc_error(msg_id, -32602, f"Unknown tool: {name}"), None
         if not _tool_allowed(name, permissions):
             return _rpc_result(msg_id, _tool_error_result(_refusal(name, permissions))), None
+        from anteroom.services import subscriptions
+
+        try:
+            subscriptions.require_feature(db, "mcp_access")
+        except subscriptions.PlanLimitError as exc:
+            return _rpc_result(msg_id, _tool_error_result(str(exc.detail))), None
         try:
             result_data = _dispatch_tool(
                 db,

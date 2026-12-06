@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from anteroom.services.photo_edits import PhotoEdits
 from anteroom.services.photoroom import MAX_BATCH, StudioOptions
+from anteroom.services.seller_email_preferences import EmailAlertKind, SellerEmailPreferences
 
 # (method, path) of every operation in the shared contract, in the hosted
 # app's path spelling. The desktop app serves the same ones (except
@@ -82,12 +83,20 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/home/attention/restore"),
     ("get", "/api/settings/formulas"),
     ("put", "/api/settings/formulas"),
+    ("get", "/api/settings/email-alerts"),
+    ("put", "/api/settings/email-alerts"),
+    ("post", "/api/settings/email-alerts/preview"),
+    ("post", "/api/settings/email-alerts/test"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
     ("get", "/api/cloud-sessions"),
     ("post", "/api/cloud-sessions/{marketplace}/verify"),
     ("delete", "/api/cloud-sessions/{marketplace}"),
+    ("get", "/api/settings/email-alerts"),
+    ("put", "/api/settings/email-alerts"),
+    ("post", "/api/settings/email-alerts/preview"),
+    ("post", "/api/settings/email-alerts/test"),
     ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
     ("get", "/api/photos/{photo_id}"),
     ("get", "/api/photos/{photo_id}/thumb"),
@@ -97,6 +106,27 @@ HOSTED_ONLY_OPERATIONS = {
 class ContractModel(BaseModel):
     # A docstring under a field becomes its description, and a doc comment in both clients.
     model_config = ConfigDict(use_attribute_docstrings=True)
+
+
+class SellerEmailSettings(ContractModel):
+    preferences: SellerEmailPreferences
+    recipient: str | None
+    sending_available: bool
+
+
+class SellerEmailPreviewInput(ContractModel):
+    preferences: SellerEmailPreferences
+    example: EmailAlertKind = "item_sold"
+
+
+class SellerEmailPreview(ContractModel):
+    subject: str
+    text: str
+    html: str | None
+
+
+class SellerEmailTestResult(ContractModel):
+    accepted: bool
 
 
 class MarketplaceCloudStatus(ContractModel):
