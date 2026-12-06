@@ -433,8 +433,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # Memory, children and runner queues once a minute, for #2358.
         stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
-        if app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
-            # Open draft and assistant streams wait for Postgres to announce new progress.
+        if database_engine.dialect.name == 'postgresql':
+            # Postgres announces queued tasks to the draft worker, and their progress to open streams.
             task_signals.start(database_engine.url)
         stop_database_watch = None
         if alerting and app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
@@ -822,7 +822,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         body = {
             "status": "ok", "version": app_version(), "service": "anteroom-hosted",
             "role": app.state.process_role, "background_worker": running,
-            # Whether open streams hear about new progress, or read on a timer meanwhile.
+            # Whether this process hears about queued tasks and progress, or reads on a timer meanwhile.
             "progress_listener": task_signals.health(),
         }
         if app.state.background_worker_enabled and worker is not None and worker.done():

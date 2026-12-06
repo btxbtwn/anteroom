@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.sourcing import SourceBox
+from anteroom.services.sku_guard import typed_verbatim
 
 CHANGES_FENCE = "```changes"
 # Listings one proposal may touch.
@@ -63,7 +64,7 @@ def split_reply(reply: str) -> tuple[str, str | None]:
     return reply[:at], (block if end < 0 else block[:end]).strip()
 
 
-def propose(db: Session, block: str) -> dict[str, Any] | None:
+def propose(db: Session, block: str, question: str) -> dict[str, Any] | None:
     """The proposal a changes block asks for, or None when nothing in it can be applied.
 
     Entries naming a listing Studio does not hold, fields it may not set, and
@@ -113,6 +114,9 @@ def propose(db: Session, block: str) -> dict[str, Any] | None:
                 for field in FIELDS if field in values and field != "box"
                 for value in [_wanted(field, values[field])] if value is not None
             }
+            # A SKU is the seller's: only one they typed can be proposed.
+            if "sku" in to_set and not typed_verbatim(str(to_set["sku"]), question):
+                del to_set["sku"]
             fields = _differences(listing, saved_as(listing, to_set)) if to_set else []
             if not fields:
                 to_set = {}
