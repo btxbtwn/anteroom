@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1445 — 2026-12-06
+
+- Keep listing dropdowns in view when their fields receive focus.
+
 ## 0.1.1444 — 2026-12-06
 
 - Trim repository agent instructions and remove redundant per-component notes without changing app behavior.
