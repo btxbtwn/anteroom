@@ -193,7 +193,7 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine
     listings_changed = select(SellerChange.changed_at).where(
         SellerChange.user_id == BOB, SellerChange.topic == 'listings',
     )
-    with SellerDatabaseSession(user_id=BOB, bind=engine) as db:
+    with Session(engine) as db:
         draft_id = db.get(BackgroundTask, interrupted_id).conversation_id
         db.get(Conversation, draft_id).status = 'in_progress'
         db.commit()
