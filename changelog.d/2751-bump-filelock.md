@@ -1,0 +1,1 @@
+- Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
