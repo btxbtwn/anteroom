@@ -1,1 +1,0 @@
-- Reject malformed non-finite numbers cleanly on the desktop API and require strict boolean confirmation on direct marketplace actions.

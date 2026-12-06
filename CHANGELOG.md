@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1441 — 2026-12-06
+
+- Reject malformed non-finite numbers cleanly on the desktop API and require strict boolean confirmation on direct marketplace actions.
+
 ## 0.1.1440 — 2026-12-06
 
 - Add opt-in GitHub Merge Queue support behind `MERGE_QUEUE_ENABLED` for eligible organization repositories (kept off on `btxbtwn/anteroom`).
