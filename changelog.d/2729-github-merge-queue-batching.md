@@ -1,0 +1,1 @@
+- Add opt-in GitHub Merge Queue support behind `MERGE_QUEUE_ENABLED` for eligible organization repositories (kept off on `btxbtwn/anteroom`).

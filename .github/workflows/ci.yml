@@ -68,6 +68,7 @@ jobs:
           FULL_VERIFICATION: ${{ inputs.full_verification }}
           # Set on the auto_merge_enabled event and on pushes to a queued PR.
           QUEUED: ${{ github.event.pull_request.auto_merge != null }}
+          MERGE_QUEUE_ENABLED: ${{ vars.MERGE_QUEUE_ENABLED }}
         run: |
           workflow=workflow_dispatch
           case "$GITHUB_EVENT_NAME" in
@@ -79,7 +80,7 @@ jobs:
           esac
           if [ "$FULL_VERIFICATION" = "true" ]; then base=""; fi
           queued=false
-          if [ "$QUEUED" = "true" ]; then queued=true; fi
+          if [ "$QUEUED" = "true" ] && [ "$MERGE_QUEUE_ENABLED" != "true" ]; then queued=true; fi
           python3 .github/scripts/changed-components.py --base "$base" --workflow "$workflow" --queued "$queued" >> "$GITHUB_OUTPUT"
 
   changelog:
@@ -768,9 +769,16 @@ jobs:
         working-directory: webhook-relay
 
   ci:
-    # Main's ruleset requires a check named CI. Only a full-stage run reports
-    # one; a quick-stage run's gate is "Quick checks" (see the changes job).
-    name: ${{ needs.changes.outputs.stage == 'quick' && 'Quick checks' || 'CI' }}
+    # Main's ruleset requires a check named CI. Without GitHub Merge Queue, only
+    # a full-stage run reports CI and quick-stage PR runs report "Quick checks".
+    # Only on an organization-owned repo with an active merge_queue rule on main
+    # blocking direct merges may vars.MERGE_QUEUE_ENABLED be set to 'true': in
+    # that mode quick-stage PR runs report CI to admit PRs into the queue and
+    # each queued entry runs full CI on its own merge_group event. Leave
+    # MERGE_QUEUE_ENABLED unset on user-owned repos (like btxbtwn/anteroom) or
+    # whenever no merge_queue rule is active, because setting the variable alone
+    # would let quick runs satisfy the required CI check for a direct merge.
+    name: ${{ (needs.changes.outputs.stage == 'quick' && vars.MERGE_QUEUE_ENABLED != 'true') && 'Quick checks' || 'CI' }}
     if: always()
     needs:
       - changes
