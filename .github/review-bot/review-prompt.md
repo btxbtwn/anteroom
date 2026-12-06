@@ -28,8 +28,7 @@ change; a diff alone is not enough to judge a change. Use
 ## What to return
 
 1. `findings`: problems in `increment.diff` that meet **AGENTS.md › Review
-   guidelines** (read that section first, and the AGENTS.md beside any
-   component you review). Before you report one, confirm it against the code:
+   guidelines** (read that section first). Before you report one, confirm it against the code:
    trace the path, name the input or state that breaks it. Drop anything you
    cannot confirm. Do not repeat a finding that is still listed in
    `open-findings.json`. An empty list is a good answer when the change is
