@@ -234,6 +234,12 @@ export function SearchableSelect({
           showClear={clearable && Boolean(value) && !disabled}
           disabled={disabled}
           maxLength={maxLength}
+          onFocus={(event) => {
+            const input = event.currentTarget;
+            const { top, bottom } = input.getBoundingClientRect();
+            // WebKit can focus the input without scrolling its form pane.
+            if (top < 0 || bottom > window.innerHeight) input.scrollIntoView({ block: "nearest" });
+          }}
           aria-invalid={unavailable || undefined}
           aria-describedby={unavailable ? `${id}-unavailable` : undefined}
         />

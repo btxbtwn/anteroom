@@ -1,0 +1,1 @@
+- Keep listing dropdowns in view when their fields receive focus.

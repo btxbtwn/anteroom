@@ -130,7 +130,11 @@ export async function openListing(page: Page, phone: boolean, title: string, exp
     await showStatusTab(page, tab);
     if (await link.waitFor({ timeout: index === tabs.length - 1 ? 15_000 : 3_000 }).then(() => true, () => false)) break;
   }
+  const id = new URL(await link.getAttribute("href") ?? "", page.url()).searchParams.get("listing");
+  if (!id) throw new Error(`Inventory link has no listing ID: ${title}`);
   await link.click();
+  // General can mount before the saved values and dropdown choices arrive.
+  await expect(page.locator(`[data-loaded-listing="${id}"]`)).toBeAttached();
 }
 
 /**

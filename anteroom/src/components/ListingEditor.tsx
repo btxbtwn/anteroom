@@ -365,6 +365,7 @@ export function ListingEditor({
           <StructuredEditor
             convId={convId}
             listing={listing}
+            listingLoaded={Boolean(data)}
             revisionId={data?.current_revision_id}
             tab={reviewTab === "forms" && editTab !== "general" ? editTab : "general"}
             generating={generating}
@@ -548,6 +549,7 @@ const NO_AGENT_LOCKS: string[] = [];
 export function StructuredEditor({
   convId,
   listing,
+  listingLoaded = false,
   revisionId,
   tab,
   generating = false,
@@ -563,6 +565,7 @@ export function StructuredEditor({
 }: {
   convId: string;
   listing: ListingData;
+  listingLoaded?: boolean;
   revisionId?: string | null;
   tab: string;
   generating?: boolean;
@@ -1322,6 +1325,7 @@ export function StructuredEditor({
   return (
     // Keyed by tab so switching marketplaces rebuilds the form instead of reusing rows.
     <fieldset ref={formRef} key={tab} disabled={disabled} aria-busy={disabled || undefined}
+      data-loaded-listing={tab === "general" && !inventoryOnly && listingLoaded && forms && !formsQuery.isPlaceholderData && dropdownOptions ? convId : undefined}
       aria-label={inventoryLabels ? "Inventory details" : `${marketplaceName(tab)} listing fields`} className="@container flex min-w-0 flex-col border-0 p-0">
       {showReload && <div className="flex justify-end py-2">
         <Button size="xs" variant="ghost" disabled={disabled || saving || hasDrafts || !revisionId || reloadFields.isPending || autoReloadingMarket !== null}
