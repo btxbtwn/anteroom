@@ -3,6 +3,7 @@ import asyncio
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 from alembic import command
@@ -193,11 +194,19 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine
     listings_changed = select(SellerChange.changed_at).where(
         SellerChange.user_id == BOB, SellerChange.topic == 'listings',
     )
-    with SellerDatabaseSession(user_id=BOB, bind=engine) as db:
-        draft_id = db.get(BackgroundTask, interrupted_id).conversation_id
-        db.get(Conversation, draft_id).status = 'in_progress'
+    # The schema is still at an old revision, so row security for seller tables
+    # added since is not installed yet; prepare the task as the owner, as running_task does.
+    changed_before = datetime(2026, 1, 1, tzinfo=UTC)
+    with Session(engine) as db:
+        draft_id = db.scalar(select(BackgroundTask.conversation_id).where(
+            BackgroundTask.id == interrupted_id, BackgroundTask.user_id == BOB,
+        ))
+        draft = db.scalar(select(Conversation).where(Conversation.id == draft_id, Conversation.user_id == BOB))
+        assert draft is not None
+        draft.status = 'in_progress'
+        db.add(SellerChange(user_id=BOB, topic='listings', changed_at=changed_before))
         db.commit()
-        changed_before = db.scalar(listings_changed)
+        assert db.scalar(listings_changed) == changed_before
 
     schema_migrations.ensure_schema(engine)
     monkeypatch.setattr(task_signals, 'FALLBACK_S', 30.0)
