@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1439 — 2026-12-06
+
+- Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
+
 ## 0.1.1438 — 2026-12-06
 
 - Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
