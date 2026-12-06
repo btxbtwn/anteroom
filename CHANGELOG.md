@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1440 — 2026-12-06
+
+- Add opt-in GitHub Merge Queue support behind `MERGE_QUEUE_ENABLED` for eligible organization repositories (kept off on `btxbtwn/anteroom`).
+
 ## 0.1.1439 — 2026-12-06
 
 - Bump `filelock` to `>=4.3.0` to address security advisories reported by `pip-audit`.
