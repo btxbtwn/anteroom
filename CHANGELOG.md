@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1438 — 2026-12-06
+
+- Anteroom on the web no longer asks its database for new work several times a second while nothing is waiting. Drafts and assistant answers still start right away.
+
 ## 0.1.1437 — 2026-12-06
 
 - The listing assistant never makes up a SKU. Generating, regenerating, filling empty fields and chat keep every SKU you or an import saved, including marketplace SKUs you left blank. Chat, the business assistant and the automations it drafts can only use a SKU you typed yourself.
