@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1451 — 2026-12-07
+
+- Scheduled drafts and Auto-Relist rules now wait cleanly while the Chrome extension is disconnected—without failing scheduled drafts or burning Auto-Relist daily caps and backoffs—and resume automatically once Chrome reconnects.
+- Mixed multi-channel scheduled drafts publish ready API/Cloud channels while deferring disconnected Bridge channels, and on reconnect select only the never-attempted scheduled channels (at most once each, with the original revision and selection) while leaving already-listed and excluded channels untouched.
+- Reconnecting the Chrome extension on Mac or the web now immediately checks unconfirmed removals, retries eligible post-sale delists and quantity/Mercari relist syncs, and catches up on due scheduled drafts, Auto-Relist rules, sale checks, and promotion rounds.
+
 ## 0.1.1450 — 2026-12-07
 
 - Auto-Relist checks for stale listings every 30 minutes instead of every 5, skips a marketplace while its Chrome, cloud session or eBay connection is not available, and Auto-Relist and offer rules stop re-reading your whole shop when nothing changed, so the hosted service uses far less database traffic while idle.
