@@ -1,5 +1,6 @@
 """The seller's Anteroom tab relays marketplace commands to their Chrome and posts back replies."""
 import asyncio
+import os
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
@@ -48,6 +49,17 @@ def _pinned(*, claim_route: bool):
     return Response(status_code=409, headers={'fly-replay': f'instance={instance}'})
 
 
+def _maybe_schedule_reconnect(relay, capabilities: set[str]) -> None:
+    if os.environ.get('ANTEROOM_BACKGROUND_WORKER') != '1':
+        return
+    context = current()
+    if context is None:
+        return
+    from anteroom.services import extension_reconnect
+
+    extension_reconnect.schedule_hosted_reconnect(context.seller_id, frozenset(capabilities), relay=relay)
+
+
 @router.get('/next')
 async def next_command(capabilities: str = Query('', max_length=400)):
     """The next command for this seller's Chrome. Waits up to 20 seconds; 204 when there is none."""
@@ -55,7 +67,9 @@ async def next_command(capabilities: str = Query('', max_length=400)):
         return pinned
     if process_handoff.draining():
         return Response(status_code=204)
-    message = await _relay().next_message({item for item in capabilities.split(',') if item}, WAIT_S)
+    caps = {item for item in capabilities.split(',') if item}
+    relay = _relay()
+    message = await relay.next_message(caps, WAIT_S, on_reconnect=lambda: _maybe_schedule_reconnect(relay, caps))
     return message if message is not None else Response(status_code=204)
 
 
@@ -73,7 +87,10 @@ async def heartbeat(body: Heartbeat):
     """A connected tab remains present while Chrome is busy answering a long command."""
     if pinned := await asyncio.to_thread(_pinned, claim_route=True):
         return pinned
-    _relay().note_seen(set(body.capabilities))
+    caps: set[str] = {str(item) for item in body.capabilities}
+    relay = _relay()
+    if relay.note_seen(caps):
+        _maybe_schedule_reconnect(relay, caps)
     return {'ok': True}
 
 

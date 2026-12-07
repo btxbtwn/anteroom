@@ -716,37 +716,69 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
             elif not targets:
                 text = "Nothing was delisted: it was listed again elsewhere after the sale. Check it on the item."
             else:
+                from anteroom.services import cloud_sessions
+                from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
+
+                def _cloud_ready(target_names: tuple[str, ...] = tuple(targets)) -> set[str]:
+                    with session_factory() as db:
+                        return {
+                            name for name in target_names
+                            if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name, db)
+                        }
+
+                cloud_ready = await asyncio.to_thread(_cloud_ready)
+                server_side = {
+                    name: item for name, item in targets.items()
+                    if name not in BROWSER_MARKETPLACES or name in cloud_ready
+                }
+                chrome_only = {
+                    name: item for name, item in targets.items()
+                    if name in BROWSER_MARKETPLACES and name not in cloud_ready
+                }
                 names = list(targets)
-                try:
-                    result = await delist(conv_id, names, confirm=True, expected=targets, sale_id=sale_id)
-                except DelistError as exc:
-                    text = f"Couldn't delist it elsewhere: {exc}. You can delist it from the item."
-                    failed_map = {name: {"state": "failed", "error": str(exc)} for name in names}
-                    with session_factory() as db:
-                        sale_quantity_sync.record_delist_outcomes(
-                            db,
-                            sale_ids=groups[conv_id],
-                            conv_id=conv_id,
-                            live_targets=dict(targets),
-                            result=failed_map,
-                        )
+                combined_result: dict[str, dict] = {}
+                last_error: str | None = None
+                for group in (server_side, chrome_only):
+                    if not group:
+                        continue
+                    group_names = list(group)
+                    try:
+                        group_res = await delist(conv_id, group_names, confirm=True, expected=group, sale_id=sale_id)
+                    except DelistError as exc:
+                        last_error = str(exc)
+                        failed_map = {name: {"state": "failed", "error": str(exc)} for name in group_names}
+                        with session_factory() as db:
+                            sale_quantity_sync.record_delist_outcomes(
+                                db,
+                                sale_ids=groups[conv_id],
+                                conv_id=conv_id,
+                                live_targets=dict(group),
+                                result=failed_map,
+                            )
+                        combined_result.update(failed_map)
+                    else:
+                        with session_factory() as db:
+                            sale_quantity_sync.record_delist_outcomes(
+                                db,
+                                sale_ids=groups[conv_id],
+                                conv_id=conv_id,
+                                live_targets=dict(group),
+                                result=group_res,
+                            )
+                        for name in group_names:
+                            if name in group_res:
+                                combined_result[name] = group_res[name]
+                failed = {
+                    name: str((combined_result.get(name) or {}).get("error") or "The marketplace did not confirm the delete.")
+                    for name in names
+                    if (combined_result.get(name) or {}).get("state") == "failed"
+                }
+                done = [name for name in names if (combined_result.get(name) or {}).get("state") == "deleted"]
+                # A marketplace the delist stopped before is neither delisted nor failed.
+                stopped = [name for name in names if name not in failed and name not in done]
+                if not done and not stopped and last_error and len(failed) == len(names):
+                    text = f"Couldn't delist it elsewhere: {last_error}. You can delist it from the item."
                 else:
-                    with session_factory() as db:
-                        sale_quantity_sync.record_delist_outcomes(
-                            db,
-                            sale_ids=groups[conv_id],
-                            conv_id=conv_id,
-                            live_targets=dict(targets),
-                            result=result,
-                        )
-                    failed = {
-                        name: str((result.get(name) or {}).get("error") or "The marketplace did not confirm the delete.")
-                        for name in names
-                        if (result.get(name) or {}).get("state") == "failed"
-                    }
-                    done = [name for name in names if (result.get(name) or {}).get("state") == "deleted"]
-                    # A marketplace the delist stopped before is neither delisted nor failed.
-                    stopped = [name for name in names if name not in failed and name not in done]
                     text = _delist_sentence(done, failed, stopped)
         for sale_id in groups[conv_id]:
             notes[sale_id] = text

@@ -448,7 +448,7 @@ def _plan(marketplace: str, kind: str, record: dict, revision_id: str) -> list[s
 
 
 def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -> tuple[dict, list]:
-    from anteroom.services.extension_connection import marketplace_actions_refusal
+    from anteroom.services.extension_connection import is_chrome_disconnected_refusal, marketplace_actions_refusal
     from anteroom.services import activity
     from anteroom.services.streaming import active_generation
 
@@ -487,8 +487,9 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
             raise NativeMarketplaceError(400, str(exc)) from exc
     if active_generation(conv_id) or activity.running(conv_id):
         raise NativeMarketplaceError(409, "Wait for generation to finish.")
-    if marketplace not in API_MARKETPLACES and (refusal := marketplace_actions_refusal(marketplace)):
-        raise NativeMarketplaceError(409, refusal)
+    if marketplace not in API_MARKETPLACES and (refusal := marketplace_actions_refusal(marketplace, db=db)):
+        reason = "chrome_unavailable" if is_chrome_disconnected_refusal(refusal) else None
+        raise NativeMarketplaceError(409, refusal, reason=reason)
     if scheduled_media is None:
         photos, _ = _photos(db, conv_id, snapshot, marketplace)
     else:

@@ -1110,6 +1110,7 @@ async def retry_sync_event(
     delister=None,
     updater=None,
     relister=None,
+    skip_if_settled: bool = False,
 ) -> dict[str, Any]:
     """One-click retry for a failed or pending delist / quantity-adjust / Mercari-relist event."""
     from anteroom.services.sale_inventory import stock_after_sale
@@ -1118,7 +1119,7 @@ async def retry_sync_event(
 
     def _load() -> dict[str, Any]:
         with factory() as db:
-            row = db.get(SaleSyncEvent, event_id)
+            row = db.get(SaleSyncEvent, event_id, with_for_update=True)
             if row is None:
                 raise SaleSyncError("Sale sync event not found.", status_code=404)
             sale = db.get(MarketplaceSale, row.sale_id)
@@ -1133,9 +1134,12 @@ async def retry_sync_event(
             if not row_conv_id:
                 raise SaleSyncError("This sale is not linked to an Anteroom listing.", status_code=409)
 
+            if skip_if_settled and row.status in ("succeeded", "skipped"):
+                return {"already_settled": _event_out(row, order_status=sale.order_status)}
+
             was_pending = row.status == "pending"
             row = _reconcile_pending_sync_event(db, row)
-            if was_pending and row.status == "succeeded":
+            if (was_pending or skip_if_settled) and row.status in ("succeeded", "skipped"):
                 return {"already_settled": _event_out(row, order_status=sale.order_status)}
             if row.status == "pending" and row.action in ("mercari_relist", "adjust_quantity"):
                 raise SaleSyncError(
@@ -1326,3 +1330,89 @@ async def retry_sync_event(
             return _event_out(row, order_status=info["order_status"])
 
     return await asyncio.to_thread(_save)
+
+
+def _is_chrome_disconnect_error(error: str | None) -> bool:
+    if not error:
+        return False
+    lowered = str(error).strip().lower()
+    return "connect chrome" in lowered or "open anteroom in chrome" in lowered
+
+
+def _quantity_followup_enabled() -> bool:
+    from anteroom.services.mac_workspace import account_shown
+
+    return _auto_adjust_active(fresh=True) and not account_shown()
+
+
+async def retry_due_sync_events(
+    *,
+    session_factory=None,
+    chrome_reconnected: bool = False,
+) -> list[dict[str, Any]]:
+    """Automatically retry due post-sale quantity adjustments and Mercari single-qty relists.
+
+    Follows the same opt-in guards as ``sale_delist_followup``: both
+    **Delist the other marketplaces** and **Auto-adjust quantity** must be on,
+    only paid sales within the 14-day follow-up window are retried, pending
+    (unconfirmed) events are only reconciled read-only and never blindly resent,
+    and Mercari relists wait cleanly while Chrome is disconnected.
+    """
+    from anteroom.services.extension_connection import chrome_unavailable_for
+    from anteroom.services.sale_delist_followup import WINDOW
+
+    if not await asyncio.to_thread(_quantity_followup_enabled):
+        return []
+    factory = _session_factory(session_factory)
+
+    def _due_event_ids() -> list[str]:
+        now = _now()
+        since = now - WINDOW
+        with factory() as db:
+            rows = (
+                db.query(SaleSyncEvent, MarketplaceSale)
+                .join(MarketplaceSale, MarketplaceSale.id == SaleSyncEvent.sale_id)
+                .filter(
+                    MarketplaceSale.order_status.in_(PAID_STATUSES),
+                    func.coalesce(MarketplaceSale.sold_at, MarketplaceSale.received_at) >= since,
+                    SaleSyncEvent.action.in_(("adjust_quantity", "mercari_relist")),
+                    SaleSyncEvent.status.in_(("failed", "pending")),
+                )
+                .order_by(SaleSyncEvent.updated_at.asc())
+                .all()
+            )
+            due_ids: list[str] = []
+            for row, _sale in rows:
+                if row.status == "pending":
+                    # Settle finished jobs read-only; never blindly retry an in-flight write.
+                    row = _reconcile_pending_sync_event(db, row)
+                    if row.status != "failed":
+                        continue
+                if row.next_retry_at is None:
+                    continue
+                if row.action == "mercari_relist" and chrome_unavailable_for("mercari", db=db, allow_cloud=False):
+                    # Chrome is disconnected: wait without burning attempts or pushing backoff out.
+                    continue
+                immediate = (
+                    chrome_reconnected
+                    and row.action == "mercari_relist"
+                    and _is_chrome_disconnect_error(row.error)
+                )
+                if immediate or row.next_retry_at <= now:
+                    due_ids.append(row.id)
+            return due_ids
+
+    results: list[dict[str, Any]] = []
+    for event_id in await asyncio.to_thread(_due_event_ids):
+        if not await asyncio.to_thread(_quantity_followup_enabled):
+            break
+        try:
+            outcome = await retry_sync_event(event_id, session_factory=factory, skip_if_settled=True)
+        except SaleSyncError as exc:
+            log.info("Post-sale quantity sync retry skipped for event %s: %s", event_id, exc)
+            continue
+        except Exception:  # noqa: BLE001 - one failed retry must not stop the rest
+            log.exception("Post-sale quantity sync retry failed for event %s", event_id)
+            continue
+        results.append(outcome)
+    return results

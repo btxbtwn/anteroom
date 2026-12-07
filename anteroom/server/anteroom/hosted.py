@@ -561,6 +561,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 chrome_wait_connections.unwatch(database_engine)
             process_handoff.begin_draining()
             stopping.set()
+            from anteroom.services import extension_reconnect
+
+            await extension_reconnect.cancel_hosted_tasks()
 
             async def handoff_done():
                 try:

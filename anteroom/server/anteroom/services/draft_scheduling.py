@@ -776,6 +776,7 @@ def verified_scheduled_media(
     reason = "Scheduled draft changed after confirmation; review and reschedule before publishing."
     # Serialize verification with settlement and schedule changes for this draft.
     listing = db.get(Listing, conv_id, with_for_update=True, populate_existing=True)
+    allowed_markets = entry.get("dispatch_marketplaces") or entry["marketplaces"]
     if (
         listing is None or listing.scheduled_status != "publishing"
         or listing.scheduled_revision_id != entry["revision_id"]
@@ -784,6 +785,7 @@ def verified_scheduled_media(
         or listing.scheduled_confirmed_at != entry["scheduled_confirmed_at"]
         or listing.scheduled_ebay_ad_rate != entry.get("confirmed_ebay_ad_rate")
         or marketplace not in entry["marketplaces"]
+        or marketplace not in allowed_markets
     ):
         raise SchedulePublishError(reason, 409)
     photos, videos = _schedule_photos(db, conv_id), _schedule_videos(db, conv_id)
@@ -1349,16 +1351,129 @@ def list_publish_logs(db: Session, *, limit: int = 50) -> list[dict[str, Any]]:
     return [log_view(entry, title) for entry, title in rows]
 
 
-def has_due_or_abandoned_publishes(db: Session, moment: datetime) -> bool:
+def _is_chrome_disconnect_error(error: str | None) -> bool:
+    if not error:
+        return False
+    from anteroom.services.extension_connection import is_chrome_disconnected_refusal
+
+    text = str(error).strip()
+    if is_chrome_disconnected_refusal(text):
+        return True
+    lowered = text.lower()
+    return "connect chrome first" in lowered or "open anteroom in chrome" in lowered
+
+
+def _partition_scheduled_markets(
+    db: Session,
+    conv_id: str,
+    markets: list[str],
+    *,
+    confirmed_at: datetime | None = None,
+) -> tuple[list[str], list[str], list[str], list[str], dict[str, dict[str, Any]]]:
+    """Classify scheduled marketplaces into already-live, unsettled, already-attempted, and never-attempted targets."""
+    from anteroom.models.marketplace_listing import UNSETTLED_STATES
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services.marketplace_delist import DelistError, listings
+
+    records = MarketplaceListingRepo(db).for_conversation(conv_id)
+    try:
+        known = listings(db, conv_id)
+    except DelistError:
+        known = {}
+    already_live: list[str] = []
+    unsettled: list[str] = []
+    already_attempted: list[str] = []
+    remaining: list[str] = []
+    for market in markets:
+        rec = records.get(market) or {}
+        known_entry = known.get(market) or {}
+        if rec.get("state") in UNSETTLED_STATES or known_entry.get("state") == "deleting":
+            unsettled.append(market)
+        elif (
+            rec.get("state") in LIVE_PUBLISH_STATES
+            or (known_entry.get("listing_id") and known_entry.get("state") != "deleted")
+            or known_entry.get("sold_here")
+        ):
+            already_live.append(market)
+        elif confirmed_at is not None and _has_native_publish_job_since(db, conv_id, market, confirmed_at):
+            # Already attempted under this schedule confirmation (e.g. published then delisted by the seller):
+            # never auto-republish on a deferred reconnect pass.
+            already_attempted.append(market)
+        else:
+            remaining.append(market)
+    return already_live, unsettled, already_attempted, remaining, records
+
+
+def _has_native_publish_job_since(db: Session, conv_id: str, market: str, since: datetime) -> bool:
+    steps = (f"native_{market}_list", f"native_{market}_save_draft", f"native_{market}_publish")
+    return (
+        db.query(Job.id)
+        .filter(
+            Job.conversation_id == conv_id,
+            Job.current_step.in_(steps),
+            Job.created_at >= since,
+        )
+        .first()
+        is not None
+    )
+
+
+def _never_attempted_chrome_failed_markets(
+    db: Session,
+    row: Listing,
+    remaining: list[str],
+    records: dict[str, dict[str, Any]],
+) -> bool:
+    """True only when every remaining channel on a failed schedule never started due to Bridge disconnect."""
+    if not remaining or row.scheduled_confirmed_at is None or row.scheduled_publish_at is None:
+        return False
+    latest_log = (
+        db.query(ScheduledPublishLog)
+        .filter(
+            ScheduledPublishLog.conversation_id == row.conversation_id,
+            ScheduledPublishLog.revision_id == row.scheduled_revision_id,
+            ScheduledPublishLog.scheduled_for == row.scheduled_publish_at,
+            ScheduledPublishLog.status == "failed",
+        )
+        .order_by(ScheduledPublishLog.created_at.desc())
+        .first()
+    )
+    if latest_log is None:
+        return False
+    results = latest_log.results if isinstance(latest_log.results, dict) else {}
+    errors = results.get("errors") if isinstance(results.get("errors"), dict) else {}
+    for market in remaining:
+        if _has_native_publish_job_since(db, row.conversation_id, market, row.scheduled_confirmed_at):
+            return False
+        rec = records.get(market) or {}
+        if rec.get("job_id") or rec.get("state") == "failed":
+            return False
+        if errors:
+            if market not in errors or not _is_chrome_disconnect_error(errors.get(market)):
+                return False
+        else:
+            segments = [seg.strip() for seg in str(latest_log.error or "").split(";") if seg.strip()]
+            if not segments or not all(_is_chrome_disconnect_error(seg) for seg in segments):
+                return False
+    return True
+
+
+def has_due_or_abandoned_publishes(
+    db: Session,
+    moment: datetime,
+    *,
+    include_chrome_failed: bool = False,
+) -> bool:
     """Return True when any scheduled draft is due or an abandoned publishing claim needs recovery."""
     cutoff = _as_naive_utc(moment)
     abandoned_cutoff = cutoff - ABANDONED_PUBLISH_GRACE
+    statuses = ("scheduled", "failed") if include_chrome_failed else ("scheduled",)
     return (
         db.query(Listing.conversation_id)
         .filter(
             (
                 (Listing.ready_to_list.is_(True))
-                & (Listing.scheduled_status == "scheduled")
+                & (Listing.scheduled_status.in_(statuses))
                 & (Listing.scheduled_publish_at.isnot(None))
                 & (Listing.scheduled_publish_at <= cutoff)
                 & (Listing.scheduled_confirmed_at.isnot(None))
@@ -1374,90 +1489,198 @@ def has_due_or_abandoned_publishes(db: Session, moment: datetime) -> bool:
     )
 
 
-def _claim_due_drafts(db: Session, moment: datetime) -> list[dict[str, Any]]:
+def _claim_due_drafts(
+    db: Session,
+    moment: datetime,
+    *,
+    check_chrome: bool = False,
+    include_chrome_failed: bool = False,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """Atomically claim due drafts whose confirmation, revision, sold state, and content digest still match."""
-    candidates = (
-        db.query(Listing)
-        .filter(
-            Listing.ready_to_list.is_(True),
-            Listing.scheduled_status == "scheduled",
-            Listing.scheduled_confirmed_at.isnot(None),
-            Listing.scheduled_publish_at.isnot(None),
-            Listing.scheduled_publish_at <= moment,
-        )
-        .order_by(Listing.scheduled_publish_at.asc())
-        .limit(20)
-        .with_for_update(skip_locked=True)
-        .all()
-    )
+    from anteroom.services.extension_connection import chrome_unavailable_for
+
+    # Prioritize active ``scheduled`` rows ahead of ``failed`` Chrome-reconnect candidates,
+    # and paginate past skipped rows so older deferred/non-retriable drafts never starve ready ones.
+    status_order = ("scheduled", "failed") if include_chrome_failed else ("scheduled",)
+    seen_ids: set[str] = set(exclude_ids or ())
     claimed: list[dict[str, Any]] = []
-    for row in candidates:
-        markets = [m for m in (row.scheduled_marketplaces or []) if m in SCHEDULABLE_MARKETPLACES]
-        # Re-check confirm, revision match, sold state, content digest, and explicit marketplace list before execution.
-        if not markets or not row.scheduled_confirmed_at or not row.scheduled_revision_id:
-            _clear_schedule(db, row, reason="Scheduled publish refused: missing confirmation or marketplaces.")
-            continue
-        conv = db.get(Conversation, row.conversation_id)
-        if conv is None:
-            _clear_schedule(db, row, reason="Scheduled publish refused: listing not found.")
-            continue
-        if _is_sold_or_has_sale(db, conv):
-            _clear_schedule(db, row, reason="Scheduled publish cancelled because this item already sold.")
-            continue
-        if row.current_revision_id != row.scheduled_revision_id:
-            _clear_schedule(db, row, reason="Draft changed after scheduling; review and reschedule before publishing.")
-            continue
-        if "ebay" in markets:
-            revision = db.get(ListingRevision, row.scheduled_revision_id)
-            if revision is None:
-                _clear_schedule(db, row, reason="Scheduled draft is missing; review and reschedule before publishing.")
-                continue
-            try:
-                _confirmed_ebay_rate(revision.listing_json, markets, row.scheduled_ebay_ad_rate)
-            except SchedulePublishError as exc:
-                _clear_schedule(db, row, reason=f"Scheduled publish refused: {exc.detail}")
-                continue
-        if not row.scheduled_content_digest:
-            _clear_schedule(db, row, reason="Schedule has no verified content; review and reschedule before publishing.")
-            continue
-        digest, rules = _schedule_content_digest(db, row.conversation_id, markets)
-        if row.scheduled_content_digest != digest:
-            _clear_schedule(
-                db,
-                row,
-                reason="Photos, video, or pricing rules changed after scheduling; review and reschedule before publishing.",
-            )
-            continue
-        result = db.execute(
-            update(Listing)
-            .execution_options(synchronize_session=False)
-            .where(
-                Listing.conversation_id == row.conversation_id,
-                Listing.scheduled_status == "scheduled",
-                Listing.scheduled_revision_id == row.scheduled_revision_id,
-                Listing.current_revision_id == row.scheduled_revision_id,
-                Listing.scheduled_confirmed_at == row.scheduled_confirmed_at,
-                Listing.scheduled_publish_at == row.scheduled_publish_at,
+    batch_size = 50
+    max_scanned = 500
+    scanned = 0
+    for target_status in status_order:
+        while not claimed and scanned < max_scanned:
+            query = db.query(Listing).filter(
                 Listing.ready_to_list.is_(True),
+                Listing.scheduled_status == target_status,
+                Listing.scheduled_confirmed_at.isnot(None),
+                Listing.scheduled_publish_at.isnot(None),
+                Listing.scheduled_publish_at <= moment,
             )
-            .values(scheduled_status="publishing", scheduled_error=None, updated_at=moment)
-        )
-        if getattr(result, "rowcount", 0) != 1:
-            continue
-        claimed.append({
-            "conversation_id": row.conversation_id,
-            "revision_id": row.scheduled_revision_id,
-            "marketplaces": markets,
-            "scheduled_for": row.scheduled_publish_at,
-            "scheduled_confirmed_at": row.scheduled_confirmed_at,
-            "pricing_rules": rules,
-            "content_digest": digest,
-            "requested_by": row.scheduled_requested_by,
-            "confirmed_ebay_ad_rate": row.scheduled_ebay_ad_rate,
-        })
-        break
+            if seen_ids:
+                query = query.filter(Listing.conversation_id.notin_(seen_ids))
+            candidates = (
+                query.order_by(Listing.scheduled_publish_at.asc())
+                .limit(batch_size)
+                .with_for_update(skip_locked=True)
+                .all()
+            )
+            if not candidates:
+                break
+            for row in candidates:
+                scanned += 1
+                seen_ids.add(row.conversation_id)
+                from_failed = row.scheduled_status == "failed"
+                markets = [m for m in (row.scheduled_marketplaces or []) if m in SCHEDULABLE_MARKETPLACES]
+                # Re-check confirm, revision match, sold state, content digest, and explicit marketplace list before execution.
+                if not markets or not row.scheduled_confirmed_at or not row.scheduled_revision_id:
+                    if not from_failed:
+                        _clear_schedule(db, row, reason="Scheduled publish refused: missing confirmation or marketplaces.")
+                    continue
+                conv = db.get(Conversation, row.conversation_id)
+                if conv is None:
+                    if not from_failed:
+                        _clear_schedule(db, row, reason="Scheduled publish refused: listing not found.")
+                    continue
+                if _is_sold_or_has_sale(db, conv):
+                    if not from_failed:
+                        _clear_schedule(db, row, reason="Scheduled publish cancelled because this item already sold.")
+                    continue
+                if row.current_revision_id != row.scheduled_revision_id:
+                    if not from_failed:
+                        _clear_schedule(db, row, reason="Draft changed after scheduling; review and reschedule before publishing.")
+                    continue
+                if "ebay" in markets:
+                    revision = db.get(ListingRevision, row.scheduled_revision_id)
+                    if revision is None:
+                        if not from_failed:
+                            _clear_schedule(db, row, reason="Scheduled draft is missing; review and reschedule before publishing.")
+                        continue
+                    try:
+                        _confirmed_ebay_rate(revision.listing_json, markets, row.scheduled_ebay_ad_rate)
+                    except SchedulePublishError as exc:
+                        if not from_failed:
+                            _clear_schedule(db, row, reason=f"Scheduled publish refused: {exc.detail}")
+                        continue
+                if not row.scheduled_content_digest:
+                    if not from_failed:
+                        _clear_schedule(db, row, reason="Schedule has no verified content; review and reschedule before publishing.")
+                    continue
+                digest, rules = _schedule_content_digest(db, row.conversation_id, markets)
+                if row.scheduled_content_digest != digest:
+                    if not from_failed:
+                        _clear_schedule(
+                            db,
+                            row,
+                            reason="Photos, video, or pricing rules changed after scheduling; review and reschedule before publishing.",
+                        )
+                    continue
+
+                _already_live, unsettled, already_attempted, remaining, records = _partition_scheduled_markets(
+                    db, row.conversation_id, markets, confirmed_at=row.scheduled_confirmed_at,
+                )
+                if unsettled:
+                    continue
+                if from_failed and already_attempted:
+                    # A non-live channel already had a publish attempt under this schedule: leave for manual review.
+                    continue
+                if not remaining:
+                    if already_attempted:
+                        # Every channel was already attempted (e.g. seller delisted an earlier published channel);
+                        # clear the schedule without re-publishing anything.
+                        _clear_schedule(
+                            db,
+                            row,
+                            reason="Every scheduled marketplace was already attempted for this schedule.",
+                        )
+                    else:
+                        # Every confirmed marketplace on this schedule is already live; settle without re-listing.
+                        db.execute(
+                            update(Listing)
+                            .execution_options(synchronize_session=False)
+                            .where(
+                                Listing.conversation_id == row.conversation_id,
+                                Listing.scheduled_status == row.scheduled_status,
+                                Listing.scheduled_revision_id == row.scheduled_revision_id,
+                                Listing.scheduled_publish_at == row.scheduled_publish_at,
+                                Listing.scheduled_confirmed_at == row.scheduled_confirmed_at,
+                            )
+                            .values(
+                                scheduled_status="published",
+                                scheduled_error=None,
+                                scheduled_publish_at=None,
+                                scheduled_confirmed_at=None,
+                                scheduled_mode=None,
+                                scheduled_queue_position=None,
+                                ready_to_list=False,
+                                updated_at=moment,
+                            )
+                        )
+                    continue
+                if from_failed and not _never_attempted_chrome_failed_markets(db, row, remaining, records):
+                    continue
+
+                if check_chrome:
+                    ready_now = [m for m in remaining if not chrome_unavailable_for(m, db=db, allow_cloud=True)]
+                    waiting_chrome = [m for m in remaining if chrome_unavailable_for(m, db=db, allow_cloud=True)]
+                    if not ready_now:
+                        # Chrome is disconnected for all remaining channels: keep confirmed schedule for reconnect.
+                        continue
+                else:
+                    ready_now = list(remaining)
+                    waiting_chrome = []
+
+                result = db.execute(
+                    update(Listing)
+                    .execution_options(synchronize_session=False)
+                    .where(
+                        Listing.conversation_id == row.conversation_id,
+                        Listing.scheduled_status == row.scheduled_status,
+                        Listing.scheduled_revision_id == row.scheduled_revision_id,
+                        Listing.current_revision_id == row.scheduled_revision_id,
+                        Listing.scheduled_confirmed_at == row.scheduled_confirmed_at,
+                        Listing.scheduled_publish_at == row.scheduled_publish_at,
+                        Listing.ready_to_list.is_(True),
+                    )
+                    .values(scheduled_status="publishing", scheduled_error=None, updated_at=moment)
+                )
+                if getattr(result, "rowcount", 0) != 1:
+                    continue
+                claimed.append({
+                    "conversation_id": row.conversation_id,
+                    "revision_id": row.scheduled_revision_id,
+                    "marketplaces": markets,
+                    "dispatch_marketplaces": ready_now,
+                    "deferred_marketplaces": waiting_chrome,
+                    "scheduled_for": row.scheduled_publish_at,
+                    "scheduled_confirmed_at": row.scheduled_confirmed_at,
+                    "pricing_rules": rules,
+                    "content_digest": digest,
+                    "requested_by": row.scheduled_requested_by,
+                    "confirmed_ebay_ad_rate": row.scheduled_ebay_ad_rate,
+                })
+                break
+            if len(candidates) < batch_size:
+                break
     db.commit()
     return claimed
+
+
+def _defer_for_chrome(db: Session, entry: dict[str, Any], moment: datetime) -> None:
+    """Restore a pre-dispatch claim to ``scheduled`` when Chrome disconnected before anything ran."""
+    db.execute(
+        update(Listing)
+        .execution_options(synchronize_session=False)
+        .where(
+            Listing.conversation_id == entry["conversation_id"],
+            Listing.scheduled_status == "publishing",
+            Listing.scheduled_revision_id == entry["revision_id"],
+            Listing.scheduled_publish_at == entry["scheduled_for"],
+            Listing.scheduled_confirmed_at == entry.get("scheduled_confirmed_at"),
+        )
+        .values(scheduled_status="scheduled", scheduled_error=None, updated_at=moment)
+    )
+    db.commit()
 
 
 def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any], moment: datetime) -> dict[str, Any]:
@@ -1613,7 +1836,12 @@ def _recover_abandoned_publishes(db: Session, moment: datetime) -> list[dict[str
     return recovered
 
 
-async def run_due_scheduled_publishes(*, now: datetime | None = None, publisher=None) -> list[dict[str, Any]]:
+async def run_due_scheduled_publishes(
+    *,
+    now: datetime | None = None,
+    publisher=None,
+    include_chrome_failed: bool = False,
+) -> list[dict[str, Any]]:
     """Publish due drafts whose seller confirmation and revision are still valid.
 
     Recovers any abandoned ``publishing`` claims before permitting new attempts,
@@ -1623,30 +1851,60 @@ async def run_due_scheduled_publishes(*, now: datetime | None = None, publisher=
 
     moment = _as_naive_utc(now) if now is not None else _now()
     await in_worker_session(_recover_abandoned_publishes, moment)
+    check_chrome = publisher is None
     if publisher is None:
         from anteroom.services.automation_actions import publish_revision
 
         publisher = publish_revision
     outcomes: list[dict[str, Any]] = []
+    deferred_ids: set[str] = set()
     for _ in range(20):
         if process_handoff.draining():
             # This Machine is stopping: leave the rest for the one that takes the lease.
             break
-        due = await in_worker_session(_claim_due_drafts, moment)
+        due = await in_worker_session(
+            lambda db: _claim_due_drafts(
+                db,
+                moment,
+                check_chrome=check_chrome,
+                include_chrome_failed=include_chrome_failed,
+                exclude_ids=deferred_ids,
+            )
+        )
         if not due:
             break
         entry = due[0]
+        dispatch_markets = list(entry.get("dispatch_marketplaces") or entry["marketplaces"])
+        deferred_markets = list(entry.get("deferred_marketplaces") or [])
         settled_done = False
         try:
             try:
                 token = _active_claim.set(entry)
                 try:
                     with pricing_rules.freeze_active_rules(entry.get("pricing_rules")):
-                        result = await publisher(entry["conversation_id"], entry["marketplaces"], entry["revision_id"])
+                        result = await publisher(entry["conversation_id"], dispatch_markets, entry["revision_id"])
                 finally:
                     _active_claim.reset(token)
             except Exception as exc:  # noqa: BLE001 - isolate one draft's publish failure
                 result = {"ok": False, "error": str(exc) or "Scheduled publish failed."}
+            should_defer = (
+                (bool(result.get("ok")) and bool(deferred_markets))
+                or (not result.get("ok") and result.get("chrome_deferred") is True)
+            )
+            if should_defer:
+                await asyncio.shield(in_worker_session(_defer_for_chrome, entry, _now()))
+                settled_done = True
+                deferred_ids.add(entry["conversation_id"])
+                if result.get("ok") and deferred_markets:
+                    outcomes.append({
+                        "conversation_id": entry["conversation_id"],
+                        "marketplaces": dispatch_markets,
+                        "deferred_marketplaces": deferred_markets,
+                        "ok": True,
+                        "status": "deferred_chrome",
+                        "error": None,
+                    })
+                continue
             settled = await asyncio.shield(in_worker_session(_settle_publish, entry, result, _now()))
             settled_done = True
             outcomes.append(settled)

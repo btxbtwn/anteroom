@@ -61,9 +61,11 @@ class _SweepState:
 
 _next: dict[str, float] = {}
 _running: set[str] = set()
+_rerun_on_reconnect: set[str] = set()
 _tasks: set[asyncio.Task] = set()
 _sweep_cache: OrderedDict[tuple[str, str], _SweepState] = OrderedDict()
 _sweep_lock = threading.Lock()
+_PENDING_REMOVAL_VERIFICATIONS = frozenset({"checking", "waiting_for_chrome", "reconnect"})
 
 
 def _earlier(current: datetime | None, candidate: datetime) -> datetime:
@@ -220,7 +222,9 @@ def still_listed(db: Session, *, detected_only: bool = False) -> list[dict]:
             followed = ((pinned is None or pinned.get(name) == item_id)
                         and not _went_up_after(name, item_id, native, marks, sold_at))
             left.append({"marketplace": name, "listingId": item_id, "state": entry.get("state"),
-                         "error": entry.get("error"), "at": entry.get("at"), "attempts": entry.get("attempts") or 0,
+                         "error": entry.get("error"), "errorCode": entry.get("error_code"),
+                         "verification": entry.get("verification"),
+                         "at": entry.get("at"), "attempts": entry.get("attempts") or 0,
                          "url": entry.get("url"), "followed": followed})
         if left:
             found[conv_id] = {"conversationId": conv_id, "title": conv.title, "saleId": sale.id,
@@ -264,7 +268,7 @@ def pin_first_delist(db: Session, conv_id: str, sale_ids: list[str]) -> tuple[li
     return live, targets
 
 
-def _sweep(db: Session, *, act: bool) -> list[tuple[str, str, dict[str, str]]]:
+def _sweep(db: Session, *, act: bool, chrome_reconnected: bool = False) -> list[tuple[str, str, dict[str, str]]]:
     """Pin what each new sale left up, then list the pinned listings due another delist.
 
     Pins are recorded whether or not the seller turned the follow-up on, so turning
@@ -275,7 +279,7 @@ def _sweep(db: Session, *, act: bool) -> list[tuple[str, str, dict[str, str]]]:
 
     cache_key = _sweep_cache_key(db)
     version = _sweep_version(db) if cache_key is not None else None
-    if cache_key is not None and version is not None:
+    if not chrome_reconnected and cache_key is not None and version is not None:
         with _sweep_lock:
             cached = _sweep_cache.get(cache_key)
         if cached is not None and cached.version == version and cached.act == act:
@@ -316,6 +320,14 @@ def _sweep(db: Session, *, act: bool) -> list[tuple[str, str, dict[str, str]]]:
                 targets[entry["marketplace"]] = entry["listingId"]
                 next_due_at = _earlier(next_due_at, now)
             elif state == "failed":
+                if entry.get("verification") in _PENDING_REMOVAL_VERIFICATIONS:
+                    # Wait for read-only removal verification to settle whether the listing is already gone.
+                    next_due_at = _earlier(next_due_at, now)
+                    continue
+                if chrome_reconnected and entry.get("errorCode") == "chrome_unavailable":
+                    targets[entry["marketplace"]] = entry["listingId"]
+                    next_due_at = _earlier(next_due_at, now)
+                    continue
                 ready_at = None if at is None else at + retry_after(entry["attempts"])
                 if ready_at is None or ready_at <= now:
                     targets[entry["marketplace"]] = entry["listingId"]
@@ -351,20 +363,28 @@ def _enabled() -> bool:
     return autodelist_enabled(fresh=True) and not account_shown()
 
 
-async def run(*, session_factory=None) -> None:
+async def run(*, session_factory=None, chrome_reconnected: bool = False) -> None:
     """Delist again what a sale left listed elsewhere, when the seller turned that on.
 
     At most once a minute per seller, one item after another. The seller's setting
     is read again before each item, and each delist names the exact listing the
     sale left up. A delist that fails is recorded on the item and tried again
-    later; nothing here raises.
+    later; nothing here raises. When ``chrome_reconnected=True``, clears the
+    per-seller throttle and retries ``chrome_unavailable`` failures right away.
     """
     key = _seller_key()
+    if chrome_reconnected:
+        _next.pop(key, None)
+        _invalidate_sweep_cache(key)
+        if key in _running:
+            _rerun_on_reconnect.add(key)
+            return
     now = time.monotonic()
     if key in _running or now < _next.get(key, 0):
         return
     _running.add(key)
     _next[key] = now + SWEEP_GAP_S
+    rerun_after = False
     try:
         enabled = await asyncio.to_thread(_enabled)
         if session_factory is None:
@@ -380,18 +400,30 @@ async def run(*, session_factory=None) -> None:
 
         def sweep():
             with session_factory() as db:
-                return _sweep(db, act=enabled)
+                return _sweep(db, act=enabled, chrome_reconnected=chrome_reconnected)
 
         for conv_id, sale_id, targets in await asyncio.to_thread(sweep):
             if not await asyncio.to_thread(_enabled):
                 return
             await _follow(conv_id, sale_id, targets)
+
+        from anteroom.services import sale_quantity_sync
+
+        await sale_quantity_sync.retry_due_sync_events(
+            session_factory=session_factory,
+            chrome_reconnected=chrome_reconnected,
+        )
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - the next sweep tries again
         log.exception("Could not follow up on sold items still listed elsewhere")
     finally:
         _running.discard(key)
+        if key in _rerun_on_reconnect:
+            _rerun_on_reconnect.discard(key)
+            rerun_after = True
+    if rerun_after:
+        await run(session_factory=session_factory, chrome_reconnected=True)
 
 
 async def _follow(conv_id: str, sale_id: str, targets: dict[str, str]) -> None:

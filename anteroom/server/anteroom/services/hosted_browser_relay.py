@@ -114,6 +114,7 @@ class BrowserRelay(ReplyWaits):
         self._seen_at = NEVER_SEEN
         self._capabilities: frozenset[str] = frozenset()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._last_reconnect_at: float | None = None
         # When each job's command was queued and handed to the page, by message id.
         self._sent: dict[str, dict] = {}
 
@@ -131,9 +132,33 @@ class BrowserRelay(ReplyWaits):
         from anteroom.services.device_routes import remote_fresh
         return remote_fresh(self.owner, 'chrome')
 
-    def note_seen(self, capabilities: set[str]) -> None:
-        self._seen_at = time.monotonic()
+    def is_locally_active(self) -> bool:
+        """True when a tab on THIS process recently polled with an actionable capability. In-memory only."""
+        actionable = (MARKETPLACE_ACTIONS, MARKETPLACE_PROMOTIONS, SALES_HISTORY)
+        return (time.monotonic() - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
+
+    def note_seen(self, capabilities: set[str]) -> bool:
+        """Record that this seller's Chrome tab is active.
+
+        Returns True when the tab transitioned from disconnected to connected
+        with at least one actionable capability (actions, promotions, or sales).
+        """
+        actionable = (MARKETPLACE_ACTIONS, MARKETPLACE_PROMOTIONS, SALES_HISTORY)
+        now = time.monotonic()
+        was_connected = (now - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
+        self._seen_at = now
         self._capabilities = frozenset(capabilities)
+        now_connected = any(cap in self._capabilities for cap in actionable)
+        return not was_connected and now_connected
+
+    def note_reconnect_handshake(self, now: float | None = None) -> bool:
+        """True when a reconnect stands on its own rather than flapping inside RECONNECT_SETTLE_SEC."""
+        from anteroom.services.extension_connection import RECONNECT_SETTLE_SEC
+
+        moment = time.monotonic() if now is None else now
+        previous = self._last_reconnect_at
+        self._last_reconnect_at = moment
+        return previous is None or (moment - previous) >= RECONNECT_SETTLE_SEC
 
     def refusal(self, capability: str = MARKETPLACE_ACTIONS) -> str | None:
         """Why this seller's Chrome cannot take a command needing ``capability`` now, or None."""
@@ -216,9 +241,10 @@ class BrowserRelay(ReplyWaits):
             return False
         return payload.get('sent') is True
 
-    async def next_message(self, capabilities: set[str], timeout: float) -> dict | None:
+    async def next_message(self, capabilities: set[str], timeout: float, *, on_reconnect=None) -> dict | None:
         """The next command for this seller's Chrome, waiting up to ``timeout`` seconds."""
-        self.note_seen(capabilities)
+        if self.note_seen(capabilities) and on_reconnect is not None:
+            on_reconnect()
         self._loop = asyncio.get_running_loop()
         deadline = time.monotonic() + timeout
         while True:

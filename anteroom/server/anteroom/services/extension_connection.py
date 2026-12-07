@@ -389,11 +389,12 @@ def _run_reconnect_work(db) -> bool:
         log.info("Extension paired again within %ss; holding reconnect work", RECONNECT_SETTLE_SEC)
         return False
 
-    from anteroom.services.native_marketplaces import reconcile_after_reconnect
+    from anteroom.services.extension_reconnect import run_reconnect_catchup
 
-    # Read unconfirmed direct listings. Off this loop: the checks wait on
-    # replies it reads.
-    _reconnect_tasks.add(task := asyncio.create_task(reconcile_after_reconnect()))
+    # Reconcile unsettled direct listings, then wake opt-in retry queues.
+    # Off this loop: the checks wait on replies it reads.
+    capabilities = extension_manager.capabilities
+    _reconnect_tasks.add(task := asyncio.create_task(run_reconnect_catchup(capabilities=capabilities, hosted=False)))
     task.add_done_callback(_reconnect_tasks.discard)
     return True
 
@@ -710,3 +711,28 @@ def marketplace_actions_refusal(marketplace: str | None = None, *, db: Session |
     if MARKETPLACE_ACTIONS not in extension_manager.capabilities:
         return "Update Anteroom Bridge: press Connect Chrome to load Anteroom's copy, then try again."
     return None
+
+
+def is_chrome_disconnected_refusal(refusal: str | None) -> bool:
+    """True when ``refusal`` means Chrome / Anteroom Bridge is not connected (not an outdated build)."""
+    if not refusal:
+        return False
+    from anteroom.services.hosted_browser_relay import CHROME_DISCONNECTED
+
+    text = str(refusal).strip()
+    return text == "Connect Chrome first." or text == CHROME_DISCONNECTED
+
+
+def chrome_unavailable_for(marketplace: str, *, db=None, allow_cloud: bool = True) -> bool:
+    """True when ``marketplace`` requires Chrome right now and Chrome is disconnected."""
+    from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
+
+    if marketplace not in BROWSER_MARKETPLACES:
+        return False
+    if allow_cloud:
+        from anteroom.services import cloud_sessions
+
+        if cloud_sessions.has_active_write_session(marketplace, db):
+            return False
+    refusal = marketplace_actions_refusal(marketplace if allow_cloud else None, db=db)
+    return is_chrome_disconnected_refusal(refusal)
