@@ -638,7 +638,7 @@ def _seed_realistic_shop(engine, now: datetime) -> None:
                 min_age_days=120,
                 daily_cap=20,
                 filters={},
-                last_run_at=now - timedelta(minutes=10),
+                last_run_at=now - timedelta(minutes=40),
             ),
             Automation(
                 id="scheduled-auto",
@@ -1262,3 +1262,119 @@ def test_guard_allows_narrow_json_and_note_field_extractions(cloud):  # noqa: F8
             db.execute(select(JobEvent.id, JobEvent.payload["ok"].as_string())).all()
 
     guard.assert_within_budget(max_queries=20, max_rows=20, max_bytes=10_000)
+
+
+# Each repeated idle cycle of a seller with enabled Auto-Relist and Cloud Promotion offer rules,
+# once the worker's catalog copy is warm (#2780). The relist scan still reads its due fields
+# (time decides what is due) and the offer round its own checks; the items, their links and
+# sales, and their listed dates are not read again. Measured local Postgres 16 per cycle:
+# 74 queries, 1,318 rows, 203,718 bytes (before: 82 queries, 3,484 rows, 440,783 bytes, and
+# every round announced `jobs` and `automations`).
+IDLE_TICKS = 3
+MAX_TICK_QUERIES = 90
+MAX_TICK_ROWS = 1_500
+MAX_TICK_BYTES = 240_000
+# What only the worker's catalog copy reads: an idle cycle must not read any of it again.
+_CATALOG_READS = {
+    "listed dates from jobs": re.compile(
+        r"^SELECT jobs\.id AS jobs_id, jobs\.conversation_id AS jobs_conversation_id, jobs\.status AS jobs_status\b"),
+    "listed dates from job events": re.compile(r"\bFROM job_events\b"),
+    "item summaries": re.compile(r"^SELECT conversations\.id, conversations\.title, conversations\.status\b"),
+    "listing links": re.compile(r"^SELECT marketplace_listings\.conversation_id, marketplace_listings\.marketplace, "
+                                r"marketplace_listings\.listing_url FROM\b"),
+    "listing dates": re.compile(r"^SELECT marketplace_listings\.conversation_id, marketplace_listings\.marketplace, "
+                                r"marketplace_listings\.state, marketplace_listings\.created_at FROM\b"),
+}
+
+
+def _catalog_reads(guard: IdleEgressGuard, phase: str) -> set[str]:
+    return {name for name, pattern in _CATALOG_READS.items()
+            for statement_phase, sql in guard.statements if statement_phase == phase and pattern.search(sql)}
+
+
+def _make_rules_due(engine, now: datetime) -> None:
+    """What half an hour passing does to the rules' own stamps, without announcing anything."""
+    from anteroom.models.automation import MarketplaceRelistRule
+    from anteroom.models.promotion_automation import PromotionAutomation
+
+    with Session(engine) as db:
+        db.get(MarketplaceRelistRule, "relist-rule").last_run_at = now - timedelta(minutes=40)
+        db.get(PromotionAutomation, "offer-rule").next_run_at = now - timedelta(minutes=1)
+        db.commit()
+
+
+def _relist_and_promotion_cycle(engine) -> None:
+    from anteroom.services import hosted_automation_scheduler, hosted_promotion_scheduler
+
+    assert USER_ID in hosted_automation_scheduler.due_owners(engine)
+    asyncio.run(hosted_automation_scheduler.run_owner(USER_ID))
+    asyncio.run(hosted_promotion_scheduler.check_cloud_sellers(engine, {USER_ID}, {}))
+
+
+def test_enabled_relist_and_promotion_rules_stay_within_budget_across_idle_ticks(cloud, monkeypatch):  # noqa: F811
+    """Repeated idle passes with enabled Auto-Relist and Cloud Promotion rules reuse the worker's catalog copy."""
+    from anteroom.models.automation import MarketplaceRelistRule
+    from anteroom.models.promotion_automation import PromotionRun
+    from anteroom.services import cloud_marketplace, cloud_sessions
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    _, engine = cloud
+    now = datetime.now(UTC).replace(tzinfo=None)
+    _seed_realistic_shop(engine, now)
+    marketplace_calls: list[str] = []
+
+    async def fake_cloud_execute(_marketplace, command, timeout=45):
+        _ = timeout
+        marketplace_calls.append(command["type"])
+        if command["type"] == "marketplace.like_events":
+            return {"ok": True, "events": []}
+        raise AssertionError(f"An idle cycle sent a marketplace command: {command}")
+
+    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark")
+    monkeypatch.setattr(cloud_marketplace, "execute", fake_cloud_execute)
+    monkeypatch.setattr(cloud_sessions, "has_active_write_session", lambda *_args, **_kw: True)
+    monkeypatch.setattr(cloud_sessions, "has_active_session", lambda *_args, **_kw: True)
+
+    # The first cycle reads the catalog into the worker's copy.
+    _make_rules_due(engine, now)
+    _relist_and_promotion_cycle(engine)
+
+    phases = []
+    with IdleEgressGuard(engine) as guard:
+        for tick in range(IDLE_TICKS):
+            _make_rules_due(engine, now)
+            phases.append(f"idle-tick-{tick}")
+            with guard.phase(phases[-1]):
+                _relist_and_promotion_cycle(engine)
+
+    print(guard.summary())
+    assert set(marketplace_calls) <= {"marketplace.like_events"}
+    with Session(engine) as db:
+        rule = db.get(MarketplaceRelistRule, "relist-rule")
+        assert rule is not None and rule.last_run_at is not None and rule.last_run_at >= now
+        # Every cycle ran an offer round over the whole shop, skipping listings still waiting for likes.
+        rounds = db.query(PromotionRun).filter_by(automation_id="offer-rule").all()
+        assert len(rounds) == IDLE_TICKS + 1 and all(run.skipped == NATIVE_LIVE + IMPORTED_LIVE for run in rounds)
+    for phase in phases:
+        stats = guard.phase_stats[phase]
+        assert stats.queries <= MAX_TICK_QUERIES and stats.rows <= MAX_TICK_ROWS and stats.bytes <= MAX_TICK_BYTES, (
+            f"{phase} exceeded the per-cycle budget: {stats}\n{guard.summary()}"
+        )
+        assert not _catalog_reads(guard, phase), f"{phase} re-read {_catalog_reads(guard, phase)}\n{guard.summary()}"
+    guard.assert_within_budget(
+        max_queries=MAX_TICK_QUERIES * IDLE_TICKS,
+        max_rows=MAX_TICK_ROWS * IDLE_TICKS,
+        max_bytes=MAX_TICK_BYTES * IDLE_TICKS,
+    )
+
+    # A seller's change to a listing is read on the next cycle.
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        item = db.get(Conversation, f"item-{LIVE_RANGE.start}")
+        assert item is not None
+        item.title = "Vintage jacket, renamed"
+        db.commit()
+    _make_rules_due(engine, now)
+    with IdleEgressGuard(engine) as changed:
+        with changed.phase("after-change"):
+            _relist_and_promotion_cycle(engine)
+    assert _catalog_reads(changed, "after-change") >= {"item summaries", "listed dates from jobs"}, changed.summary()

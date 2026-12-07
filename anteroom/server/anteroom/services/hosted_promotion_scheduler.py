@@ -15,7 +15,6 @@ import time
 
 from anteroom.database import SessionLocal, in_worker_session, limit_worker_db_steps, run_worker_db_step
 from anteroom.services import promotion_automations
-from anteroom.services.automation_age import ListedIndex
 from anteroom.services.hosted_browser_relay import MARKETPLACE_PROMOTIONS, ready_sellers
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.job_watchdog import fail_stalled_jobs
@@ -52,9 +51,9 @@ def _prepare_seller(db, owner: str, recovered: set[str]) -> None:
 async def check_seller(owner: str, recovered: set[str]) -> None:
     with use(for_seller(owner)):
         await in_worker_session(_prepare_seller, owner, recovered)
-        index = ListedIndex()
-        await promotion_automations.check_new_likes(skip_cloud=True, listed_index=index)
-        await promotion_automations.tick(skip_cloud=True, listed_index=index)
+        # Listed dates and live listings come from this process's copy of the seller's catalog.
+        await promotion_automations.check_new_likes(skip_cloud=True)
+        await promotion_automations.tick(skip_cloud=True)
 
 
 # Leave connections for interactive requests while sellers wait independently
@@ -126,11 +125,10 @@ async def check_cloud_seller(
     try:
         with use(for_seller(owner)):
             await in_worker_session(_prepare_seller, owner, recovered)
-            index = ListedIndex()
             due_likes = _due_cloud_like_markets(owner, marketplaces, like_checks)
             if due_likes:
-                await promotion_automations.check_new_likes(marketplaces=due_likes, listed_index=index)
-            await promotion_automations.tick(marketplaces=marketplaces, listed_index=index)
+                await promotion_automations.check_new_likes(marketplaces=due_likes)
+            await promotion_automations.tick(marketplaces=marketplaces)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - a seller's failed round must not stop others

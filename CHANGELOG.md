@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1450 — 2026-12-07
+
+- Auto-Relist checks for stale listings every 30 minutes instead of every 5, skips a marketplace while its Chrome, cloud session or eBay connection is not available, and Auto-Relist and offer rules stop re-reading your whole shop when nothing changed, so the hosted service uses far less database traffic while idle.
+
 ## 0.1.1449 — 2026-12-07
 
 - Categories load faster right after an update: Anteroom reads them from its own copy instead of downloading them again from the database.
