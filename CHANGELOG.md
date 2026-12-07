@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1449 — 2026-12-07
+
+- Categories load faster right after an update: Anteroom reads them from its own copy instead of downloading them again from the database.
+
 ## 0.1.1448 — 2026-12-07
 
 - Desktop MCP reports generation as running until marketplace field saves finish, so agents can safely edit or regenerate after completion.

@@ -1,1 +1,0 @@
-- Categories load faster right after an update: Anteroom reads them from its own copy instead of downloading them again from the database.
