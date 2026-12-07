@@ -1,19 +1,31 @@
 """Export and import the six marketplace category trees (no listings or secrets).
 
-Each function takes the database as an Engine, or as a SQLite file path for
-the CLI, which works on the packaged Mac app's file.
+Each export and import function takes the database as an Engine, or as a SQLite
+file path for the CLI, which works on the packaged Mac app's file.
+
+The seed also ships inside every build, so a reader that needs a whole tree uses
+``bundled_trees`` and downloads the node rows only when the database differs.
 """
 from __future__ import annotations
 
 import hashlib
 import gzip
 import json
+import threading
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, UTC
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
-from sqlalchemy import Table, Engine, create_engine, delete, func, inspect, insert, select
+from sqlalchemy import (
+    Boolean, Engine, Integer, Table, create_engine, delete, func, inspect, insert, literal, select,
+)
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.engine import Row
+from sqlalchemy.orm import Session
 
 from anteroom.services.category_tree import MARKETPLACES
 
@@ -21,6 +33,9 @@ SEED_VERSION = 1
 SEED_NAME = "category-trees-seed.json.gz"
 PACKAGED_DB = Path.home() / "Library" / "Application Support" / "Anteroom" / "anteroom.db"
 INSERT_BATCH = 5000
+# Between the values of one node, and between nodes, in a tree's digest.
+_FIELD_BREAK = "\x1f"
+_ROW_BREAK = "\x1e"
 
 
 def default_seed_path() -> Path:
@@ -247,11 +262,49 @@ def _canonical(rows, columns: tuple[str, ...]) -> list[tuple]:
     )
 
 
+def _digest_columns(nodes_table: Table) -> list:
+    return [column for column in nodes_table.c if column.name != "marketplace"]
+
+
+def _seed_digests(nodes: list[dict], nodes_table: Table) -> dict[str, str]:
+    """What ``_digest_query`` answers for a database holding exactly these rows."""
+    columns = [(column.name, isinstance(column.type, Boolean)) for column in _digest_columns(nodes_table)]
+    lines: dict[str, list[str]] = {}
+    # Code point order, which is what COLLATE "C" gives for UTF-8 text.
+    for node in sorted(nodes, key=lambda node: node["category_id"]):
+        lines.setdefault(node["marketplace"], []).append(_FIELD_BREAK.join(
+            str(int(node[name])) if boolean else node[name] for name, boolean in columns
+        ))
+    return {
+        marketplace: hashlib.md5(_ROW_BREAK.join(rows).encode(), usedforsecurity=False).hexdigest()
+        for marketplace, rows in lines.items()
+    }
+
+
+def _digest_query(nodes_table: Table):
+    """One Postgres row per marketplace summing up every value of every node."""
+    line = func.concat_ws(_FIELD_BREAK, *(
+        sql_cast(column, Integer) if isinstance(column.type, Boolean) else column
+        for column in _digest_columns(nodes_table)
+    ))
+    ordered = aggregate_order_by(literal(_ROW_BREAK), nodes_table.c.category_id.collate("C"))
+    return select(
+        nodes_table.c.marketplace, func.md5(func.string_agg(line, ordered))
+    ).group_by(nodes_table.c.marketplace)
+
+
+def _count_query(nodes_table: Table):
+    return select(nodes_table.c.marketplace, func.count()).group_by(nodes_table.c.marketplace)
+
+
 def seed_matches(target: Engine | Path | None, seed_path: Path | None = None) -> bool:
     """True when the database holds exactly the rows an import of this seed would write.
 
     The hosted deploy compares the database itself with the seed, so whether a
     refresh is needed never depends on which earlier deploy imported what.
+    Postgres sums up its nodes itself: reading all of them for every deploy was
+    19 MB of database egress each time (#2782). A SQLite file is local, so its
+    rows are compared directly.
     """
     seed_trees, seed_nodes = _seed_rows(seed_path or default_seed_path())
     if isinstance(target, Path) and not target.is_file():
@@ -264,11 +317,96 @@ def seed_matches(target: Engine | Path | None, seed_path: Path | None = None) ->
     node_columns = tuple(nodes_table.c.keys())
     with engine.connect() as connection:
         trees = connection.execute(select(*trees_table.c)).mappings().all()
+        if _canonical(trees, tree_columns) != _canonical(seed_trees, tree_columns):
+            return False
+        counts = dict(connection.execute(_count_query(nodes_table)).all())
+        if counts != Counter(node["marketplace"] for node in seed_nodes):
+            return False
+        if engine.dialect.name == "postgresql":
+            digests = dict(connection.execute(_digest_query(nodes_table)).all())
+            return digests == _seed_digests(seed_nodes, nodes_table)
         nodes = connection.execute(select(*nodes_table.c)).mappings().all()
-    return (
-        _canonical(trees, tree_columns) == _canonical(seed_trees, tree_columns)
-        and _canonical(nodes, node_columns) == _canonical(seed_nodes, node_columns)
+    return _canonical(nodes, node_columns) == _canonical(seed_nodes, node_columns)
+
+
+class SeedNode(NamedTuple):
+    marketplace: str
+    category_id: str
+    parent_id: str
+    path: str
+    label: str
+    is_leaf: bool
+    has_children: bool
+
+
+@dataclass(frozen=True)
+class _BundledSeed:
+    content_hashes: dict[str, str]
+    # Per marketplace, in the order an import writes them.
+    nodes: dict[str, tuple[SeedNode, ...]]
+
+
+_bundled_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _load_bundled_seed(path: Path) -> _BundledSeed:
+    trees, rows = _seed_rows(path)
+    nodes: dict[str, list[SeedNode]] = {marketplace: [] for marketplace in MARKETPLACES}
+    for row in rows:
+        nodes[row["marketplace"]].append(SeedNode(*(row[name] for name in SeedNode._fields)))
+    return _BundledSeed(
+        {tree["marketplace"]: tree["content_hash"] for tree in trees},
+        {marketplace: tuple(found) for marketplace, found in nodes.items()},
     )
+
+
+def _bundled_seed() -> _BundledSeed | None:
+    path = default_seed_path()
+    if not path.is_file():
+        return None
+    # Concurrent first readers would otherwise each parse the whole seed.
+    with _bundled_lock:
+        return _load_bundled_seed(path)
+
+
+@dataclass(frozen=True)
+class BundledTrees:
+    # The database's category_trees rows that the nodes stand in for.
+    trees: dict[str, Row]
+    nodes: tuple[SeedNode, ...]
+
+
+def bundled_trees(db: Session, marketplace: str | None = None) -> BundledTrees | None:
+    """One tree's nodes, or all six trees', from the seed that ships with this build.
+
+    None when the database holds something else, so the caller reads its rows.
+    Asks only for each tree's version and node count.
+    """
+    if marketplace and marketplace not in MARKETPLACES:
+        return None
+    wanted = (marketplace,) if marketplace else MARKETPLACES
+    trees_table, nodes_table = _tables()
+    tree_query = select(
+        trees_table.c.marketplace, trees_table.c.status, trees_table.c.content_hash,
+        trees_table.c.source, trees_table.c.updated_at,
+    )
+    count_query = _count_query(nodes_table)
+    if marketplace:
+        tree_query = tree_query.where(trees_table.c.marketplace == marketplace)
+        count_query = count_query.where(nodes_table.c.marketplace == marketplace)
+    trees = {row.marketplace: row for row in db.execute(tree_query)}
+    if trees.keys() != set(wanted) or any(
+        tree.status != "complete" or not tree.content_hash for tree in trees.values()
+    ):
+        return None
+    # Parsed only now: a database no seed import stamped can never match it.
+    seed = _bundled_seed()
+    if seed is None or any(tree.content_hash != seed.content_hashes[name] for name, tree in trees.items()):
+        return None
+    if dict(db.execute(count_query).all()) != {name: len(seed.nodes[name]) for name in wanted}:
+        return None
+    return BundledTrees(trees, tuple(node for name in wanted for node in seed.nodes[name]))
 
 
 def import_seed(target: Engine | Path | None, seed_path: Path | None = None) -> dict:
@@ -289,9 +427,7 @@ def import_seed(target: Engine | Path | None, seed_path: Path | None = None) -> 
         connection.execute(insert(trees_table), trees)
         for start in range(0, len(rows), INSERT_BATCH):
             connection.execute(insert(nodes_table), rows[start:start + INSERT_BATCH])
-        counts = dict(connection.execute(
-            select(nodes_table.c.marketplace, func.count()).group_by(nodes_table.c.marketplace)
-        ).all())
+        counts = dict(connection.execute(_count_query(nodes_table)).all())
         statuses = dict(connection.execute(select(trees_table.c.marketplace, trees_table.c.status)).all())
     counts = {mp: counts.get(mp, 0) for mp in MARKETPLACES}
     statuses = {mp: statuses.get(mp) for mp in MARKETPLACES}
