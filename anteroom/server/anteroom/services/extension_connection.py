@@ -8,6 +8,7 @@ import time
 import uuid
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import Session
 
 from anteroom.config import PAIRING_FILE
 from anteroom.models.protocol import ProtocolMessage
@@ -690,8 +691,8 @@ async def extension_websocket(ws: WebSocket):
         db.close()
 
 
-def marketplace_actions_refusal(marketplace: str | None = None) -> str | None:
-    """Why Chrome cannot run a marketplace action now, or None when it can."""
+def marketplace_actions_refusal(marketplace: str | None = None, *, db: Session | None = None) -> str | None:
+    """Why Chrome cannot run a marketplace action now, or None when it can. ``db`` reads the cloud session in that session."""
     from anteroom.services.service_context import current
 
     context = current()
@@ -699,7 +700,7 @@ def marketplace_actions_refusal(marketplace: str | None = None) -> str | None:
         if marketplace:
             from anteroom.services import cloud_sessions
 
-            if cloud_sessions.has_active_write_session(marketplace):
+            if cloud_sessions.has_active_write_session(marketplace, db):
                 return None
         from anteroom.services.hosted_browser_relay import relay_for
 

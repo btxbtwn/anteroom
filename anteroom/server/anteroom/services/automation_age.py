@@ -10,6 +10,7 @@ Vendoo job carried, then the item's own listed timestamp.
 """
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from itertools import batched
@@ -39,18 +40,26 @@ ListedRow = MarketplaceListing | ListingDates
 
 
 class ListedIndex:
-    """Earliest publish and import dates, batched once per item in a seller's pass."""
+    """Earliest publish and import dates, batched once per item in a seller's pass.
+
+    A hosted worker keeps one per seller across passes (``seller_catalog_cache``),
+    so passes on other threads may load into it while one reads: loads take turns,
+    and an item's dates are replaced whole, never changed in place.
+    """
 
     def __init__(self) -> None:
         self.publishes: dict[str, dict[str, datetime]] = {}
         self.vendoo_jobs: dict[str, datetime] = {}
         self._loaded: set[str] = set()
+        self._loading = threading.Lock()
 
     def load(self, db: Session, conversation_ids: Iterable[str]) -> None:
-        # Keep IN parameters bounded for large inventories on both databases.
-        for ids in batched(set(conversation_ids) - self._loaded, 900):
-            self._load_batch(db, ids)
-            self._loaded.update(ids)
+        wanted = set(conversation_ids)
+        with self._loading:
+            # Keep IN parameters bounded for large inventories on both databases.
+            for ids in batched(wanted - self._loaded, 900):
+                self._load_batch(db, ids)
+                self._loaded.update(ids)
 
     def _load_batch(self, db: Session, ids: tuple[str, ...]) -> None:
         completed = Job.status == "completed"
@@ -85,8 +94,8 @@ class ListedIndex:
                 self.vendoo_jobs[job.conversation_id] = min(self.vendoo_jobs.get(job.conversation_id, when), when)
 
     def _record_publish(self, conv_id: str, when: datetime, market: str) -> None:
-        dates = self.publishes.setdefault(conv_id, {})
-        dates[market] = min(dates.get(market, when), when)
+        dates = self.publishes.get(conv_id, {})
+        self.publishes[conv_id] = {**dates, market: min(dates.get(market, when), when)}
 
 
 def listed_markets(notes: dict, rows: Sequence[ListedRow]) -> set[str]:

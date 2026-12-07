@@ -420,6 +420,18 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         promotion_automations._finish_round(db, started.run_id, Counter(), None, Counter())
         assert "quiet_changes" not in db.info
     assert changed_at("automations") == auto_at
+    # So does a round that only passed over listings still waiting for a like (#2780).
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        waiting = PromotionRun(automation_id="auto-1", started_at=now)
+        db.info["quiet_changes"] = True
+        db.add(waiting)
+        db.commit()
+        db.info.pop("quiet_changes", None)
+        promotion_automations._finish_round(
+            db, waiting.id, Counter(skipped=300), None,
+            Counter({promotion_automations.WAITING_FOR_LIKES: 290, promotion_automations.HELD_AFTER_REFUSAL: 10}),
+        )
+    assert changed_at("automations") == auto_at
     jobs_at = changed_at("jobs")
 
     # A round that actually acted on items announces once when it finishes,

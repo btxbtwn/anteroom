@@ -34,7 +34,7 @@ from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.repositories.item_summaries import ItemSummary, summary_columns
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ListingRepo
-from anteroom.services import listing_mode, listing_persistence
+from anteroom.services import listing_mode, listing_persistence, seller_catalog_cache
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
@@ -62,7 +62,9 @@ DEFAULT_EBAY_GTC_MINUTES = 30
 EBAY_GTC_CYCLE = timedelta(days=30)
 EBAY_CYCLE_DEDUPE_WINDOW = timedelta(hours=25)
 RELIST_RETRY_BACKOFF = timedelta(hours=6)
-AUTO_RELIST_TICK_INTERVAL = timedelta(minutes=5)
+# Relists act on listings stale for days, under a daily cap: a pass every half hour
+# misses nothing. anteroom_private.due_automation_owners() wakes owners on the same interval.
+AUTO_RELIST_TICK_INTERVAL = timedelta(minutes=30)
 BACKOFF_STATUSES = (
     "failed",
     "down_needs_relist",
@@ -619,7 +621,11 @@ def _eligible_candidates(
     eligible_convs = [conv for _ml, conv in eligible_rows]
     conv_ids = [conv.id for conv in eligible_convs]
 
-    known_by_conv = listings_for(db, eligible_convs, native=MarketplaceListingRepo(db).listing_urls_for(conv_ids))
+    # A promotion pass may already have read every unsold item's links for this version.
+    catalog = seller_catalog_cache.current(db)
+    known_by_conv = catalog.known_listings() if catalog is not None else None
+    if known_by_conv is None:
+        known_by_conv = listings_for(db, eligible_convs, native=MarketplaceListingRepo(db).listing_urls_for(conv_ids))
 
     targets = []
     for ml, conv in eligible_rows:
@@ -657,6 +663,11 @@ def _eligible_candidates(
         .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
         .where(Listing.conversation_id.in_({conv.id for conv, *_ in due}))).all())
     filters = rule.filters or {}
+    # Likes are read only from the due listings, and only when the rule filters on them.
+    observations: dict[str, Any] = dict(db.execute(
+        select(MarketplaceListing.id, MarketplaceListing.inventory_observation)
+        .where(MarketplaceListing.id.in_({ml.id for _conv, _id, ml, _at in due if ml is not None}))
+    ).all()) if "min_likes" in filters or "max_likes" in filters else {}
     candidates: list[dict[str, Any]] = []
     bodies: dict[str, dict] = {}
     for position, (conv, selected_id, matched_ml, listed_at) in enumerate(due):
@@ -673,11 +684,9 @@ def _eligible_candidates(
         notes = parse_notes(conv.notes)
         raw_labels = notes.get("vendooLabels") or ""
         labels = [part.strip() for part in str(raw_labels).split(",") if part.strip()]
-        obs = (
-            matched_ml.inventory_observation
-            if (matched_ml is not None and isinstance(matched_ml.inventory_observation, dict))
-            else {}
-        )
+        obs = observations.get(matched_ml.id) if matched_ml is not None else None
+        if not isinstance(obs, dict):
+            obs = {}
         likes = obs.get("likes") if isinstance(obs.get("likes"), int) else obs.get("watchers")
         # Start from what this marketplace shows, never the General price: with
         # pricing rules on, the two differ.
@@ -722,7 +731,7 @@ def _eligible_candidates(
 _DUE_FIELDS = (
     MarketplaceListing.id, MarketplaceListing.conversation_id, MarketplaceListing.marketplace,
     MarketplaceListing.state, MarketplaceListing.listing_id, MarketplaceListing.listing_url,
-    MarketplaceListing.listed_at, MarketplaceListing.listed_price, MarketplaceListing.inventory_observation,
+    MarketplaceListing.listed_at, MarketplaceListing.listed_price,
     MarketplaceListing.created_at, MarketplaceListing.updated_at,
 )
 
@@ -1176,12 +1185,17 @@ def _load_enabled_rules_and_candidates(
         return []
     plan: list[dict[str, Any]] = []
     stamped = False
-    listed_index = ListedIndex()
+    listed_index = seller_catalog_cache.listed_index(db)
     for rule in rules:
-        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index)
         if scheduled and not dry_run:
+            # A stamp no screen shows (seller_change.UNANNOUNCED): the owner is not woken again until the next interval.
             rule.last_run_at = moment
             stamped = True
+            if (refusal := _executor_refusal(db, rule.marketplace)) is not None:
+                # Nothing could be relisted there now, so its listings are not read.
+                log.info("Auto-relist skips %s this pass: %s", rule.marketplace, refusal)
+                continue
+        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index)
         for item in candidates:
             if (item["conversation_id"], rule.marketplace) in still_pending:
                 continue
@@ -1198,6 +1212,28 @@ def _load_enabled_rules_and_candidates(
     # every pass's time budget while another's listings wait.
     plan.sort(key=lambda entry: entry["listed_at"] or datetime.min)
     return plan
+
+
+def _executor_refusal(db: Session, marketplace: str) -> str | None:
+    """Why a scheduled pass could not relist on ``marketplace`` now, or None when it can.
+
+    The same checks the delete and publish make first: eBay's API needs a connected
+    account; the others need a cloud session or the seller's connected Chrome.
+    """
+    if marketplace == "ebay":
+        from anteroom.services.keychain import get_marketplace_accounts
+
+        try:
+            account = get_marketplace_accounts().get("ebay") or {}
+        except Exception:  # noqa: BLE001 - an unreadable sign-in skips eBay this pass, not the other marketplaces
+            log.warning("Auto-relist could not read the eBay sign-in", exc_info=True)
+            return "The eBay sign-in could not be read."
+        if not account.get("accessToken"):
+            return "eBay isn't connected."
+        return account.get("authError") or None
+    from anteroom.services.extension_connection import marketplace_actions_refusal
+
+    return marketplace_actions_refusal(marketplace, db=db)
 
 
 def _record_log(

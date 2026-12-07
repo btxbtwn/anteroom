@@ -437,6 +437,8 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.add(MarketplaceRelistRule(id=new_id(), marketplace="poshmark", enabled=True))
         self.db.commit()
         with (
+            # Chrome is connected: the scheduled pass reads listings only for a marketplace it can act on.
+            patch("anteroom.services.extension_connection.marketplace_actions_refusal", return_value=None),
             patch("anteroom.services.cloud_marketplace.execute") as marketplace_read,
             patch("anteroom.services.marketplace_delist.delist", AsyncMock(return_value={
                 "poshmark": {"state": "deleted"},
@@ -1526,6 +1528,36 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.expire_all()
         self.assertIsNone(self.db.get(Listing, listing.conversation_id).scheduled_publish_at)
 
+    def test_scheduled_relist_skips_marketplace_it_cannot_act_on_without_reading_listings(self):
+        from anteroom.services.automation_scheduler import _run_auto_relist
+
+        conv, _, _ = self._create_draft("Chrome is closed")
+        conv.status = "listed"
+        old_id = "5f0000000000000000000083"
+        t0 = _now()
+        self.db.add(MarketplaceListing(id=new_id(), conversation_id=conv.id, marketplace="poshmark",
+                                      state="published", listing_id=old_id, listed_at=t0 - timedelta(days=45),
+                                      listing_url=f"https://poshmark.com/listing/{old_id}", listed_price=58.0))
+        rule = MarketplaceRelistRule(id=new_id(), marketplace="poshmark", enabled=True)
+        self.db.add(rule)
+        self.db.commit()
+        # Chrome is not connected on this Mac and Poshmark has no cloud session.
+        with (
+            patch.object(auto_relist, "_eligible_candidates", wraps=auto_relist._eligible_candidates) as scan,
+            patch("anteroom.services.marketplace_delist.delist") as delete,
+        ):
+            self.assertEqual(asyncio.run(_run_auto_relist(t0)), 0)
+        scan.assert_not_called()
+        delete.assert_not_called()
+        self.db.expire_all()
+        # Stamped, so the owner is not woken again until the next interval, and nothing was recorded.
+        self.assertEqual(self.db.get(MarketplaceRelistRule, rule.id).last_run_at, t0.replace(tzinfo=None))
+        self.assertFalse(auto_relist.has_due_relist_rules(self.db, t0 + timedelta(minutes=29)))
+        self.assertEqual(self.db.query(MarketplaceRelistLog).count(), 0)
+        # A manual run still plans the listing.
+        planned = asyncio.run(auto_relist.run_auto_relist(now=t0, dry_run=True))
+        self.assertEqual([entry["conversation_id"] for entry in planned], [conv.id])
+
     def test_m3_m4_m5_l2_auto_relist_hardening(self):
         from unittest.mock import AsyncMock
         from anteroom.services.automation_scheduler import _run_auto_relist
@@ -1602,10 +1634,10 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(second, [])
         self.assertEqual(failing_delist.await_count, 1)
 
-        # M4: scheduled run stamps last_run_at and throttles within 5 minutes.
+        # M4: scheduled run stamps last_run_at and throttles within 30 minutes.
         asyncio.run(_run_auto_relist(now + timedelta(days=1)))
-        self.assertFalse(auto_relist.has_due_relist_rules(self.db, now + timedelta(days=1, minutes=2)))
-        self.assertTrue(auto_relist.has_due_relist_rules(self.db, now + timedelta(days=1, minutes=6)))
+        self.assertFalse(auto_relist.has_due_relist_rules(self.db, now + timedelta(days=1, minutes=29)))
+        self.assertTrue(auto_relist.has_due_relist_rules(self.db, now + timedelta(days=1, minutes=31)))
 
         # Vendoo note-backed imported listing (no MarketplaceListing row) is still discovered.
         import json

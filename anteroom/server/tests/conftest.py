@@ -106,6 +106,14 @@ def _snapshots_rebuild_at_once(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_cached_catalogs():
+    """A worker's per-seller catalog copy lives for a process; every test reads its own seed."""
+    from anteroom.services import seller_catalog_cache
+
+    seller_catalog_cache.reset()
+
+
+@pytest.fixture(autouse=True)
 def _not_draining():
     """A hosted app's shutdown leaves the process draining; every test starts as a fresh process."""
     from anteroom.services import process_handoff

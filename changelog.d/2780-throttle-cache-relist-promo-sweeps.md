@@ -1,0 +1,1 @@
+- Auto-Relist checks for stale listings every 30 minutes instead of every 5, skips a marketplace while its Chrome, cloud session or eBay connection is not available, and Auto-Relist and offer rules stop re-reading your whole shop when nothing changed, so the hosted service uses far less database traffic while idle.
