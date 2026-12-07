@@ -242,9 +242,46 @@ export interface AutoRelistRule {
   filters: AutoRelistFilters;
   relisted_today: number;
   remaining_today: number;
+  scheduled_count?: number;
+  next_scheduled_at?: string | null;
   last_run_at: string | null;
   /** Why this marketplace's Auto-Relist leaves listings up instead of relisting them. */
   paused_reason: string | null;
+}
+
+export interface RelistScheduleCadence {
+  configured: boolean;
+  enabled: boolean;
+  window_start: string;
+  window_end: string;
+  weekdays: number[];
+  timezone: string;
+  start_next_day: boolean;
+  next_slots: string[];
+  scheduled_count: number;
+  next_scheduled_at: string | null;
+  reflowed_count?: number;
+}
+
+export interface RelistScheduleCadenceBody {
+  enabled: boolean;
+  window_start: string;
+  window_end: string;
+  weekdays: number[];
+  timezone: string;
+  start_next_day: boolean;
+}
+
+export interface ScheduledRelistItem {
+  id: string;
+  conversation_id: string;
+  title: string | null;
+  marketplace: AutoRelistMarketplace;
+  listing_id: string | null;
+  scheduled_for: string;
+  queue_position: number | null;
+  price: number | null;
+  proposed_price: number | null;
 }
 
 export interface AutoRelistRuleBody {

@@ -285,3 +285,46 @@ class DraftScheduleCadence(SellerOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
+
+class RelistScheduleCadence(SellerOwned, Base):
+    """Per-seller daily cadence window for spreading unattended Auto-Relists throughout the day."""
+
+    __tablename__ = "relist_schedule_cadences"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_relist_schedule_cadences_seller"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    window_start: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00", server_default="09:00")
+    window_end: Mapped[str] = mapped_column(String(5), nullable=False, default="17:00", server_default="17:00")
+    # 0 = Monday .. 6 = Sunday (matches Python date.weekday() and AutomationsPage WEEKDAY_LABELS).
+    weekdays: Mapped[Any] = mapped_column(JSON, nullable=False, default=lambda: [0, 1, 2, 3, 4, 5, 6])
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC", server_default="UTC")
+    start_next_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class MarketplaceRelistSchedule(SellerOwned, Base):
+    """Upcoming cadence-assigned relist slot for an eligible listing under an enabled Auto-Relist rule."""
+
+    __tablename__ = "marketplace_relist_schedules"
+    __table_args__ = (
+        UniqueConstraint("user_id", "conversation_id", "marketplace", name="uq_marketplace_relist_schedules_item"),
+        Index("ix_marketplace_relist_schedules_owner_due", "user_id", "status", "scheduled_for"),
+        ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
+            name="fk_marketplace_relist_schedules_seller_conversation_id", deferrable=True, initially="DEFERRED"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
+    conversation_id: Mapped[str] = mapped_column(String, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    marketplace: Mapped[str] = mapped_column(String(32), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    queue_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # scheduled or skipped (skipped hides the item from cadence sync for 24 hours).
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="scheduled", server_default="scheduled")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+

@@ -94,7 +94,7 @@ import type {
   Automation, AutomationApproval, AutomationBody, AutomationDraft, AutomationHistory, AutomationPreview, AutomationRun,
   AutoRelistLog, AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody, BulkScheduleResult,
   DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleState,
-  RelistGap, ScheduledPublishLog,
+  RelistGap, RelistScheduleCadence, RelistScheduleCadenceBody, ScheduledPublishLog, ScheduledRelistItem,
 } from "./automations";
 import type {
   AgentConnectionStatus,
@@ -859,6 +859,25 @@ export const api = {
         body: JSON.stringify({ conversation_ids: conversationIds }),
       }),
     autoRelistRules: () => request<{ rules: AutoRelistRule[] }>("/automations/auto-relist").then((r) => r.rules),
+    autoRelistCadence: (timezone?: string, options?: ReadOptions) => {
+      const qs = timezone ? `?timezone=${encodeURIComponent(timezone)}` : "";
+      return read<RelistScheduleCadence>(`/automations/auto-relist/cadence${qs}`, options);
+    },
+    saveAutoRelistCadence: (body: RelistScheduleCadenceBody) =>
+      request<RelistScheduleCadence>("/automations/auto-relist/cadence", {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }),
+    autoRelistScheduled: (marketplace?: AutoRelistMarketplace, limit = 100, options?: ReadOptions) => {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (marketplace) params.set("marketplace", marketplace);
+      return read<{ scheduled: ScheduledRelistItem[] }>(`/automations/auto-relist/scheduled?${params}`, options).then((r) => r.scheduled);
+    },
+    skipAutoRelistScheduled: (scheduleId: string) =>
+      request<{ ok: boolean; id: string; marketplace: AutoRelistMarketplace; reflowed_count: number }>(
+        `/automations/auto-relist/scheduled/${seg(scheduleId)}`,
+        { method: "DELETE" },
+      ),
     autoRelistLogs: (marketplace?: AutoRelistMarketplace, limit = 50) => {
       const params = new URLSearchParams({ limit: String(limit) });
       if (marketplace) params.set("marketplace", marketplace);

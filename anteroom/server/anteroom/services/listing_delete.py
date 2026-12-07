@@ -157,12 +157,29 @@ def delete_listing(db: Session, conv_id: str) -> tuple[int, int]:
     conv = repo.get(conv_id)
     if conv is None:
         raise LookupError("Conversation not found")
+    from anteroom.models.automation import MarketplaceRelistSchedule
+    from anteroom.services import auto_relist
+
+    was_relist_scheduled = (
+        db.query(MarketplaceRelistSchedule.id)
+        .filter(
+            MarketplaceRelistSchedule.conversation_id == conv_id,
+            MarketplaceRelistSchedule.status == "scheduled",
+        )
+        .first()
+        is not None
+    )
     from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
     for model in (ListingCorrection, SaleSnapshot):
         db.query(model).filter_by(conversation_id=conv_id).delete(synchronize_session=False)
+    if was_relist_scheduled:
+        auto_relist._lock_relist_cadence(db)
     db.delete(conv)
-    if was_scheduled:
+    if was_scheduled or was_relist_scheduled:
         db.flush()
+    if was_scheduled:
         draft_scheduling.reflow_cadence(db, commit=False)
+    if was_relist_scheduled:
+        auto_relist.reflow_relist_cadence(db, commit=False)
     db.commit()
     return deleted_jobs, deleted_photos

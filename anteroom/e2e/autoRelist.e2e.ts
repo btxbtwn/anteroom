@@ -39,7 +39,8 @@ test("auto-relist recovers from a failed load and distinguishes a saved rule fro
   await expect(retry).toBeVisible({ timeout: 15_000 });
   fail = false;
   await retry.click();
-  await expect(section.getByRole("switch")).toHaveCount(4);
+  await expect(section.getByRole("switch")).toHaveCount(5);
+  await expect(section.getByRole("switch", { name: "Spread auto-relists across cadence" })).not.toBeChecked();
   await expect(section.getByText("Paused", { exact: true })).toBeVisible();
   await expect(section.getByText(/Anteroom leaves Mercari listings up/)).toBeVisible();
   await expect(section.getByRole("switch", { name: "Resume Mercari Auto-Relist when available" })).toBeChecked();

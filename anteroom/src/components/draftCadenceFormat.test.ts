@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCadenceSummary, formatCadenceWeekdays, formatTimeOfDay } from "./draftCadenceFormat";
+import {
+  formatCadenceSummary,
+  formatCadenceWeekdays,
+  formatRelistCadenceSummary,
+  formatTimeOfDay,
+} from "./draftCadenceFormat";
 
 describe("draftCadenceFormat", () => {
   it("formats 24-hour times into readable 12-hour strings", () => {
@@ -31,5 +36,36 @@ describe("draftCadenceFormat", () => {
         cadence_count: 2,
       }),
     ).toBe("5/day · 9:00 AM–5:00 PM · Every day · Starts next day");
+  });
+
+  it("formats a relist cadence summary when enabled and when off", () => {
+    expect(
+      formatRelistCadenceSummary({
+        configured: true,
+        enabled: true,
+        window_start: "09:00",
+        window_end: "17:00",
+        weekdays: [0, 1, 2, 3, 4],
+        timezone: "America/Chicago",
+        start_next_day: false,
+        next_slots: [],
+        scheduled_count: 4,
+        next_scheduled_at: null,
+      }),
+    ).toBe("9:00 AM–5:00 PM · Mon–Fri · Includes today");
+    expect(
+      formatRelistCadenceSummary({
+        configured: false,
+        enabled: false,
+        window_start: "09:00",
+        window_end: "17:00",
+        weekdays: [0, 1, 2, 3, 4, 5, 6],
+        timezone: "America/Chicago",
+        start_next_day: false,
+        next_slots: [],
+        scheduled_count: 0,
+        next_scheduled_at: null,
+      }),
+    ).toBe("Off · 9:00 AM–5:00 PM · Every day");
   });
 });

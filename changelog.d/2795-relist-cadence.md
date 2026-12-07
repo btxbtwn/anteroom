@@ -1,0 +1,1 @@
+- Added daily **Relist cadence** and scheduled relist slots for Auto-Relist (Poshmark, Mercari, and Depop) so sellers can spread relists evenly across their chosen hours and active days, see upcoming scheduled relists, and skip individual slots with automatic reflow.

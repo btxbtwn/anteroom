@@ -217,6 +217,16 @@ class DraftScheduleCadenceBody(BaseModel):
     start_next_day: bool = True
 
 
+class RelistScheduleCadenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    window_start: str = Field(min_length=5, max_length=5)
+    window_end: str = Field(min_length=5, max_length=5)
+    weekdays: list[int] = Field(min_length=1, max_length=7)
+    timezone: str = Field(min_length=1, max_length=64)
+    start_next_day: bool = False
+
+
 class AutoRelistFiltersBody(BaseModel):
     min_likes: int | None = Field(default=None, ge=0)
     max_likes: int | None = Field(default=None, ge=0)
@@ -325,6 +335,62 @@ def list_auto_relist_rules(db: Session = Depends(get_db, scope="function")):
     from anteroom.services import auto_relist
 
     return {"rules": auto_relist.list_rules(db)}
+
+
+@router.get("/auto-relist/cadence")
+def get_auto_relist_cadence(timezone: str | None = None, db: Session = Depends(get_db, scope="function")):
+    """Return the seller's daily Auto-Relist cadence settings and next open slots."""
+    from anteroom.services import auto_relist
+
+    try:
+        return auto_relist.get_cadence(db, timezone=timezone)
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put("/auto-relist/cadence")
+def save_auto_relist_cadence(body: RelistScheduleCadenceBody, db: Session = Depends(get_db, scope="function")):
+    """Save Auto-Relist cadence settings and reflow scheduled relists."""
+    from anteroom.services import auto_relist
+
+    try:
+        return auto_relist.save_cadence(
+            db,
+            enabled=body.enabled,
+            window_start=body.window_start,
+            window_end=body.window_end,
+            weekdays=body.weekdays,
+            timezone=body.timezone,
+            start_next_day=body.start_next_day,
+        )
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.get("/auto-relist/scheduled")
+def list_auto_relist_scheduled(
+    marketplace: str | None = None,
+    limit: int = 100,
+    db: Session = Depends(get_db, scope="function"),
+):
+    """List upcoming cadence-scheduled Auto-Relist slots ordered chronologically."""
+    from anteroom.services import auto_relist
+
+    try:
+        return {"scheduled": auto_relist.list_scheduled_relists(db, marketplace=marketplace, limit=min(max(limit, 1), 200))}
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.delete("/auto-relist/scheduled/{schedule_id}")
+def skip_auto_relist_scheduled(schedule_id: str, db: Session = Depends(get_db, scope="function")):
+    """Skip one scheduled Auto-Relist slot for 24 hours and reflow remaining items."""
+    from anteroom.services import auto_relist
+
+    try:
+        return auto_relist.skip_scheduled_relist(db, schedule_id)
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
 
 
 @router.get("/auto-relist/logs")
