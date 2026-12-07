@@ -259,6 +259,55 @@ Until it is ready, search uses the verified whole-word fallback. The worker
 Machine that builds it has 4 GB (temporarily, #2377). One shared category index is needed before many sellers use the
 web app at once.
 
+## Backfill cache headers on stored photos
+
+Older originals and thumbnails in the private `anteroom-photos` bucket
+were uploaded with `Cache-Control: no-store`. The backfill lists objects
+through the Storage API, then uses a same-key server-side copy to replace the
+cache policy. The operator machine transfers zero photo bytes. Supabase
+updates the backing S3 object and its Storage catalog through the copy
+operation. Smart CDN can take up to 60 seconds to invalidate cached metadata.
+[Supabase copy metadata fix](https://github.com/supabase/storage/pull/1111),
+[Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn).
+
+Run from the operator machine with Anteroom's Python environment. Set
+`SUPABASE_URL` and `SUPABASE_SERVER_SECRET_KEY` for that project in the
+environment. The script uses the same secret API key as the hosted worker.
+
+```sh
+cd anteroom
+.venv/bin/python scripts/backfill-storage-cache-control.py --limit 100
+```
+
+The default is a dry run. Test an apply on a throwaway private bucket with
+`--bucket` first. Upload a small image with `no-store` as a signed-in test
+seller. After the copy, check the Storage ID and owner. Use an authenticated
+object GET to verify the cache header, MIME type and bytes. Fetch the same
+fresh signed URL twice to check the CDN's cache status.
+
+Use an unversioned bucket of immutable-key objects. Pause uploads, edits,
+deletes and worker writes to the target bucket and drain in-flight writes for
+the duration of an apply. A same-key copy is an upsert, so it can race with
+deletion when writers are active.
+
+```sh
+# In the approved maintenance window, apply to the first 100 scanned objects.
+.venv/bin/python scripts/backfill-storage-cache-control.py \
+  --apply --limit 100 --checkpoint ~/.anteroom-photo-cache-cursor.json
+# Resume with the same settings to scan the rest.
+.venv/bin/python scripts/backfill-storage-cache-control.py \
+  --apply --checkpoint ~/.anteroom-photo-cache-cursor.json
+```
+
+`--cache-control` defaults to `max-age=31536000`. `--batch-size` controls
+the page size (100 by default, up to 1,000). The script copies one object at a
+time and retries transient requests up to twice. A failure exits nonzero and
+leaves the cursor at the last completed page. Rerunning skips objects that
+already carry the target policy. `--limit` counts every scanned object,
+including skips, and the counters reset each run. The script removes its
+checkpoint when it reaches the end of the bucket. Keep the checkpoint private
+because Supabase's opaque cursor can encode an object key.
+
 ## Postgres connection
 
 Use separate migration and runtime logins. Apply the canonical Alembic history
