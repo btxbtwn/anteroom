@@ -266,7 +266,7 @@ def incident_source(read_git, target: str, production: str, *, incident_id='2617
                 or read_git('rev-parse', f"{target}:{case['file']}") != case['unchanged_blob']):
             raise ValueError(f"{case['file']} must be unchanged between the observed retry and the target.")
     return {
-        'incident': manifest['incident'], 'incident_manifest': INCIDENT_MANIFEST, 'incident_blob': blob,
+        'incident': manifest['incident'], 'incident_manifest': manifest_path, 'incident_blob': blob,
         'failures': manifest['failures'],
         'changed_files': [{k: item[k] for k in ('path', 'kind', 'red_blob', 'corrected_blob', 'statement')}
                           for item in manifest['changed_files']],

@@ -133,6 +133,8 @@ class WebKitIncidentEvidence(unittest.TestCase):
 
         args = (head, manifest['production_base'], manifest['repository'], '42', '1')
         source = evidence.build_source(read_git, *args, incident_id='2742')
+        self.assertEqual(source['incident_manifest'], evidence.WEBKIT_MANIFEST)
+        self.assertEqual(source['incident_blob'], read_git('rev-parse', f"{head}:{source['incident_manifest']}"))
         self.assertEqual(source['historical_failure'], evidence.WEBKIT_HISTORICAL)
         self.assertEqual(source['correcting_merge'], evidence.WEBKIT_CORRECTED)
         self.assertEqual([(run['run_id'], run['attempt']) for run in source['failures']], [(47705575506, 2)])
