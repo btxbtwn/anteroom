@@ -6,11 +6,11 @@ auto-merge (docs/ci.md). This reads every open pull request and queues the ones
 that meet the bar AGENTS.md sets for queuing by hand:
 
 * open, not a draft, from this repository, based on main, no merge conflict;
-* ``Quick checks`` and ``Claude review`` passed on the current head, and no
-  ``CI`` run has failed on it;
+* a linked closing issue and passing ``Quick checks`` and ``Linked issue`` on
+  the current head, with no failed ``CI`` run on it;
 * no open review thread;
-* no ``hold-merge`` label, and no comment starting "Disarmed" since the head
-  commit (someone took it out of the queue on purpose);
+* no comment starting "Disarmed" since the head commit (someone took it out of
+  the queue on purpose);
 * not opened by a dependency bot: those wait for a person.
 
 Pull requests that add an Alembic revision merge one at a time. Two of them
@@ -45,7 +45,6 @@ import sys
 from pathlib import Path
 
 VERSIONS = "anteroom/server/anteroom/migrations/versions"
-HOLD_LABEL = "hold-merge"
 DEPLOY_SENSITIVE_PREFIXES = (
     "anteroom/server/anteroom/migrations/",
     "deploy/fly/",
@@ -58,7 +57,7 @@ DEPLOY_SENSITIVE_FILES = {
     ".github/workflows/version.yml",
     ".github/workflows/queue-ready-prs.yml",
 }
-QUICK, REVIEW, FULL = "Quick checks", "Claude review", "CI"
+QUICK, LINKED_ISSUE, FULL = "Quick checks", "Linked issue", "CI"
 BOTS = {"dependabot", "dependabot[bot]", "renovate", "renovate[bot]"}
 HOSTED_REPO = "btxbtwn/anteroom"
 HOSTED_APP = "peaceful-meadowstone-6944"
@@ -86,8 +85,7 @@ query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = fal
         timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
           nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
         }
-        labels(first: 30) { pageInfo @include(if: $handoff) { hasNextPage } nodes { name } }
-        closingIssuesReferences(first: 1) @include(if: $handoff) { nodes { number } }
+        closingIssuesReferences(first: 1) { nodes { number } }
         files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
         reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
         comments(last: 40) { pageInfo { hasPreviousPage } nodes { createdAt body } }
@@ -137,9 +135,7 @@ def latest_checks(contexts: list[dict]) -> dict[str, str]:
 
 
 def is_deploy_sensitive(pr: dict) -> bool:
-    """Touches migrations, Fly deploy config, release workflows/scripts, or carries hold-merge."""
-    if HOLD_LABEL in {label["name"] for label in pr["labels"]["nodes"]}:
-        return True
+    """Touches migrations, Fly deploy config, or release workflows/scripts."""
     if pr["files"]["pageInfo"]["hasNextPage"]:
         return True
     return any(
@@ -175,10 +171,10 @@ def blocker(pr: dict, *, merge_queue: bool = False) -> str | None:
         return f"based on {pr['baseRefName']}"
     if ((pr.get("author") or {}).get("login") or "") in BOTS:
         return "opened by a dependency bot"
-    if HOLD_LABEL in {label["name"] for label in pr["labels"]["nodes"]}:
-        return f"labelled {HOLD_LABEL}"
     if pr["mergeable"] != "MERGEABLE":
         return f"mergeable is {pr['mergeable']}"
+    if not (pr.get("closingIssuesReferences") or {}).get("nodes"):
+        return "no closing issue linked"
     commit = pr["commits"]["nodes"][0]["commit"]
     rollup = commit.get("statusCheckRollup") or {"contexts": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
     # A truncated list could hide a failed check or an open thread: not ready.
@@ -187,7 +183,7 @@ def blocker(pr: dict, *, merge_queue: bool = False) -> str | None:
             return f"too many {name} to read in one page"
     checks = latest_checks(rollup["contexts"]["nodes"])
     required_ci = FULL if merge_queue else QUICK
-    for name in (required_ci, REVIEW):
+    for name in (required_ci, LINKED_ISSUE):
         if checks.get(name) != "SUCCESS":
             return f"{name} is {checks.get(name, 'missing')}"
     if checks.get(FULL) not in (None, "SUCCESS"):
@@ -320,8 +316,6 @@ def verify_handoff_candidate(
     commit = pr["commits"]["nodes"][0]["commit"]
     if commit["oid"] != head:
         raise ValueError("check rollup does not match the requested head")
-    if pr["labels"]["pageInfo"]["hasNextPage"]:
-        raise ValueError("PR labels could not be read in full")
     if pr["reviewDecision"] in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
         raise ValueError(f"review decision is {pr['reviewDecision']}")
     queue, skipped = plan([pr], main_head, revision_parents, merge_queue=merge_queue)
@@ -333,14 +327,12 @@ def verify_handoff_candidate(
         if ((item.get("checkSuite") or {}).get("app") or {}).get("slug") == "github-actions"
     ]
     for item in actions_runs:
-        if item.get("name") in {QUICK, REVIEW, FULL, "Linked issue"} and item.get("status") != "COMPLETED":
+        if item.get("name") in {QUICK, LINKED_ISSUE, FULL} and item.get("status") != "COMPLETED":
             raise ValueError(f"{item['name']} still has a pending check")
     actions_checks = latest_checks(actions_runs)
-    if not pr["closingIssuesReferences"]["nodes"] or actions_checks.get("Linked issue") != "SUCCESS":
-        raise ValueError("a closing issue and its passing Linked issue check are required")
     required_ci = FULL if merge_queue else QUICK
-    if any(actions_checks.get(name) != "SUCCESS" for name in (required_ci, REVIEW)):
-        raise ValueError(f"{required_ci} and {REVIEW} must come from GitHub Actions")
+    if any(actions_checks.get(name) != "SUCCESS" for name in (required_ci, LINKED_ISSUE)):
+        raise ValueError(f"{required_ci} and {LINKED_ISSUE} must come from GitHub Actions")
     if actions_checks.get(FULL) not in (None, "SUCCESS"):
         raise ValueError(f"{FULL} is {actions_checks[FULL]} in GitHub Actions")
 

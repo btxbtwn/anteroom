@@ -52,11 +52,11 @@ today and `MERGE_QUEUE_ENABLED` **must stay unset**:
     entry (GitHub's merge-limit settings do **not** combine multiple PRs into a
     single `merge_group` CI build; they only control how many green entries merge
     together once their individual `merge_group` builds pass);
-  - `queue-ready-prs.py` enqueues ordinary unheld PRs directly into the merge
+  - `queue-ready-prs.py` enqueues ready PRs directly into the merge
     queue via `enqueuePullRequest` (pinned to `expectedHeadOid`), skips PRs
     already in `mergeQueueEntry` or evicted on the current head SHA
     (`beforeCommit.oid`), and keeps deploy-sensitive PRs (Alembic migrations,
-    `deploy/fly/`, release workflows/scripts, or `hold-merge` entries) isolated
+    `deploy/fly/`, or release workflows/scripts) isolated
     from ordinary entries so they roll out solo.
 
 Independent PRs can run useful checks concurrently. A manual CI run against
@@ -74,7 +74,6 @@ label and say why. The coordinator keeps the next PR held until there is a
 verified rollout. Closing the issue lifts the deploy hold. For a release
 already waiting on `main`, the release owner follows the hosted runbook to
 resume it. If the hold cannot be read, the run fails instead of deploying.
-`hold-merge` on a pull request controls queuing for that PR.
 
 The hold covers the hosted deploy only. The Chrome Web Store upload, the
 Version workflow and the macOS release build still start on merge. The
@@ -89,32 +88,25 @@ rollout: `test_fly_gives_a_shared_cpu_machine_at_most_2048_mb_per_cpu` checks
 `fly config validate` does not check Machine sizes.
 
 The **Queue ready pull requests** workflow (`.github/workflows/queue-ready-prs.yml`,
-`.github/scripts/queue-ready-prs.py`) queues open PRs so that nobody has to
-remember to. It runs when a pull request's CI or Claude review passes and
-every 15 minutes, always from `main`. A run on `main`, a failed run and a
-cancelled run cannot make a PR ready, so they start no pass. It queues a PR (`gh pr merge <n> --auto --merge`,
+`.github/scripts/queue-ready-prs.py`) queues open PRs automatically with no
+merge holds so green PRs merge without manual intervention. It runs when a pull
+request's CI or Linked issue check passes and every 15 minutes, always from
+`main`. A run on `main`, a failed run and a cancelled run cannot make a PR
+ready, so they start no pass. It queues a PR (`gh pr merge <n> --auto --merge`,
 pinned to the head it read) when all of these hold:
 
 - it is open, not a draft, from this repository, based on `main`, with no
   conflict;
-- **Quick checks** and **Claude review** passed on its current head (the
-  newest run of each), and no `CI` run failed on that head;
+- it links a closing issue, **Quick checks** and **Linked issue** passed on its
+  current head (the newest run of each), and no `CI` run failed on that head;
 - no review thread is open;
-- it has no `hold-merge` label, and no comment starting "Disarmed" is newer
-  than its head commit;
+- no comment starting "Disarmed" is newer than its head commit;
 - a dependency bot did not open it: those wait for a person.
 
 It never merges directly, pushes, edits a PR or resolves a thread, and its run
-summary gives the reason for every PR it left alone. The Claude auto-fix bot
-still pauses auto-merge before it pushes a fix and leaves it off; this workflow
-can queue the PR again once the fixed head passes the same checks. Its automatic
-`plan()` enforces **Quick checks**, **Claude review**, and open review threads
-(it does not check **Linked issue** itself; `verify_handoff_candidate` verifies
-**Linked issue** during coordinator checks). Leave ordinary PRs without
-`hold-merge` only when they already have a valid closing issue, a passing
-exact-head **Linked issue** check, and no unmet dependency or approval hold;
-keep `hold-merge` on deploy-sensitive PRs, dependency-ordered PRs, and
-intentional/approval holds until the release coordinator clears them.
+summary gives the reason for every PR it left alone. Unfinished work stays a
+draft PR; once marked ready and green, it queues automatically and GitHub
+merges it when required `CI` passes.
 
 It queues with `MERGE_LANE_TOKEN`, a fine-grained token for this repository
 (pull requests and contents: read and write) kept in the `merge-lane`
@@ -140,9 +132,9 @@ every backend module.
 
 ## Deploy-sensitive pull requests
 
-Independent PRs can be prepared and tested in parallel. A PR is
-**deploy-sensitive** when merging it changes how production is tested, built,
-migrated or rolled out:
+Ready PRs merge automatically without merge holds once checks pass. When
+optional GitHub Merge Queue mode (`MERGE_QUEUE_ENABLED=true`) is enabled,
+`queue-ready-prs.py` isolates **deploy-sensitive** PRs so they roll out solo:
 
 - an Alembic revision (`anteroom/server/anteroom/migrations/`);
 - `deploy/fly/` (the Dockerfile, `fly.toml`, the release smoke check) or
@@ -152,50 +144,22 @@ migrated or rolled out:
 - hosted capacity, connections, workers or storage
   ([docs/hosted-production.md](hosted-production.md)).
 
-## Protected merge and release handoff
+## Optional release handoff verification
 
-Apply `hold-merge` before marking ready for review on **deploy-sensitive PRs**
-(listed above), PRs ordered behind a prerequisite or conflict resolution, and
-intentional or approval holds (for example, unapproved preview work,
-seller-only policy updates, or an active `production-hold`), and keep one
-protected auto-merge handoff active for deploy-sensitive PRs at a time.
-Ordinary product, UI, extension, test, and docs PRs do **not** need
-`hold-merge` once they have a valid `Closes #<n>` link, a passing exact-head
-**Linked issue** check, and no dependency, conflict, or approval hold: **Queue
-ready pull requests** then queues them automatically once **Quick checks**,
-**Claude review**, and review threads pass (because the automatic queue does
-not check **Linked issue** itself, confirm a valid closing issue and passing
-exact-head **Linked issue** check before admitting an existing held ordinary
-PR). Dependency/conflict ordering and real approval holds stay in force
-regardless of ordinary classification. If the opening tool cannot set labels on
-a held PR, apply `hold-merge` while it is a draft and then mark it ready.
-Owners can validate held PRs in parallel; only the release coordinator clears
-`hold-merge` on held PRs.
+Normal PRs queue and merge automatically with no holds once **Quick checks**,
+**Linked issue**, and required `CI` pass. When an operator optionally runs
+`.github/scripts/queue-ready-prs.py --handoff` to check a specific PR against
+the live hosted rollout:
 
-1. Name one owning person or thread, a linked issue, and any dependency or
-   rollout risk on each PR. Send new failures to that owner. Prefer a small,
-   self-contained PR and a squash merge through protected auto-merge when
-   selected by the coordinator. The existing queue workflow uses merge
-   commits. Both methods put one first-parent commit per PR on `main`.
-2. Before handing off, confirm the next PR's exact head, Quick and Linked
-   issue checks, independent review and open findings, mergeability,
-   dependencies and local or branch CI evidence. Update its branch for
-   a conflict, failed check or needed dependency. Keep substantive holds
-   until resolved. Release only the operational hold for the selected PR.
-3. Record the actual merge SHA and time. For the prior handoff, verify push
-   CI on the merge, then verify the normal hosted deploy from its
-   `Deployed commit` notice. Confirm the live app version and `/api/ready`,
-   check the app and worker groups are started on the expected image, and
-   confirm the isolated synthetic seller saved and reopened its draft. These
-   are existing steps in [Deploy hosted](../.github/workflows/deploy-hosted.yml).
-   Use [the hosted release runbook](../deploy/fly/README.md#hosted-release-owner)
-   for role checks, rollout failures, and rollback. A skipped deploy or a
-   healthy older version leaves the handoff pending.
-4. Keep the next PR held while a required check fails, production is held,
-   or the rollout fails or rolls back. Record the blocker and the existing
-   owner's next action. If the waiting PR is already armed, disable its
-   auto-merge and record why. Once the normal rollout is verified, hand off
-   to the next eligible PR.
+1. Verify the PR's exact head, passing GitHub Actions **Quick checks** and
+   **Linked issue**, linked closing issue, mergeability, and open review
+   threads.
+2. Confirm the prior normal hosted deploy from its `Deployed commit` notice,
+   live app version and `/api/ready`, app and worker Fly Machines on the
+   expected image, and the isolated synthetic seller draft save/reopen check in
+   [Deploy hosted](../.github/workflows/deploy-hosted.yml). Use
+   [the hosted release runbook](../deploy/fly/README.md#hosted-release-owner)
+   for role checks, rollout failures, and rollback.
 
 Record these intervals with the PR head, run/attempt IDs and deployed commit:
 
@@ -256,10 +220,7 @@ PRs must pass the audit before merging; unrelated PRs do not wait on it.
 
 The repository rules require passing `CI`, without requiring the PR branch to
 be up to date with `main`. Update a PR for actual conflicts, failed checks or
-a needed dependency, not solely because another PR merged. Claude's conflict
-auto-fix follows that rule: it runs only when GitHub reports a real conflict
-(`mergeable_state=dirty`), merging `origin/main` into the PR — it does not
-refresh merely-behind branches. A passing PR can still interact badly with
+a needed dependency, not solely because another PR merged. A passing PR can still interact badly with
 another change; the checks on `main` verify the merged result. Pushes to
 `main` never cancel each other's CI, and the hosted deploy ships only once CI
 passed on every merge since the commit production runs
@@ -281,9 +242,7 @@ end as **deferred** with a notice naming those commits, having built,
 migrated and rolled out nothing, and the CI run that passes last (or the next
 scheduled sweep) starts the deploy that ships. A failed or cancelled CI run in the span still fails the
 deploy and opens the alert issue. That alert comes from the next deploy run a
-passing CI starts (normally the failed merge's own release commit); a failed
-run starts no deploy itself, so **Claude release auto-fix** is the first
-signal for it. A merge with no CI run at all still fails after ten minutes.
+passing CI starts (normally the failed merge's own release commit). A merge with no CI run at all still fails after ten minutes.
 A manual run waits up to 40 minutes, as before.
 
 ## Corrected-descendant verification (evidence only)

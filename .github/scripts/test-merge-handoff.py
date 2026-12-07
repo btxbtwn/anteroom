@@ -68,12 +68,12 @@ def pull(number, head):
         "number": number, "headRefOid": head, "autoMergeRequest": None,
         "isDraft": False, "isCrossRepository": False, "baseRefName": "main",
         "reviewDecision": None, "mergeable": "MERGEABLE", "author": {"login": "fixture"},
-        "labels": page(), "closingIssuesReferences": page({"number": 123}),
+        "closingIssuesReferences": page({"number": 123}),
         "files": page({"path": "docs/ci.md", "changeType": "MODIFIED"}),
         "reviewThreads": page(), "comments": {"nodes": [], "pageInfo": {"hasPreviousPage": False}},
         "commits": {"nodes": [{"commit": {
             "oid": head, "committedDate": "2026-12-03T01:00:00Z",
-            "statusCheckRollup": {"contexts": page(check("Linked issue"), check("Quick checks"), check("Claude review"))},
+            "statusCheckRollup": {"contexts": page(check("Linked issue"), check("Quick checks"))},
         }}]},
     }
 
@@ -186,17 +186,24 @@ class HandoffTests(unittest.TestCase):
         self.blocked("CI is PENDING")
         self.contexts.pop()
         self.contexts.pop()
-        self.blocked("Claude review is missing")
-        other_check = check("Claude review")
+        self.blocked("Quick checks is missing")
+        other_check = check("Quick checks")
         other_check["checkSuite"]["app"]["slug"] = "other"
         self.contexts.append(other_check)
+        self.blocked("must come from GitHub Actions")
+        self.contexts[-1] = check("Quick checks")
+        self.contexts.pop(0)
+        self.blocked("Linked issue is missing")
+        other_linked = check("Linked issue")
+        other_linked["checkSuite"]["app"]["slug"] = "other"
+        self.contexts.insert(0, other_linked)
         self.blocked("must come from GitHub Actions")
 
     def test_waits_for_pending_check_without_start_time(self):
         self.contexts.append({**check("Quick checks"), "status": "QUEUED", "startedAt": None})
         self.blocked("Quick checks still has a pending check")
 
-    def test_conflict_threads_changes_requested_and_hold(self):
+    def test_conflict_threads_changes_requested_and_missing_issue(self):
         self.candidate["mergeable"] = "CONFLICTING"
         self.blocked("mergeable is CONFLICTING")
         self.candidate["mergeable"] = "MERGEABLE"
@@ -206,15 +213,8 @@ class HandoffTests(unittest.TestCase):
         self.candidate["reviewThreads"] = page({"isResolved": False})
         self.blocked("1 open review thread")
         self.candidate["reviewThreads"] = page()
-        self.candidate["labels"] = page({"name": "hold-merge"})
-        self.blocked("labelled hold-merge")
-
-    def test_missing_link_or_ambiguous_pr_metadata(self):
         self.candidate["closingIssuesReferences"] = page()
-        self.blocked("passing Linked issue check")
-        self.candidate["closingIssuesReferences"] = page({"number": 123})
-        self.candidate["labels"]["pageInfo"]["hasNextPage"] = True
-        self.blocked("labels could not be read in full")
+        self.blocked("no closing issue linked")
 
     def test_deploy_failure_skipped_smoke_and_replayed_release(self):
         run = self.state[RELEASES]["workflow_runs"][0]
