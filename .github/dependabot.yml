@@ -9,7 +9,7 @@
 # package-lock.json, pyproject.toml and uv.lock, so the /anteroom npm and uv
 # PRs conflict after each release. Automatic rebasing reran CI on them all day;
 # they are rebased on request instead: comment `@dependabot rebase` on the PR
-# when you are ready to merge it. Claude conflict auto-fix leaves them alone.
+# when you are ready to merge it.
 version: 2
 updates:
   - package-ecosystem: github-actions

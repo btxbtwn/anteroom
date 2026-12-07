@@ -1,0 +1,1 @@
+- Simplified the release and merge-lane checks to queue pull requests automatically once CI and linked-issue checks pass.
