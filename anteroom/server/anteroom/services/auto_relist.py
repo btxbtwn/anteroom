@@ -128,7 +128,12 @@ def _rule_is_due(
     return last_run <= now - tick_interval_for_rule(marketplace, ebay_recreate_before_gtc_minutes)
 
 
-def has_due_relist_rules(db: Session, moment: datetime | None = None) -> bool:
+def has_due_relist_rules(
+    db: Session,
+    moment: datetime | None = None,
+    *,
+    ignore_throttle: bool = False,
+) -> bool:
     """Return True when any enabled rule is due for a scheduled sweep."""
     now = _as_naive_utc(moment) or _now()
     rows = (
@@ -140,6 +145,8 @@ def has_due_relist_rules(db: Session, moment: datetime | None = None) -> bool:
         .filter(MarketplaceRelistRule.enabled.is_(True))
         .all()
     )
+    if ignore_throttle:
+        return bool(rows)
     return any(
         _rule_is_due(marketplace, last_run_at, gtc_minutes, now)
         for marketplace, last_run_at, gtc_minutes in rows
@@ -1196,6 +1203,8 @@ def _load_enabled_rules_and_candidates(
     scheduled: bool = False,
     respect_backoff: bool = True,
     dry_run: bool = False,
+    check_chrome: bool = False,
+    ignore_throttle: bool = False,
 ) -> list[dict[str, Any]]:
     query = db.query(MarketplaceRelistRule).filter(MarketplaceRelistRule.enabled.is_(True))
     market: str | None = None
@@ -1206,7 +1215,7 @@ def _load_enabled_rules_and_candidates(
         query = query.filter(MarketplaceRelistRule.marketplace == market)
     still_pending = _reconcile_pending_relists(db, moment, market)
     rules = query.all()
-    if scheduled:
+    if scheduled and not ignore_throttle:
         rules = [
             rule for rule in rules
             if _rule_is_due(rule.marketplace, rule.last_run_at, rule.ebay_recreate_before_gtc_minutes, moment)
@@ -1219,9 +1228,10 @@ def _load_enabled_rules_and_candidates(
     for rule in rules:
         if scheduled and not dry_run:
             # A stamp no screen shows (seller_change.UNANNOUNCED): the owner is not woken again until the next interval.
+            # Chrome reconnect bypasses this throttle with ``ignore_throttle=True``.
             rule.last_run_at = moment
             stamped = True
-            if (refusal := _executor_refusal(db, rule.marketplace)) is not None:
+            if check_chrome and (refusal := _executor_refusal(db, rule.marketplace)) is not None:
                 # Nothing could be relisted there now, so its listings are not read.
                 log.info("Auto-relist skips %s this pass: %s", rule.marketplace, refusal)
                 continue
@@ -1263,7 +1273,7 @@ def _executor_refusal(db: Session, marketplace: str) -> str | None:
         return account.get("authError") or None
     from anteroom.services.extension_connection import marketplace_actions_refusal
 
-    return marketplace_actions_refusal(marketplace, db=db)
+    return marketplace_actions_refusal(None if marketplace == "depop" else marketplace, db=db)
 
 
 def _record_log(
@@ -1470,6 +1480,14 @@ def _reserve_relist_attempt(
                 "original_revision_id": current_revision_id, "completion_note": completion_note}
 
 
+def _discard_pre_dispatch_attempt(db: Session, attempt_id: str) -> None:
+    """Remove an un-dispatched pending relist log when Chrome disconnected before delist started."""
+    row = db.get(MarketplaceRelistLog, attempt_id)
+    if row is not None and row.status == "relist_pending" and row.native_job_id is None:
+        db.delete(row)
+        db.commit()
+
+
 def _update_attempt_stage(
     db: Session,
     attempt_id: str,
@@ -1493,6 +1511,7 @@ async def run_auto_relist(
     dry_run: bool = False,
     scheduled: bool = False,
     respect_backoff: bool = True,
+    ignore_throttle: bool = False,
     delister=None,
     lister=None,
     time_budget: timedelta | None = None,
@@ -1508,6 +1527,7 @@ async def run_auto_relist(
     if not dry_run and sandbox.enabled():
         raise AutoRelistError(sandbox.LISTING_DETAIL, 403)
     moment = _as_naive_utc(now) or _now()
+    check_chrome = scheduled and delister is None and not dry_run
     plan = await in_worker_session(
         lambda db: _load_enabled_rules_and_candidates(
             db,
@@ -1516,6 +1536,8 @@ async def run_auto_relist(
             scheduled=scheduled,
             respect_backoff=respect_backoff,
             dry_run=dry_run,
+            check_chrome=check_chrome,
+            ignore_throttle=ignore_throttle,
         )
     )
     if not plan:
@@ -1561,7 +1583,14 @@ async def run_auto_relist(
         except DelistError as exc:
             if exc.reason == "relist_rule_disabled":
                 return {"ok": False, "skipped": True, "error": str(exc)}
-            return {"ok": False, "error": str(exc), "error_code": exc.reason}
+            from anteroom.services.extension_connection import is_chrome_disconnected_refusal
+
+            return {
+                "ok": False,
+                "error": str(exc),
+                "error_code": exc.reason,
+                "pre_dispatch_chrome": exc.reason == "chrome_unavailable" and is_chrome_disconnected_refusal(str(exc)),
+            }
         entry_res = res.get(marketplace) or {}
         if marketplace == "mercari" and entry_res.get("state") == "deleted" and entry_res.get("already_gone"):
             return {"ok": False, "already_gone": True,
@@ -1670,6 +1699,9 @@ async def run_auto_relist(
                 shipping_error = str(exc)
                 if exc.reason in DELIST_BLOCKERS:
                     blocked_markets.add(market)
+                if scheduled and exc.reason == "chrome_unavailable" and not shipping_error.startswith("Update Anteroom Bridge"):
+                    # Chrome disconnected before any reservation or delete: leave for reconnect.
+                    continue
 
         # Atomically lock the rule, re-check rule.enabled, daily cap and freshness, prepare revision,
         # and commit a relist_pending row before dispatching either external write.
@@ -1720,6 +1752,11 @@ async def run_auto_relist(
             except Exception:  # noqa: BLE001 - record the failed delist and go on with the pass
                 log.warning("Auto-relist could not put back the prices of %s after a failed delist", conv_id,
                             exc_info=True)
+            if scheduled and delister is None and delist_res.get("pre_dispatch_chrome"):
+                # Chrome disconnected before any delete was dispatched: discard the pending attempt
+                # so neither daily cap nor 6-hour backoff blocks retrying once Chrome reconnects.
+                await in_worker_session(_discard_pre_dispatch_attempt, attempt_id)
+                continue
             delist_status = "skipped_rule_disabled" if delist_res.get("skipped") else "failed"
             if delist_res.get("already_gone"):
                 delist_status = "down_needs_relist"

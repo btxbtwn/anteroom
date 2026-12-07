@@ -151,6 +151,7 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
     failed: list[str] = []
     errors: dict[str, str] = {}
     hard_error = None
+    chrome_deferred = False
     if live:
         return {"ok": False, "error": "Already listed on " + ", ".join(live) + ". Choose and approve Relist explicitly."}
     if fresh:
@@ -158,16 +159,20 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
         detail.extend(listed.get("detail") or [])
         failed.extend(listed.get("down") or [])
         errors.update(listed.get("errors") or {})
+        chrome_deferred = bool(listed.get("chrome_deferred"))
         if not listed.get("ok") and not listed.get("down"):
             hard_error = hard_error or listed.get("error") or "Publish failed."
     if failed:
-        return {
+        result_out = {
             "ok": False,
             "failed": failed,
             "error": _publish_failure_message(failed, errors),
             "detail": detail,
             "errors": errors,
         }
+        if chrome_deferred:
+            result_out["chrome_deferred"] = True
+        return result_out
     if hard_error:
         return {"ok": False, "error": hard_error, "detail": detail}
     return {"ok": True, "detail": detail}
@@ -208,15 +213,18 @@ async def _list_remaining(conv_id: str, marketplaces: list[str], revision_id: st
         _native_one(conv_id, name, revision_id, "list", confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
         for name in pending
     ))
+    pre_dispatch_chrome: list[str] = []
     for name, outcome in zip(pending, outcomes, strict=True):
         if outcome.get("ok"):
             detail.append(outcome)
         else:
             errors[name] = outcome.get("error") or "Relist failed."
             still.append(name)
+            if outcome.get("error_code") == "chrome_unavailable" and outcome.get("pre_dispatch") is True:
+                pre_dispatch_chrome.append(name)
     pending = still
     if pending:
-        return {
+        out = {
             "ok": False,
             "state": DOWN_STATE,
             "down": pending,
@@ -224,6 +232,9 @@ async def _list_remaining(conv_id: str, marketplaces: list[str], revision_id: st
             "detail": detail,
             "errors": errors,
         }
+        if len(pre_dispatch_chrome) == len(pending):
+            out["chrome_deferred"] = True
+        return out
     return {"ok": True, "detail": detail}
 
 
@@ -280,7 +291,11 @@ async def _native_one(conv_id: str, name: str, revision_id: str, kind: str, *,
         except NativeMarketplaceError as exc:
             if exc.status_code == 403:
                 raise AutomationError(str(exc), 403) from exc
-            return {"ok": False, "marketplace": name, "error": str(exc)}
+            failed = {"ok": False, "marketplace": name, "error": str(exc)}
+            if exc.reason == "chrome_unavailable":
+                failed["error_code"] = "chrome_unavailable"
+                failed["pre_dispatch"] = True
+            return failed
         except PlanLimitError as exc:
             return {"ok": False, "marketplace": name, "error": str(exc.detail)}
         if result.get("job_id") and not await _wait_for_job(result["job_id"]):

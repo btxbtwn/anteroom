@@ -572,10 +572,14 @@ async def _check_removal(job, name: str, payload: dict, cloud: bool) -> str | No
     return None
 
 
-def _due_removals(db: Session):
+def _due_removals(db: Session, *, force_chrome_waiting: bool = False):
     now = datetime.now(UTC).replace(tzinfo=None)
-    return [(cid, name) for cid, name in db.query(MarketplaceListing.conversation_id, MarketplaceListing.marketplace)
-            .filter(MarketplaceListing.removal_check_at <= now)]
+    query = db.query(MarketplaceListing.conversation_id, MarketplaceListing.marketplace)
+    if force_chrome_waiting:
+        query = query.filter(MarketplaceListing.removal_check_at.isnot(None))
+    else:
+        query = query.filter(MarketplaceListing.removal_check_at <= now)
+    return [(cid, name) for cid, name in query]
 
 
 def request_removal_check(db: Session, conv_id: str, name: str) -> dict:
@@ -609,7 +613,7 @@ def _pending_removal(db: Session, conv_id: str, name: str):
     return row, receipt
 
 
-def _claim_removal(db: Session, conv_id: str, name: str) -> dict | None:
+def _claim_removal(db: Session, conv_id: str, name: str, *, force_chrome_waiting: bool = False) -> dict | None:
     from anteroom.services import cloud_sessions
     from anteroom.services.extension_connection import current_extension
 
@@ -618,7 +622,8 @@ def _claim_removal(db: Session, conv_id: str, name: str) -> dict | None:
     if not pending:
         return None
     row, receipt = pending
-    if row.removal_check_at is None or row.removal_check_at > now or job_is_live(db, receipt["check_job"]):
+    waiting_chrome = force_chrome_waiting and receipt.get("verification") == "waiting_for_chrome"
+    if row.removal_check_at is None or (row.removal_check_at > now and not waiting_chrome) or job_is_live(db, receipt["check_job"]):
         return None
     available = name not in BROWSER_MARKETPLACES or (
         cloud_sessions.has_active_session(name, db) if receipt.get("cloud") else current_extension().connected)
@@ -669,13 +674,15 @@ def _finish_removal_read(db: Session, conv_id: str, name: str, receipt: dict, re
     db.commit()
 
 
-async def reconcile_removals() -> None:
+async def reconcile_removals(*, force_chrome_waiting: bool = False) -> None:
     from types import SimpleNamespace
 
     from anteroom.database import in_worker_session
 
-    for conv_id, name in await in_worker_session(_due_removals):
-        receipt = await in_worker_session(_claim_removal, conv_id, name)
+    for conv_id, name in await in_worker_session(lambda db: _due_removals(db, force_chrome_waiting=force_chrome_waiting)):
+        receipt = await in_worker_session(
+            lambda db, cid=conv_id, market=name: _claim_removal(db, cid, market, force_chrome_waiting=force_chrome_waiting)
+        )
         if not receipt:
             continue
         region = "CA" if urlsplit(receipt["url"]).hostname in {"poshmark.ca", "www.poshmark.ca"} else "US"
