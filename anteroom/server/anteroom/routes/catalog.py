@@ -16,6 +16,7 @@ from anteroom.models.catalog import (
     CategoryTree,
     CategoryTreeNode,
 )
+from anteroom.services.category_tree_seed import bundled_trees
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
@@ -39,33 +40,50 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
-def _serialize_tree_nodes(db: Session, marketplace: str) -> tuple[bytes, str, _TreeVersion | None]:
-    with request_phases.measure('db_read_ms'):
-        rows = (
-            db.query(
-                CategoryTreeNode.category_id,
-                CategoryTreeNode.parent_id,
-                CategoryTreeNode.path,
-                CategoryTreeNode.label,
-                CategoryTreeNode.is_leaf,
-                CategoryTreeNode.has_children,
-                CategoryTree.status,
-                CategoryTree.updated_at,
-                CategoryTree.source,
-                CategoryTree.content_hash,
-            )
-            .select_from(CategoryTree)
-            .outerjoin(CategoryTreeNode, CategoryTreeNode.marketplace == CategoryTree.marketplace)
-            .filter(CategoryTree.marketplace == marketplace)
-            .order_by(CategoryTreeNode.path)
-            .all()
+def _tree_nodes(db: Session, marketplace: str) -> tuple[Any, list]:
+    """The tree's (status, updated_at, source, content_hash) and its nodes in picker order."""
+    seeded = bundled_trees(db, marketplace)
+    if seeded is not None:
+        # The version row names the content_hash these shipped nodes have.
+        tree = seeded.trees[marketplace]
+        return (
+            (tree.status, tree.updated_at, tree.source, tree.content_hash),
+            # Pickers list categories as sent: alphabetical whatever the case.
+            [node[1:] for node in sorted(seeded.nodes, key=lambda node: node.path.casefold())],
         )
-        # The query returned scalar rows. Release the connection before building
-        # and encoding a response that can contain tens of thousands of nodes.
-        db.rollback()
+    rows = (
+        db.query(
+            CategoryTreeNode.category_id,
+            CategoryTreeNode.parent_id,
+            CategoryTreeNode.path,
+            CategoryTreeNode.label,
+            CategoryTreeNode.is_leaf,
+            CategoryTreeNode.has_children,
+            CategoryTree.status,
+            CategoryTree.updated_at,
+            CategoryTree.source,
+            CategoryTree.content_hash,
+        )
+        .select_from(CategoryTree)
+        .outerjoin(CategoryTreeNode, CategoryTreeNode.marketplace == CategoryTree.marketplace)
+        .filter(CategoryTree.marketplace == marketplace)
+        .order_by(CategoryTreeNode.path)
+        .all()
+    )
     # A single statement binds the cache version to the nodes' snapshot, even
     # under READ COMMITTED and when a seed is imported and then restored.
-    status, updated_at, source, content_hash = rows[0][6:] if rows else (None, None, None, None)
+    return (
+        rows[0][6:] if rows else (None, None, None, None),
+        [row[:6] for row in rows if row[0] is not None],
+    )
+
+
+def _serialize_tree_nodes(db: Session, marketplace: str) -> tuple[bytes, str, _TreeVersion | None]:
+    with request_phases.measure('db_read_ms'):
+        (status, updated_at, source, content_hash), nodes = _tree_nodes(db, marketplace)
+        # The reads returned scalar rows. Release the connection before building
+        # and encoding a response that can contain tens of thousands of nodes.
+        db.rollback()
     version = (updated_at, source, content_hash) if status == "complete" and updated_at is not None else None
     with request_phases.measure('encode_ms'):
         body = json.dumps(
@@ -81,8 +99,7 @@ def _serialize_tree_nodes(db: Session, marketplace: str) -> tuple[bytes, str, _T
                         "is_leaf": is_leaf,
                         "has_children": has_children,
                     }
-                    for category_id, parent_id, path, label, is_leaf, has_children, *_version in rows
-                    if category_id is not None
+                    for category_id, parent_id, path, label, is_leaf, has_children in nodes
                 ],
             },
             separators=(",", ":"),

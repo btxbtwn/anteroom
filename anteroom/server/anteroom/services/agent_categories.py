@@ -21,6 +21,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 
+from anteroom.services.category_tree_seed import bundled_trees
 from anteroom.services.direct_categories import direct_category_id, pick_etsy_leaf
 from anteroom.services.native_category_match import closest_row, evidence, match_row, native_rows
 from anteroom.services.seller_overrides import is_locked
@@ -394,24 +395,33 @@ def tree_leaves(db, marketplace: str) -> list[dict]:
             kept = _leaves.get(engine, {}).get(marketplace)
         if kept is not None and kept[0] == version:
             return list(kept[1])
-    # Concurrent drafts need only these values. Hydrating every node before
-    # filtering held the worker's pooled connections for seconds and starved
-    # progress writes and lease checks. One statement reads the version with
-    # the leaves, so a seed imported between two reads cannot leave one tree's
-    # leaves kept under another's version (as routes/catalog.py does).
-    rows = db.execute(
-        select(CategoryTree.content_hash, CategoryTreeNode.category_id, CategoryTreeNode.path)
-        .select_from(CategoryTree)
-        .outerjoin(CategoryTreeNode, and_(
-            CategoryTreeNode.marketplace == CategoryTree.marketplace,
-            or_(CategoryTreeNode.is_leaf.is_(True), CategoryTreeNode.has_children.is_(False)),
-        ))
-        .where(CategoryTree.marketplace == marketplace)
-    ).all()
-    # No row: no tree. One row with no category: a tree with no leaves.
-    leaves = tuple({"id": row.category_id, "path": row.path} for row in rows if row.category_id is not None)
-    # A tree with no hash was not written by a seed import, so nothing says when it changes.
-    version = (rows[0].content_hash or "") if rows else ""
+    seeded = bundled_trees(db, marketplace) if version else None
+    if seeded is not None:
+        # The database holds the tree that shipped with this build.
+        version = seeded.trees[marketplace].content_hash
+        leaves = tuple(
+            {"id": node.category_id, "path": node.path}
+            for node in seeded.nodes if node.is_leaf or not node.has_children
+        )
+    else:
+        # Concurrent drafts need only these values. Hydrating every node before
+        # filtering held the worker's pooled connections for seconds and starved
+        # progress writes and lease checks. One statement reads the version with
+        # the leaves, so a seed imported between two reads cannot leave one tree's
+        # leaves kept under another's version (as routes/catalog.py does).
+        rows = db.execute(
+            select(CategoryTree.content_hash, CategoryTreeNode.category_id, CategoryTreeNode.path)
+            .select_from(CategoryTree)
+            .outerjoin(CategoryTreeNode, and_(
+                CategoryTreeNode.marketplace == CategoryTree.marketplace,
+                or_(CategoryTreeNode.is_leaf.is_(True), CategoryTreeNode.has_children.is_(False)),
+            ))
+            .where(CategoryTree.marketplace == marketplace)
+        ).all()
+        # No row: no tree. One row with no category: a tree with no leaves.
+        leaves = tuple({"id": row.category_id, "path": row.path} for row in rows if row.category_id is not None)
+        # A tree with no hash was not written by a seed import, so nothing says when it changes.
+        version = (rows[0].content_hash or "") if rows else ""
     if version:
         with _leaves_lock:
             _leaves.setdefault(engine, {})[marketplace] = (version, leaves)

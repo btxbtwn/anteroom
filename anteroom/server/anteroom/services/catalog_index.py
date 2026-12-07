@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from anteroom.config import extension_source_dir, skills_dir, user_data_root
 from anteroom.models.catalog import CategorySchema, CategoryTree, CategoryTreeNode
 from anteroom.services.category_tree import MARKETPLACES
+from anteroom.services.category_tree_seed import bundled_trees
 
 log = logging.getLogger("anteroom.catalog_index")
 
@@ -169,11 +170,23 @@ def _file_stamp(path: Path) -> str:
     return f"{stat.st_mtime_ns}:{stat.st_size}"
 
 
-def _leaf_query(db: Session):
-    return db.query(CategoryTreeNode).filter(
+def _leaf_rows(db: Session, marketplace: str | None = None):
+    """Every final category, or one marketplace's, with its marketplace, id, path and label."""
+    seeded = bundled_trees(db, marketplace)
+    if seeded is not None:
+        return (node for node in seeded.nodes if node.is_leaf and not node.has_children)
+    query = db.query(CategoryTreeNode).filter(
         CategoryTreeNode.is_leaf.is_(True),
         CategoryTreeNode.has_children.is_(False),
     )
+    if marketplace:
+        query = query.filter_by(marketplace=marketplace)
+    # Scalar columns, not tens of thousands of tracked ORM objects, streamed so
+    # a cold-index fallback has bounded row memory.
+    return query.with_entities(
+        CategoryTreeNode.marketplace, CategoryTreeNode.category_id,
+        CategoryTreeNode.path, CategoryTreeNode.label,
+    ).yield_per(1000)
 
 
 def _dropdown_path() -> Path:
@@ -433,12 +446,7 @@ class CatalogSnapshot:
 
 
 def _category_rows(db: Session) -> list[tuple[str, str, str, str]]:
-    return [
-        (row.marketplace, row.category_id, row.path, row.label)
-        for row in _leaf_query(db).with_entities(
-            CategoryTreeNode.marketplace, CategoryTreeNode.category_id, CategoryTreeNode.path, CategoryTreeNode.label,
-        ).order_by(CategoryTreeNode.marketplace, CategoryTreeNode.path)
-    ]
+    return [(row.marketplace, row.category_id, row.path, row.label) for row in _leaf_rows(db)]
 
 
 def _schema_rows(db: Session) -> list[_SchemaRow]:
@@ -1086,16 +1094,7 @@ def _lexical_fallback(
     tokens = _lexical_tokens(query)
     hits: list[tuple[int, dict]] = []
     if kind in {"category", "all"}:
-        q = _leaf_query(db)
-        if marketplace:
-            q = q.filter_by(marketplace=marketplace)
-        # Ranking needs scalar columns, not tens of thousands of tracked ORM
-        # objects. Stream them so cold-index fallback has bounded row memory.
-        nodes = q.with_entities(
-            CategoryTreeNode.marketplace, CategoryTreeNode.category_id,
-            CategoryTreeNode.path, CategoryTreeNode.label,
-        )
-        for node in nodes.yield_per(1000):
+        for node in _leaf_rows(db, marketplace):
             if path_prefix and not node.path.startswith(path_prefix.rstrip() + " >") and node.path != path_prefix:
                 continue
             score = _whole_word_score(node.path or "", tokens) if tokens else 0
