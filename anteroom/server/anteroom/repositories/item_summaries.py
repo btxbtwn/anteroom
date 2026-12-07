@@ -49,12 +49,15 @@ class ListingDates(NamedTuple):
     created_at: datetime | None
 
 
-def listing_dates(db: Session, marketplace: str, conv_ids) -> dict[str, list[ListingDates]]:
-    """Each item's records on ``marketplace``, by item."""
-    grouped: dict[str, list[ListingDates]] = {}
-    for row in db.execute(select(
+def listing_dates(db: Session, marketplace: str, conv_ids=None) -> dict[str, list[ListingDates]]:
+    """Each item's records on ``marketplace``, by item: the items in ``conv_ids``, or every item."""
+    query = select(
         MarketplaceListing.conversation_id, MarketplaceListing.marketplace, MarketplaceListing.state,
         MarketplaceListing.created_at,
-    ).where(MarketplaceListing.marketplace == marketplace, MarketplaceListing.conversation_id.in_(conv_ids))):
+    ).where(MarketplaceListing.marketplace == marketplace)
+    if conv_ids is not None:
+        query = query.where(MarketplaceListing.conversation_id.in_(conv_ids))
+    grouped: dict[str, list[ListingDates]] = {}
+    for row in db.execute(query):
         grouped.setdefault(row.conversation_id, []).append(ListingDates(*row))
     return grouped

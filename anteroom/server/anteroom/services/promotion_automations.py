@@ -36,11 +36,10 @@ from anteroom.models.listing_promotion import (
 )
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
-from anteroom.repositories.item_summaries import ItemSummary, item_summaries, listing_dates
-from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+from anteroom.repositories.item_summaries import ItemSummary, listing_dates
 from anteroom.repositories.queries import JobRepo
 from anteroom.services import listing_promotions as promotions
-from anteroom.services import offer_preview_refusals
+from anteroom.services import offer_preview_refusals, seller_catalog_cache
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.automation_schedule import (
     ScheduleError,
@@ -52,7 +51,6 @@ from anteroom.services.automation_schedule import (
 from anteroom.services.ebay_api import dollars, money_cents
 from anteroom.services.listing_promotions import NAMES, STOP_CODES, PromotionError
 from anteroom.services.listing_result import scrub
-from anteroom.services.marketplace_delist import listings_for
 
 log = logging.getLogger("anteroom.promotion_automations")
 
@@ -95,6 +93,8 @@ READ_GAP_S = 2.0
 LIKE_RECHECK = {"poshmark": timedelta(days=7), "depop": timedelta(days=7), "mercari": timedelta(days=1)}
 WAITING_FOR_LIKES = "no new likes since the last check"
 HELD_AFTER_REFUSAL = "refused at the last check; checked again a day later"
+# Skips decided from Anteroom's own records: no marketplace read, no job, nothing another screen shows changing.
+UNREAD_SKIPS = frozenset({WAITING_FOR_LIKES, HELD_AFTER_REFUSAL})
 # More held listings than this, and over half of a rule's listings, are not held.
 BROAD_REFUSALS = 3
 TICK_S = 60.0
@@ -462,14 +462,19 @@ def listing(db: Session) -> dict:
 def _live_targets(db: Session, row: PromotionAutomation, everything: bool) -> list[tuple[ItemSummary, str]]:
     """Live listings this automation covers (or every live one)."""
     excluded = set() if everything else set(row.excluded_ids or [])
-    if row.scope == "items" and not everything:
-        # Query rather than db.get: a draft deleted while the like feed was read may still be cached here.
-        found = {conv.id: conv for conv in item_summaries(db, Conversation.id.in_(row.conversation_ids or []))}
-        convs = [found[conv_id] for conv_id in row.conversation_ids or [] if conv_id in found]
+    chosen = (row.conversation_ids or []) if row.scope == "items" and not everything else None
+    catalog = seller_catalog_cache.current(db)
+    if catalog is not None:
+        # The worker's copy, read again once the seller's listings, jobs or sales change.
+        convs, known = catalog.unsold_items(db)
     else:
-        convs = item_summaries(db, Conversation.status != "sold")
-    convs = [conv for conv in convs if conv.id not in excluded and conv.status != "sold"]
-    known = listings_for(db, convs, native=MarketplaceListingRepo(db).listing_urls_for(conv.id for conv in convs))
+        # Query rather than db.get: a draft deleted while the like feed was read may still be cached here.
+        convs, known = seller_catalog_cache.read_unsold_items(
+            db, Conversation.id.in_(chosen) if chosen is not None else Conversation.status != "sold")
+    if chosen is not None:
+        found = {conv.id: conv for conv in convs}
+        convs = [found[conv_id] for conv_id in chosen if conv_id in found]
+    convs = [conv for conv in convs if conv.id not in excluded]
     result = []
     for conv in convs:
         listing_id, _ = promotions.live_entry(known[conv.id].get(row.marketplace) or {}, row.marketplace)
@@ -488,8 +493,13 @@ def _with_listing_age(
         return []
 
     conv_ids = {conv.id for conv, _ in targets}
+    catalog = seller_catalog_cache.current(db)
+    if catalog is not None:
+        index = catalog.listed_index
+        rows_by_item = catalog.remember(f"listing_dates:{marketplace}", lambda: listing_dates(db, marketplace))
+    else:
+        rows_by_item = listing_dates(db, marketplace, conv_ids)
     index.load(db, conv_ids)
-    rows_by_item = listing_dates(db, marketplace, conv_ids)
     result = []
     for conv, listing_id in targets:
         listed_at, _ = resolve_listed_at(index, conv, rows_by_item.get(conv.id, []), {marketplace})
@@ -832,7 +842,9 @@ def _finish_round(
     run.sent, run.skipped, run.failed = counts["sent"], counts["skipped"], counts["failed"]
     run.finished_at = _now()
     run.note = " ".join(part for part in (stop_note, f"Skipped: {_skip_note(reasons)}." if reasons else None) if part)[:500] or None
-    no_visible_change = sum(counts.values()) == 0 and stop_note is None
+    # A timed round that only passed over listings still waiting for a like is a no-op pass (#2780).
+    no_visible_change = (stop_note is None and not counts["sent"] and not counts["failed"]
+                         and set(reasons) <= UNREAD_SKIPS)
     if not no_visible_change:
         # The round's per-send jobs were written quietly; announce `jobs` once so
         # queue readers (a seller action waiting for Chrome) see them finish.
