@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1447 — 2026-12-07
+
+- Added a maintenance tool to enable caching for older hosted photos and thumbnails.
+
 ## 0.1.1446 — 2026-12-07
 
 - Simplified the release and merge-lane checks to queue pull requests automatically once CI and linked-issue checks pass.

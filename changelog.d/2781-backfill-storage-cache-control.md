@@ -1,1 +1,0 @@
-- Added a maintenance tool to enable caching for older hosted photos and thumbnails.
