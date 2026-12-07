@@ -1,0 +1,1 @@
+- Desktop MCP reports generation as running until marketplace field saves finish, so agents can safely edit or regenerate after completion.
