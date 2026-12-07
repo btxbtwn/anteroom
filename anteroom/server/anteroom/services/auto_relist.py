@@ -62,9 +62,12 @@ DEFAULT_EBAY_GTC_MINUTES = 30
 EBAY_GTC_CYCLE = timedelta(days=30)
 EBAY_CYCLE_DEDUPE_WINDOW = timedelta(hours=25)
 RELIST_RETRY_BACKOFF = timedelta(hours=6)
-# Relists act on listings stale for days, under a daily cap: a pass every half hour
-# misses nothing. anteroom_private.due_automation_owners() wakes owners on the same interval.
+# Non-eBay relists act on listings stale for days, under a daily cap: a pass every half hour
+# misses nothing. eBay GTC rules can target a narrow 5–29 minute pre-renewal window, so their
+# interval scales to half that window (clamped to 2–30 minutes).
+# anteroom_private.due_automation_owners() wakes owners on the exact same schedule.
 AUTO_RELIST_TICK_INTERVAL = timedelta(minutes=30)
+MIN_EBAY_RELIST_TICK_MINUTES = 2
 BACKOFF_STATUSES = (
     "failed",
     "down_needs_relist",
@@ -99,19 +102,47 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() + "Z" if value else None
 
 
+def tick_interval_for_rule(
+    marketplace: str,
+    ebay_recreate_before_gtc_minutes: int | None = None,
+) -> timedelta:
+    """Return how often scheduled sweeps should recheck ``marketplace``."""
+    max_minutes = int(AUTO_RELIST_TICK_INTERVAL.total_seconds() // 60)
+    if marketplace != "ebay":
+        return AUTO_RELIST_TICK_INTERVAL
+    window = DEFAULT_EBAY_GTC_MINUTES if ebay_recreate_before_gtc_minutes is None else int(ebay_recreate_before_gtc_minutes)
+    minutes = min(max_minutes, max(MIN_EBAY_RELIST_TICK_MINUTES, window // 2))
+    return timedelta(minutes=minutes)
+
+
+def _rule_is_due(
+    marketplace: str,
+    last_run_at: datetime | None,
+    ebay_recreate_before_gtc_minutes: int | None,
+    now: datetime,
+) -> bool:
+    if last_run_at is None:
+        return True
+    last_run = _as_naive_utc(last_run_at)
+    assert last_run is not None
+    return last_run <= now - tick_interval_for_rule(marketplace, ebay_recreate_before_gtc_minutes)
+
+
 def has_due_relist_rules(db: Session, moment: datetime | None = None) -> bool:
     """Return True when any enabled rule is due for a scheduled sweep."""
     now = _as_naive_utc(moment) or _now()
-    cutoff = now - AUTO_RELIST_TICK_INTERVAL
-    return (
-        db.query(MarketplaceRelistRule.id)
-        .filter(
-            MarketplaceRelistRule.enabled.is_(True),
-            (MarketplaceRelistRule.last_run_at.is_(None))
-            | (MarketplaceRelistRule.last_run_at <= cutoff),
+    rows = (
+        db.query(
+            MarketplaceRelistRule.marketplace,
+            MarketplaceRelistRule.last_run_at,
+            MarketplaceRelistRule.ebay_recreate_before_gtc_minutes,
         )
-        .first()
-        is not None
+        .filter(MarketplaceRelistRule.enabled.is_(True))
+        .all()
+    )
+    return any(
+        _rule_is_due(marketplace, last_run_at, gtc_minutes, now)
+        for marketplace, last_run_at, gtc_minutes in rows
     )
 
 
@@ -1173,14 +1204,13 @@ def _load_enabled_rules_and_candidates(
         if market not in RELIST_MARKETPLACES:
             raise AutoRelistError("Auto-relist supports Poshmark, eBay, Mercari, and Depop.")
         query = query.filter(MarketplaceRelistRule.marketplace == market)
-    if scheduled:
-        throttle_cutoff = moment - AUTO_RELIST_TICK_INTERVAL
-        query = query.filter(
-            (MarketplaceRelistRule.last_run_at.is_(None))
-            | (MarketplaceRelistRule.last_run_at <= throttle_cutoff)
-        )
     still_pending = _reconcile_pending_relists(db, moment, market)
     rules = query.all()
+    if scheduled:
+        rules = [
+            rule for rule in rules
+            if _rule_is_due(rule.marketplace, rule.last_run_at, rule.ebay_recreate_before_gtc_minutes, moment)
+        ]
     if not rules:
         return []
     plan: list[dict[str, Any]] = []

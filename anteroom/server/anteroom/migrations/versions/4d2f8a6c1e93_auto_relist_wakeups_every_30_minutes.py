@@ -20,7 +20,7 @@ branch_labels = None
 depends_on = None
 
 
-def _set_due_owners(bind, relist_interval: str) -> None:
+def _set_due_owners(bind, relist_interval_sql: str) -> None:
     op.execute(f"""
         CREATE OR REPLACE FUNCTION anteroom_private.due_automation_owners()
         RETURNS TABLE(owner_id text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
@@ -43,7 +43,7 @@ def _set_due_owners(bind, relist_interval: str) -> None:
         UNION
         SELECT rule.user_id::text FROM public.marketplace_relist_rules AS rule
             WHERE rule.enabled
-                AND (rule.last_run_at IS NULL OR rule.last_run_at <= (now() AT TIME ZONE 'utc') - interval '{relist_interval}')
+                AND (rule.last_run_at IS NULL OR rule.last_run_at <= (now() AT TIME ZONE 'utc') - ({relist_interval_sql}))
         $$;
         REVOKE ALL ON FUNCTION anteroom_private.due_automation_owners() FROM PUBLIC, anteroom_seller;
     """)
@@ -51,13 +51,23 @@ def _set_due_owners(bind, relist_interval: str) -> None:
         op.execute('GRANT EXECUTE ON FUNCTION anteroom_private.due_automation_owners() TO anteroom_api')
 
 
+_UPGRADE_RELIST_INTERVAL_SQL = """
+    CASE
+        WHEN rule.marketplace = 'ebay' THEN make_interval(
+            mins => LEAST(30, GREATEST(2, COALESCE(rule.ebay_recreate_before_gtc_minutes, 30) / 2))
+        )
+        ELSE interval '30 minutes'
+    END
+"""
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name == 'postgresql':
-        _set_due_owners(bind, '30 minutes')
+        _set_due_owners(bind, _UPGRADE_RELIST_INTERVAL_SQL)
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name == 'postgresql':
-        _set_due_owners(bind, '5 minutes')
+        _set_due_owners(bind, "interval '5 minutes'")
