@@ -113,7 +113,7 @@ class FingerprintQueryTest(unittest.TestCase):
 
     def test_fingerprint_reads_tree_content_hash_without_counting_leaves(self):
         with patch.object(
-            catalog, "_leaf_query", side_effect=AssertionError("must not count category leaves"),
+            catalog, "_leaf_rows", side_effect=AssertionError("must not count category leaves"),
         ):
             fp = catalog.fingerprint(self.db)
         self.assertEqual(

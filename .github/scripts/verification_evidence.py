@@ -24,6 +24,11 @@ HISTORICAL = '0818154ea8329f0ab3569de1db5cb4f9b40f0e41'
 CORRECTED = '82e9e90fe094a9686b028e2a98d1e44fa62dd22d'
 INCIDENT_MANIFEST = '.github/recovery/incident-2617.json'
 INCIDENT_CAUSES = ('A', 'B', 'C', 'D')
+# #2742 is an opt-in evidence run. The hosted checkpoint still uses the #2617 defaults.
+WEBKIT_INCIDENT = '2742'
+WEBKIT_MANIFEST = '.github/recovery/incident-2742.json'
+WEBKIT_HISTORICAL = 'f71344b0a11ede3813e4395a49a30c51c2092376'
+WEBKIT_CORRECTED = '6b5cf69ef678f72bf74d0bc1fc60a5769277b156'
 # The remaining single-case constants describe archived schema 1 and 2 receipts.
 REGRESSION = 'server/tests/test_hosted_assistant.py::test_shop_snapshot_survives_calculation_longer_than_the_idle_transaction_deadline'
 BROWSER_REGRESSION_PROJECT = 'phone-webkit'
@@ -81,20 +86,25 @@ def _text(value, limit: int = 600) -> bool:
     return isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
 
 
-def validate_incident(manifest) -> dict:
+def validate_incident(manifest, *, incident_id='2617') -> dict:
     """Shape of the reviewed incident manifest. Git and GitHub bind its contents separately."""
+    if incident_id not in ('2617', WEBKIT_INCIDENT):
+        raise ValueError('Unknown verification incident.')
+    webkit = incident_id == WEBKIT_INCIDENT
     if not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] != 1:
         raise ValueError('Invalid incident manifest schema.')
     expected_keys = {'schema', 'incident', 'repository', 'production_base', 'final_correction', 'corrections',
                      'causes', 'failures', 'changed_files', 'required_pytest', 'required_browser',
                      'supplemental_browser', 'not_evidenced'}
+    if webkit:
+        expected_keys.add('unchanged_browser_files')
     if set(manifest) != expected_keys or not _text(manifest['incident'], 40) or not _text(manifest['repository'], 140):
         raise ValueError('Incident manifest has missing or unknown fields.')
     require_sha(manifest['production_base'])
     require_sha(manifest['final_correction'])
     causes = manifest['causes']
     if (not isinstance(causes, dict) or any(not isinstance(name, str) for name in causes)
-            or tuple(sorted(causes)) != INCIDENT_CAUSES or any(
+            or tuple(sorted(causes)) != (('A',) if webkit else INCIDENT_CAUSES) or any(
             not isinstance(c, dict) or set(c) != {'summary', 'fingerprints', 'correction'}
             or not _text(c['summary']) or not _text(c['correction'])
             or not isinstance(c['fingerprints'], list) or not c['fingerprints']
@@ -153,7 +163,8 @@ def validate_incident(manifest) -> dict:
         if item['red_blob'] == item['corrected_blob'] or item['red_sha'] not in shas:
             raise ValueError('A declared change must differ from a failed commit in this incident.')
     pytest_cases = manifest['required_pytest']
-    if (not isinstance(pytest_cases, list) or not pytest_cases or any(
+    # #2742 had no backend regression. Its full database collections still run and must match.
+    if (not isinstance(pytest_cases, list) or (not webkit and not pytest_cases) or any(
             not isinstance(c, dict) or set(c) != {'cause', 'database', 'nodeid'}
             or not isinstance(c['cause'], str) or c['cause'] not in causes
             or not isinstance(c['database'], str) or c['database'] not in ('sqlite', 'postgres')
@@ -172,6 +183,17 @@ def validate_incident(manifest) -> dict:
             or not {'desktop', 'phone'} & {c['project'] for c in browser_cases}):
         raise ValueError('Required browser cases must be unique and cover both browser engines.')
     supplemental = manifest['supplemental_browser']
+    if webkit:
+        unchanged = manifest['unchanged_browser_files']
+        case_files = {c['file'] for c in browser_cases}
+        if (manifest['incident'] != WEBKIT_INCIDENT or shas != [WEBKIT_HISTORICAL] or supplemental != []
+                or not isinstance(unchanged, dict) or set(unchanged) != case_files or len(case_files) != 2
+                or len(browser_cases) != 6
+                or {(c['file'], c['project']) for c in browser_cases}
+                != {(file, project) for file in case_files for project in BROWSER_PROJECTS}):
+            raise ValueError('Expected both #2742 specs in every browser project for the single historical failure.')
+        for blob in unchanged.values():
+            require_sha(blob)
     by_sha = {f['sha']: f for f in failures}
     if not isinstance(supplemental, list) or any(
             not isinstance(c, dict)
@@ -204,18 +226,22 @@ def browser_key(case: dict) -> str:
     return digest(f"{case['project']}\0{case['file']}\0{case['title']}")
 
 
-def incident_source(read_git, target: str, production: str) -> dict:
+def incident_source(read_git, target: str, production: str, *, incident_id='2617') -> dict:
     """The incident as Git shows it at target. Raises unless the manifest matches history exactly."""
-    blob = require_sha(read_git('rev-parse', f'{target}:{INCIDENT_MANIFEST}'))
-    manifest = validate_incident(_strict_json(read_git('cat-file', 'blob', blob)))
+    manifest_path, historical, corrected = (
+        (WEBKIT_MANIFEST, WEBKIT_HISTORICAL, WEBKIT_CORRECTED)
+        if incident_id == WEBKIT_INCIDENT else (INCIDENT_MANIFEST, HISTORICAL, CORRECTED)
+    )
+    blob = require_sha(read_git('rev-parse', f'{target}:{manifest_path}'))
+    manifest = validate_incident(_strict_json(read_git('cat-file', 'blob', blob)), incident_id=incident_id)
     failures = [f['sha'] for f in manifest['failures']]
-    if (manifest['production_base'] != production or failures[0] != HISTORICAL
-            or manifest['final_correction'] != CORRECTED):
+    if (manifest['production_base'] != production or failures[0] != historical
+            or manifest['final_correction'] != corrected):
         raise ValueError('Incident manifest does not match the declared production base or the active incident.')
     span = read_git('rev-list', '--first-parent', '--reverse', f'{production}..{target}').splitlines()
-    if CORRECTED not in span or any(sha not in span for sha in failures):
+    if corrected not in span or any(sha not in span for sha in failures):
         raise ValueError('Every failed commit and the final correction must follow production on main.')
-    final = span.index(CORRECTED)
+    final = span.index(corrected)
     if [sha for sha in span[:final] if sha in failures] != failures:
         raise ValueError('Failed commits must be listed in main order and precede the final correction.')
     for correction in manifest['corrections']:
@@ -226,17 +252,21 @@ def incident_source(read_git, target: str, production: str) -> dict:
         # still hold exactly the reviewed one. A product file may move on: the
         # whole suite runs at the target, and only its recorded change is bound.
         if (read_git('rev-parse', f"{item['red_sha']}:{item['path']}") != item['red_blob']
-                or read_git('rev-parse', f"{CORRECTED}:{item['path']}") != item['corrected_blob']
+                or read_git('rev-parse', f"{corrected}:{item['path']}") != item['corrected_blob']
                 or (item['kind'] == 'test'
                     and read_git('rev-parse', f"{target}:{item['path']}") != item['corrected_blob'])):
             raise ValueError(
                 f"{item['path']} is not the reviewed corrected file at the target, or not the recorded failing one.")
+    if incident_id == WEBKIT_INCIDENT:
+        for path, expected in manifest['unchanged_browser_files'].items():
+            if any(read_git('rev-parse', f'{commit}:{path}') != expected for commit in (historical, corrected, target)):
+                raise ValueError(f'{path} must be unchanged between the historical failure, correction and target.')
     for case in manifest['supplemental_browser']:
         if (read_git('rev-parse', f"{case['observed']['sha']}:{case['file']}") != case['unchanged_blob']
                 or read_git('rev-parse', f"{target}:{case['file']}") != case['unchanged_blob']):
             raise ValueError(f"{case['file']} must be unchanged between the observed retry and the target.")
     return {
-        'incident': manifest['incident'], 'incident_manifest': INCIDENT_MANIFEST, 'incident_blob': blob,
+        'incident': manifest['incident'], 'incident_manifest': manifest_path, 'incident_blob': blob,
         'failures': manifest['failures'],
         'changed_files': [{k: item[k] for k in ('path', 'kind', 'red_blob', 'corrected_blob', 'statement')}
                           for item in manifest['changed_files']],
@@ -255,19 +285,21 @@ def incident_source(read_git, target: str, production: str) -> dict:
     }
 
 
-def build_source(read_git, target: str, production: str, repository: str, run_id: str, attempt: str) -> dict:
+def build_source(read_git, target: str, production: str, repository: str, run_id: str, attempt: str,
+                 *, incident_id='2617') -> dict:
     """Schema 3 source document. `prepare` and the receipt inspector both build it from Git alone."""
     require_sha(target)
     require_sha(production)
     main = read_git('rev-list', '--first-parent', 'origin/main').splitlines()
     if target not in main or production not in main or main.index(target) >= main.index(production):
         raise ValueError('Production base must precede target on main first-parent history.')
-    incident = incident_source(read_git, target, production)
+    incident = incident_source(read_git, target, production, incident_id=incident_id)
     files = [p for p in read_git('diff', '--name-only', '--no-renames', '-z', f'{production}..{target}').split('\0') if p]
     return {'schema': 3, 'repository': repository, 'target': target,
             'tree': read_git('rev-parse', f'{target}^{{tree}}'), 'production_base': production,
             'production_base_is_live_verified': False,
-            'historical_failure': HISTORICAL, 'correcting_merge': CORRECTED,
+            'historical_failure': WEBKIT_HISTORICAL if incident_id == WEBKIT_INCIDENT else HISTORICAL,
+            'correcting_merge': WEBKIT_CORRECTED if incident_id == WEBKIT_INCIDENT else CORRECTED,
             **incident,
             'span': read_git('rev-list', '--first-parent', '--reverse', f'{production}..{target}').splitlines(),
             'native_changes': [p for p in files if p.startswith(('anteroom-ios/', 'contracts/'))
@@ -280,7 +312,7 @@ def build_source(read_git, target: str, production: str, repository: str, run_id
             'event': 'workflow_dispatch', 'deployment_authorized': False}
 
 
-def prepare(target: str, production: str) -> dict:
+def prepare(target: str, production: str, *, incident_id='2617') -> dict:
     require_sha(target)
     require_sha(production)
     if os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch':
@@ -288,7 +320,8 @@ def prepare(target: str, production: str) -> dict:
     if git('rev-parse', 'HEAD') != target or os.environ['GITHUB_SHA'] != target:
         raise ValueError('Input, workflow event and checked-out target must match.')
     source = build_source(git, target, production, os.environ.get('GITHUB_REPOSITORY', ''),
-                          os.environ.get('GITHUB_RUN_ID', ''), os.environ.get('GITHUB_RUN_ATTEMPT', ''))
+                          os.environ.get('GITHUB_RUN_ID', ''), os.environ.get('GITHUB_RUN_ATTEMPT', ''),
+                          incident_id=incident_id)
     if not source['repository'] or not source['run_id'].isdecimal() or not source['attempt'].isdecimal():
         raise ValueError('Missing GitHub repository, run or attempt provenance.')
     return source
@@ -554,6 +587,7 @@ def validate_run(run: dict, manifest: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--incident', choices=('2617', WEBKIT_INCIDENT), default='2617')
     sub = parser.add_subparsers(dest='command', required=True)
     prep = sub.add_parser('prepare')
     prep.add_argument('--target', required=True)
@@ -564,10 +598,10 @@ def main() -> None:
     receipt.add_argument('--browser', type=Path, required=True)
     args = parser.parse_args()
     if args.command == 'prepare':
-        result = prepare(args.target, args.production_base)
+        result = prepare(args.target, args.production_base, incident_id=args.incident)
     else:
         result = json.loads(args.evidence.read_text())
-        if result != prepare(result['target'], result['production_base']):
+        if result != prepare(result['target'], result['production_base'], incident_id=args.incident):
             raise ValueError('Manifest no longer matches this workflow execution.')
         repo = result['repository']
         def fetch(path):

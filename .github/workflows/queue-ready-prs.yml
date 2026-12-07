@@ -1,16 +1,14 @@
 name: Queue ready pull requests
 
 # Queues open pull requests that meet the bar for auto-merge, so the full CI
-# stage starts without anyone remembering to queue them, including after the
-# Claude auto-fix bot repaired one (it pauses auto-merge and leaves it off).
-# GitHub then merges each one when its required CI check passes. This never
-# merges, pushes or edits a pull request. See .github/scripts/queue-ready-prs.py
-# and docs/ci.md.
+# stage starts without anyone remembering to queue them. GitHub then merges
+# each one when its required CI check passes. This never merges, pushes or
+# edits a pull request. See .github/scripts/queue-ready-prs.py and docs/ci.md.
 on:
-  # A pull request becomes ready when its quick checks or its review pass
-  # (see the job's condition).
+  # A pull request becomes ready when its quick checks and linked-issue check
+  # pass (see the job's condition).
   workflow_run:
-    workflows: [CI, Claude review]
+    workflows: [CI, Linked issue]
     types: [completed]
   # Resolving the last review thread starts no workflow; this picks it up.
   schedule:

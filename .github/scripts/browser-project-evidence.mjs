@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { regressionIdentities, verifyProjectCollections, buildVerificationInventory } from "./verify-browser-evidence.mjs";
+import { regressionIdentities, verifyProjectCollections, buildVerificationInventory, verificationRegressions } from "./verify-browser-evidence.mjs";
 
 export const projects = ["desktop", "phone", "phone-webkit"];
 export const executionNode = "v22.23.5";
@@ -103,7 +103,11 @@ function main() {
         || context.execution.runner !== hash(process.env.RUNNER_NAME ?? "")) throw new Error("Single-VM source/runtime changed");
       execution = context.execution;
     }
-    writeFileSync(join(directory, "metadata.json"), JSON.stringify({ ...expected, project, regressions: regressionIdentities(key, project), ...(execution ? { execution } : {}) }), { flag: "wx" });
+    const requiredCases = verificationRegressions(process.env.VERIFICATION_INCIDENT);
+    writeFileSync(join(directory, "metadata.json"), JSON.stringify({
+      ...expected, project, regressions: regressionIdentities(key, project, requiredCases),
+      ...(execution ? { execution } : {}),
+    }), { flag: "wx" });
     return;
   }
   if (mode !== "verify" && mode !== "verify-single-vm") throw new Error("Use prepare or verify");
@@ -128,6 +132,7 @@ function main() {
       regressions: records.flatMap(({ metadata }) => metadata.regressions ?? []),
       target: expected.sha, tree: expected.tree, ciBlob: expected.workflowBlob,
       runId: expected.run, attempt: expected.attempt,
+      requiredCases: verificationRegressions(process.env.VERIFICATION_INCIDENT),
     });
     writeFileSync(process.env.VERIFICATION_BROWSER_INVENTORY_PATH, JSON.stringify(payload) + "\n", { flag: "wx" });
   }

@@ -6,6 +6,26 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1449 — 2026-12-07
+
+- Categories load faster right after an update: Anteroom reads them from its own copy instead of downloading them again from the database.
+
+## 0.1.1448 — 2026-12-07
+
+- Desktop MCP reports generation as running until marketplace field saves finish, so agents can safely edit or regenerate after completion.
+
+## 0.1.1447 — 2026-12-07
+
+- Added a maintenance tool to enable caching for older hosted photos and thumbnails.
+
+## 0.1.1446 — 2026-12-07
+
+- Simplified the release and merge-lane checks to queue pull requests automatically once CI and linked-issue checks pass.
+
+## 0.1.1445 — 2026-12-06
+
+- Keep listing dropdowns in view when their fields receive focus.
+
 ## 0.1.1444 — 2026-12-06
 
 - Trim repository agent instructions and remove redundant per-component notes without changing app behavior.

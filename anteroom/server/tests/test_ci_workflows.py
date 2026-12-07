@@ -200,11 +200,6 @@ def test_queuing_a_pull_request_starts_its_full_ci() -> None:
     assert '--base "$MERGE_GROUP_BASE" --branch main' in changelog_step
 
 
-def test_conflict_autofix_skips_version_release_commits() -> None:
-    dispatch = workflow("claude-conflict-autofix.yml")["jobs"]["dispatch"]
-    assert "!startsWith(github.event.head_commit.message, 'Release Anteroom ')" in dispatch["if"]
-
-
 def test_queue_ready_prs_always_passes_boolean_handoff_variable(monkeypatch) -> None:
     lane = _load_script("queue-ready-prs")
     seen: list[tuple[str, ...]] = []
@@ -1084,11 +1079,11 @@ def _check(name: str, conclusion: str | None, started: str = "2026-11-29T10:00:0
 
 def _pull(number: int = 1, **changes) -> dict:
     """An open pull request that is ready to queue; `changes` makes it not."""
-    checks = changes.pop("checks", [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS")])
+    checks = changes.pop("checks", [_check("Quick checks", "SUCCESS"), _check("Linked issue", "SUCCESS")])
     pull = {
         "number": number, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": f"{number:040x}",
         "baseRefName": "main", "isCrossRepository": False, "author": {"login": "btxbtwn"}, "autoMergeRequest": None,
-        "labels": {"nodes": []},
+        "closingIssuesReferences": {"nodes": [{"number": number}]},
         "files": {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "anteroom/src/app/App.tsx", "changeType": "MODIFIED"}]},
         "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": True}]},
         "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
@@ -1121,16 +1116,16 @@ def test_a_ready_pull_request_is_queued() -> None:
         ({"isCrossRepository": True}, "from a fork"),
         ({"baseRefName": "release"}, "based on release"),
         ({"author": {"login": "dependabot"}}, "opened by a dependency bot"),
-        ({"labels": {"nodes": [{"name": "hold-merge"}]}}, "labelled hold-merge"),
         ({"mergeable": "CONFLICTING"}, "mergeable is CONFLICTING"),
         ({"mergeable": "UNKNOWN"}, "mergeable is UNKNOWN"),
-        ({"checks": [_check("Claude review", "SUCCESS")]}, "Quick checks is missing"),
-        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", "FAILURE")]}, "Claude review is FAILURE"),
-        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", None)]}, "Claude review is PENDING"),
+        ({"closingIssuesReferences": {"nodes": []}}, "no closing issue linked"),
+        ({"checks": [_check("Linked issue", "SUCCESS")]}, "Quick checks is missing"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Linked issue", "FAILURE")]}, "Linked issue is FAILURE"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Linked issue", None)]}, "Linked issue is PENDING"),
         # The quick run a full run replaced is cancelled; only the newest run counts.
         ({"checks": [_check("Quick checks", "SUCCESS", "2026-11-29T10:00:00Z"), _check("Quick checks", "CANCELLED", "2026-11-29T10:05:00Z"),
-                     _check("Claude review", "SUCCESS")]}, "Quick checks is CANCELLED"),
-        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS"), _check("CI", "FAILURE")]},
+                     _check("Linked issue", "SUCCESS")]}, "Quick checks is CANCELLED"),
+        ({"checks": [_check("Quick checks", "SUCCESS"), _check("Linked issue", "SUCCESS"), _check("CI", "FAILURE")]},
          "CI is FAILURE on this head"),
         ({"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": False}]}}, "1 open review thread(s)"),
         # A list cut short could hide a failed check or an open finding.
@@ -1156,7 +1151,7 @@ def test_a_newer_commit_or_a_passing_full_run_clears_what_blocked_before() -> No
     assert lane.blocker(_pull(comments={"pageInfo": {"hasPreviousPage": False}, "nodes": [old]})) is None
     # Unread comments older than one that already predates the head cannot apply to it.
     assert lane.blocker(_pull(comments={"pageInfo": {"hasPreviousPage": True}, "nodes": [old]})) is None
-    rerun = [_check("Quick checks", "SUCCESS"), _check("Claude review", "SUCCESS"),
+    rerun = [_check("Quick checks", "SUCCESS"), _check("Linked issue", "SUCCESS"),
              _check("CI", "FAILURE", "2026-11-29T10:00:00Z"), _check("CI", "SUCCESS", "2026-11-29T11:00:00Z")]
     assert lane.blocker(_pull(checks=rerun)) is None
 
@@ -1204,7 +1199,7 @@ def test_mains_alembic_head_is_read_from_its_revision_files(tmp_path: Path) -> N
 
 def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None:
     lane = workflow("queue-ready-prs.yml")
-    assert lane["on"]["workflow_run"] == {"workflows": ["CI", "Claude review"], "types": ["completed"]}
+    assert lane["on"]["workflow_run"] == {"workflows": ["CI", "Linked issue"], "types": ["completed"]}
     assert lane["on"]["schedule"]
     assert lane["permissions"] == {"contents": "read"}
     job = lane["jobs"]["queue"]
@@ -1236,7 +1231,7 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
 
 def test_queue_ready_prs_merge_queue_mode_batches_ordinary_prs_and_blocks_evicted_loops() -> None:
     lane = _load_script("queue-ready-prs")
-    ci_ok = [_check("CI", "SUCCESS"), _check("Claude review", "SUCCESS")]
+    ci_ok = [_check("CI", "SUCCESS"), _check("Linked issue", "SUCCESS")]
     ci_only = _pull(1, id="PR_1", checks=ci_ok)
     in_queue = _pull(2, id="PR_2", mergeQueueEntry={"id": "MQE_1", "position": 1, "state": "QUEUED"})
     evicted = _pull(
@@ -1278,20 +1273,7 @@ def test_queue_ready_prs_merge_queue_mode_batches_ordinary_prs_and_blocks_evicte
         7: "CI is missing",
     }
 
-    # A held or deploy-sensitive PR already in the merge queue keeps ordinary PRs out so it rolls out solo.
-    held_in_queue = _pull(
-        8,
-        id="PR_8",
-        labels={"nodes": [{"name": "hold-merge"}]},
-        mergeQueueEntry={"id": "MQE_3", "position": 1, "state": "QUEUED"},
-    )
-    q_held, skip_held = lane.plan([held_in_queue, ci_only], "head", lambda _pr, _path: ["head"], merge_queue=True)
-    assert q_held == []
-    assert dict(skip_held) == {
-        8: "already in merge queue",
-        1: "a deploy-sensitive pull request is in the merge queue",
-    }
-
+    # A deploy-sensitive PR already in the merge queue keeps ordinary PRs out so it rolls out solo.
     fly_in_queue = _pull(
         9,
         id="PR_9",
