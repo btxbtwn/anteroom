@@ -449,12 +449,14 @@ def test_create_draft_without_title_generates_titles_across_marketplaces_in_sand
 def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_it(monkeypatch):
     """Unlocking a seller-locked title via edit_listing lets generate_listings overwrite it (#2388)."""
     import asyncio
+    from threading import Event
 
     import httpx
+    from test_native_field_fill import EBAY
 
     from anteroom import sandbox
     from anteroom.providers.sandbox import LISTING as SANDBOX_LISTING
-    from anteroom.services import listing_generation, streaming
+    from anteroom.services import activity, listing_generation, native_field_fill, streaming
     from anteroom.services.item_context import item_decisions_prompt
     from anteroom.services.seller_overrides import marketplace_text
 
@@ -463,6 +465,47 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
     _stub_sandbox_categories(monkeypatch, str(SANDBOX_LISTING["category_path"]))
 
     async def scenario():
+        draft_restored = asyncio.Event()
+        sampled = Event()
+        filling = Event()
+        release_fill = asyncio.Event()
+        written_revisions = []
+        worker_session = listing_generation.in_worker_session
+        running = activity.running
+
+        async def pause_after_draft_write(func, *args, **kwargs):
+            result = await worker_session(func, *args, **kwargs)
+            if func is listing_generation._set_draft and not draft_restored.is_set():
+                draft_restored.set()
+                assert await asyncio.to_thread(sampled.wait, 8)
+            return result
+
+        def sample_activity(conv_id):
+            labels = running(conv_id)
+            if draft_restored.is_set() and not sampled.is_set():
+                assert listing_generation.FINISHING_LABEL not in labels
+                sampled.set()
+                # The status worker keeps this snapshot through the pump-to-finisher handoff.
+                assert filling.wait(8)
+            return labels
+
+        def write_form(db, conv_id):
+            current = native_field_fill._revision_data(db, conv_id)
+            assert current is not None
+            revision_id, saved = current
+            native_field_fill._record_forms(db, conv_id, revision_id, saved, {"ebay": EBAY}, ("ebay",))
+            return revision_id, listing_generation._current_revision_id(db, conv_id)
+
+        async def fill_fields(conv_id, *_args, **_kwargs):
+            if not filling.is_set():
+                filling.set()
+                await asyncio.wait_for(release_fill.wait(), 8)
+                written_revisions.append(await worker_session(write_form, conv_id))
+
+        monkeypatch.setattr(listing_generation, "in_worker_session", pause_after_draft_write)
+        monkeypatch.setattr(activity, "running", sample_activity)
+        monkeypatch.setattr(native_field_fill, "fill_native_fields", fill_fields)
+
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
@@ -482,7 +525,15 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
                 })
                 assert not error and started_res["started"] == [conv_id]
 
+                await asyncio.wait_for(draft_restored.wait(), 15)
+                handoff, error = await _async_call(client, "get_listing", {"conversation_id": conv_id})
+                assert not error, handoff
+                assert handoff["generation"]["state"] == "running"
+                release_fill.set()
+
                 first = await _wait_for_generation(client, conv_id)
+                [(previous_revision, written_revision)] = written_revisions
+                assert written_revision != previous_revision
                 # Locked placeholder title was preserved on the first generation.
                 assert first["listing"]["title"] == "A10-1"
                 assert "title" in (first["listing"].get("seller_fields") or [])

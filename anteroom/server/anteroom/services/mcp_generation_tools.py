@@ -249,8 +249,7 @@ def generation_state(db: Session, conv_id: str) -> dict[str, Any]:
     from anteroom.services.mcp_reading_tools import READING_LABEL
     from anteroom.services.streaming import active_generation, generation_outcome, runs_started
 
-    running = activity.running(conv_id)
-    if READING_LABEL in running:
+    if READING_LABEL in activity.running(conv_id):
         return {"state": "reading"}
     reads = _mac_reads.get(conv_id)
     if reads is not None and reads["run"] != runs_started(conv_id):
@@ -260,8 +259,8 @@ def generation_state(db: Session, conv_id: str) -> dict[str, Any]:
     conv = ConversationRepo(db).get(conv_id)
     if active_generation(conv_id) is not None or (conv is not None and conv.status == "in_progress"):
         return {"state": "running", **extra}
-    if FINISHING_LABEL in running:
-        # The stream has ended but its marketplace fields are still being written.
+    # The pump can register finishing work between the reading and active-run checks.
+    if FINISHING_LABEL in activity.running(conv_id):
         return {"state": "running", **extra}
     if reads and reads.get("cancelled"):
         # Stopped while reading, or before its generation started.
