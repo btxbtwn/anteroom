@@ -5,6 +5,14 @@ name: Descendant verification
 on:
   workflow_dispatch:
     inputs:
+      incident:
+        description: Reviewed incident to verify.
+        required: true
+        type: choice
+        default: '2617'
+        options:
+          - '2617'
+          - '2742'
       expected_target:
         description: Full SHA of the chosen main descendant; must equal this workflow's event and checkout.
         required: true
@@ -35,9 +43,10 @@ jobs:
           persist-credentials: false
       - name: Check exact target, corrected ancestry and production-to-target span
         env:
+          INCIDENT: ${{ inputs.incident }}
           TARGET: ${{ inputs.expected_target }}
           PRODUCTION_BASE: ${{ inputs.production_base }}
-        run: python3 .github/scripts/verification_evidence.py prepare --target "$TARGET" --production-base "$PRODUCTION_BASE" > verification-source.json
+        run: python3 .github/scripts/verification_evidence.py --incident "$INCIDENT" prepare --target "$TARGET" --production-base "$PRODUCTION_BASE" > verification-source.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-source-${{ github.run_id }}-${{ github.run_attempt }}
@@ -50,6 +59,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       full_verification: true
+      verification_incident: ${{ inputs.incident }}
     # No secrets inheritance, production environment or write permission.
 
   evidence:
@@ -77,8 +87,9 @@ jobs:
           path: browser-evidence
       - name: Validate exact-attempt GitHub job results and shard completeness
         env:
+          INCIDENT: ${{ inputs.incident }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/verification_evidence.py receipt --evidence evidence/verification-source.json --inventories inventories --browser browser-evidence/verification-browser.json > verification-receipt.json
+        run: python3 .github/scripts/verification_evidence.py --incident "$INCIDENT" receipt --evidence evidence/verification-source.json --inventories inventories --browser browser-evidence/verification-browser.json > verification-receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-receipt-${{ github.run_id }}-${{ github.run_attempt }}

@@ -38,6 +38,15 @@ export const BROWSER_REGRESSIONS = Object.freeze([
   },
 ].map(Object.freeze));
 
+export function verificationRegressions(incident) {
+  if (!incident || incident === "2617") return BROWSER_REGRESSIONS;
+  if (incident !== "2742") throw new Error("Unknown browser verification incident");
+  const manifest = JSON.parse(readFileSync(new URL("../recovery/incident-2742.json", import.meta.url), "utf8"));
+  return manifest.required_browser.map(({ project, file, title }) => ({
+    project, repoFile: file, relativeFile: file.replace(/^anteroom\/e2e\//, ""), title,
+  }));
+}
+
 export const regressionKey = ({ project, repoFile, title }) =>
   createHash("sha256").update(`${project}\0${repoFile}\0${title}`).digest("hex");
 
@@ -111,11 +120,11 @@ export function verifyProjectCollections(records) {
   return { full, collections, counts: verifyCollections(full, collections, true) };
 }
 
-export function regressionIdentities(key, project) {
+export function regressionIdentities(key, project, cases = BROWSER_REGRESSIONS) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("Invalid evidence key");
   if (!projects.includes(project)) throw new Error("Unknown browser project");
   const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
-  return BROWSER_REGRESSIONS.filter((regression) => regression.project === project).map((regression) => ({
+  return cases.filter((regression) => regression.project === project).map((regression) => ({
     key_sha256: regressionKey(regression),
     project,
     file: hash("file", regression.relativeFile),
@@ -130,8 +139,9 @@ export function buildVerificationInventory(full, collections, {
   ciBlob,
   runId,
   attempt,
+  requiredCases = BROWSER_REGRESSIONS,
 }) {
-  const expectedKeys = BROWSER_REGRESSIONS.map(regressionKey).sort();
+  const expectedKeys = requiredCases.map(regressionKey).sort();
   if (!Array.isArray(regressions) || regressions.some((regression) => !regression
     || typeof regression.key_sha256 !== "string" || !digest.test(regression.key_sha256)
     || typeof regression.file !== "string" || !digest.test(regression.file)
@@ -151,7 +161,7 @@ export function buildVerificationInventory(full, collections, {
   verifyCollections(full, collections, true);
   const actual = collections.flat();
   const proven = regressions.map((regression) => {
-    const declared = BROWSER_REGRESSIONS.find((item) => regressionKey(item) === regression.key_sha256);
+    const declared = requiredCases.find((item) => regressionKey(item) === regression.key_sha256);
     const fullMatches = full.filter((row) => row.spec === regression.spec);
     const actualMatches = actual.filter((row) => row.spec === regression.spec);
     if (declared.project !== regression.project

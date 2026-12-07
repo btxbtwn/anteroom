@@ -14,6 +14,7 @@ import {
   regressionIdentities,
   regressionKey,
   verifyCollections,
+  verificationRegressions,
 } from "./verify-browser-evidence.mjs";
 
 const full = ["desktop", "phone", "phone-webkit"].map((project, index) => ({
@@ -351,6 +352,33 @@ test("verification inventory proves every corrected incident case passed first t
   assert.throws(() => regressionIdentities(Buffer.alloc(16, 1), "phone"));
   assert.throws(() => regressionIdentities(key, "tablet"));
   assert.throws(() => buildVerificationInventory(baseFull, collections(), { ...meta, target: "short" }));
+});
+
+test("the opt-in WebKit incident binds both jeans cases for all three projects", () => {
+  assert.equal(verificationRegressions(undefined), BROWSER_REGRESSIONS);
+  assert.throws(() => verificationRegressions("unknown"), /Unknown browser verification incident/);
+  const requiredCases = verificationRegressions("2742");
+  const projects = ["desktop", "phone", "phone-webkit"];
+  for (const project of projects) {
+    assert.deepEqual(requiredCases.filter((row) => row.project === project).map((row) => row.relativeFile).sort(),
+      ["confirmedJeansTag.e2e.ts", "taggedNumericSize.e2e.ts"]);
+  }
+  const key = Buffer.alloc(32, 7);
+  const regressions = projects.flatMap((project) => regressionIdentities(key, project, requiredCases));
+  const full = regressions.map(({ key_sha256: id, project, file, spec }) => ({
+    id, project, file, spec, expected: "passed", attempts: [],
+  }));
+  const collections = projects.map((project) => full.filter((row) => row.project === project)
+    .map((row) => ({ ...row, attempts: [attempt("passed")] })));
+  const metadata = {
+    requiredCases, regressions, target: "a".repeat(40), tree: "b".repeat(40), ciBlob: "c".repeat(40),
+    runId: "42", attempt: "1",
+  };
+  assert.equal(buildVerificationInventory(full, collections, metadata).regressions.length, 6);
+  assert.throws(() => buildVerificationInventory(full, collections, { ...metadata, requiredCases: BROWSER_REGRESSIONS }),
+    /Invalid regression identities/);
+  collections[2][0].attempts = [attempt("failed"), attempt("passed", 1)];
+  assert.throws(() => buildVerificationInventory(full, collections, metadata), /first attempt/);
 });
 
 test("mergeShardEvidence combines disjoint shard files into executed.json and removes temporary shard files", (t) => {

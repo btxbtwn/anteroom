@@ -302,10 +302,14 @@ corrected browser case of the active incident ran in its project and passed on
 its first attempt (`retry=0`, no skip or retry), without publishing raw test
 titles. Other declared skips/expected failures remain visible in the evidence.
 
-The operator must provide full `expected_target` and `production_base` SHAs.
-Target must equal the workflow event SHA and checkout and follow the base on
-`main`'s first-parent line, and the active incident manifest
-(`.github/recovery/incident-2617.json`) must match Git at that target: see
+The operator selects a reviewed incident and provides full `expected_target`
+and `production_base` SHAs. The target must equal the workflow event SHA
+and checkout and follow the base on `main`'s first-parent line. Its incident
+manifest must match Git at that target. Select `2742` to verify CI run
+`47705575506` attempt 2 on `f71344b0`, corrected by #2759. Both unchanged
+jeans-size specs must pass on their first attempt in all three browser
+projects. Both full backend shard unions still run. The hosted checkpoint
+continues to use #2617 and its pinned receipt. See
 [Hosted deploy gate recovery checkpoint](#hosted-deploy-gate-recovery-checkpoint).
 Select a `main` ref resolving to that exact SHA; moving `main` causes a
 mismatch and failure, not an implicit update to a newer target.
