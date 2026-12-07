@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1448 — 2026-12-07
+
+- Desktop MCP reports generation as running until marketplace field saves finish, so agents can safely edit or regenerate after completion.
+
 ## 0.1.1447 — 2026-12-07
 
 - Added a maintenance tool to enable caching for older hosted photos and thumbnails.
