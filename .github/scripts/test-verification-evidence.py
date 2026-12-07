@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace, ModuleType
@@ -106,6 +107,42 @@ def browser_inventory():
 def jobs():
     return [{'id': i, 'name': 'checks / ' + name, 'status': 'completed', 'conclusion': 'success'}
             for i, name in enumerate(sorted(evidence.CHECKS), 1)]
+
+
+class WebKitIncidentEvidence(unittest.TestCase):
+    def test_opt_in_incident_binds_the_real_history_and_unchanged_browser_specs(self):
+        text = (ROOT / evidence.WEBKIT_MANIFEST).read_text()
+        manifest = json.loads(text)
+        head = evidence.git('rev-parse', 'HEAD')
+        if subprocess.run(['git', 'merge-base', '--is-ancestor', evidence.WEBKIT_CORRECTED, head],
+                          cwd=ROOT).returncode:
+            self.skipTest('this checkout does not contain the #2742 correction history')
+        blob = hashlib.sha1(f'blob {len(text.encode())}\0'.encode() + text.encode()).hexdigest()
+        spec = next(iter(manifest['unchanged_browser_files']))
+
+        def read_git(*args, drift=False):
+            if args == ('rev-list', '--first-parent', 'origin/main'):
+                return evidence.git('rev-list', '--first-parent', head)
+            if args == ('rev-parse', f'{head}:{evidence.WEBKIT_MANIFEST}'):
+                return blob
+            if args == ('cat-file', 'blob', blob):
+                return text
+            if drift and args == ('rev-parse', f'{head}:{spec}'):
+                return '0' * 40
+            return evidence.git(*args)
+
+        args = (head, manifest['production_base'], manifest['repository'], '42', '1')
+        source = evidence.build_source(read_git, *args, incident_id='2742')
+        self.assertEqual(source['historical_failure'], evidence.WEBKIT_HISTORICAL)
+        self.assertEqual(source['correcting_merge'], evidence.WEBKIT_CORRECTED)
+        self.assertEqual([(run['run_id'], run['attempt']) for run in source['failures']], [(47705575506, 2)])
+        self.assertEqual(len(source['required_browser']), 6)
+        self.assertEqual(source['required_pytest_sha256'], {'sqlite': [], 'postgres': []})
+        self.assertIs(source['deployment_authorized'], False)
+        with self.assertRaisesRegex(ValueError, 'active incident'):
+            evidence.build_source(read_git, *args)
+        with self.assertRaisesRegex(ValueError, 'must be unchanged'):
+            evidence.build_source(lambda *git_args: read_git(*git_args, drift=True), *args, incident_id='2742')
 
 
 class VerificationEvidence(unittest.TestCase):

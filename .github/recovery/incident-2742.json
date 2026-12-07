@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "incident": "2742",
+  "repository": "btxbtwn/anteroom",
+  "production_base": "c37c327c2c546601e05b4e61054111306167710a",
+  "final_correction": "6b5cf69ef678f72bf74d0bc1fc60a5769277b156",
+  "corrections": [
+    {
+      "cause": "A",
+      "sha": "6b5cf69ef678f72bf74d0bc1fc60a5769277b156",
+      "pull_request": 2759
+    }
+  ],
+  "causes": {
+    "A": {
+      "summary": "The editor could accept input before the saved listing and its choices had loaded. In WebKit the size menu could also open outside the viewport.",
+      "fingerprints": [
+        "Both attempts timed out clicking the size 12 option in phone WebKit.",
+        "The taggedNumericSize regression failed in the latest attempt, with the sandbox aggregate and CI failing as dependents."
+      ],
+      "correction": "Wait for the selected draft's saved values and dropdowns, and bring a focused offscreen dropdown input into view."
+    }
+  },
+  "failures": [
+    {
+      "sha": "f71344b0a11ede3813e4395a49a30c51c2092376",
+      "pull_request": 2757,
+      "run_id": 47705575506,
+      "attempt": 2,
+      "conclusion": "failure",
+      "causes": [
+        "A"
+      ],
+      "jobs": [
+        {
+          "id": 146270218574,
+          "name": "Studio browser project (phone-webkit)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 146273750774,
+          "name": "Studio browser tests (sandbox)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 146273816116,
+          "name": "CI",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  ],
+  "changed_files": [
+    {
+      "path": "anteroom/e2e/fixtures.ts",
+      "kind": "test",
+      "cause": "A",
+      "red_sha": "f71344b0a11ede3813e4395a49a30c51c2092376",
+      "red_blob": "a31990e532007a62064ac74471efff71c8c1fd2f",
+      "corrected_blob": "82cae4913183b33247d39127c331047031d649a0",
+      "statement": "Wait for the selected General editor to load before editing."
+    },
+    {
+      "path": "anteroom/src/components/ListingEditor.tsx",
+      "kind": "product",
+      "cause": "A",
+      "red_sha": "f71344b0a11ede3813e4395a49a30c51c2092376",
+      "red_blob": "f0177c3871ded1f2b30ad0995fcc53c5d9f48138",
+      "corrected_blob": "cc3cecd237268330cfe4af789ada4ecea651c23c",
+      "statement": "Expose readiness only after the saved listing, form schema and dropdown options arrive."
+    },
+    {
+      "path": "anteroom/src/components/ListingFormControls.tsx",
+      "kind": "product",
+      "cause": "A",
+      "red_sha": "f71344b0a11ede3813e4395a49a30c51c2092376",
+      "red_blob": "289c8ccd4aa39115e5af860a84e1abb6d2a68597",
+      "corrected_blob": "eeac05c59f9cd57a6bbb3487cd7e046fa17191e3",
+      "statement": "Scroll a focused dropdown input into view if it is outside the viewport."
+    }
+  ],
+  "required_pytest": [],
+  "required_browser": [
+    {
+      "cause": "A",
+      "project": "desktop",
+      "file": "anteroom/e2e/confirmedJeansTag.e2e.ts",
+      "title": "a confirmed women's jeans tag rejects letter sizes and survives saving General"
+    },
+    {
+      "cause": "A",
+      "project": "phone",
+      "file": "anteroom/e2e/confirmedJeansTag.e2e.ts",
+      "title": "a confirmed women's jeans tag rejects letter sizes and survives saving General"
+    },
+    {
+      "cause": "A",
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/confirmedJeansTag.e2e.ts",
+      "title": "a confirmed women's jeans tag rejects letter sizes and survives saving General"
+    },
+    {
+      "cause": "A",
+      "project": "desktop",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    },
+    {
+      "cause": "A",
+      "project": "phone",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    },
+    {
+      "cause": "A",
+      "project": "phone-webkit",
+      "file": "anteroom/e2e/taggedNumericSize.e2e.ts",
+      "title": "a tagged women's jeans size survives saving and reloading General"
+    }
+  ],
+  "supplemental_browser": [],
+  "unchanged_browser_files": {
+    "anteroom/e2e/confirmedJeansTag.e2e.ts": "cc5b7f435c53364aae45c298af78428e3a80c663",
+    "anteroom/e2e/taggedNumericSize.e2e.ts": "6b5f14da97f5f4df9359c75c35cff776dc938fd2"
+  },
+  "not_evidenced": [
+    "The workflow does not authenticate the live production base or authorize a recovery pin, deployment or migration.",
+    "Native validation, production lock behavior, seller-email delivery and billing enforcement are outside this receipt."
+  ]
+}

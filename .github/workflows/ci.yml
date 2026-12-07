@@ -15,6 +15,10 @@ on:
         description: Run all components and retain backend collection evidence; never deploy.
         type: boolean
         default: false
+      verification_incident:
+        description: Archived or current incident whose cases are bound in verification-only receipts.
+        type: string
+        default: ''
 
 # A newer push to a pull request replaces its older run. Every push to main
 # runs to completion in its own group: main does not require PRs to be up to
@@ -313,6 +317,7 @@ jobs:
         timeout-minutes: 40
         env:
           ANTEROOM_SANDBOX_PREBUILT: "1"
+          VERIFICATION_INCIDENT: ${{ inputs.full_verification && inputs.verification_incident || '' }}
         run: node ../.github/scripts/run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"
       - name: Retain exact project collection and execution
         if: always()
@@ -462,6 +467,7 @@ jobs:
         env:
           PROJECTS_RESULT: ${{ needs.studio-browser-projects.result }}
           VERIFICATION_BROWSER_INVENTORY_PATH: ${{ inputs.full_verification && format('{0}/verification-browser.json', runner.temp) || '' }}
+          VERIFICATION_INCIDENT: ${{ inputs.full_verification && inputs.verification_incident || '' }}
         run: node ../.github/scripts/browser-project-evidence.mjs verify "$RUNNER_TEMP/sandbox-browser"
       - name: Upload verified sandbox browser profile
         if: matrix.suite.name == 'sandbox'
