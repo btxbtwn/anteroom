@@ -1780,6 +1780,44 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.expire_all()
         return outcomes, listed
 
+    def test_poshmark_checks_saved_smart_sell_floor_before_delisting(self):
+        from anteroom.services.seller_overrides import price_for
+
+        for enabled, floor, drop, allowed in (
+            (True, "", 2, False),
+            (True, 0, None, False),
+            (False, "", 2, True),
+            (True, 8, 2, True),
+        ):
+            with self.subTest(enabled=enabled, floor=floor, drop=drop):
+                conv, original, _ = self._stale_poshmark_draft(general=24, listed_price=24, drop=drop)
+                smart = {"enabled": enabled, "minimumPrice": floor}
+                saved = listing_persistence.save_revision(
+                    self.db, conv.id, {**original.listing_json, "poshmark_specifics": {"smartSell": smart}},
+                    source="user_form",
+                )
+                self.assertEqual(saved.listing_json["poshmark_specifics"]["smartSell"], smart)
+                delister = AsyncMock(return_value={"ok": True})
+                lister = AsyncMock(return_value={"ok": True, "listing_id": "5f00000000000000000000b2"})
+                outcomes = asyncio.run(auto_relist.run_auto_relist(
+                    now=_now(), marketplace="poshmark", delister=delister, lister=lister,
+                ))
+                self.db.expire_all()
+                if allowed:
+                    delister.assert_awaited_once()
+                    lister.assert_awaited_once()
+                    replacement = self.db.get(ListingRevision, lister.call_args.args[2])
+                    assert replacement is not None
+                    self.assertEqual(replacement.listing_json["poshmark_specifics"]["smartSell"], smart)
+                    self.assertEqual(price_for(replacement.listing_json, "poshmark"), 22)
+                else:
+                    delister.assert_not_awaited()
+                    lister.assert_not_awaited()
+                    self.assertEqual(outcomes[-1]["status"], "failed")
+                    self.assertIn("Lowest Price", outcomes[-1]["reason"])
+                    current = self.db.query(Listing).filter_by(conversation_id=conv.id).one()
+                    self.assertEqual(current.current_revision_id, saved.id)
+
     def test_poshmark_percent_drop_relists_at_a_whole_dollar_price(self):
         from anteroom.services.seller_overrides import price_for
 
