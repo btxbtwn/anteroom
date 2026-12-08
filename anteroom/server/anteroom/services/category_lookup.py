@@ -1,15 +1,6 @@
 from __future__ import annotations
 
-import logging
 import re
-
-from sqlalchemy.orm import Session
-
-from anteroom.services import listing_persistence
-from anteroom.services.registry import align_listing_gender
-
-log = logging.getLogger("anteroom.category_lookup")
-
 
 # Shorts stays plural: "Short-sleeve" is a sleeve, and reading it as shorts
 # sent a short-sleeve tee's search to Pants & Shorts.
@@ -18,7 +9,6 @@ _GARMENT_RE = re.compile(
     r"jeans?|pants?|shorts|skirts?|jackets?|coats?|blouses?|tanks?)\b",
     re.I,
 )
-_TEE_LEAF_RE = re.compile(r"\bt-?shirts?\b|\btees?\b", re.I)
 _SWEAT_RE = re.compile(r"\bsweatshirts?\b|\bhoodies?\b|\bsweaters?\b", re.I)
 # Depop roots its tree at Menswear / Womenswear.
 _WOMEN_RE = re.compile(r"\bwomen(?:['’]s|swear)?\b", re.I)
@@ -53,13 +43,18 @@ _APPAREL_GENERAL_RE = re.compile(
     r"\b(clothing|shoes|accessories|women|men|kids|girls|boys|baby)\b",
     re.I,
 )
-_APPAREL_MARKET_RE = re.compile(
-    r"\b(clothing|fashion|women|men|womenswear|menswear|kids|girls|boys|baby|"
-    r"tops?|tees?|t-?shirts?|blouses?|shirts?|dresses?|jeans?|pants?|skirts?|"
-    r"outerwear|jackets?|coats?|vests?|sweaters?|hoodies?|sweatshirts?|shorts|"
-    r"bottoms|footwear|sneakers|boots|shoes|accessories)\b",
+_STYLE_RE = re.compile(
+    r"\b(straight[\s-]?leg|skinny|boot\s?cut|flare|wide[\s-]?leg|boyfriend|relaxed|slim)\b",
     re.I,
 )
+_TOPS_RE = re.compile(r"\btops?\b", re.I)
+_SEARCH_STOPWORDS = frozenset({
+    "photo", "photos", "photograph", "photographed", "photography", "analysis", "detailed",
+    "images", "image", "background", "visible", "appears", "appear", "seller", "details",
+    "json", "condition", "notes", "please", "classify", "product", "type", "across",
+    "marketplaces", "additional", "observations", "lighting", "wrinkles", "removed",
+    "pair", "flat", "white", "show", "shows", "shown", "item", "based", "about",
+})
 
 
 def _path_leaf(category: str) -> str:
@@ -80,50 +75,6 @@ def is_non_apparel_path(path: str) -> bool:
     return bool(_NON_APPAREL_PATH_RE.search(str(path or "")))
 
 
-def marketplace_path_fits_general(general_path: str, marketplace_path: str) -> bool:
-    """Reject cached or ranked marketplace leaves that cannot belong under this general.
-
-    A women's Tops general must not reuse a remembered Fastener Nuts / Play Teepees
-    leaf from an earlier poisoned cache entry.
-    """
-    market = str(marketplace_path or "").strip()
-    if not market:
-        return False
-    if not is_apparel_general(general_path):
-        return True
-    if is_non_apparel_path(market):
-        return False
-    general_department = category_department(general_path)
-    marketplace_department = category_department(market)
-    if (
-        general_department
-        and marketplace_department
-        and general_department != marketplace_department
-    ):
-        return False
-    return bool(_APPAREL_MARKET_RE.search(market))
-
-
-def _listing_department(listing: dict | None) -> str:
-    listing = listing or {}
-    ebay = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
-    for value in (listing.get("department"), ebay.get("department") if isinstance(ebay, dict) else None):
-        text = str(value or "").strip()
-        if text:
-            return text
-    return ""
-
-
-def _listing_type(listing: dict | None) -> str:
-    listing = listing or {}
-    ebay = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
-    for value in (ebay.get("type") if isinstance(ebay, dict) else None, listing.get("type")):
-        text = str(value or "").strip()
-        if text:
-            return text
-    return ""
-
-
 def _first_garment(*texts: str) -> str:
     found: list[str] = []
     for text in texts:
@@ -135,39 +86,6 @@ def _first_garment(*texts: str) -> str:
         if _SWEAT_RE.search(item):
             return item
     return found[0]
-
-
-def category_search_query(listing: dict | None, requested: str | None = None) -> str:
-    """Build a short picker query from the listing and an optional requested path."""
-    listing = listing if isinstance(listing, dict) else {}
-    requested = str(requested or "").strip()
-    department = _listing_department(listing)
-    listing_path = str(listing.get("category_path") or "").strip()
-    leaf = _path_leaf(requested) or _path_leaf(listing_path)
-    garment = _first_garment(requested, _listing_type(listing), str(listing.get("title") or ""), leaf)
-    parts: list[str] = []
-    for part in (department, garment or leaf or requested):
-        text = str(part or "").strip()
-        if not text:
-            continue
-        if parts and text.lower() in parts[-1].lower():
-            continue
-        parts.append(text)
-    return " ".join(parts).strip()
-
-
-_STYLE_RE = re.compile(
-    r"\b(straight[\s-]?leg|skinny|boot\s?cut|flare|wide[\s-]?leg|boyfriend|relaxed|slim)\b",
-    re.I,
-)
-_TOPS_RE = re.compile(r"\btops?\b", re.I)
-_SEARCH_STOPWORDS = frozenset({
-    "photo", "photos", "photograph", "photographed", "photography", "analysis", "detailed",
-    "images", "image", "background", "visible", "appears", "appear", "seller", "details",
-    "json", "condition", "notes", "please", "classify", "product", "type", "across",
-    "marketplaces", "additional", "observations", "lighting", "wrinkles", "removed",
-    "pair", "flat", "white", "show", "shows", "shown", "item", "based", "about",
-})
 
 
 def condense_category_search_query(*texts: str, override: str = "") -> str:
@@ -268,73 +186,3 @@ def analysis_category(text: str) -> str:
     # Strip a trailing parenthetical source note the analysis sometimes adds.
     value = re.sub(r"\s*\((?:source|from)[^)]*\)\s*$", "", value, flags=re.I).strip()
     return value if len(value) <= 60 else ""
-
-
-def _wrong_garment(path: str, query: str, listing: dict | None) -> bool:
-    haystack = f"{query} {_listing_type(listing)} {str((listing or {}).get('title') or '')}"
-    leaf = _path_leaf(path)
-    if _SWEAT_RE.search(haystack) and _TEE_LEAF_RE.search(leaf) and not _SWEAT_RE.search(leaf):
-        return True
-    return False
-
-
-def _match_path(match: dict | None) -> str:
-    if not isinstance(match, dict):
-        return ""
-    return str(match.get("path") or match.get("text") or "").strip()
-
-
-def pick_category_path(
-    matches: list[dict] | None,
-    listing: dict | None = None,
-    query: str = "",
-    selected: str | None = None,
-) -> str:
-    """Prefer a picker leaf that matches gender and garment over a leftover T-shirt."""
-    listing = listing if isinstance(listing, dict) else {}
-    candidates = [str(selected or "").strip()]
-    for match in matches or []:
-        path = _match_path(match)
-        if path:
-            candidates.append(path)
-    want_gender = category_department(query) or category_department(_listing_department(listing))
-    ranked: list[str] = []
-    for path in candidates:
-        # A path with no separators is a leaf or a breadcrumb whose separators
-        # were lost reading the page; saving it fails validation every time.
-        if not path or path in ranked or ">" not in path:
-            continue
-        if _wrong_garment(path, query, listing):
-            continue
-        path_gender = category_department(path)
-        if want_gender and path_gender and path_gender != want_gender:
-            continue
-        ranked.append(path)
-    if ranked:
-        return ranked[0]
-    fallback = [path for path in candidates if ">" in path]
-    return fallback[0] if fallback else ""
-
-
-def apply_resolved_category(db: Session, conv_id: str, path: str) -> dict:
-    from anteroom.repositories.queries import ConversationRepo, ListingRepo
-    from anteroom.services.vendoo_import import merge_notes
-
-    path = str(path or "").strip()
-    if not path:
-        return {}
-    revisions = ListingRepo(db).get_revisions(conv_id)
-    listing = dict(revisions[0].listing_json) if revisions and isinstance(revisions[0].listing_json, dict) else {}
-    listing["category_path"] = path
-    listing = align_listing_gender(listing)
-    listing_persistence.save_revision(db,
-        conv_id,
-        listing,
-        source="vendoo_category",
-        parent_revision_id=revisions[0].id if revisions else None,
-    )
-    conv = ConversationRepo(db).get(conv_id)
-    if conv:
-        conv.notes = merge_notes(conv.notes, {"categoryOverride": path})
-        db.commit()
-    return listing

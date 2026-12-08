@@ -13,118 +13,85 @@ from sqlalchemy.orm import Session
 
 from anteroom.services import home_dashboard, inventory_labels, label_costs, pending_edits, similar_items
 from anteroom.services.hosted_listing_contract import MARKETS, stored_listing_fields
+from anteroom.services.mcp_schema import (
+    DELETE_ANNOTATIONS,
+    IDEMPOTENT_WRITE_ANNOTATIONS,
+    prop,
+    tool_def,
+)
 
 MAX_PENDING_ITEMS = 50
 
-_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
-_DESTRUCTIVE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False}
-
-_ID = {"type": "string", "maxLength": 200}
-_LABEL = {"type": "string", "minLength": 1, "maxLength": inventory_labels.MAX_LABEL_LENGTH}
+_ID = prop("string", max_length=200)
+_LABEL = prop("string", min_length=1, max_length=inventory_labels.MAX_LABEL_LENGTH)
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "get_pending_edits",
-        "title": "Get unsent edits",
-        "description": (
-            "List items with Anteroom edits not yet sent to their live marketplaces: which live "
-            "marketplaces are behind, and for each changed field the value live now and the new "
-            "saved value (changes is null when Anteroom does not know which version a marketplace "
-            "has). These edits stay in Anteroom until sent (via send_unsent_edits when allowed, "
-            "or in Anteroom)."
-        ),
-        "annotations": _READ,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {**_ID, "description": "Only this item."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PENDING_ITEMS, "default": 25},
-                "offset": {"type": "integer", "minimum": 0, "default": 0},
-            },
-            "additionalProperties": False,
+    tool_def(
+        "get_pending_edits",
+        "Get unsent edits",
+        "List items with Anteroom edits not yet sent to their live marketplaces: which live "
+        "marketplaces are behind, and for each changed field the value live now and the new "
+        "saved value (changes is null when Anteroom does not know which version a marketplace "
+        "has). These edits stay in Anteroom until sent (via send_unsent_edits when allowed, "
+        "or in Anteroom).",
+        {
+            "conversation_id": {**_ID, "description": "Only this item."},
+            "limit": prop("integer", minimum=1, maximum=MAX_PENDING_ITEMS, default=25),
+            "offset": prop("integer", minimum=0, default=0),
         },
-    },
-    {
-        "name": "discard_pending_edits",
-        "title": "Discard unsent edits",
-        "description": (
-            "Put an item back to the version last sent to its live marketplaces, dropping unsent "
-            "Anteroom edits that were never sent. Never contacts a marketplace. Pass the item's current "
-            "revision_id (from get_listing or get_pending_edits). A scheduled draft is unscheduled "
-            "like after any edit. When marketplaces were sent different versions, the newest is "
-            "used unless marketplace names the one to match."
-        ),
-        "annotations": _DESTRUCTIVE,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": _ID,
-                "expected_revision_id": {**_ID, "description": "The item's current revision ID."},
-                "marketplace": {"type": "string", "enum": sorted(MARKETS)},
-            },
-            "required": ["conversation_id", "expected_revision_id"],
-            "additionalProperties": False,
+    ),
+    tool_def(
+        "discard_pending_edits",
+        "Discard unsent edits",
+        "Put an item back to the version last sent to its live marketplaces, dropping unsent "
+        "Anteroom edits that were never sent. Never contacts a marketplace. Pass the item's current "
+        "revision_id (from get_listing or get_pending_edits). A scheduled draft is unscheduled "
+        "like after any edit. When marketplaces were sent different versions, the newest is "
+        "used unless marketplace names the one to match.",
+        {
+            "conversation_id": _ID,
+            "expected_revision_id": {**_ID, "description": "The item's current revision ID."},
+            "marketplace": prop("string", enum=sorted(MARKETS)),
         },
-    },
-    {
-        "name": "get_labels",
-        "title": "Get labels",
-        "description": (
-            "List every label in the seller's inventory with the number of items wearing it. "
-            "Labels linked to inventory purchase expenses also include total spent, live per-item "
-            "cost of goods, returned proceeds, profit, ROI and any warnings."
-        ),
-        "annotations": _READ,
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
-    {
-        "name": "rename_label",
-        "title": "Rename label",
-        "description": (
-            "Rename a label on every item that wears it and on any linked inventory purchase "
-            "expenses, in one step (case-insensitive). An item that already has the new label "
-            "keeps one. To add a label to items, use manage_labels_and_notes. Labels are private "
-            "and never sent to marketplaces."
-        ),
-        "annotations": {**_WRITE, "idempotentHint": True},
-        "inputSchema": {
-            "type": "object",
-            "properties": {"label": _LABEL, "new_label": _LABEL},
-            "required": ["label", "new_label"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "delete_label",
-        "title": "Delete label",
-        "description": (
-            "Remove a label from every item that wears it, in one step (case-insensitive). The "
-            "items are untouched otherwise. Requires confirm=true."
-        ),
-        "annotations": _DESTRUCTIVE,
-        "inputSchema": {
-            "type": "object",
-            "properties": {"label": _LABEL, "confirm": {"type": "boolean"}},
-            "required": ["label", "confirm"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "mark_not_duplicate",
-        "title": "Mark items as not duplicates",
-        "description": (
-            "Record that two items are different, so the pair never shows as a potential "
-            "duplicate again, the same as resolve_attention_items on a duplicate alert. Pass the "
-            "duplicate alert's item_key from get_needs_attention, or first_id and second_id."
-        ),
-        "annotations": {**_WRITE, "idempotentHint": True},
-        "inputSchema": {
-            "type": "object",
-            "properties": {"item_key": _ID, "first_id": _ID, "second_id": _ID},
-            "additionalProperties": False,
-        },
-    },
+        required=["conversation_id", "expected_revision_id"],
+        annotations=DELETE_ANNOTATIONS,
+    ),
+    tool_def(
+        "get_labels",
+        "Get labels",
+        "List every label in the seller's inventory with the number of items wearing it. "
+        "Labels linked to inventory purchase expenses also include total spent, live per-item "
+        "cost of goods, returned proceeds, profit, ROI and any warnings.",
+    ),
+    tool_def(
+        "rename_label",
+        "Rename label",
+        "Rename a label on every item that wears it and on any linked inventory purchase "
+        "expenses, in one step (case-insensitive). An item that already has the new label "
+        "keeps one. To add a label to items, use manage_labels_and_notes. Labels are private "
+        "and never sent to marketplaces.",
+        {"label": _LABEL, "new_label": _LABEL},
+        required=["label", "new_label"],
+        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "delete_label",
+        "Delete label",
+        "Remove a label from every item that wears it, in one step (case-insensitive). The "
+        "items are untouched otherwise. Requires confirm=true.",
+        {"label": _LABEL, "confirm": prop("boolean")},
+        required=["label", "confirm"],
+        annotations=DELETE_ANNOTATIONS,
+    ),
+    tool_def(
+        "mark_not_duplicate",
+        "Mark items as not duplicates",
+        "Record that two items are different, so the pair never shows as a potential "
+        "duplicate again, the same as resolve_attention_items on a duplicate alert. Pass the "
+        "duplicate alert's item_key from get_needs_attention, or first_id and second_id.",
+        {"item_key": _ID, "first_id": _ID, "second_id": _ID},
+        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
+    ),
 ]
 # The permission area and level each tool needs (``services/mcp_tokens.py``).
 PERMISSIONS: dict[str, tuple[str, str]] = {

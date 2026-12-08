@@ -16,13 +16,11 @@ import asyncio
 import copy
 import logging
 import math
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, load_only
 
 from anteroom.database import in_worker_session
@@ -45,6 +43,22 @@ from anteroom.repositories.queries import ListingRepo
 from anteroom.services import clock, listing_persistence, seller_catalog_cache
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
+from anteroom.services.cadence_schedule import (
+    DEFAULT_CADENCE_WEEKDAYS as DEFAULT_RELIST_CADENCE_WEEKDAYS,
+    DEFAULT_CADENCE_WINDOW_END as DEFAULT_RELIST_CADENCE_WINDOW_END,
+    DEFAULT_CADENCE_WINDOW_START as DEFAULT_RELIST_CADENCE_WINDOW_START,
+    CadenceWindowConfig as _RelistCadenceConfig,
+    allocate_cadence_slots,
+    local_date as _local_date,
+    local_day_bounds_utc,
+    lock_seller_cadence,
+    normalize_cadence_weekdays,
+    resolve_safe_timezone,
+    upsert_cadence_row as _upsert_singleton_cadence,
+    validate_cadence_window,
+    validate_hhmm as _shared_validate_hhmm,
+    validate_timezone as _shared_validate_timezone,
+)
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
     mercari_whole_dollars,
@@ -71,10 +85,6 @@ MIN_AGE_DAYS_STANDARD = 30
 MAX_DAILY_CAP = 100
 DEFAULT_DAILY_CAP = 25
 DEFAULT_EBAY_GTC_MINUTES = 30
-DEFAULT_RELIST_CADENCE_WINDOW_START = "09:00"
-DEFAULT_RELIST_CADENCE_WINDOW_END = "17:00"
-DEFAULT_RELIST_CADENCE_WEEKDAYS = (0, 1, 2, 3, 4, 5, 6)
-MAX_CADENCE_SEARCH_DAYS = 3650
 MAX_SCHEDULED_PER_MARKETPLACE = 100
 CADENCE_MISSED_SLOT_GRACE = timedelta(minutes=60)
 RELIST_SKIP_DURATION = timedelta(hours=24)
@@ -147,45 +157,12 @@ def _rule_is_due(
     return last_run <= now - tick_interval_for_rule(marketplace, ebay_recreate_before_gtc_minutes)
 
 
-@dataclass(frozen=True)
-class _RelistCadenceConfig:
-    enabled: bool
-    window_start: str
-    window_end: str
-    weekdays: tuple[int, ...]
-    timezone: str
-    start_next_day: bool
-    configured: bool
-
-
 def _validate_hhmm(value: str, label: str) -> tuple[str, int]:
-    raw = str(value or "").strip()
-    parts = raw.split(":")
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
-        raise AutoRelistError(f"{label} must be a 24-hour time like 09:00.")
-    hour, minute = int(parts[0]), int(parts[1])
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        raise AutoRelistError(f"{label} must be between 00:00 and 23:59.")
-    return f"{hour:02d}:{minute:02d}", hour * 60 + minute
-
-
-def _validate_weekdays(weekdays: list[int] | tuple[int, ...]) -> tuple[int, ...]:
-    cleaned: set[int] = set()
-    for day in weekdays or []:
-        if isinstance(day, bool) or not isinstance(day, int) or not (0 <= day <= 6):
-            raise AutoRelistError("Active days must be weekdays from Monday (0) through Sunday (6).")
-        cleaned.add(day)
-    if not cleaned:
-        raise AutoRelistError("Choose at least one active day for the relist cadence.")
-    return tuple(sorted(cleaned))
+    return _shared_validate_hhmm(value, label, AutoRelistError)
 
 
 def _validate_timezone(tz_name: str | None) -> tuple[str, ZoneInfo]:
-    name = str(tz_name or "UTC").strip() or "UTC"
-    try:
-        return name, ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
-        raise AutoRelistError(f"Unsupported timezone: {name}") from exc
+    return _shared_validate_timezone(tz_name, AutoRelistError)
 
 
 def _validate_cadence_fields(
@@ -197,12 +174,14 @@ def _validate_cadence_fields(
     timezone: str,
     start_next_day: bool,
 ) -> _RelistCadenceConfig:
-    start_str, start_min = _validate_hhmm(window_start, "Window start")
-    end_str, end_min = _validate_hhmm(window_end, "Window end")
-    if end_min < start_min:
-        raise AutoRelistError("Window end time must be at or after the window start time.")
-    days = _validate_weekdays(weekdays)
-    tz_name, _tz = _validate_timezone(timezone)
+    start_str, end_str, days, tz_name = validate_cadence_window(
+        window_start=window_start,
+        window_end=window_end,
+        weekdays=weekdays,
+        timezone=timezone,
+        empty_days_message="Choose at least one active day for the relist cadence.",
+        err_cls=AutoRelistError,
+    )
     return _RelistCadenceConfig(
         enabled=bool(enabled),
         window_start=start_str,
@@ -217,84 +196,29 @@ def _validate_cadence_fields(
 def _effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
     row = db.query(RelistScheduleCadence).first()
     if row is None:
-        tz_name = "UTC"
         candidate_tz = fallback_timezone
         if not candidate_tz:
             draft_tz = db.scalar(select(DraftScheduleCadence.timezone).limit(1))
             if isinstance(draft_tz, str) and draft_tz.strip():
                 candidate_tz = draft_tz.strip()
-        if candidate_tz:
-            try:
-                tz_name, _ = _validate_timezone(candidate_tz)
-            except AutoRelistError:
-                tz_name = "UTC"
         return _RelistCadenceConfig(
             enabled=False,
             window_start=DEFAULT_RELIST_CADENCE_WINDOW_START,
             window_end=DEFAULT_RELIST_CADENCE_WINDOW_END,
             weekdays=DEFAULT_RELIST_CADENCE_WEEKDAYS,
-            timezone=tz_name,
+            timezone=resolve_safe_timezone(candidate_tz),
             start_next_day=False,
             configured=False,
         )
-    days = tuple(sorted({d for d in (row.weekdays or []) if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6}))
-    if not days:
-        days = DEFAULT_RELIST_CADENCE_WEEKDAYS
-    try:
-        tz_name, _ = _validate_timezone(row.timezone)
-    except AutoRelistError:
-        tz_name = "UTC"
     return _RelistCadenceConfig(
         enabled=bool(row.enabled),
         window_start=row.window_start or DEFAULT_RELIST_CADENCE_WINDOW_START,
         window_end=row.window_end or DEFAULT_RELIST_CADENCE_WINDOW_END,
-        weekdays=days,
-        timezone=tz_name,
+        weekdays=normalize_cadence_weekdays(row.weekdays, DEFAULT_RELIST_CADENCE_WEEKDAYS),
+        timezone=resolve_safe_timezone(row.timezone),
         start_next_day=bool(row.start_next_day),
         configured=True,
     )
-
-
-def _local_date(naive_utc: datetime, tz: ZoneInfo) -> date:
-    return naive_utc.replace(tzinfo=UTC).astimezone(tz).date()
-
-
-def _day_slots(day: date, daily_limit: int, window_start: str, window_end: str, tz: ZoneInfo) -> list[datetime]:
-    """Return ``daily_limit`` naive-UTC datetimes evenly spaced across ``window_start..window_end`` on ``day``."""
-    _, start_min = _validate_hhmm(window_start, "Window start")
-    _, end_min = _validate_hhmm(window_end, "Window end")
-    span = max(0, end_min - start_min)
-    if daily_limit <= 1:
-        offsets = [0]
-    else:
-        offsets = [round(i * span / (daily_limit - 1)) for i in range(daily_limit)]
-    slots: list[datetime] = []
-    for offset in offsets:
-        hour, minute = divmod(start_min + offset, 60)
-        local_dt = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
-        slots.append(local_dt.astimezone(UTC).replace(tzinfo=None))
-    return slots
-
-
-def _open_slots_for_day(
-    day: date,
-    daily_limit: int,
-    cfg: _RelistCadenceConfig,
-    tz: ZoneInfo,
-    moment: datetime,
-    occupied_times: list[datetime],
-    extra_used: int = 0,
-) -> list[datetime]:
-    capacity = max(0, daily_limit - (len(occupied_times) + extra_used))
-    if capacity <= 0:
-        return []
-    future_slots = [slot for slot in _day_slots(day, daily_limit, cfg.window_start, cfg.window_end, tz) if slot > moment]
-    if not future_slots:
-        return []
-    occupied_minutes = {(t.year, t.month, t.day, t.hour, t.minute) for t in occupied_times}
-    non_colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) not in occupied_minutes]
-    colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) in occupied_minutes]
-    return sorted((non_colliding + colliding)[:capacity])
 
 
 def _allocate_relist_slots(
@@ -306,36 +230,21 @@ def _allocate_relist_slots(
     occupied_by_day: dict[date, list[datetime]],
     done_today: int,
 ) -> list[datetime]:
-    if count <= 0:
-        return []
-    _, tz = _validate_timezone(cfg.timezone)
-    today_local = _local_date(moment, tz)
-    cursor = today_local + timedelta(days=1) if cfg.start_next_day else today_local
-    allocated: list[datetime] = []
-    for _ in range(MAX_CADENCE_SEARCH_DAYS):
-        if cursor.weekday() in cfg.weekdays:
-            extra_used = done_today if cursor == today_local else 0
-            day_open = _open_slots_for_day(
-                cursor, daily_limit, cfg, tz, moment, occupied_by_day.get(cursor, []), extra_used=extra_used,
-            )
-            for slot in day_open:
-                allocated.append(slot)
-                if len(allocated) >= count:
-                    return allocated
-        cursor += timedelta(days=1)
-    raise AutoRelistError("Could not find open relist cadence slots within the scheduling horizon.")
+    return allocate_cadence_slots(
+        cfg,
+        daily_limit=daily_limit,
+        count=count,
+        moment=moment,
+        occupied_by_day=occupied_by_day,
+        done_today=done_today,
+        err_cls=AutoRelistError,
+        horizon_error="Could not find open relist cadence slots within the scheduling horizon.",
+    )
 
 
 def _lock_relist_cadence(db: Session) -> None:
     """Serialize relist cadence reflows per seller until the transaction ends (Postgres only)."""
-    bind = db.get_bind()
-    if bind is None or bind.dialect.name != "postgresql":
-        return
-    owner = getattr(db, "user_id", None) or "local"
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
-        {"identity": f"anteroom-relist-cadence:{owner}"},
-    )
+    lock_seller_cadence(db, "anteroom-relist-cadence")
 
 
 def _has_due_cadence_schedules(
@@ -408,9 +317,7 @@ def _relisted_last_24h(db: Session, marketplace: str, moment: datetime) -> int:
 
 
 def _relisted_on_local_day(db: Session, marketplace: str, day_local: date, tz: ZoneInfo) -> int:
-    day_start_utc = datetime(day_local.year, day_local.month, day_local.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
-    next_day = day_local + timedelta(days=1)
-    day_end_utc = datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+    day_start_utc, day_end_utc = local_day_bounds_utc(day_local, tz)
     return (
         db.query(MarketplaceRelistLog.id)
         .filter(
@@ -743,37 +650,19 @@ def get_cadence(
 
 
 def _upsert_cadence_row(db: Session, cfg: _RelistCadenceConfig, moment: datetime) -> RelistScheduleCadence:
-    row = db.query(RelistScheduleCadence).with_for_update().first()
-    if row is None:
-        try:
-            with db.begin_nested():
-                row = RelistScheduleCadence(
-                    id=new_id(),
-                    enabled=cfg.enabled,
-                    window_start=cfg.window_start,
-                    window_end=cfg.window_end,
-                    weekdays=list(cfg.weekdays),
-                    timezone=cfg.timezone,
-                    start_next_day=cfg.start_next_day,
-                    created_at=moment,
-                    updated_at=moment,
-                )
-                db.add(row)
-                db.flush()
-            return row
-        except IntegrityError:
-            row = db.query(RelistScheduleCadence).with_for_update().first()
-            if row is None:
-                raise
-    row.enabled = cfg.enabled
-    row.window_start = cfg.window_start
-    row.window_end = cfg.window_end
-    row.weekdays = list(cfg.weekdays)
-    row.timezone = cfg.timezone
-    row.start_next_day = cfg.start_next_day
-    row.updated_at = moment
-    db.flush()
-    return row
+    return _upsert_singleton_cadence(
+        db,
+        RelistScheduleCadence,
+        {
+            "enabled": cfg.enabled,
+            "window_start": cfg.window_start,
+            "window_end": cfg.window_end,
+            "weekdays": list(cfg.weekdays),
+            "timezone": cfg.timezone,
+            "start_next_day": cfg.start_next_day,
+        },
+        moment,
+    )
 
 
 def save_cadence(

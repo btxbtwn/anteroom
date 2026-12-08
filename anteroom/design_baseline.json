@@ -69,17 +69,8 @@
   "src/styles/empty-state.css": {
     "hardcoded-color": 2
   },
-  "src/styles/fields-panel.css": {
-    "hardcoded-color": 1
-  },
-  "src/styles/layout.css": {
-    "hardcoded-color": 18
-  },
-  "src/styles/overlays.css": {
-    "hardcoded-color": 9
-  },
   "src/styles/photo-tray.css": {
-    "hardcoded-color": 9
+    "hardcoded-color": 6
   },
   "src/styles/sidebar.css": {
     "heavy-weight": 2

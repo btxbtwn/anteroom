@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from anteroom.services.chrome_catalog import (
     apply_direct_ids,
-    apply_preview,
     keep_direct_categories,
 )
 from anteroom.services.chrome_listing import (
@@ -181,26 +180,6 @@ class ChromeCatalogTest(unittest.TestCase):
         }))
         self.assertEqual(listing["marketplace_category_ids"], {"poshmark": "stale", "depop": "old_leaf"})
         self.assertEqual(listing["direct_category_ids"]["depop"], "menswear_tshirts")
-
-    def test_a_poshmark_size_chrome_refuses_holds_list_off(self):
-        found = apply_preview([], {
-            "ok": True,
-            "gaps": {"poshmark": [{"field": "size", "message": "Poshmark needs a size Poshmark offers in this category.", "blocking": True}]},
-        }, "poshmark")
-        self.assertTrue(found[0]["blocking"])
-        self.assertIn("size", found[0]["message"])
-
-    def test_a_live_parcel_match_keeps_a_title_the_saved_list_does_not_know(self):
-        found = depop_requirements({
-            "depop_specifics": {"parcelSize": "Oversize"},
-            "direct_category_ids": {"depop": "menswear_tshirts"},
-        }, Context())
-        kept = apply_preview(found, {"parcels_checked": True, "gaps": {"depop": []}}, "depop")
-        self.assertFalse(any("does not offer" in gap["message"] for gap in kept))
-        refused = apply_preview(found, {"parcels_checked": True, "gaps": {"depop": [{
-            "field": "depop_specifics.parcelSize", "message": 'Depop does not offer "Medium" as a parcel size.', "blocking": True,
-        }]}}, "depop")
-        self.assertTrue(any("Medium" in gap["message"] and gap["blocking"] for gap in refused))
 
     def test_an_editor_save_keeps_a_resolved_category(self):
         previous = {"direct_category_ids": {"ebay": "111", "poshmark": f"{DEPT}/{SHIRTS}/{TEES}"}, "title": "Tee"}

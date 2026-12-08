@@ -11,7 +11,6 @@ from anteroom.models.fill_log import FillLogEntry  # noqa: F401
 from anteroom.models.job import Job  # noqa: F401
 from anteroom.models.registry import FieldRegistry  # noqa: F401
 from anteroom.services.listing_field_gaps import (
-    build_missing_fields_request,
     collect_empty_discovered_fields,
     remaining_discovered_gap_count,
 )
@@ -82,14 +81,6 @@ class ListingFieldGapsTest(unittest.TestCase):
         self.assertIn(("depop", "Parcel Size"), labels)
         # Policies are fixed on every form, Depop included.
         self.assertNotIn(("depop", "Return Policy"), labels)
-
-    def test_build_missing_fields_request_lists_empty_fields(self):
-        listing = {"title": "Blouse", "category_path": "Clothing > Tops"}
-        gaps = [{"marketplace": "etsy", "field": "Holiday", "options": ["Christmas"]}]
-        request = build_missing_fields_request(listing, gaps)
-        self.assertIn("missing_fields", request)
-        self.assertIn("Holiday", request)
-        self.assertIn("Allowed options: Christmas", request)
 
     def test_remaining_discovered_gap_count_uses_merged_keys(self):
         listing = {

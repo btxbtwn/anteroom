@@ -1,0 +1,2 @@
+- Removed unused frontend stylesheets, unreachable UI modules, and dead backend and Chrome Bridge helpers with no behavior changes.
+- Consolidated duplicated cadence scheduling, AI provider, settings, MCP tool schema, API client, photo review, and Chrome Bridge helpers into shared modules.

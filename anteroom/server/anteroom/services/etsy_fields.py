@@ -8,18 +8,13 @@ from functools import lru_cache
 from typing import Any
 
 from anteroom.services.ebay_fields import (
-    ebay_optional_blank,
     ebay_optional_keys,
-    ebay_optional_raw,
-    ebay_season_haystack,
 )
 from anteroom.models.listing_values import (
     as_mapping,
     canonical_option,
     collapse_option,
-    dropdown_field_options,
     dropdown_options,
-    infer_known_option,
     normalized_option_key,
     text_value,
 )
@@ -118,32 +113,6 @@ ETSY_CATEGORY_OPTIONAL_KEYS = (
     "fabricPattern",
     "sustainability",
 )
-ETSY_OPTIONAL_ALWAYS_DEFAULTS = {
-    "clothingStyle": "Minimalist",
-    "neckline": "Crew",
-    "closure": "Pullover",
-    "pattern": "Solid",
-    "fabricPattern": "Solid",
-}
-ETSY_APPAREL_CUES = {
-    "clothingStyle": {
-        "Streetwear": (r"\bstreetwear\b", r"\bgraphic\s*(?:tee|t[\s-]?shirt)\b", r"\bskate\b"),
-        "Athletic": (r"\bathletic\b", r"\bworkout\b", r"\bactivewear\b", r"\bgym\b"),
-        "Boho & hippie": (r"\bboho\b", r"\bbohemian\b", r"\bhippie\b", r"\bfloral\b"),
-        "Gothic": (r"\bgoth(?:ic)?\b",),
-        "Preppy": (r"\bpreppy\b", r"\bpolo\b"),
-        "Rave": (r"\brave\b", r"\bfestival\b"),
-        "Rocker": (r"\brocker\b", r"\bpunk\b"),
-        "Utility": (r"\butility\b", r"\bcargo\b"),
-        "Military": (r"\bmilitary\b",),
-        "Minimalist": (r"\bminimalist\b", r"\bminimal\b", r"\bplain\b", r"\bbasic\b"),
-    },
-    "neckline": {"V-neck": (r"\bv[\s-]*neck\b",), "Henley": (r"\bhenley\b",), "Crew": (r"\bcrew(?:\s*neck)?\b", r"\btee\b")},
-    "closure": {"Pullover": (r"\bpullover\b", r"\btee\b", r"\bt[\s-]?shirt\b"), "Button": (r"\bbutton(?:[\s-]*up|[\s-]*down)?\b",), "Zipper": (r"\bzip(?:per|[\s-]*up)?\b",)},
-    "pattern": {"Floral": (r"\bfloral\b",), "Striped": (r"\bstripe[ds]?\b",), "Plaid": (r"\bplaid\b",), "Solid": (r"\bsolid\b", r"\bplain\b")},
-    "holiday": {"Christmas": (r"\bchristmas\b", r"\bxmas\b"), "Halloween": (r"\bhalloween\b",), "Thanksgiving": (r"\bthanksgiving\b",), "Valentine's Day": (r"\bvalentine\b",), "Easter": (r"\beaster\b",)},
-    "occasion": {"Wedding": (r"\bwedding\b",), "Birthday": (r"\bbirthday\b",), "Graduation": (r"\bgraduation\b",), "Engagement": (r"\bengagement\b",), "Bachelor party": (r"\bbachelor\b",), "Baby shower": (r"\bbaby\s*shower\b",), "Anniversary": (r"\banniversary\b",), "LGBTQ pride": (r"\bpride\b",)},
-}
 # Event/theme attributes — DNA unless the item literally matches.
 ETSY_OPTIONAL_DNA_KEYS = frozenset({
     "graphic",
@@ -692,161 +661,3 @@ def _etsy_eligible(who: str, what: str, when: str, listing_type: str, cutoff: in
         return True
     modern = not when or etsy_when_is_modern(dropdown_when)
     return not (who in _ETSY_COMMERCIAL_WHO and modern)
-
-
-def _infer_etsy_sleeve_length(listing: dict | None, etsy: dict | None, ebay: dict | None = None) -> str:
-    hay = ebay_season_haystack(listing, ebay if isinstance(ebay, dict) else None)
-    if isinstance(etsy, dict):
-        hay = f"{hay} {text_value(etsy.get('type'))} {text_value(etsy.get('sleeveLength'))}".casefold()
-    if re.search(r"\b(?:sleeveless|tank|cami|halter|strapless)\b", hay):
-        return "Sleeveless"
-    if re.search(r"\b(?:3[\s/]*4|three[\s-]*quarter)\s*sleeve\b", hay):
-        return "3/4 sleeve"
-    if re.search(r"\b(?:long[\s-]*sleeve|ls)\b", hay) or re.search(
-        r"\b(?:sweater|hoodie|coat|parka|cardigan|fleece)\b", hay
-    ):
-        return "Long sleeve"
-    if re.search(r"\bhalf[\s-]*sleeve\b", hay):
-        return "Half sleeve"
-    return "Short sleeve"
-
-
-def _etsy_neckline_from_ebay(value: str) -> str:
-    folded = value.casefold()
-    if "v" in folded and "neck" in folded:
-        return "V-neck"
-    if "henley" in folded:
-        return "Henley"
-    return "Crew"
-
-
-def ensure_etsy_category_optionals(listing: dict) -> bool:
-    """Fill Etsy Show-Optional-Fields rows: defaults, inferred sleeve/pattern; the rest stay empty."""
-    if not isinstance(listing, dict):
-        return False
-    raw = listing.get("etsy_specifics")
-    if not isinstance(raw, dict):
-        return False
-    etsy = dict(raw)
-    ebay = listing.get("ebay_specifics")
-    if not isinstance(ebay, dict):
-        ebay = {}
-    changed = False
-
-    def set_key(key: str, value: Any) -> None:
-        nonlocal etsy, changed
-        if ebay_optional_blank(ebay_optional_raw(etsy, key)):
-            etsy[key] = value
-            nested = etsy.get("category_specifics")
-            if isinstance(nested, dict) and key in nested and ebay_optional_blank(nested.get(key)):
-                nested = dict(nested)
-                nested[key] = value
-                etsy["category_specifics"] = nested
-            changed = True
-
-    # Prefer eBay apparel specifics when Etsy rows are still empty.
-    ebay_map = {
-        "closure": text_value(ebay_optional_raw(ebay, "closure")),
-        "collarStyle": text_value(ebay_optional_raw(ebay, "collarStyle")),
-        "sleeveLength": text_value(ebay_optional_raw(ebay, "sleeveLength")),
-        "neckline": text_value(ebay_optional_raw(ebay, "neckline")),
-        "pattern": text_value(ebay_optional_raw(ebay, "pattern")),
-    }
-    if ebay_map["sleeveLength"]:
-        folded = ebay_map["sleeveLength"].casefold()
-        if "sleeveless" in folded:
-            ebay_map["sleeveLength"] = "Sleeveless"
-        elif "3/4" in folded or "three" in folded:
-            ebay_map["sleeveLength"] = "3/4 sleeve"
-        elif "long" in folded:
-            ebay_map["sleeveLength"] = "Long sleeve"
-        elif "half" in folded:
-            ebay_map["sleeveLength"] = "Half sleeve"
-        else:
-            ebay_map["sleeveLength"] = "Short sleeve"
-    if ebay_map["neckline"]:
-        ebay_map["neckline"] = _etsy_neckline_from_ebay(ebay_map["neckline"])
-    if ebay_map["pattern"]:
-        # Etsy fabric pattern chips use sentence case matching dropdown JSON.
-        pattern = ebay_map["pattern"]
-        for option in (
-            "Camouflage", "Check", "Floral", "Geometric", "Plaid", "Polka dot",
-            "Solid", "Striped", "Tie dye", "Ombré",
-        ):
-            if pattern.casefold() == option.casefold():
-                ebay_map["pattern"] = option
-                break
-
-    for key, default in ETSY_OPTIONAL_ALWAYS_DEFAULTS.items():
-        if key == "fabricPattern":
-            continue
-        source = ebay_map.get(key) if key in {"closure", "neckline", "pattern"} else ""
-        if source and key == "pattern":
-            options = dropdown_field_options("etsy", "fabricPattern", "pattern")
-            hit = canonical_option(source, options) if options else source
-            set_key(key, hit or source)
-            continue
-        if source and key in {"closure", "neckline"}:
-            options = dropdown_field_options("etsy", key)
-            hit = canonical_option(source, options) if options else source
-            set_key(key, hit or source)
-            continue
-        if ebay_optional_blank(ebay_optional_raw(etsy, key)):
-            options = dropdown_field_options(
-                "etsy",
-                "fabricPattern" if key == "pattern" else key,
-                key,
-            )
-            cues = ETSY_APPAREL_CUES.get("pattern" if key == "pattern" else key)
-            hay_early = ebay_season_haystack(listing, ebay)
-            value = infer_known_option(hay_early, options or [default], cues=cues, fallback=default) or default
-            set_key(key, value)
-
-    if ebay_optional_blank(ebay_optional_raw(etsy, "fabricPattern")):
-        pattern = text_value(ebay_optional_raw(etsy, "pattern") or ebay_map.get("pattern") or "")
-        if not pattern:
-            options = dropdown_field_options("etsy", "fabricPattern", "pattern")
-            pattern = infer_known_option(
-                ebay_season_haystack(listing, ebay),
-                options or ["Solid"],
-                cues=ETSY_APPAREL_CUES.get("pattern"),
-                fallback="Solid",
-            ) or "Solid"
-        set_key("fabricPattern", pattern)
-    if ebay_optional_blank(ebay_optional_raw(etsy, "pattern")):
-        set_key("pattern", text_value(ebay_optional_raw(etsy, "fabricPattern") or "Solid"))
-
-    if ebay_optional_blank(ebay_optional_raw(etsy, "sleeveLength")):
-        set_key(
-            "sleeveLength",
-            ebay_map.get("sleeveLength") or _infer_etsy_sleeve_length(listing, etsy, ebay),
-        )
-
-    hay = ebay_season_haystack(listing, ebay)
-    if re.search(r"\b(?:streetwear|graphic\s*tee|skate|hip[\s-]*hop)\b", hay):
-        if text_value(ebay_optional_raw(etsy, "clothingStyle")).casefold() == "minimalist":
-            etsy["clothingStyle"] = "Streetwear"
-            changed = True
-
-    # Graphic, Sustainability, Holiday and Occasion get a value only when the
-    # item shows one. Otherwise they stay empty: they do not apply.
-    if re.search(r"\b(?:graphic|logo|print|slogan|saying|brand\s*logo)\b", hay):
-        if ebay_optional_blank(ebay_optional_raw(etsy, "graphic")):
-            set_key("graphic", "Brand & logo")
-    if ebay_optional_blank(ebay_optional_raw(etsy, "sustainability")):
-        for pattern, value in (
-            (r"\borganic\b", "Organic cotton"), (r"\bhemp\b", "Hemp"),
-            (r"\blinen\b", "Linen"), (r"\brecycled\b", "Recycled polyester"),
-        ):
-            if re.search(pattern, hay):
-                set_key("sustainability", value)
-                break
-    for key in ("holiday", "occasion"):
-        if ebay_optional_blank(ebay_optional_raw(etsy, key)):
-            hit = infer_known_option(hay, dropdown_field_options("etsy", key), cues=ETSY_APPAREL_CUES.get(key))
-            if hit:
-                set_key(key, hit)
-
-    if changed:
-        listing["etsy_specifics"] = etsy
-    return changed

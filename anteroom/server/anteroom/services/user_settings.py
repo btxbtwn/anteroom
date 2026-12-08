@@ -636,27 +636,67 @@ def set_photo_provider_choice(choice: object) -> PhotoProviderChoice:
     return cleaned  # type: ignore[return-value]
 
 
-def _clean_cursor_model_slug(value: object) -> str | None:
+def _set_setting_key(key: str, value: object, *, pop_if_empty: bool = False) -> None:
+    def mutator(payload: dict) -> None:
+        if pop_if_empty and not value:
+            payload.pop(key, None)
+        else:
+            payload[key] = value
+
+    update_settings(mutator)
+
+
+def _read_bool_setting(key: str, *, fresh: bool = False) -> bool:
+    if fresh:
+        from anteroom.services.service_context import current
+
+        context = current()
+        if context is not None:
+            return context.settings.read_fresh().get(key) is True
+    return read_settings().get(key) is True
+
+
+def _write_bool_setting(key: str, enabled: bool) -> bool:
+    _set_setting_key(key, bool(enabled))
+    return _read_bool_setting(key)
+
+
+def _read_text_setting(key: str, *, collapse_ws: bool = False) -> str:
+    raw = read_settings().get(key)
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split()) if collapse_ws else raw.strip()
+
+
+def _write_text_setting(key: str, value: object, *, label: str, max_chars: int, collapse_ws: bool = False) -> str:
     if not isinstance(value, str):
+        raise ValueError(f"{label} must be text")
+    text = " ".join(value.split()) if collapse_ws else value.strip()
+    if len(text) > max_chars:
+        raise ValueError(f"{label} must be {max_chars} characters or fewer")
+    _set_setting_key(key, text, pop_if_empty=True)
+    return text
+
+
+def _read_str_fields(raw: object, keys: tuple[str, ...]) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: value.strip()
+        for key in keys
+        if isinstance((value := raw.get(key)), str) and value.strip()
+    }
+
+
+def _clean_reasoning(raw: object, keys: tuple[str, ...]) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
         return None
-    slug = value.strip()
-    if not slug:
-        return None
-    # Keep Auto and dotted Composer IDs as the SDK expects them.
-    return slug
+    cleaned = _read_str_fields(raw, keys)
+    return cleaned if len(cleaned) == len(keys) else None
 
 
 def get_cursor_models() -> dict[str, str]:
-    raw = read_settings().get(CURSOR_MODELS_KEY)
-    models: dict[str, str] = {}
-    if isinstance(raw, dict):
-        vision = _clean_cursor_model_slug(raw.get("vision_model"))
-        listing = _clean_cursor_model_slug(raw.get("listing_model"))
-        if vision:
-            models["vision_model"] = vision
-        if listing:
-            models["listing_model"] = listing
-    return models
+    return _read_str_fields(read_settings().get(CURSOR_MODELS_KEY), ("vision_model", "listing_model"))
 
 
 def set_cursor_models(
@@ -664,13 +704,7 @@ def set_cursor_models(
     vision_model: str | None = None,
     listing_model: str | None = None,
 ) -> dict[str, str]:
-    current = get_cursor_models()
-    vision = _clean_cursor_model_slug(vision_model)
-    listing = _clean_cursor_model_slug(listing_model)
-    if vision:
-        current["vision_model"] = vision
-    if listing:
-        current["listing_model"] = listing
+    current = {**get_cursor_models(), **_read_str_fields({"vision_model": vision_model, "listing_model": listing_model}, ("vision_model", "listing_model"))}
     if not current:
         raise ValueError("Choose a vision model or listing model.")
 
@@ -684,19 +718,9 @@ def set_cursor_models(
 
 
 def get_cursor_reasoning() -> dict[str, str] | None:
-    """The saved reasoning choice: ``{"model", "param", "value"}``.
-
-    Cursor models each name their own reasoning parameter, so the choice is
-    kept with the model it was made for and only applies to that model.
-    """
+    """The saved reasoning choice: ``{"model", "param", "value"}``."""
     raw = read_settings().get(CURSOR_MODELS_KEY)
-    reasoning = raw.get("reasoning") if isinstance(raw, dict) else None
-    if not isinstance(reasoning, dict):
-        return None
-    cleaned = {key: reasoning.get(key) for key in ("model", "param", "value")}
-    if not all(isinstance(item, str) and item.strip() for item in cleaned.values()):
-        return None
-    return {key: str(item).strip() for key, item in cleaned.items()}
+    return _clean_reasoning(raw.get("reasoning") if isinstance(raw, dict) else None, ("model", "param", "value"))
 
 
 def set_cursor_reasoning(*, model: str, param: str, value: str) -> dict[str, str]:
@@ -714,21 +738,12 @@ def set_cursor_reasoning(*, model: str, param: str, value: str) -> dict[str, str
 
 def resolved_cursor_models() -> tuple[str, str]:
     prefs = get_cursor_models()
-    vision = prefs.get("vision_model") or DEFAULT_CURSOR_MODEL
-    listing = prefs.get("listing_model") or DEFAULT_CURSOR_MODEL
-    return vision, listing
+    return prefs.get("vision_model") or DEFAULT_CURSOR_MODEL, prefs.get("listing_model") or DEFAULT_CURSOR_MODEL
 
 
 def get_claude_models() -> dict[str, str]:
     """Saved Claude choices: ``vision_model``, ``listing_model`` and ``effort``."""
-    raw = read_settings().get(CLAUDE_MODELS_KEY)
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        key: value.strip()
-        for key in ("vision_model", "listing_model", "effort")
-        if isinstance((value := raw.get(key)), str) and value.strip()
-    }
+    return _read_str_fields(read_settings().get(CLAUDE_MODELS_KEY), ("vision_model", "listing_model", "effort"))
 
 
 def set_claude_models(
@@ -737,28 +752,23 @@ def set_claude_models(
     listing_model: str | None = None,
     effort: str | None = None,
 ) -> dict[str, str]:
-    choices = {"vision_model": vision_model, "listing_model": listing_model, "effort": effort}
-    changes = {key: value.strip() for key, value in choices.items() if value and value.strip()}
+    changes = _read_str_fields(
+        {"vision_model": vision_model, "listing_model": listing_model, "effort": effort},
+        ("vision_model", "listing_model", "effort"),
+    )
     if not changes:
         raise ValueError("Choose a photo model, listing model, or effort level.")
     current = {**get_claude_models(), **changes}
     # "default" hands effort back to Claude Code's own default for the model.
     if current.get("effort") == "default":
         del current["effort"]
-
-    def mutator(payload: dict) -> None:
-        payload[CLAUDE_MODELS_KEY] = current
-
-    update_settings(mutator)
+    _set_setting_key(CLAUDE_MODELS_KEY, current)
     return current
 
 
 def resolved_claude_models() -> tuple[str, str]:
     prefs = get_claude_models()
-    return (
-        prefs.get("vision_model") or DEFAULT_CLAUDE_MODEL,
-        prefs.get("listing_model") or DEFAULT_CLAUDE_MODEL,
-    )
+    return prefs.get("vision_model") or DEFAULT_CLAUDE_MODEL, prefs.get("listing_model") or DEFAULT_CLAUDE_MODEL
 
 
 def _key_provider_entry(provider_id: str) -> dict:
@@ -769,23 +779,12 @@ def _key_provider_entry(provider_id: str) -> dict:
 
 def get_key_provider_models(provider_id: str) -> dict[str, str]:
     """Saved models for one API-key provider: ``vision_model`` and ``listing_model``."""
-    entry = _key_provider_entry(provider_id)
-    return {
-        key: value.strip()
-        for key in ("vision_model", "listing_model")
-        if isinstance((value := entry.get(key)), str) and value.strip()
-    }
+    return _read_str_fields(_key_provider_entry(provider_id), ("vision_model", "listing_model"))
 
 
 def get_key_provider_reasoning(provider_id: str) -> dict[str, str] | None:
     """The saved reasoning choice: ``{"model", "value"}``, kept with its model."""
-    reasoning = _key_provider_entry(provider_id).get("reasoning")
-    if not isinstance(reasoning, dict):
-        return None
-    cleaned = {key: reasoning.get(key) for key in ("model", "value")}
-    if not all(isinstance(item, str) and item.strip() for item in cleaned.values()):
-        return None
-    return {key: str(item).strip() for key, item in cleaned.items()}
+    return _clean_reasoning(_key_provider_entry(provider_id).get("reasoning"), ("model", "value"))
 
 
 def set_key_provider_reasoning(provider_id: str, *, model: str, value: str) -> dict[str, str]:
@@ -1280,21 +1279,11 @@ AUTODELIST_KEY = "sale_autodelist"
 
 def autodelist_enabled(*, fresh: bool = False) -> bool:
     """The seller asked Anteroom to delist the other marketplaces after a sale. Off unless saved."""
-    if fresh:
-        from anteroom.services.service_context import current
-
-        context = current()
-        if context is not None:
-            return context.settings.read_fresh().get(AUTODELIST_KEY) is True
-    return read_settings().get(AUTODELIST_KEY) is True
+    return _read_bool_setting(AUTODELIST_KEY, fresh=fresh)
 
 
 def set_autodelist(enabled: bool) -> bool:
-    def mutator(payload: dict) -> None:
-        payload[AUTODELIST_KEY] = bool(enabled)
-
-    update_settings(mutator)
-    return autodelist_enabled()
+    return _write_bool_setting(AUTODELIST_KEY, enabled)
 
 
 AUTO_ADJUST_QUANTITY_KEY = "sale_auto_adjust_quantity"
@@ -1302,21 +1291,11 @@ AUTO_ADJUST_QUANTITY_KEY = "sale_auto_adjust_quantity"
 
 def auto_adjust_quantity_enabled(*, fresh: bool = False) -> bool:
     """The seller opted into automatically decrementing multi-quantity stock after a sale. Off unless saved."""
-    if fresh:
-        from anteroom.services.service_context import current
-
-        context = current()
-        if context is not None:
-            return context.settings.read_fresh().get(AUTO_ADJUST_QUANTITY_KEY) is True
-    return read_settings().get(AUTO_ADJUST_QUANTITY_KEY) is True
+    return _read_bool_setting(AUTO_ADJUST_QUANTITY_KEY, fresh=fresh)
 
 
 def set_auto_adjust_quantity(enabled: bool) -> bool:
-    def mutator(payload: dict) -> None:
-        payload[AUTO_ADJUST_QUANTITY_KEY] = bool(enabled)
-
-    update_settings(mutator)
-    return auto_adjust_quantity_enabled()
+    return _write_bool_setting(AUTO_ADJUST_QUANTITY_KEY, enabled)
 
 
 PREFERRED_NAME_KEY = "preferred_name"
@@ -1325,25 +1304,13 @@ MAX_PREFERRED_NAME_CHARS = 40
 
 def get_preferred_name() -> str:
     """What the seller asked Anteroom to call them; empty until they say."""
-    raw = read_settings().get(PREFERRED_NAME_KEY)
-    return " ".join(raw.split()) if isinstance(raw, str) else ""
+    return _read_text_setting(PREFERRED_NAME_KEY, collapse_ws=True)
 
 
 def set_preferred_name(name: object) -> str:
-    if not isinstance(name, str):
-        raise ValueError("Name must be text")
-    text = " ".join(name.split())
-    if len(text) > MAX_PREFERRED_NAME_CHARS:
-        raise ValueError(f"Name must be {MAX_PREFERRED_NAME_CHARS} characters or fewer")
-
-    def mutator(payload: dict) -> None:
-        if text:
-            payload[PREFERRED_NAME_KEY] = text
-        else:
-            payload.pop(PREFERRED_NAME_KEY, None)
-
-    update_settings(mutator)
-    return text
+    return _write_text_setting(
+        PREFERRED_NAME_KEY, name, label="Name", max_chars=MAX_PREFERRED_NAME_CHARS, collapse_ws=True,
+    )
 
 
 BUSINESS_NOTE_KEY = "business_note"
@@ -1352,25 +1319,11 @@ MAX_BUSINESS_NOTE_CHARS = 4000
 
 def get_business_note() -> str:
     """What the seller told the business assistant about how they run the shop."""
-    raw = read_settings().get(BUSINESS_NOTE_KEY)
-    return raw.strip() if isinstance(raw, str) else ""
+    return _read_text_setting(BUSINESS_NOTE_KEY)
 
 
 def set_business_note(note: object) -> str:
-    if not isinstance(note, str):
-        raise ValueError("Note must be text")
-    text = note.strip()
-    if len(text) > MAX_BUSINESS_NOTE_CHARS:
-        raise ValueError(f"Note must be {MAX_BUSINESS_NOTE_CHARS} characters or fewer")
-
-    def mutator(payload: dict) -> None:
-        if text:
-            payload[BUSINESS_NOTE_KEY] = text
-        else:
-            payload.pop(BUSINESS_NOTE_KEY, None)
-
-    update_settings(mutator)
-    return text
+    return _write_text_setting(BUSINESS_NOTE_KEY, note, label="Note", max_chars=MAX_BUSINESS_NOTE_CHARS)
 
 
 LISTING_WARNINGS_KEY = "listing_warnings"
@@ -1404,12 +1357,7 @@ GENERATION_COMPS_HOSTED_UNAVAILABLE = (
 
 
 def generation_comps_available() -> bool:
-    """Whether this seller may turn on comps during generation.
-
-    On hosted plans the opt-in costs extra Smart Credits, and no comps rate has
-    been reviewed yet (#2586), so it stays unavailable there. The Mac has no
-    Smart Credits: comps run on the seller's own provider.
-    """
+    """Whether this seller may turn on comps during generation."""
     from anteroom.services.service_context import current
 
     return current() is None
@@ -1434,9 +1382,5 @@ def set_generation_comps(enabled: object) -> dict[str, object]:
         raise ValueError("Choose whether generation searches comps.")
     if enabled and not generation_comps_available():
         raise ValueError(GENERATION_COMPS_HOSTED_UNAVAILABLE)
-
-    def mutator(payload: dict) -> None:
-        payload[GENERATION_COMPS_KEY] = enabled
-
-    update_settings(mutator)
+    _set_setting_key(GENERATION_COMPS_KEY, enabled)
     return get_generation_comps()

@@ -51,7 +51,7 @@ class ApplyJsonPatchTest(unittest.TestCase):
         self.assertEqual(updated["tags"], ["b", "c"])
 
     def test_extracts_patch_from_prose_and_skips_bad_ops(self):
-        from anteroom.services.listing_patch import extract_json_patch, summarize_json_patch
+        from anteroom.services.listing_patch import extract_json_patch
 
         text = (
             "This is a men's T-shirt, not women's.\n\n"
@@ -62,9 +62,6 @@ class ApplyJsonPatchTest(unittest.TestCase):
         )
         ops = extract_json_patch(text)
         self.assertEqual(ops[0]["value"], "Men")
-        summary = summarize_json_patch(ops)
-        self.assertIn("Department: Men", summary)
-        self.assertIn("Style tags: Casual", summary)
 
         updated = apply_json_patch(
             {"department": "Women", "tags": ["a"]},

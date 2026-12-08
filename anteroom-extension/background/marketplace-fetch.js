@@ -138,6 +138,34 @@ function marketplaceStopped(marketplace) {
   return marketplaceError(`The ${marketplaceLabel(marketplace)} action stopped before this step.`, { code: 'network' });
 }
 
+// Re-encode a base64 listing photo onto a white JPEG canvas. Either fit inside a
+// square (`squareSize`) or scale down to `maxEdge`, always closing the bitmap.
+async function marketplacePhotoBlob(photo, { squareSize = null, maxEdge = null, quality = 0.92 }) {
+  const bytes = Uint8Array.from(atob(photo.base64), char => char.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], { type: photo.mime_type }));
+  let canvas;
+  try {
+    if (squareSize) {
+      canvas = new OffscreenCanvas(squareSize, squareSize);
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, squareSize, squareSize);
+      const scale = Math.min(squareSize / image.width, squareSize / image.height);
+      context.drawImage(image, (squareSize - image.width * scale) / 2, (squareSize - image.height * scale) / 2, image.width * scale, image.height * scale);
+    } else {
+      const scale = Math.min(1, maxEdge / Math.max(image.width, image.height));
+      canvas = new OffscreenCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    }
+  } finally {
+    image.close();
+  }
+  return canvas.convertToBlob({ type: 'image/jpeg', quality });
+}
+
 // One request. Options:
 //   marketplace, step: for messages and logs
 //   method, headers, body, credentials

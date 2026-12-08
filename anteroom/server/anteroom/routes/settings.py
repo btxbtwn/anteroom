@@ -624,15 +624,18 @@ def get_marketplaces():
     return _marketplaces_payload(get_selected_marketplaces())
 
 
+def _call_http(fn, *args, status: int = 400, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status, str(exc)) from exc
+
+
 @router.put("/marketplaces")
 def set_marketplaces(config: MarketplacesConfig):
     from anteroom.services.marketplaces import set_selected_marketplaces
 
-    try:
-        selected = set_selected_marketplaces(config.selected)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, **_marketplaces_payload(selected)}
+    return {"ok": True, **_marketplaces_payload(_call_http(set_selected_marketplaces, config.selected))}
 
 
 @router.get("/package-dimensions")
@@ -646,15 +649,7 @@ def get_package_dimensions():
 def set_package_dimensions(config: PackageDimensionsConfig):
     from anteroom.services.user_settings import set_package_dimensions as save_package_dimensions
 
-    try:
-        dimensions = save_package_dimensions(
-            length=config.length,
-            width=config.width,
-            height=config.height,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, **dimensions}
+    return {"ok": True, **_call_http(save_package_dimensions, length=config.length, width=config.width, height=config.height)}
 
 
 @router.get("/ships-from-zip")
@@ -668,10 +663,7 @@ def get_ships_from_zip():
 def set_ships_from_zip(config: ShipsFromZipConfig):
     from anteroom.services.user_settings import set_ships_from_zip as save_zip
 
-    try:
-        return {"ok": True, "zip": save_zip(config.zip)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "zip": _call_http(save_zip, config.zip)}
 
 
 @router.get("/listing-defaults")
@@ -685,20 +677,14 @@ def get_listing_defaults():
 def set_listing_default(config: ListingFieldDefaultConfig):
     from anteroom.services.user_settings import set_listing_field_default as save_default
 
-    try:
-        return {"ok": True, "defaults": save_default(config.path, config.value, config.label)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "defaults": _call_http(save_default, config.path, config.value, config.label)}
 
 
 @router.delete("/listing-defaults")
 def clear_listing_default(path: str):
     from anteroom.services.user_settings import clear_listing_field_default
 
-    try:
-        return {"ok": True, "defaults": clear_listing_field_default(path)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "defaults": _call_http(clear_listing_field_default, path)}
 
 
 @router.get("/ebay-inventory-location")
@@ -719,37 +705,33 @@ def get_hidden_fields(conversation_id: str | None = None):
 def hide_hidden_field(config: HiddenFieldConfig):
     from anteroom.services.hidden_fields import hide_field
 
-    try:
-        return {
-            "ok": True,
-            **hide_field(
-                marketplace=config.marketplace,
-                field=config.field,
-                scope=config.scope,
-                conversation_id=config.conversation_id,
-                label=config.label,
-            ),
-        }
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {
+        "ok": True,
+        **_call_http(
+            hide_field,
+            marketplace=config.marketplace,
+            field=config.field,
+            scope=config.scope,
+            conversation_id=config.conversation_id,
+            label=config.label,
+        ),
+    }
 
 
 @router.delete("/hidden-fields")
 def restore_hidden_field(config: HiddenFieldConfig):
     from anteroom.services.hidden_fields import restore_field
 
-    try:
-        return {
-            "ok": True,
-            **restore_field(
-                marketplace=config.marketplace,
-                field=config.field,
-                scope=config.scope,
-                conversation_id=config.conversation_id,
-            ),
-        }
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {
+        "ok": True,
+        **_call_http(
+            restore_field,
+            marketplace=config.marketplace,
+            field=config.field,
+            scope=config.scope,
+            conversation_id=config.conversation_id,
+        ),
+    }
 
 
 class RestoreAllHiddenFields(BaseModel):
@@ -877,18 +859,23 @@ class CursorConfig(BaseModel):
     api_key: str | None = None
 
 
-def _brave_payload() -> dict:
-    from anteroom.services.keychain import get_brave_api_key, mask_secret
+def _masked_key_payload(getter) -> dict:
+    from anteroom.services.keychain import mask_secret
 
-    key = get_brave_api_key()
+    key = getter()
     return {"configured": bool(key), "masked_key": mask_secret(key)}
+
+
+def _brave_payload() -> dict:
+    from anteroom.services.keychain import get_brave_api_key
+
+    return _masked_key_payload(get_brave_api_key)
 
 
 def _cursor_payload() -> dict:
-    from anteroom.services.keychain import get_cursor_api_key, mask_secret
+    from anteroom.services.keychain import get_cursor_api_key
 
-    key = get_cursor_api_key()
-    return {"configured": bool(key), "masked_key": mask_secret(key)}
+    return _masked_key_payload(get_cursor_api_key)
 
 
 @router.get("/brave")
@@ -1392,10 +1379,7 @@ def put_sale_detection(body: SaleDetectionConfig):
         return _sale_detection_status()
     if body.marketplace is None or body.enabled is None:
         raise HTTPException(400, "Name the marketplace.")
-    try:
-        set_sale_detection(body.marketplace, body.enabled)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    _call_http(set_sale_detection, body.marketplace, body.enabled)
     if not body.enabled:
         clear_check_error(body.marketplace)
     return _sale_detection_status()
@@ -1486,10 +1470,7 @@ def get_shipping_presets():
 def _save_preset(body: ShippingPresetConfig, preset_id: str | None) -> dict:
     from anteroom.services import shipping_presets
 
-    try:
-        shipping_presets.save_shipping_preset(body.model_dump(), preset_id)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    _call_http(shipping_presets.save_shipping_preset, body.model_dump(), preset_id)
     return {"ok": True, **shipping_presets.payload()}
 
 
@@ -1507,10 +1488,7 @@ def update_shipping_preset(preset_id: str, body: ShippingPresetConfig):
 def delete_shipping_preset(preset_id: str):
     from anteroom.services import shipping_presets
 
-    try:
-        shipping_presets.delete_shipping_preset(preset_id)
-    except ValueError as exc:
-        raise HTTPException(404, str(exc)) from exc
+    _call_http(shipping_presets.delete_shipping_preset, preset_id, status=404)
     return {"ok": True, **shipping_presets.payload()}
 
 
@@ -1541,10 +1519,7 @@ def get_listing_warnings_route():
 def put_listing_warnings(body: ListingWarningsConfig):
     from anteroom.services.user_settings import set_listing_warnings
 
-    try:
-        return {"ok": True, **set_listing_warnings(body.model_dump(exclude_none=True))}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, **_call_http(set_listing_warnings, body.model_dump(exclude_none=True))}
 
 
 class GenerationCompsConfig(BaseModel):
@@ -1562,7 +1537,4 @@ def get_generation_comps_route():
 def put_generation_comps(body: GenerationCompsConfig):
     from anteroom.services.user_settings import set_generation_comps
 
-    try:
-        return {"ok": True, **set_generation_comps(body.enabled)}
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, **_call_http(set_generation_comps, body.enabled, status=409)}

@@ -2,183 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from anteroom.services import listing_persistence
-from anteroom.services.category_lookup import (
-    category_search_query,
-    condense_category_search_query,
-    marketplace_path_fits_general,
-    pick_category_path,
-)
-from anteroom.services.registry import MEN_TSHIRT_PATH
-
-
-class CategorySearchQueryTest(unittest.TestCase):
-    def test_builds_men_sweatshirt_query_from_title(self):
-        query = category_search_query({
-            "title": "Fruit of the Loom M Retro Graphic Sweatshirt Blue",
-            "department": "Men",
-            "category_path": MEN_TSHIRT_PATH,
-            "ebay_specifics": {"department": "Men", "type": "T-Shirt"},
-        })
-        self.assertIn("Men", query)
-        self.assertIn("Sweatshirt", query)
-
-    def test_uses_requested_leaf_over_stale_tshirt_path(self):
-        query = category_search_query(
-            {
-                "title": "Fruit of the Loom Sweatshirt",
-                "department": "Men",
-                "category_path": MEN_TSHIRT_PATH,
-            },
-            "Clothing, Shoes & Accessories > Men > Men's Clothing > Sweaters",
-        )
-        self.assertEqual(query, "Men Sweaters")
-
-
-class MarketplacePathFitsGeneralTest(unittest.TestCase):
-    def test_rejects_tee_nuts_under_women_tops(self):
-        general = "Clothing, Shoes & Accessories > Women > Women's Clothing > Tops"
-        self.assertFalse(marketplace_path_fits_general(
-            general,
-            "Business & Industrial > Fasteners & Hardware > Fastener Nuts > Tee Nuts",
-        ))
-        self.assertFalse(marketplace_path_fits_general(
-            general,
-            "Toys & Collectibles > Dress Up & Pretend Play > Play Teepees",
-        ))
-        self.assertTrue(marketplace_path_fits_general(
-            general,
-            "Women > Tops > T-shirts",
-        ))
-        self.assertTrue(marketplace_path_fits_general(
-            general,
-            "Clothing > Women's Clothing > Tops & Tees > T-shirts",
-        ))
-
-    def test_rejects_a_marketplace_path_for_the_wrong_department(self):
-        general = "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > T-Shirts"
-        self.assertFalse(marketplace_path_fits_general(
-            general,
-            "Sporting Goods > Camping & Hiking > Clothing > Women's > Shirts, Tops & Sweaters",
-        ))
-        self.assertTrue(marketplace_path_fits_general(
-            general,
-            "Men > Shirts > Tees - Short Sleeve",
-        ))
-
-    def test_accepts_grailed_menswear_outerwear(self):
-        general = (
-            "Clothing, Shoes & Accessories > Men > Men's Clothing > "
-            "Coats, Jackets & Vests"
-        )
-        self.assertTrue(marketplace_path_fits_general(
-            general, "Menswear > Outerwear > Light Jackets",
-        ))
-        self.assertFalse(marketplace_path_fits_general(
-            general, "Womenswear > Outerwear > Light Jackets",
-        ))
-
-
-class PickCategoryPathTest(unittest.TestCase):
-    def test_prefers_sweatshirt_leaf_over_tshirt(self):
-        listing = {
-            "title": "Fruit of the Loom M Retro Graphic Sweatshirt",
-            "department": "Men",
-        }
-        path = pick_category_path(
-            [
-                {"path": MEN_TSHIRT_PATH, "score": 4},
-                {
-                    "path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Sweats & Hoodies > Sweatshirts",
-                    "score": 3,
-                },
-            ],
-            listing,
-            "Men Sweatshirt",
-            MEN_TSHIRT_PATH,
-        )
-        self.assertIn("Sweatshirt", path)
-        self.assertNotIn("T-Shirt", path)
-
-    def test_keeps_matching_selected_path(self):
-        path = "Clothing, Shoes & Accessories > Men > Men's Clothing > Sweaters"
-        self.assertEqual(
-            pick_category_path(
-                [{"path": path, "score": 4}],
-                {"title": "Sweatshirt", "department": "Men"},
-                "Men Sweatshirt",
-                path,
-            ),
-            path,
-        )
-
-
-    def test_skips_path_whose_separators_were_lost(self):
-        glued = "Clothing, Shoes & AccessoriesMenMen's ClothingShirtsT-Shirts"
-        self.assertEqual(
-            pick_category_path(
-                [{"path": glued, "score": 5}, {"path": MEN_TSHIRT_PATH, "score": 4}],
-                {"title": "Harley-Davidson XL Tank Top", "department": "Men"},
-                "Men T-Shirt",
-                glued,
-            ),
-            MEN_TSHIRT_PATH,
-        )
-
-    def test_returns_nothing_when_no_match_is_a_breadcrumb(self):
-        glued = "Clothing, Shoes & AccessoriesMenMen's ClothingShirtsT-Shirts"
-        self.assertEqual(
-            pick_category_path([{"path": glued}], {"department": "Men"}, "Men T-Shirt", glued),
-            "",
-        )
-
-
-class ApplyResolvedCategoryTest(unittest.TestCase):
-    def setUp(self):
-        from sqlalchemy import create_engine
-        from sqlalchemy.orm import sessionmaker
-        from sqlalchemy.pool import StaticPool
-
-        from anteroom.database import Base
-        from anteroom.models.fill_log import FillLogEntry  # noqa: F401
-        from anteroom.models.job import Job  # noqa: F401
-        from anteroom.models.listing import Listing, ListingRevision  # noqa: F401
-        from anteroom.models.registry import FieldRegistry  # noqa: F401
-        from anteroom.repositories.queries import ConversationRepo
-
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(engine)
-        self.db = sessionmaker(bind=engine)()
-        self.conv = ConversationRepo(self.db).create(title="Sweatshirt")
-        listing_persistence.save_revision(self.db, self.conv.id, {
-            "title": "Fruit of the Loom M Retro Graphic Sweatshirt",
-            "department": "Men",
-            "category_path": MEN_TSHIRT_PATH,
-        }, source="model")
-
-    def tearDown(self):
-        self.db.close()
-
-    def test_writes_picker_path_onto_listing_and_notes(self):
-        import json
-
-        from anteroom.repositories.queries import ConversationRepo, ListingRepo
-        from anteroom.services.category_lookup import apply_resolved_category
-
-        path = "Clothing, Shoes & Accessories > Men > Men's Clothing > Sweats & Hoodies > Sweatshirts"
-        saved = apply_resolved_category(self.db, self.conv.id, path)
-        self.assertEqual(saved["category_path"], path)
-        listing = ListingRepo(self.db).get_revisions(self.conv.id)[0].listing_json
-        self.assertEqual(listing["category_path"], path)
-        notes = json.loads(ConversationRepo(self.db).get(self.conv.id).notes)
-        self.assertEqual(notes["categoryOverride"], path)
-
-
-
+from anteroom.services.category_lookup import condense_category_search_query
 
 
 class StatedDepartmentTest(unittest.TestCase):
@@ -257,6 +81,7 @@ class EveryVisionProviderAsksForDepartmentTest(unittest.TestCase):
 
         providers = Path(__file__).resolve().parents[1] / "anteroom" / "providers"
         self.assertIn("- department:", (providers / "photo_analysis.py").read_text(encoding="utf-8"))
+        self.assertIn("PHOTO_ANALYSIS_SYSTEM", (providers / "base.py").read_text(encoding="utf-8"))
         missing = [
             path.name
             for path in (
@@ -267,6 +92,7 @@ class EveryVisionProviderAsksForDepartmentTest(unittest.TestCase):
                 providers / "chat_completions.py",
                 providers / "anthropic_api.py",
             )
-            if "PHOTO_ANALYSIS_SYSTEM" not in path.read_text(encoding="utf-8")
+            if "PHOTO_ANALYSIS_SYSTEM" not in (text := path.read_text(encoding="utf-8"))
+            and "photo_analysis_messages(" not in text
         ]
         self.assertEqual(missing, [], f"vision prompts not using the shared prompt: {missing}")

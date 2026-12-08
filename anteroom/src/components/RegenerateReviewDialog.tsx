@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCwIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import { api } from "../api/client";
 import { BULK_READ_CONCURRENCY, mapWithConcurrency } from "../lib/concurrency";
-import { cn } from "../lib/utils";
 import type { ListingPhoto } from "../api/types";
 import { moveItem } from "../photoDrop";
 import { applyReading, readEach } from "../measurementReading";
-import { applySizeTagReading } from "../sizeTagReading";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -21,14 +19,26 @@ import {
 } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
-import { toggleVariants } from "./ui/toggle";
 import { PhotoZoom } from "./BulkUploadDialog";
+import {
+  applySizeTagError,
+  applySizeTagSuccess,
+  focusNextInputOnEnter,
+  photoRemovedSizePatch,
+  PhotoThumbOverlay,
+  READING_MEASUREMENTS_NOTE,
+  READING_SIZE_NOTE,
+  ReviewMeasurementsGrid,
+  ReviewRowHeader,
+  ReviewRowNotes,
+  sizeEditPatch,
+  SizeReadAnnouncement,
+  type SizeTagReviewFields,
+} from "./bulkPhotoReviewShared";
 import { photoThumbUrl } from "../photoThumb";
 import { StudioImage } from "./StudioImage";
 import { FormError, FormField } from "./WorkspacePage";
 import {
-  GARMENTS,
-  garmentFields,
   guessGarment,
   notesWithItemDetails,
   parseItemDetails,
@@ -47,26 +57,14 @@ interface Props {
   onRewrite: () => void;
 }
 
-const READING_SIZE_NOTE = "Reading the size tag…";
 type GuardPhotoRemoval = (remove: () => Promise<void>) => Promise<void>;
 
-interface RowState {
+interface RowState extends SizeTagReviewFields {
   details: ItemDetails;
   /** Measurement fields filled from the photos and not yet touched by the seller. */
   suggested: string[];
   /** What the last measurement reading found, in plain words. */
   readNote?: string;
-  /** Size filled from the tag and not yet touched by the seller. */
-  sizeSuggested: boolean;
-  /** The tag was missing, unreadable, conflicting or disagrees with the typed size. */
-  sizeReview: boolean;
-  /** What the last size-tag reading found, in plain words; also progress and errors. */
-  sizeNote?: string;
-  /**
-   * The tag evidence against a typed size ("The tag reads M…"), kept apart from progress
-   * and errors so a failed or empty re-read cannot replace it. Editing the size clears it.
-   */
-  sizeWarning?: string;
   /** Bumped when a photo is removed, so a reading of the earlier photos is not applied. */
   photoSet: number;
 }
@@ -145,7 +143,7 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
     setReading({ done: 0, total: listings.length });
     await readEach(listings, async (listing) => {
       const garment = rowsRef.current?.[listing.id]?.details.garment ?? rows[listing.id]!.details.garment;
-      updateRow(listing.id, (row) => ({ ...row, readNote: "Reading the yardstick…" }));
+      updateRow(listing.id, (row) => ({ ...row, readNote: READING_MEASUREMENTS_NOTE }));
       try {
         const result = await api.measurements.readSaved(listing.id, garment);
         // Fold into what is there now: the seller may have typed while it read.
@@ -184,35 +182,13 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
         const result = await api.sizeTags.readSaved(listing.id);
         updateRow(listing.id, (row) => {
           if (row.photoSet !== photoSet) return row;
-          // A size an earlier reading filled is replaced, not treated as typed.
-          const outcome = applySizeTagReading(row.sizeSuggested ? "" : row.details.size, result);
-          // A re-read that saw nothing new (no tag, unreadable) keeps an earlier warning
-          // on a typed size: the earlier evidence still stands. Editing the size clears it.
-          if (!outcome.suggested && !outcome.needsReview && !outcome.note && row.sizeWarning) {
-            return { ...row, sizeReview: true, sizeNote: row.sizeWarning };
-          }
-          const typed = !outcome.suggested && outcome.size.trim() !== "";
-          return {
-            ...row,
-            details: { ...row.details, size: outcome.size },
-            sizeSuggested: outcome.suggested,
-            sizeReview: outcome.needsReview,
-            sizeNote: outcome.note || undefined,
-            sizeWarning: typed && outcome.needsReview ? outcome.note : undefined,
-          };
+          const { size, ...sizeFields } = applySizeTagSuccess(row.details.size, row, result);
+          return { ...row, details: { ...row.details, size }, ...sizeFields };
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Reading failed.";
-        updateRow(listing.id, (row) => {
-          if (row.photoSet !== photoSet) return row;
-          const blank = row.details.size.trim() === "";
-          // A size an earlier reading filled was not confirmed by this one, so it is checked too.
-          if (blank || row.sizeSuggested) {
-            return { ...row, sizeReview: true, sizeNote: `${message} ${blank ? "Type the size from the tag." : "Check the size against the tag."}` };
-          }
-          // The error is shown without dropping the tag evidence against the typed size.
-          return { ...row, sizeNote: row.sizeWarning ? `${message} ${row.sizeWarning}` : message };
-        });
+        updateRow(listing.id, (row) => (
+          row.photoSet !== photoSet ? row : { ...row, ...applySizeTagError(row.details.size, row, err) }
+        ));
       }
       setSizeReading((current) => current && { ...current, done: current.done + 1 });
     });
@@ -225,17 +201,13 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
   const handlePhotoRemoved = (id: string) => {
     setAnnounceSizes(false);
     updateRow(id, (row) => {
-      const cleared: Partial<RowState> = row.sizeSuggested
-        ? { details: { ...row.details, size: "" }, sizeSuggested: false, sizeReview: true,
-          sizeNote: "A photo was removed, so the size read from it was cleared. Read size tags again or type the size." }
-        : row.sizeWarning
-          ? { sizeWarning: undefined, sizeReview: true,
-            sizeNote: "A photo was removed, so the earlier tag check no longer applies. Read size tags again or check the tag." }
-          : row.sizeNote === READING_SIZE_NOTE
-            ? { sizeReview: row.details.size.trim() === "",
-              sizeNote: "A photo was removed while reading. Read size tags again or type the size." }
-            : {};
-      return { ...row, ...cleared, photoSet: row.photoSet + 1 };
+      const { clearSize, patch } = photoRemovedSizePatch(row.details.size, row);
+      return {
+        ...row,
+        ...(clearSize ? { details: { ...row.details, size: "" } } : {}),
+        ...patch,
+        photoSet: row.photoSet + 1,
+      };
     });
   };
 
@@ -272,13 +244,7 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
     onRewrite();
   };
 
-  // Enter moves on like a spreadsheet instead of submitting half a box.
-  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    const inputs = Array.from(formRef.current?.querySelectorAll<HTMLInputElement>("input") || []);
-    inputs[inputs.indexOf(event.currentTarget) + 1]?.focus();
-  };
+  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => focusNextInputOnEnter(formRef.current, event);
 
   const noun = count === 1 ? "listing" : "listings";
 
@@ -330,14 +296,10 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
                     onChange={(patch) => setDetails(listing.id, patch)}
                     onSizeChange={(value) => {
                       setAnnounceSizes(false);
-                      // An edit settles the old warning; a running read's note stays so a photo removal can still void it.
                       updateRow(listing.id, (row) => ({
                         ...row,
                         details: { ...row.details, size: value },
-                        sizeSuggested: false,
-                        sizeReview: false,
-                        sizeWarning: undefined,
-                        ...(row.sizeNote === READING_SIZE_NOTE ? {} : { sizeNote: undefined }),
+                        ...sizeEditPatch(row),
                       }));
                     }}
                     onPhotoRemoved={() => handlePhotoRemoved(listing.id)}
@@ -355,11 +317,7 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
             </ul>
             {error ? <FormError>{error}</FormError> : null}
           </DialogPanel>
-          <p className="sr-only" role="status">
-            {announceSizes && rows
-              ? `Size tags read. ${Object.values(rows).filter((row) => row.sizeSuggested).length} filled, ${Object.values(rows).filter((row) => row.sizeReview).length} to check.`
-              : ""}
-          </p>
+          <SizeReadAnnouncement announce={announceSizes} items={rows ? Object.values(rows) : null} />
           <DialogFooter className="flex-col-reverse gap-2 max-sm:px-4 max-sm:py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
             <Button type="button" variant="ghost" className="sm:me-auto" disabled={saving} onClick={onClose}>
               Cancel
@@ -430,69 +388,20 @@ function ReviewRow({
   const title = listing.title || "Untitled";
   return (
     <li className="bulk-upload-group flex min-w-0 flex-col gap-2.5 rounded-xl border border-border/60 bg-card/40 p-3">
-      <div className="flex flex-wrap items-end justify-between gap-2.5 sm:flex-nowrap">
-        <span
-          className="min-w-0 flex-1 basis-full truncate font-medium text-foreground text-sm sm:basis-0"
-          title={title}
-        >
-          {title}
-        </span>
-        <FormField label="Size" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
-          <Input
-            size="sm"
-            className={cn(
-              sizeSuggested && "border-dashed border-info",
-              sizeReview && "border-warning",
-            )}
-            inputClassName={cn(
-              sizeSuggested && "is-suggested",
-              sizeReview && "needs-review",
-            )}
-            type="text"
-            autoComplete="off"
-            placeholder="From the tag"
-            aria-label={`Size for ${title}`}
-            aria-describedby={sizeNote ? `regenerate-size-note-${listing.id}` : undefined}
-            title={sizeSuggested ? "Read from the size tag. Check it before rewriting." : undefined}
-            value={details.size}
-            onChange={(event) => onSizeChange(event.target.value)}
-            onKeyDown={onInputKeyDown}
-          />
-        </FormField>
-        <FormField label="SKU" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
-          <Input
-            size="sm"
-            font="mono"
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={`SKU for ${title}`}
-            value={details.sku}
-            onChange={(event) => onChange({ sku: event.target.value })}
-            onKeyDown={onInputKeyDown}
-          />
-        </FormField>
-        <div
-          className="flex w-fit shrink-0 gap-0.5 rounded-lg bg-input/40 p-0.5"
-          role="radiogroup"
-          aria-label={`Garment type for ${title}`}
-        >
-          {GARMENTS.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              role="radio"
-              tabIndex={-1}
-              aria-checked={g.id === details.garment}
-              data-pressed={g.id === details.garment ? "" : undefined}
-              className={cn(toggleVariants({ variant: "segmented", size: "segmented" }))}
-              onClick={() => onChange({ garment: g.id })}
-            >
-              {g.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <ReviewRowHeader
+        title={title}
+        size={details.size}
+        sku={details.sku}
+        garment={details.garment}
+        sizeSuggested={sizeSuggested}
+        sizeReview={sizeReview}
+        sizeNoteId={sizeNote ? `regenerate-size-note-${listing.id}` : undefined}
+        sizeSuggestedTitle="Read from the size tag. Check it before rewriting."
+        onSizeChange={onSizeChange}
+        onSkuChange={(sku) => onChange({ sku })}
+        onGarmentChange={(garment) => onChange({ garment })}
+        onInputKeyDown={onInputKeyDown}
+      />
       <ReviewPhotos
         convId={listing.id}
         onZoom={onZoom}
@@ -500,44 +409,22 @@ function ReviewRow({
         removalDisabled={removalDisabled}
         guardPhotoRemoval={guardPhotoRemoval}
       />
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        {garmentFields(details.garment).map((field) => {
-          const isSuggested = suggested.includes(field.key);
-          return (
-            <FormField label={field.label} key={`${details.garment}-${field.key}`}>
-              <Input
-                size="sm"
-                className={cn(isSuggested && "border-dashed border-info")}
-                inputClassName={isSuggested ? "is-suggested" : undefined}
-                type="number"
-                step="0.25"
-                min="0"
-                inputMode="decimal"
-                title={isSuggested ? "Read from the photos. Check it before rewriting." : undefined}
-                value={details.measurements[field.key] || ""}
-                onChange={(event) => onChange({
-                  measurements: { ...details.measurements, [field.key]: event.target.value },
-                })}
-                onKeyDown={onInputKeyDown}
-              />
-            </FormField>
-          );
+      <ReviewMeasurementsGrid
+        garment={details.garment}
+        measurements={details.measurements}
+        suggested={suggested}
+        suggestedTitle="Read from the photos. Check it before rewriting."
+        onChange={(fieldKey, value) => onChange({
+          measurements: { ...details.measurements, [fieldKey]: value },
         })}
-      </div>
-      {sizeNote ? (
-        <p
-          id={`regenerate-size-note-${listing.id}`}
-          className={cn(
-            "m-0 text-2xs leading-snug",
-            sizeReview ? "text-warning-foreground" : "text-muted-foreground",
-          )}
-        >
-          {sizeNote}
-        </p>
-      ) : null}
-      {readNote ? (
-        <p className="m-0 text-2xs leading-snug text-muted-foreground">{readNote}</p>
-      ) : null}
+        onInputKeyDown={onInputKeyDown}
+      />
+      <ReviewRowNotes
+        sizeNoteId={`regenerate-size-note-${listing.id}`}
+        sizeNote={sizeNote}
+        sizeReview={sizeReview}
+        readNote={readNote}
+      />
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
         <FormField label="Cost of goods">
           <Input
@@ -700,40 +587,20 @@ export function ReviewPhotos({
           onDragEnd={resetDrag}
         >
           <StudioImage src={photoThumbUrl(photo)} alt="" draggable={false} loading="lazy" decoding="async" />
-          <div className="photo-thumb-num">{String(index + 1).padStart(2, "0")}</div>
-          <button
-            type="button"
-            tabIndex={-1}
-            className="photo-thumb-rotate"
-            aria-label={`Rotate photo ${index + 1} right`}
-            title="Rotate right"
-            disabled={rotate.isPending && rotate.variables.photoId === photo.id}
-            onClick={(event) => {
-              event.stopPropagation();
+          <PhotoThumbOverlay
+            index={index}
+            canRemove={canReorder}
+            rotateDisabled={rotate.isPending && rotate.variables.photoId === photo.id}
+            removeDisabled={removalDisabled || remove.isPending}
+            onRotate={() => {
               if (!rotate.isPending) rotate.mutate({ photoId: photo.id, degrees: 90 });
             }}
-          >
-            <RotateCwIcon className="size-2.5" aria-hidden="true" />
-          </button>
-          {/* A listing keeps at least one photo; there is nothing to rewrite from otherwise. */}
-          {canReorder ? (
-            <button
-              type="button"
-              tabIndex={-1}
-              className="photo-thumb-delete"
-              aria-label={`Remove photo ${index + 1}`}
-              title="Remove photo"
-              disabled={removalDisabled || remove.isPending}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (removalDisabled || remove.isPending) return;
-                if (guardPhotoRemoval) void guardPhotoRemoval(() => deletePhoto(photo.id));
-                else void deletePhoto(photo.id);
-              }}
-            >
-              <XIcon className="size-2.5" aria-hidden="true" />
-            </button>
-          ) : null}
+            onRemove={() => {
+              if (removalDisabled || remove.isPending) return;
+              if (guardPhotoRemoval) void guardPhotoRemoval(() => deletePhoto(photo.id));
+              else void deletePhoto(photo.id);
+            }}
+          />
         </div>
       ))}
     </div>

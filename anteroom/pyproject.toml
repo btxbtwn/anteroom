@@ -230,7 +230,6 @@ source_modules = [
   "anteroom.hosted_sandbox",
   "anteroom.hosted_server",
   "anteroom.repositories.hosted_drafts",
-  "anteroom.repositories.hosted_preferences",
   "anteroom.routes.hosted_account",
   "anteroom.routes.hosted_account_import",
   "anteroom.routes.hosted_attachments",

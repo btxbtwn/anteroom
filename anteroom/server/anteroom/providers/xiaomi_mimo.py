@@ -5,7 +5,6 @@ from anteroom.services import model_usage
 import asyncio
 import base64
 import functools
-import json
 import os
 from io import BytesIO
 from typing import NamedTuple
@@ -13,7 +12,14 @@ from typing import NamedTuple
 import httpx
 from PIL import Image, ImageOps
 
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
+from anteroom.providers.base import (
+    BaseProvider,
+    has_images as _has_images,
+    iter_sse_json,
+    normalize_api_key as normalize_mimo_api_key,
+    photo_analysis_messages,
+    stream_with_fallback,
+)
 
 MIMO_BASE_URL = "https://api.xiaomimimo.com/v1"
 MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-cn.xiaomimimo.com/v1"  # noqa: S105 - API endpoint URL, not a secret
@@ -22,13 +28,6 @@ MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-cn.xiaomimimo.com/v1"  # noqa: S1
 # Vision APIs downscale server-side (roughly 2000px long edge), so larger uploads only add latency.
 VISION_MAX_SIDE = 1600
 VISION_JPEG_QUALITY = 85
-
-
-def normalize_mimo_api_key(raw: str) -> str:
-    key = raw.strip().strip('"').strip("'")
-    if key.lower().startswith("bearer "):
-        key = key[7:].strip()
-    return key
 
 
 def mimo_base_url_for_key(api_key: str) -> str:
@@ -224,16 +223,7 @@ WEB_SEARCH_TOOL = {
 }
 
 
-def _has_images(messages: list[dict]) -> bool:
-    return any(
-        isinstance(part, dict) and part.get("type") == "image_url"
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-    )
-
-
-class MiMoProvider:
+class MiMoProvider(BaseProvider):
     name = "xiaomi-mimo"
     vision_model = "mimo-v2.5"
     listing_model = "mimo-v2.5-pro"
@@ -276,22 +266,9 @@ class MiMoProvider:
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
         with model_usage.observe(self.name, self.vision_model) as call:
-            messages: list[dict] = [
-                {
-                    "role": "system",
-                    "content": PHOTO_ANALYSIS_SYSTEM,
-                },
-            ]
-
-            if notes:
-                messages[0]["content"] += f"\n\nUser notes: {notes}"
-
-            if listing_rules:
-                messages[0]["content"] += f"\n\nAdditional rules:\n{listing_rules}"
-
-            content_parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-
-            messages.append({"role": "user", "content": content_parts})
+            messages = photo_analysis_messages(
+                await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+            )
 
             try:
                 async with httpx.AsyncClient(timeout=120) as client:
@@ -323,25 +300,15 @@ class MiMoProvider:
             async for content in self.vision_chat(messages):
                 yield content
             return
-        if stream:
-            yielded = False
-            try:
-                async for content in self._stream_chat(messages):
-                    if content:
-                        yielded = True
-                        yield content
-            except Exception:
-                if yielded:
-                    raise
-                async for content in self._complete_chat(messages):
-                    yield content
-                return
-            if not yielded:
-                async for content in self._complete_chat(messages):
-                    yield content
+        if not stream:
+            async for content in self._complete_chat(messages):
+                yield content
             return
-
-        async for content in self._complete_chat(messages):
+        async for content in stream_with_fallback(
+            lambda: self._stream_chat(messages),
+            lambda: self._complete_chat(messages),
+            fallback_is_stream=True,
+        ):
             yield content
 
     async def quick_chat(self, messages: list[dict]):
@@ -386,22 +353,8 @@ class MiMoProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise RuntimeError(f"MiMo HTTP {resp.status_code}: {resp.text[:500]}")
-                    async for line in resp.aiter_lines():
-                        if not line:
-                            continue
-                        if line.startswith("data:"):
-                            data_str = line[5:].strip()
-                        else:
-                            data_str = line.strip()
-                        if not data_str or data_str == "[DONE]":
-                            if data_str == "[DONE]":
-                                break
-                            continue
-                        try:
-                            payload = json.loads(data_str)
-                            call.usage(payload.get("usage"))
-                        except json.JSONDecodeError:
-                            continue
+                    async for payload in iter_sse_json(resp):
+                        call.usage(payload.get("usage"))
                         thinking = chunk_thinking(payload)
                         if thinking:
                             yield StreamChunk(thinking, "thinking")
@@ -433,17 +386,8 @@ class MiMoProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise RuntimeError(_mimo_http_error(resp))
-                    async for line in resp.aiter_lines():
-                        data_str = line[5:].strip() if line.startswith("data:") else line.strip()
-                        if not data_str:
-                            continue
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            payload = json.loads(data_str)
-                            call.usage(payload.get("usage"))
-                        except json.JSONDecodeError:
-                            continue
+                    async for payload in iter_sse_json(resp):
+                        call.usage(payload.get("usage"))
                         citations = chunk_citations(payload)
                         if citations:
                             sources.extend(citations)
@@ -479,20 +423,3 @@ class MiMoProvider:
                 if not text:
                     raise RuntimeError("MiMo returned an empty listing response")
                 yield text
-
-    def _parse_json_response(self, content: str) -> dict:
-        import re
-
-        try:
-            return {"evidence": json.loads(content)}
-        except json.JSONDecodeError:
-            pass
-
-        match = re.search(r"\{[\s\S]*\}", content)
-        if match:
-            try:
-                return {"evidence": json.loads(match.group())}
-            except json.JSONDecodeError:
-                pass
-
-        return {"evidence": {}, "raw": content}

@@ -157,6 +157,13 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return rawRequest<T>(path, options);
 }
 
+const sendJson = <T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, options?: RequestInit) =>
+  request<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...options });
+const postJson = <T>(path: string, body?: unknown, options?: RequestInit) => sendJson<T>("POST", path, body, options);
+const putJson = <T>(path: string, body?: unknown, options?: RequestInit) => sendJson<T>("PUT", path, body, options);
+const patchJson = <T>(path: string, body?: unknown, options?: RequestInit) => sendJson<T>("PATCH", path, body, options);
+const del = <T>(path: string, body?: unknown, options?: RequestInit) => sendJson<T>("DELETE", path, body, options);
+
 /** A GET that may share a running listing-screen read; `signal` aborts only this caller's wait. */
 function read<T>(path: string, options?: ReadOptions): Promise<T> {
   return listingScreenRead<T>(path, (readPath, signal) => rawRequest(readPath, signal ? { signal } : undefined), options?.signal);
@@ -546,62 +553,36 @@ type SellerRegion = { country: SellerCountry; currency: string; ebay_marketplace
 export const api = {
   sellerEmail: {
     settings: (signal: AbortSignal) => read<SellerEmailSettings>("/settings/email-alerts", { signal }),
-    save: (preferences: SellerEmailPreferences) => request<SellerEmailSettings>("/settings/email-alerts", {
-      method: "PUT", body: JSON.stringify(preferences),
-    }),
-    preview: (body: SellerEmailPreviewInput, signal: AbortSignal) => request<SellerEmailPreview>(
-      "/settings/email-alerts/preview", { method: "POST", body: JSON.stringify(body), signal },
-    ),
-    sendTest: (body: SellerEmailPreviewInput) => request<SellerEmailTestResult>("/settings/email-alerts/test", {
-      method: "POST", body: JSON.stringify(body),
-    }),
+    save: (preferences: SellerEmailPreferences) => putJson<SellerEmailSettings>("/settings/email-alerts", preferences),
+    preview: (body: SellerEmailPreviewInput, signal: AbortSignal) => postJson<SellerEmailPreview>("/settings/email-alerts/preview", body, { signal: signal }),
+    sendTest: (body: SellerEmailPreviewInput) => postJson<SellerEmailTestResult>("/settings/email-alerts/test", body),
   },
   plaid: {
     status: (signal: AbortSignal) => read<PlaidStatus>("/business-expenses/plaid/status", { signal }),
-    linkToken: (connectionId?: string) => request<PlaidLinkToken>(
-      `/business-expenses/plaid/link-token${connectionId ? `?connection_id=${encodeURIComponent(connectionId)}` : ""}`,
-      { method: "POST" },
-    ),
-    exchange: (body: PlaidExchange) => request<ConnectionStatus>("/business-expenses/plaid/exchange", {
-      method: "POST", body: JSON.stringify(body),
-    }),
-    sync: (id: string) => request<ConnectionStatus>(
-      `/business-expenses/plaid/connections/${encodeURIComponent(id)}/sync`, { method: "POST" },
-    ),
-    disconnect: (id: string) => request<void>(
-      `/business-expenses/plaid/connections/${encodeURIComponent(id)}`, { method: "DELETE" },
-    ),
+    linkToken: (connectionId?: string) => postJson<PlaidLinkToken>(`/business-expenses/plaid/link-token${connectionId ? `?connection_id=${seg(connectionId)}` : ""}`),
+    exchange: (body: PlaidExchange) => postJson<ConnectionStatus>("/business-expenses/plaid/exchange", body),
+    sync: (id: string) => postJson<ConnectionStatus>(`/business-expenses/plaid/connections/${seg(id)}/sync`),
+    disconnect: (id: string) => del<void>(`/business-expenses/plaid/connections/${seg(id)}`),
   },
   businessExpenses: {
     list: (params: string, signal: AbortSignal) => read<Expense[]>(`/business-expenses?${params}`, { signal }),
     labelCosts: (signal?: AbortSignal) => read<LabelCostsResponse>("/business-expenses/label-costs", { signal }),
     report: (params: string, signal: AbortSignal) => read<CurrencyReport[]>(`/business-expenses/profit-and-loss?${params}`, { signal }),
-    create: (body: ExpenseInput) => request<Expense>("/business-expenses", {
-      method: "POST", body: JSON.stringify(body),
-    }),
-    update: (id: string, body: ExpenseUpdate) => request<Expense>(`/business-expenses/${encodeURIComponent(id)}`, {
-      method: "PUT", body: JSON.stringify(body),
-    }),
-    remove: ({ id, revision }: Pick<Expense, "id" | "revision">) => request<void>(
-      `/business-expenses/${encodeURIComponent(id)}?expected_revision=${revision}`, { method: "DELETE" },
-    ),
-    mileage: (body: MileageInput) => request<MileageAmount>(
-      "/business-expenses/mileage", { method: "POST", body: JSON.stringify(body) },
-    ),
-    import: (body: CsvInput, preview: boolean) => request<CsvResult>(
-      preview ? "/business-expenses/import/preview" : "/business-expenses/import",
-      { method: "POST", body: JSON.stringify(body) },
-    ),
+    create: (body: ExpenseInput) => postJson<Expense>("/business-expenses", body),
+    update: (id: string, body: ExpenseUpdate) => putJson<Expense>(`/business-expenses/${seg(id)}`, body),
+    remove: ({ id, revision }: Pick<Expense, "id" | "revision">) => del<void>(`/business-expenses/${seg(id)}?expected_revision=${revision}`),
+    mileage: (body: MileageInput) => postJson<MileageAmount>("/business-expenses/mileage", body),
+    import: (body: CsvInput, preview: boolean) => postJson<CsvResult>(preview ? "/business-expenses/import/preview" : "/business-expenses/import", body),
   },
   marketplaceMedia: {
     rules: () => request<MarketplaceMediaRules>("/marketplace-media"),
   },
   listingVideos: {
     list: (convId: string) => request<ListingVideoLibrary>(`/conversations/${seg(convId)}/videos`),
-    delete: (convId: string, videoId: string) => request<OkResponse>(`/conversations/${seg(convId)}/videos/${seg(videoId)}`, { method: "DELETE" }),
+    delete: (convId: string, videoId: string) => del<OkResponse>(`/conversations/${seg(convId)}/videos/${seg(videoId)}`),
     /** On the web: a short-lived address to play a video from the seller's private storage. */
     link: (videoId: string, signal?: AbortSignal) =>
-      request<{ url: string; expires_in: number }>(`/videos/${encodeURIComponent(videoId)}/link`, { signal }),
+      request<{ url: string; expires_in: number }>(`/videos/${seg(videoId)}/link`, { signal }),
     upload: async (convId: string, file: File): Promise<ListingVideo> => {
       const form = new FormData();
       form.append("file", file);
@@ -613,13 +594,9 @@ export const api = {
   },
   backups: {
     list: () => request<BackupsStatus>("/backups"),
-    create: () => request<{ ok: boolean; snapshot: BackupSnapshot }>("/backups", { method: "POST" }),
+    create: () => postJson<{ ok: boolean; snapshot: BackupSnapshot }>("/backups"),
     setFolder: (folder: string | null) =>
-      request<{ ok: boolean; folder: string | null }>("/backups/folder", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder }),
-      }),
+      putJson<{ ok: boolean; folder: string | null }>("/backups/folder", { folder }),
   },
   catalog: {
     choiceList: (name: string, version: string, options?: ReadOptions) =>
@@ -632,35 +609,27 @@ export const api = {
     categories: (marketplace: string) =>
       request<{ coverage: string; complete: boolean; nodes: {
         id?: string; parent_id?: string; path: string; label: string; is_leaf?: boolean; has_children?: boolean;
-      }[] }>(`/catalog/categories?marketplace=${encodeURIComponent(marketplace)}`),
+      }[] }>(`/catalog/categories?marketplace=${seg(marketplace)}`),
   },
   chromeImport: {
     importCandidates: (marketplace: ChromeImportMarketplace, cursor: string | null) =>
-      request<MarketplaceImportPage>(`/chrome-import/${seg(marketplace)}/active${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+      request<MarketplaceImportPage>(`/chrome-import/${seg(marketplace)}/active${cursor ? `?cursor=${seg(cursor)}` : ""}`),
     importListing: (marketplace: ChromeImportMarketplace, listing: string, linkConversationId?: string) =>
-      request<MarketplaceImportResult>(`/chrome-import/${seg(marketplace)}`, {
-        method: "POST", body: JSON.stringify({ listing, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
-      }),
+      postJson<MarketplaceImportResult>(`/chrome-import/${seg(marketplace)}`, { listing, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
     /** Import all: a listing that looks like an existing item is left for the seller, not imported. */
     importNew: (marketplace: ChromeImportMarketplace, listing: string, account?: string) =>
-      request<MarketplaceImportResult | MarketplaceImportHeld>(`/chrome-import/${seg(marketplace)}`, {
-        method: "POST", body: JSON.stringify({ listing, unless_matched: true, ...(account ? { account } : {}) }),
-      }),
+      postJson<MarketplaceImportResult | MarketplaceImportHeld>(`/chrome-import/${seg(marketplace)}`, { listing, unless_matched: true, ...(account ? { account } : {}) }),
   },
   importReviews: {
     list: (marketplace: ImportMarketplace) => request<{ reviews: ImportReview[] }>(`/import-reviews?marketplace=${marketplace}`),
     /** The listing and the suggested item are different products: stop suggesting that item for it. */
-    notAMatch: (id: string) => request<{ id: string; decision: "not_match" }>(`/import-reviews/${encodeURIComponent(id)}/not-a-match`, { method: "POST" }),
+    notAMatch: (id: string) => postJson<{ id: string; decision: "not_match" }>(`/import-reviews/${seg(id)}/not-a-match`),
   },
   etsy: {
     importCandidates: (page: number) => request<MarketplaceImportPage>(`/etsy/import/active?page=${page}`),
-    importListing: (listingId: string, linkConversationId?: string) => request<MarketplaceImportResult>("/etsy/import", {
-      method: "POST", body: JSON.stringify({ listing_id: listingId, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
-    }),
+    importListing: (listingId: string, linkConversationId?: string) => postJson<MarketplaceImportResult>("/etsy/import", { listing_id: listingId, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
     /** Import all: a listing that looks like an existing item is left for the seller, not imported. */
-    importNew: (listingId: string) => request<MarketplaceImportResult | MarketplaceImportHeld>("/etsy/import", {
-      method: "POST", body: JSON.stringify({ listing_id: listingId, unless_matched: true }),
-    }),
+    importNew: (listingId: string) => postJson<MarketplaceImportResult | MarketplaceImportHeld>("/etsy/import", { listing_id: listingId, unless_matched: true }),
     notAllowed: () => request<EtsyNotAllowedResponse>("/etsy/not-allowed"),
     shop: () => request<EtsyShop>("/etsy/shop"),
     orders: (params: { start: string; end: string; offset: number; status: EtsyOrderStatus }) =>
@@ -674,11 +643,9 @@ export const api = {
     }>("/etsy/listing-profiles"),
     listingDefaults: () => request<{ shipping_profile_id?: string; readiness_state_id?: string; return_policy_id?: string }>("/etsy/listing-defaults"),
     setListingDefaults: (shippingProfileId: string, readinessStateId: string, returnPolicyId: string) =>
-      request<{ shipping_profile_id?: string; readiness_state_id?: string; return_policy_id?: string }>("/etsy/listing-defaults", {
-        method: "PUT", body: JSON.stringify({
+      putJson<{ shipping_profile_id?: string; readiness_state_id?: string; return_policy_id?: string }>("/etsy/listing-defaults", {
           shipping_profile_id: shippingProfileId, readiness_state_id: readinessStateId, return_policy_id: returnPolicyId,
         }),
-      }),
   },
   analytics: {
     offers: (filters: { start: string; end: string; timezone: string }) =>
@@ -707,10 +674,7 @@ export const api = {
     },
     /** The same, from a saved listing's photos. */
     readSaved: (convId: string, garment: string) =>
-      request<MeasurementReadResult>(`/conversations/${seg(convId)}/measurements/read`, {
-        method: "POST",
-        body: JSON.stringify({ garment }),
-      }),
+      postJson<MeasurementReadResult>(`/conversations/${seg(convId)}/measurements/read`, { garment }),
   },
   sizeTags: {
     /** Suggest an item's clothing size from the size tag in its photos. Nothing is saved. */
@@ -721,27 +685,25 @@ export const api = {
     },
     /** The same, from a saved listing's photos. */
     readSaved: (convId: string) =>
-      request<SizeTagReadResult>(`/conversations/${seg(convId)}/size-tags/read`, {
-        method: "POST",
-      }),
+      postJson<SizeTagReadResult>(`/conversations/${seg(convId)}/size-tags/read`),
   },
   assistant: {
     threads: (options?: ReadOptions) => read<AssistantThread[]>("/assistant/threads", options),
-    createThread: () => request<AssistantThread>("/assistant/threads", { method: "POST" }),
-    deleteThread: (id: string) => request<{ ok: boolean }>(`/assistant/threads/${seg(id)}`, { method: "DELETE" }),
+    createThread: () => postJson<AssistantThread>("/assistant/threads"),
+    deleteThread: (id: string) => del<{ ok: boolean }>(`/assistant/threads/${seg(id)}`),
     messages: (threadId?: string, options?: ReadOptions) =>
-      read<AssistantMessage[]>(`/assistant/messages${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`, options),
+      read<AssistantMessage[]>(`/assistant/messages${threadId ? `?thread_id=${seg(threadId)}` : ""}`, options),
     /** What the seller told the assistant about how they run the shop. */
     note: () => request<{ note: string }>("/assistant/note"),
-    saveNote: (note: string) => request<{ note: string }>("/assistant/note", { method: "PUT", body: JSON.stringify({ note }) }),
+    saveNote: (note: string) => putJson<{ note: string }>("/assistant/note", { note }),
     /** What the seller asked to be called; the home screen greets them by it. */
     name: () => request<PreferredName>("/assistant/name"),
     saveName: (name: string) =>
-      request<PreferredName>("/assistant/name", { method: "PUT", body: JSON.stringify({ name } satisfies PreferredNameInput) }),
+      putJson<PreferredName>("/assistant/name", { name } satisfies PreferredNameInput),
     /** Facts the assistant learned in chat and keeps after a conversation is cleared. */
     memory: () => request<{ memories: AssistantMemory[] }>("/assistant/memory"),
     forget: (id: string) =>
-      request<{ memories: AssistantMemory[] }>(`/assistant/memory/${encodeURIComponent(id)}`, { method: "DELETE" }),
+      del<{ memories: AssistantMemory[] }>(`/assistant/memory/${seg(id)}`),
     /**
      * Ask, and follow the answer. Studio keeps writing it if this connection
      * drops; `resume` picks it back up. Resolves with the assistant's own
@@ -763,7 +725,7 @@ export const api = {
     /** Follow the answer in progress from its start; ends at once when there is none, or when it belongs to another thread. */
     resume: (handlers: AssistantStreamHandlers, signal?: AbortSignal, threadId?: string) =>
       followAssistant(
-        `/assistant/messages/resume${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`,
+        `/assistant/messages/resume${threadId ? `?thread_id=${seg(threadId)}` : ""}`,
         undefined,
         handlers,
         signal,
@@ -771,64 +733,58 @@ export const api = {
     /** Answer the thread's last question again, when nothing answered it (an interrupted or failed answer). */
     retry: (handlers: AssistantStreamHandlers, signal: AbortSignal | undefined, threadId: string) =>
       followAssistant(
-        `/assistant/messages/retry?thread_id=${encodeURIComponent(threadId)}`,
+        `/assistant/messages/retry?thread_id=${seg(threadId)}`,
         undefined,
         handlers,
         signal,
       ),
     /** Stop the answer in progress; what it had written is kept. */
-    stop: () => request<{ ok: boolean }>("/assistant/messages/stop", { method: "POST" }),
+    stop: () => postJson<{ ok: boolean }>("/assistant/messages/stop"),
     /** Write the changes an answer proposed. Resolves with the answer and what became of each listing. */
     applyChanges: (messageId: string) =>
-      request<AssistantMessage>(`/assistant/messages/${seg(messageId)}/changes/apply`, { method: "POST" }),
+      postJson<AssistantMessage>(`/assistant/messages/${seg(messageId)}/changes/apply`),
     dismissChanges: (messageId: string) =>
-      request<AssistantMessage>(`/assistant/messages/${seg(messageId)}/changes/dismiss`, { method: "POST" }),
+      postJson<AssistantMessage>(`/assistant/messages/${seg(messageId)}/changes/dismiss`),
     /** Save the automation an answer drafted. It does not run until its schedule is due, or you run it. */
     confirmAutomation: (messageId: string) =>
-      request<AssistantMessage>(`/assistant/messages/${seg(messageId)}/automation/confirm`, { method: "POST" }),
+      postJson<AssistantMessage>(`/assistant/messages/${seg(messageId)}/automation/confirm`),
     dismissAutomation: (messageId: string) =>
-      request<AssistantMessage>(`/assistant/messages/${seg(messageId)}/automation/dismiss`, { method: "POST" }),
+      postJson<AssistantMessage>(`/assistant/messages/${seg(messageId)}/automation/dismiss`),
   },
   automations: {
     list: () => request<Automation[]>("/automations"),
     draft: (prompt: string, timezone?: string) =>
-      request<AutomationDraft>("/automations/draft", { method: "POST", body: JSON.stringify({ prompt, timezone }) }),
+      postJson<AutomationDraft>("/automations/draft", { prompt, timezone }),
     preview: (body: AutomationBody) =>
-      request<AutomationPreview>("/automations/preview", { method: "POST", body: JSON.stringify(body) }),
+      postJson<AutomationPreview>("/automations/preview", body),
     create: (body: AutomationBody) =>
-      request<Automation>("/automations", { method: "POST", body: JSON.stringify(body) }),
+      postJson<Automation>("/automations", body),
     update: (id: string, body: AutomationBody) =>
-      request<Automation>(`/automations/${seg(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
-    pause: (id: string) => request<Automation>(`/automations/${seg(id)}/pause`, { method: "POST" }),
-    resume: (id: string) => request<Automation>(`/automations/${seg(id)}/resume`, { method: "POST" }),
-    remove: (id: string) => request<{ ok: boolean; id: string }>(`/automations/${seg(id)}`, { method: "DELETE" }),
+      patchJson<Automation>(`/automations/${seg(id)}`, body),
+    pause: (id: string) => postJson<Automation>(`/automations/${seg(id)}/pause`),
+    resume: (id: string) => postJson<Automation>(`/automations/${seg(id)}/resume`),
+    remove: (id: string) => del<{ ok: boolean; id: string }>(`/automations/${seg(id)}`),
     run: (id: string, dryRun = false) =>
-      request<AutomationRun>(`/automations/${seg(id)}/run`, { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
+      postJson<AutomationRun>(`/automations/${seg(id)}/run`, { dry_run: dryRun }),
     history: (id: string) => request<AutomationHistory>(`/automations/${seg(id)}/history`),
     approvals: () => request<AutomationApproval[]>("/automations/approvals"),
     approve: (row: AutomationApproval) =>
-      request<AutomationApproval>(`/automations/approvals/${seg(row.id)}/approve`, { method: "POST", body: JSON.stringify({ confirm: true, action: row.action, marketplaces: row.marketplaces, revision_id: row.revision_id, review_token: row.review_token }) }),
+      postJson<AutomationApproval>(`/automations/approvals/${seg(row.id)}/approve`, { confirm: true, action: row.action, marketplaces: row.marketplaces, revision_id: row.revision_id, review_token: row.review_token }),
     scheduledDrafts: (options?: ReadOptions) => read<{ drafts: DraftScheduleState[] }>("/automations/scheduled-drafts", options).then((r) => r.drafts),
     scheduledDraftLogs: (limit = 50) =>
       request<{ logs: ScheduledPublishLog[] }>(`/automations/scheduled-drafts/logs?limit=${limit}`).then((r) => r.logs),
     scheduledDraftCadence: (timezone?: string, options?: ReadOptions) => {
-      const qs = timezone ? `?timezone=${encodeURIComponent(timezone)}` : "";
+      const qs = timezone ? `?timezone=${seg(timezone)}` : "";
       return read<DraftScheduleCadence>(`/automations/scheduled-drafts/cadence${qs}`, options);
     },
     saveScheduledDraftCadence: (body: DraftScheduleCadenceBody) =>
-      request<DraftScheduleCadence>("/automations/scheduled-drafts/cadence", {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }),
+      putJson<DraftScheduleCadence>("/automations/scheduled-drafts/cadence", body),
     bulkScheduleDrafts: (
       conversationIds: string[],
       marketplaces: string[],
       options: { mode: "cadence"; timezone?: string } | { mode?: "specific"; publishAt: string },
     ) =>
-      request<BulkScheduleResult>("/automations/scheduled-drafts/bulk-schedule", {
-        method: "POST",
-        body: JSON.stringify(
-          options.mode === "cadence"
+      postJson<BulkScheduleResult>("/automations/scheduled-drafts/bulk-schedule", options.mode === "cadence"
             ? {
                 conversation_ids: conversationIds,
                 mode: "cadence",
@@ -842,47 +798,33 @@ export const api = {
                 publish_at: options.publishAt,
                 marketplaces,
                 confirm: true,
-              },
-        ),
-      }),
+              },),
     bulkUnscheduleDrafts: (conversationIds: string[]) =>
-      request<BulkScheduleResult>("/automations/scheduled-drafts/bulk-unschedule", {
-        method: "POST",
-        body: JSON.stringify({ conversation_ids: conversationIds }),
-      }),
+      postJson<BulkScheduleResult>("/automations/scheduled-drafts/bulk-unschedule", { conversation_ids: conversationIds }),
     autoRelistRules: () => request<{ rules: AutoRelistRule[] }>("/automations/auto-relist").then((r) => r.rules),
     autoRelistCadence: (timezone?: string, options?: ReadOptions) => {
-      const qs = timezone ? `?timezone=${encodeURIComponent(timezone)}` : "";
+      const qs = timezone ? `?timezone=${seg(timezone)}` : "";
       return read<RelistScheduleCadence>(`/automations/auto-relist/cadence${qs}`, options);
     },
     saveAutoRelistCadence: (body: RelistScheduleCadenceBody) =>
-      request<RelistScheduleCadence>("/automations/auto-relist/cadence", {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }),
+      putJson<RelistScheduleCadence>("/automations/auto-relist/cadence", body),
     autoRelistScheduled: (marketplace?: AutoRelistMarketplace, limit = 100, options?: ReadOptions) => {
       const params = new URLSearchParams({ limit: String(limit) });
       if (marketplace) params.set("marketplace", marketplace);
       return read<{ scheduled: ScheduledRelistItem[] }>(`/automations/auto-relist/scheduled?${params}`, options).then((r) => r.scheduled);
     },
     skipAutoRelistScheduled: (scheduleId: string) =>
-      request<{ ok: boolean; id: string; marketplace: AutoRelistMarketplace; reflowed_count: number }>(
-        `/automations/auto-relist/scheduled/${seg(scheduleId)}`,
-        { method: "DELETE" },
-      ),
+      del<{ ok: boolean; id: string; marketplace: AutoRelistMarketplace; reflowed_count: number }>(`/automations/auto-relist/scheduled/${seg(scheduleId)}`),
     autoRelistLogs: (marketplace?: AutoRelistMarketplace, limit = 50) => {
       const params = new URLSearchParams({ limit: String(limit) });
       if (marketplace) params.set("marketplace", marketplace);
       return request<{ logs: AutoRelistLog[] }>(`/automations/auto-relist/logs?${params}`).then((r) => r.logs);
     },
     saveAutoRelistRule: (marketplace: AutoRelistMarketplace, body: AutoRelistRuleBody) =>
-      request<AutoRelistRule>(`/automations/auto-relist/${seg(marketplace)}`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }),
+      putJson<AutoRelistRule>(`/automations/auto-relist/${seg(marketplace)}`, body),
     runAutoRelist: async () => {
       try {
-        return await request<{ ok: boolean; outcomes: AutoRelistLog[] }>("/automations/auto-relist/run", { method: "POST" });
+        return await postJson<{ ok: boolean; outcomes: AutoRelistLog[] }>("/automations/auto-relist/run");
       } catch (error) {
         if (error instanceof ApiRequestError && error.status === 0) {
           throw new Error(
@@ -899,22 +841,16 @@ export const api = {
     },
   },
   draftSchedule: {
-    get: (convId: string) => request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`),
+    get: (convId: string) => request<DraftScheduleState>(`/conversations/${seg(convId)}/schedule`),
     setReady: (convId: string, readyToList: boolean) =>
-      request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule/ready`, {
-        method: "PUT",
-        body: JSON.stringify({ ready_to_list: readyToList } satisfies ReadyToListInput),
-      }),
+      putJson<DraftScheduleState>(`/conversations/${seg(convId)}/schedule/ready`, { ready_to_list: readyToList } satisfies ReadyToListInput),
     schedule: (
       convId: string,
       options:
         | { mode: "cadence"; marketplaces: string[]; confirmedEbayAdRate?: string; timezone?: string }
         | { mode?: "specific"; publishAt: string; marketplaces: string[]; confirmedEbayAdRate?: string },
     ) =>
-      request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, {
-        method: "POST",
-        body: JSON.stringify(
-          options.mode === "cadence"
+      postJson<DraftScheduleState>(`/conversations/${seg(convId)}/schedule`, options.mode === "cadence"
             ? ({
                 mode: "cadence",
                 marketplaces: options.marketplaces,
@@ -928,11 +864,9 @@ export const api = {
                 marketplaces: options.marketplaces,
                 confirm: true,
                 confirmed_ebay_ad_rate: options.confirmedEbayAdRate,
-              } satisfies DraftScheduleInput),
-        ),
-      }),
+              } satisfies DraftScheduleInput),),
     unschedule: (convId: string) =>
-      request<DraftScheduleState>(`/conversations/${encodeURIComponent(convId)}/schedule`, { method: "DELETE" }),
+      del<DraftScheduleState>(`/conversations/${seg(convId)}/schedule`),
   },
   errors: {
     list: () => request<RelistGap[]>("/errors"),
@@ -941,39 +875,25 @@ export const api = {
   stockLocations: {
     list: () => request<StockLocations>("/stock-locations"),
     create: (body: { name: string; postal_code: string }) =>
-      request<StockLocations>("/stock-locations", { method: "POST", body: JSON.stringify(body) }),
+      postJson<StockLocations>("/stock-locations", body),
     update: (id: string, body: { name: string; postal_code: string }) =>
-      request<StockLocations>(`/stock-locations/${seg(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
-    remove: (id: string) => request<StockLocations>(`/stock-locations/${seg(id)}`, { method: "DELETE" }),
+      patchJson<StockLocations>(`/stock-locations/${seg(id)}`, body),
+    remove: (id: string) => del<StockLocations>(`/stock-locations/${seg(id)}`),
   },
 
   ebay: {
     importCandidates: (page: number) => request<MarketplaceImportPage>(`/ebay/import/active?page=${page}`),
-    importListing: (listingId: string, linkConversationId?: string) => request<MarketplaceImportResult>("/ebay/import", {
-      method: "POST", body: JSON.stringify({ listing_id: listingId, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
-    }),
+    importListing: (listingId: string, linkConversationId?: string) => postJson<MarketplaceImportResult>("/ebay/import", { listing_id: listingId, ...(linkConversationId ? { link_conversation_id: linkConversationId } : {}) }),
     /** Import all: a listing that looks like an existing item is left for the seller, not imported. */
-    importNew: (listingId: string) => request<MarketplaceImportResult | MarketplaceImportHeld>("/ebay/import", {
-      method: "POST", body: JSON.stringify({ listing_id: listingId, unless_matched: true }),
-    }),
+    importNew: (listingId: string) => postJson<MarketplaceImportResult | MarketplaceImportHeld>("/ebay/import", { listing_id: listingId, unless_matched: true }),
     read: (section: string, params: Record<string, string | number> = {}) =>
       request<EbayPageData>(`/ebay/read/${seg(section)}?${new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]))}`),
-    listing: (id: string) => request<EbayListing>(`/ebay/listing/${encodeURIComponent(id)}`),
-    preview: (kind: string, payload: EbayPayload) => request<EbayReview>("/ebay/actions/preview", {
-      method: "POST", body: JSON.stringify({ kind, payload }),
-    }),
-    confirm: (id: string, kind: string, payload: EbayPayload) => request<EbayResult>("/ebay/actions/confirm", {
-      method: "POST", body: JSON.stringify({ id, kind, payload, confirm: true }),
-    }),
-    checked: (id: string) => request<OkResponse>(`/ebay/actions/${encodeURIComponent(id)}/checked`, {
-      method: "POST", body: JSON.stringify({ confirm: true }),
-    }),
-    grant: (features: string[]) => request<{ authorizeUrl: string }>("/marketplace-accounts/ebay/connect", {
-      method: "POST", body: JSON.stringify({ features }),
-    }),
-    imageSearch: (data: string, mime: string, offset = 0) => request<EbayPageData>(`/ebay/research/image?offset=${offset}`, {
-      method: "POST", body: JSON.stringify({ data, mime }),
-    }),
+    listing: (id: string) => request<EbayListing>(`/ebay/listing/${seg(id)}`),
+    preview: (kind: string, payload: EbayPayload) => postJson<EbayReview>("/ebay/actions/preview", { kind, payload }),
+    confirm: (id: string, kind: string, payload: EbayPayload) => postJson<EbayResult>("/ebay/actions/confirm", { id, kind, payload, confirm: true }),
+    checked: (id: string) => postJson<OkResponse>(`/ebay/actions/${seg(id)}/checked`, { confirm: true }),
+    grant: (features: string[]) => postJson<{ authorizeUrl: string }>("/marketplace-accounts/ebay/connect", { features }),
+    imageSearch: (data: string, mime: string, offset = 0) => postJson<EbayPageData>(`/ebay/research/image?offset=${offset}`, { data, mime }),
     listingProfiles: () => request<{
       fulfillment: { id: string; title: string }[];
       payment: { id: string; title: string }[];
@@ -985,221 +905,185 @@ export const api = {
     }>("/ebay/listing-defaults"),
     setListingDefaults: (defaults: {
       fulfillment_policy_id?: string; payment_policy_id?: string; return_policy_id?: string; merchant_location_key?: string;
-    }) => request<{
+    }) => putJson<{
       fulfillment_policy_id?: string; payment_policy_id?: string; return_policy_id?: string; merchant_location_key?: string;
-    }>("/ebay/listing-defaults", { method: "PUT", body: JSON.stringify(defaults) }),
+    }>("/ebay/listing-defaults", defaults),
   },
   ebayOffers: {
     status: () => request<EbayOffersStatus>("/ebay-offers"),
     preview: (selections: EbayOfferSelection[], discountPercent: number, waterfallSteps?: EbayWaterfallStep[]) =>
-      request<{ offers: EbayOffer[] }>("/ebay-offers/preview", {
-        method: "POST",
-        body: JSON.stringify({
+      postJson<{ offers: EbayOffer[] }>("/ebay-offers/preview", {
           selections,
           discount_percent: discountPercent,
           ...(waterfallSteps?.length ? { waterfall_steps: waterfallSteps } : {}),
         }),
-      }),
-    send: (attemptIds: string[]) => request<{ offers: EbayOffer[] }>("/ebay-offers/send", {
-      method: "POST", body: JSON.stringify({ attempt_ids: attemptIds, confirm: true }),
-    }),
-    enable: (attemptIds: string[]) => request<OkResponse>("/ebay-offers/enable", {
-      method: "POST", body: JSON.stringify({ attempt_ids: attemptIds, confirm: true }),
-    }),
+    send: (attemptIds: string[]) => postJson<{ offers: EbayOffer[] }>("/ebay-offers/send", { attempt_ids: attemptIds, confirm: true }),
+    enable: (attemptIds: string[]) => postJson<OkResponse>("/ebay-offers/enable", { attempt_ids: attemptIds, confirm: true }),
     enableAll: (discountPercent: number, minimumPrice: string, waterfallSteps?: EbayWaterfallStep[]) =>
-      request<OkResponse>("/ebay-offers/enable-all", {
-        method: "POST",
-        body: JSON.stringify({
+      postJson<OkResponse>("/ebay-offers/enable-all", {
           discount_percent: discountPercent,
           minimum_price: minimumPrice || null,
           confirm: true,
           ...(waterfallSteps?.length ? { waterfall_steps: waterfallSteps } : {}),
         }),
-      }),
-    pause: (ruleId?: string) => request<OkResponse>(ruleId ? `/ebay-offers/rules/${seg(ruleId)}/pause` : "/ebay-offers/pause", { method: "POST" }),
-    checked: (attemptId: string) => request<OkResponse>(`/ebay-offers/attempts/${seg(attemptId)}/checked`, {
-      method: "POST", body: JSON.stringify({ confirm: true }),
-    }),
+    pause: (ruleId?: string) => postJson<OkResponse>(ruleId ? `/ebay-offers/rules/${seg(ruleId)}/pause` : "/ebay-offers/pause"),
+    checked: (attemptId: string) => postJson<OkResponse>(`/ebay-offers/attempts/${seg(attemptId)}/checked`, { confirm: true }),
   },
   directConnections: {
     status: () => request<DirectConnectionsStatus>("/marketplace-accounts"),
     connect: (marketplace: DirectMarketplace) =>
-      request<{ authorizeUrl: string }>(`/marketplace-accounts/${seg(marketplace)}/connect`, { method: "POST" }),
+      postJson<{ authorizeUrl: string }>(`/marketplace-accounts/${seg(marketplace)}/connect`),
     finish: (marketplace: DirectMarketplace, state: string, claim: string) =>
-      request<{ marketplace: DirectMarketplace; label: string | null }>(`/marketplace-accounts/${seg(marketplace)}/finish`, {
-        method: "POST", body: JSON.stringify({ state, claim }),
-      }),
+      postJson<{ marketplace: DirectMarketplace; label: string | null }>(`/marketplace-accounts/${seg(marketplace)}/finish`, { state, claim }),
     cancel: (marketplace: DirectMarketplace) =>
-      request<OkResponse>(`/marketplace-accounts/${seg(marketplace)}/connect`, { method: "DELETE" }),
+      del<OkResponse>(`/marketplace-accounts/${seg(marketplace)}/connect`),
     disconnect: (marketplace: DirectMarketplace) =>
-      request<OkResponse>(`/marketplace-accounts/${seg(marketplace)}`, { method: "DELETE" }),
+      del<OkResponse>(`/marketplace-accounts/${seg(marketplace)}`),
   },
   marketplaceSessions: {
     status: () => request<ExtensionSessions>("/marketplaces/sessions"),
     connect: (marketplace: ExtensionSessionMarket) =>
-      request<ExtensionSessionConnect>(`/marketplaces/${seg(marketplace)}/connect`, { method: "POST" }),
+      postJson<ExtensionSessionConnect>(`/marketplaces/${seg(marketplace)}/connect`),
   },
   cloudSessions: {
     status: (options?: ReadOptions) => read<MarketplaceCloudSessions>("/cloud-sessions", options),
     connectToken: (marketplace: ExtensionSessionMarket) =>
-      request<CloudConnectTokenResponse>(`/cloud-sessions/${seg(marketplace)}/connect-token`, { method: "POST" }),
+      postJson<CloudConnectTokenResponse>(`/cloud-sessions/${seg(marketplace)}/connect-token`),
     verify: (marketplace: ExtensionSessionMarket) =>
-      request<MarketplaceCloudResult>(`/cloud-sessions/${seg(marketplace)}/verify`, { method: "POST" }),
+      postJson<MarketplaceCloudResult>(`/cloud-sessions/${seg(marketplace)}/verify`),
     disconnect: (marketplace: ExtensionSessionMarket) =>
-      request<MarketplaceCloudResult>(`/cloud-sessions/${seg(marketplace)}`, { method: "DELETE" }),
+      del<MarketplaceCloudResult>(`/cloud-sessions/${seg(marketplace)}`),
   },
   marketplaceListings: {
     checkRemoval: (convId: string, marketplace: DelistMarketplace) =>
-      request<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/${seg(marketplace)}/check-removal`, { method: "POST" }),
+      postJson<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/${seg(marketplace)}/check-removal`),
     get: (convId: string, options?: ReadOptions) => read<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings`, options),
     delist: (convId: string, marketplaces: DelistMarketplace[]) =>
-      request<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/delist`, {
-        method: "POST", body: JSON.stringify({ marketplaces, confirm: true }),
-      }),
+      postJson<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/delist`, { marketplaces, confirm: true }),
     /** `relinkDeleted`: the seller checked that the listing Anteroom deleted is still live. */
     mark: (convId: string, marketplace: DelistMarketplace, state: MarketplaceMark, url?: string, relinkDeleted = false, expectedJobId?: string) =>
-      request<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/${seg(marketplace)}/mark`, {
-        method: "POST", body: JSON.stringify({ state, ...(url ? { url } : {}), ...(relinkDeleted ? { relink_deleted: true } : {}),
+      postJson<MarketplaceListings>(`/conversations/${seg(convId)}/marketplace-listings/${seg(marketplace)}/mark`, { state, ...(url ? { url } : {}), ...(relinkDeleted ? { relink_deleted: true } : {}),
           ...(expectedJobId ? { expected_job_id: expectedJobId } : {}) }),
-      }),
     recordSale: (convId: string, sale: SellerSale) =>
-      request<SellerSaleResult>(`/conversations/${seg(convId)}/marketplace-listings/sold`, {
-        method: "POST", body: JSON.stringify(sale),
-      }),
+      postJson<SellerSaleResult>(`/conversations/${seg(convId)}/marketplace-listings/sold`, sale),
     checkSales: (convId: string) =>
-      request<SalesCheck>(`/conversations/${seg(convId)}/marketplace-listings/check-sales`, { method: "POST" }),
+      postJson<SalesCheck>(`/conversations/${seg(convId)}/marketplace-listings/check-sales`),
   },
   nativeMarketplaces: {
     refreshForm: (convId: string, marketplace: string, revisionId: string, options?: ReadOptions) =>
       refreshMarketplaceForm(convId, marketplace, revisionId, options),
     form: (convId: string, marketplace: string, revisionId?: string | null, options?: ReadOptions) =>
       read<MarketplaceForm>(
-        `/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/form${revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : ""}`,
+        `/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/form${revisionId ? `?revision_id=${seg(revisionId)}` : ""}`,
         options,
       ),
     status: (convId: string, options?: ReadOptions) => read<NativeDrafts>(`/conversations/${seg(convId)}/native-marketplaces`, options),
     /** One answer for every marketplace. Screens asking about the same revision at once share one server build. */
     preflight: (convId: string, revisionId?: string | null) =>
       request<NativePreflight>(`/conversations/${seg(convId)}/native-marketplaces/preflight${
-        revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : ""}`),
+        revisionId ? `?revision_id=${seg(revisionId)}` : ""}`),
     /** The fields each listing still needs per marketplace; the inventory asks for the rows on screen. */
     readiness: (convIds: readonly string[]) =>
       request<{ listings: Record<string, ListingReadiness> }>(
-        `/listing-readiness?${convIds.map((id) => `ids=${encodeURIComponent(id)}`).join("&")}`),
+        `/listing-readiness?${convIds.map((id) => `ids=${seg(id)}`).join("&")}`),
     /** Cached display cells and readiness for one marketplace tab across the inventory rows on screen. */
     sheet: (marketplace: NativeMarketplace, convIds: readonly string[]) =>
       request<ListingSheetResponse>(
-        `/listing-sheet?marketplace=${encodeURIComponent(marketplace)}&${convIds.map((id) => `ids=${encodeURIComponent(id)}`).join("&")}`),
+        `/listing-sheet?marketplace=${seg(marketplace)}&${convIds.map((id) => `ids=${seg(id)}`).join("&")}`),
     list: (convId: string, marketplace: NativeMarketplace, revisionId: string, confirmedEbayAdRate?: string) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/list`, {
-        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
-      }),
+      postJson<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/list`, { revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
     update: (convId: string, marketplace: NativeMarketplace, revisionId: string, confirmedEbayAdRate?: string) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/update`, {
-        method: "POST", body: JSON.stringify({ revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
-      }),
+      postJson<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/update`, { revision_id: revisionId, confirm: true, confirmed_ebay_ad_rate: confirmedEbayAdRate } satisfies ListRequest),
     cancel: (convId: string, marketplace: NativeMarketplace) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/cancel`, { method: "POST" }),
+      postJson<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/cancel`),
     reset: (convId: string, marketplace: NativeMarketplace) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/reset`, {
-        method: "POST", body: JSON.stringify({ confirm: true }),
-      }),
+      postJson<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/reset`, { confirm: true }),
     check: (convId: string, marketplace: NativeMarketplace, draftUrl?: string) =>
-      request<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/check`, {
-        method: "POST", body: JSON.stringify(draftUrl ? { draft_url: draftUrl } : {}),
-      }),
+      postJson<NativeDraft>(`/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/check`, draftUrl ? { draft_url: draftUrl } : {}),
   },
   templates: {
     list: () => request<{templates: ListingTemplate[]}>("/listing-templates"),
     source: (id: string) => request<TemplateSource>(`/listing-templates/source/${seg(id)}`),
     save: (body: TemplateSave, id?: string) => request<ListingTemplate>(id ? `/listing-templates/${seg(id)}` : "/listing-templates", { method: id ? "PUT" : "POST", body: JSON.stringify(body) }),
-    remove: (id: string, revision: number) => request<OkResponse>(`/listing-templates/${seg(id)}?expected_revision=${revision}`, {method:"DELETE"}),
-    draft: (id: string, body: TemplateDraft) => request<{conversation_id:string}>(`/listing-templates/${seg(id)}/draft`, {method:"POST",body:JSON.stringify(body)}),
+    remove: (id: string, revision: number) => del<OkResponse>(`/listing-templates/${seg(id)}?expected_revision=${revision}`),
+    draft: (id: string, body: TemplateDraft) => postJson<{conversation_id:string}>(`/listing-templates/${seg(id)}/draft`, body),
     draftResult: (id: string, requestId: string) => request<{conversation_id:string}>(`/listing-templates/${seg(id)}/draft-result/${seg(requestId)}`),
-    preview: (id: string, body: TemplateApply) => request<TemplateReview>(`/listing-templates/${seg(id)}/apply-preview`, {method:"POST",body:JSON.stringify(body)}),
-    apply: (id: string, body: TemplateApproval) => request<{ok:boolean;changed:boolean}>(`/listing-templates/${seg(id)}/apply`, {method:"POST",body:JSON.stringify(body)}),
+    preview: (id: string, body: TemplateApply) => postJson<TemplateReview>(`/listing-templates/${seg(id)}/apply-preview`, body),
+    apply: (id: string, body: TemplateApproval) => postJson<{ok:boolean;changed:boolean}>(`/listing-templates/${seg(id)}/apply`, body),
   },
   bulkEdit: {
-    preview: (conversationIds: string[], edits: BulkEdits) => request<{ rows: BulkReviewRow[] }>("/listings/bulk-edit/preview", { method: "POST", body: JSON.stringify({ conversation_ids: conversationIds, edits }) }),
-    apply: (edits: BulkEdits, rows: BulkReviewToken[]) => request<BulkEditResult>("/listings/bulk-edit/apply", { method: "POST", body: JSON.stringify({ edits, rows }) }),
+    preview: (conversationIds: string[], edits: BulkEdits) => postJson<{ rows: BulkReviewRow[] }>("/listings/bulk-edit/preview", { conversation_ids: conversationIds, edits }),
+    apply: (edits: BulkEdits, rows: BulkReviewToken[]) => postJson<BulkEditResult>("/listings/bulk-edit/apply", { edits, rows }),
     /** Keep, shorten or write one item's marketplace text, saved as a local edit. Never sends anything. */
     marketplaceText: (conversationId: string, body: { marketplaces: RuleMarketplace[]; mode: TextMode; expected_revision_id?: string | null }) =>
-      request<MarketplaceTextResult>(`/listings/bulk-edit/marketplace-text/${encodeURIComponent(conversationId)}`, { method: "POST", body: JSON.stringify(body) }),
+      postJson<MarketplaceTextResult>(`/listings/bulk-edit/marketplace-text/${seg(conversationId)}`, body),
   },
   bulkMarketplace: {
     preview: (conversationIds: string[], action: BulkMarketplaceAction, marketplaces: DelistMarketplace[]) =>
-      request<BulkMarketplacePreview>("/listings/marketplace-actions/preview", { method: "POST", body: JSON.stringify({ conversation_ids: conversationIds, action, marketplaces }) }),
+      postJson<BulkMarketplacePreview>("/listings/marketplace-actions/preview", { conversation_ids: conversationIds, action, marketplaces }),
     perform: (body: BulkMarketplacePerform) =>
-      request<BulkMarketplaceResult>("/listings/marketplace-actions/perform", { method: "POST", body: JSON.stringify(body) }),
+      postJson<BulkMarketplaceResult>("/listings/marketplace-actions/perform", body),
   },
   promotions: {
     history: () => request<PromotionHistory>("/promotions"),
     floors: (conversationIds: string[], marketplace: PromotionMarketplace) =>
-      request<Record<string, PromotionFloor>>("/promotions/floors", { method: "POST", body: JSON.stringify({ conversation_ids: conversationIds, marketplace }) }),
+      postJson<Record<string, PromotionFloor>>("/promotions/floors", { conversation_ids: conversationIds, marketplace }),
     preview: (body: PromotionPreviewRequest) =>
-      request<PromotionPreview>("/promotions/preview", { method: "POST", body: JSON.stringify(body) }),
+      postJson<PromotionPreview>("/promotions/preview", body),
     perform: (id: string, shippingDiscountId?: string) =>
-      request<PromotionResult>(`/promotions/${encodeURIComponent(id)}/perform`, { method: "POST",
-        body: JSON.stringify({ confirm: true, ...(shippingDiscountId ? { shipping_discount_id: shippingDiscountId } : {}) }) }),
-    check: (id: string) => request<Promotion>(`/promotions/${encodeURIComponent(id)}/check`, { method: "POST" }),
+      postJson<PromotionResult>(`/promotions/${seg(id)}/perform`, { confirm: true, ...(shippingDiscountId ? { shipping_discount_id: shippingDiscountId } : {}) }),
+    check: (id: string) => postJson<Promotion>(`/promotions/${seg(id)}/check`),
     markChecked: (id: string) =>
-      request<Promotion>(`/promotions/${encodeURIComponent(id)}/checked`, { method: "POST", body: JSON.stringify({ confirm: true }) }),
+      postJson<Promotion>(`/promotions/${seg(id)}/checked`, { confirm: true }),
     saveFloors: (marketplace: PromotionMarketplace, floors: Record<string, string>) =>
-      request<Record<string, PromotionFloor>>("/promotions/floors", { method: "PUT", body: JSON.stringify({ marketplace, floors }) }),
+      putJson<Record<string, PromotionFloor>>("/promotions/floors", { marketplace, floors }),
   },
   promotionAutomations: {
     list: () => request<PromotionAutomations>("/promotion-automations"),
     create: (body: PromotionAutomationBody) =>
-      request<PromotionAutomation>("/promotion-automations", { method: "POST", body: JSON.stringify(body) }),
+      postJson<PromotionAutomation>("/promotion-automations", body),
     update: (id: string, body: PromotionAutomationBody) =>
-      request<PromotionAutomation>(`/promotion-automations/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
-    remove: (id: string) => request<{ ok: boolean }>(`/promotion-automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+      putJson<PromotionAutomation>(`/promotion-automations/${seg(id)}`, body),
+    remove: (id: string) => del<{ ok: boolean }>(`/promotion-automations/${seg(id)}`),
     enable: (id: string) =>
-      request<PromotionAutomation>(`/promotion-automations/${encodeURIComponent(id)}/enable`, { method: "POST", body: JSON.stringify({ confirm: true }) }),
-    pause: (id: string) => request<{ ok: boolean }>(`/promotion-automations/${encodeURIComponent(id)}/pause`, { method: "POST" }),
-    pauseAll: () => request<{ paused: number }>("/promotion-automations/pause", { method: "POST" }),
-    coverage: (id: string) => request<PromotionCoverage>(`/promotion-automations/${encodeURIComponent(id)}/coverage`),
-    activity: (id: string) => request<PromotionActivity>(`/promotion-automations/${encodeURIComponent(id)}/activity`),
+      postJson<PromotionAutomation>(`/promotion-automations/${seg(id)}/enable`, { confirm: true }),
+    pause: (id: string) => postJson<{ ok: boolean }>(`/promotion-automations/${seg(id)}/pause`),
+    pauseAll: () => postJson<{ paused: number }>("/promotion-automations/pause"),
+    coverage: (id: string) => request<PromotionCoverage>(`/promotion-automations/${seg(id)}/coverage`),
+    activity: (id: string) => request<PromotionActivity>(`/promotion-automations/${seg(id)}/activity`),
   },
   /** Hosted only: deletes the signed-in seller's account. Live marketplace listings are left alone. */
   account: {
-    delete: () => request<{ deleted: boolean }>("/account", { method: "DELETE", body: JSON.stringify({ confirm: true }) }),
+    delete: () => del<{ deleted: boolean }>("/account", { confirm: true }),
   },
   bulkDelete: {
     preview: (conversationIds: string[]) =>
-      request<{ rows: BulkDeleteRow[] }>("/listings/bulk-delete/preview", { method: "POST", body: JSON.stringify({ conversation_ids: conversationIds }) }),
+      postJson<{ rows: BulkDeleteRow[] }>("/listings/bulk-delete/preview", { conversation_ids: conversationIds }),
     delete: (rows: { conversation_id: string; review_token: string }[]) =>
-      request<BulkDeleteResult>("/listings/bulk-delete/delete", { method: "POST", body: JSON.stringify({ rows, confirm: true }) }),
+      postJson<BulkDeleteResult>("/listings/bulk-delete/delete", { rows, confirm: true }),
   },
   salesLedger: {
     list: (filters: SalesLedgerFilters, page = 1) => request<SalesLedgerPage>(`/sales-ledger?${salesLedgerParams(filters, page)}`),
-    get: (saleId: string) => request<SalesLedgerRow>(`/sales-ledger/${encodeURIComponent(saleId)}`),
+    get: (saleId: string) => request<SalesLedgerRow>(`/sales-ledger/${seg(saleId)}`),
     save: (saleId: string, body: FinancialSave, timezone = browserTimeZone()) =>
-      request<SalesLedgerRow>(`/sales-ledger/${encodeURIComponent(saleId)}/financials?${new URLSearchParams({ timezone })}`, {
-        method: "PUT", body: JSON.stringify(body),
-      }),
-    remove: (saleId: string, expectedRevision: number) => request<{ deleted: string }>(
-      `/sales-ledger/${encodeURIComponent(saleId)}?${new URLSearchParams({ expected_revision: String(expectedRevision) })}`, { method: "DELETE" }),
+      putJson<SalesLedgerRow>(`/sales-ledger/${seg(saleId)}/financials?${new URLSearchParams({ timezone })}`, body),
+    remove: (saleId: string, expectedRevision: number) => del<{ deleted: string }>(`/sales-ledger/${seg(saleId)}?${new URLSearchParams({ expected_revision: String(expectedRevision) })}`),
     salesCsv: (filters: SalesLedgerFilters) => `${BASE}/sales-ledger/export/sales.csv?${salesLedgerParams(filters)}`,
     inventoryCsv: () => `${BASE}/sales-ledger/export/inventory.csv`,
   },
   marketplaceSales: {
-    recover: (body: OrderRecoveryRequest) => request<OrderRecoveryResult>("/marketplace-sales/recover", { method: "POST", body: JSON.stringify(body) }),
-    reconcile: (marketplace?: string) => request<{ matched: number; unmatched: number }>(
-      `/marketplace-sales/reconcile${marketplace ? `?${new URLSearchParams({ marketplace })}` : ""}`, { method: "POST" },
-    ),
+    recover: (body: OrderRecoveryRequest) => postJson<OrderRecoveryResult>("/marketplace-sales/recover", body),
+    reconcile: (marketplace?: string) => postJson<{ matched: number; unmatched: number }>(`/marketplace-sales/reconcile${marketplace ? `?${new URLSearchParams({ marketplace })}` : ""}`),
     list: (options: { state?: MarketplaceSaleState; conversationId?: string } = {}, readOptions?: ReadOptions) => {
       const params = new URLSearchParams({ state: options.state ?? "new" });
       if (options.conversationId) params.set("conversation_id", options.conversationId);
       return read<{ sales: MarketplaceSale[] }>(`/marketplace-sales?${params}`, readOptions);
     },
-    dismiss: (saleId: string) => request<OkResponse>(`/marketplace-sales/${seg(saleId)}/dismiss`, { method: "POST" }),
+    dismiss: (saleId: string) => postJson<OkResponse>(`/marketplace-sales/${seg(saleId)}/dismiss`),
     stillListed: (readOptions?: ReadOptions) => read<StillListedResponse>("/marketplace-sales/still-listed", readOptions),
     tracker: (limit = 200) => request<SaleTrackerResponse>(`/marketplace-sales/tracker?limit=${limit}`),
     retryTrackerEvent: (eventId: string) =>
-      request<{ ok: boolean; outcome: SaleSyncOutcome }>(`/marketplace-sales/tracker/${encodeURIComponent(eventId)}/retry`, {
-        method: "POST",
-      }),
+      postJson<{ ok: boolean; outcome: SaleSyncOutcome }>(`/marketplace-sales/tracker/${seg(eventId)}/retry`),
   },
   health: () => request<{ status: string; version: string }>("/health"),
 
@@ -1219,66 +1103,54 @@ export const api = {
 
   generationFeedback: {
     get: (id: string) => read<{ revision_id: string; feedback: GenerationRating | null } | null>(`/conversations/${seg(id)}/generation-feedback`),
-    save: (id: string, revisionId: string, feedback: GenerationRating) => request<GenerationRating>(`/conversations/${seg(id)}/generation-feedback`, {
-      method: "PUT", body: JSON.stringify({ revision_id: revisionId, ...feedback }),
-    }),
+    save: (id: string, revisionId: string, feedback: GenerationRating) => putJson<GenerationRating>(`/conversations/${seg(id)}/generation-feedback`, { revision_id: revisionId, ...feedback }),
     summary: () => read<{ up: number; down: number; issues: Record<string, number> }>("/generation-feedback"),
   },
   conversations: {
-    copyBatchPreview: (ids: string[]) => request<{ rows: BatchCopyPreviewRow[] }>("/listings/copies/preview", { method: "POST", body: JSON.stringify({ conversation_ids: ids }) }),
+    copyBatchPreview: (ids: string[]) => postJson<{ rows: BatchCopyPreviewRow[] }>("/listings/copies/preview", { conversation_ids: ids }),
     copyResult: (id: string, requestId: string) => request<Conversation>(`/conversations/${seg(id)}/copy-result/${seg(requestId)}`),
     copyPreview: (id: string) => request<CopyPreview>(`/conversations/${seg(id)}/copy-preview`),
-    copy: (id: string, body: CopyListingRequest) => request<Conversation>(`/conversations/${seg(id)}/copy`, { method: "POST", body: JSON.stringify(body) }),
+    copy: (id: string, body: CopyListingRequest) => postJson<Conversation>(`/conversations/${seg(id)}/copy`, body),
     list: (options?: ReadOptions) => read<ConversationSummary[]>("/conversations", options),
     get: (id: string, options?: ReadOptions) => read<Conversation>(`/conversations/${seg(id)}`, options),
     /** Item Details as Regenerate will start from them; nothing is saved. */
     regenerateDetails: (id: string) => read<{ notes: string | null }>(`/conversations/${seg(id)}/regenerate-details`),
     create: (body?: ConversationInput) =>
-      request<Conversation>("/conversations", { method: "POST", body: JSON.stringify(body || {}) }),
+      postJson<Conversation>("/conversations", body || {}),
     update: (id: string, body: ConversationInput) =>
-      request<Conversation>(`/conversations/${seg(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+      patchJson<Conversation>(`/conversations/${seg(id)}`, body),
     /** Stars or unstars an item. Not an edit: the item keeps its place and its last-updated time. */
     setFavorite: (id: string, favorite: boolean) =>
-      request<FavoriteResult>(`/conversations/${encodeURIComponent(id)}/favorite`, { method: "PUT", body: JSON.stringify({ favorite } satisfies FavoriteInput) }),
+      putJson<FavoriteResult>(`/conversations/${seg(id)}/favorite`, { favorite } satisfies FavoriteInput),
     /** Deletes a new listing only while it is still blank; the server decides. `keepalive` outlives a closing tab. */
     discardBlank: (id: string, options?: { keepalive?: boolean }) =>
       request<{ discarded: boolean }>(`/conversations/${seg(id)}/discard-blank`, { method: "POST", keepalive: options?.keepalive }),
     settle: (id: string) =>
-      request<Conversation>(`/conversations/${seg(id)}/settle`, { method: "POST" }),
+      postJson<Conversation>(`/conversations/${seg(id)}/settle`),
     unsettle: (id: string) =>
-      request<Conversation>(`/conversations/${seg(id)}/unsettle`, { method: "POST" }),
+      postJson<Conversation>(`/conversations/${seg(id)}/unsettle`),
     stop: (id: string) =>
-      request<{ ok: boolean }>(`/conversations/${seg(id)}/stop`, { method: "POST" }),
+      postJson<{ ok: boolean }>(`/conversations/${seg(id)}/stop`),
     cancelGeneration: (id: string) =>
-      request<{ ok: boolean }>(`/conversations/${seg(id)}/generate/cancel`, { method: "POST" }),
+      postJson<{ ok: boolean }>(`/conversations/${seg(id)}/generate/cancel`),
     activity: (id: string, options?: ReadOptions) => read<ConversationActivity>(`/conversations/${seg(id)}/activity`, options),
     messages: (id: string, options?: ReadOptions) => read<Message[]>(`/conversations/${seg(id)}/messages`, options),
     /** The item's photos, or with `marketplace` the photos added on that marketplace's form only. */
     photos: (id: string, marketplace?: string, options?: ReadOptions) =>
-      read<ListingPhoto[]>(`/conversations/${seg(id)}/photos${marketplace ? `?marketplace=${encodeURIComponent(marketplace)}` : ""}`, options),
+      read<ListingPhoto[]>(`/conversations/${seg(id)}/photos${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`, options),
     deletePhoto: (convId: string, photoId: string) =>
-      request<OkResponse>(`/conversations/${seg(convId)}/photos/${seg(photoId)}`, { method: "DELETE" }),
+      del<OkResponse>(`/conversations/${seg(convId)}/photos/${seg(photoId)}`),
     /** Rotate the stored image clockwise by `degrees` (90, -90 or 180). */
     rotatePhoto: (convId: string, photoId: string, degrees: 90 | -90 | 180) =>
-      request<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/rotate`, {
-        method: "POST",
-        body: JSON.stringify({ degrees }),
-      }),
+      postJson<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/rotate`, { degrees }),
     /** Replace a photo's edits; the server renders them from the kept original. */
     editPhoto: (convId: string, photoId: string, edits: PhotoEdits) =>
-      request<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/edits`, {
-        method: "PUT",
-        body: JSON.stringify(edits),
-      }),
+      putJson<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/edits`, edits),
     resetPhoto: (convId: string, photoId: string) =>
-      request<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/edits`, { method: "DELETE" }),
+      del<ListingPhoto>(`/conversations/${seg(convId)}/photos/${seg(photoId)}/edits`),
     /** AI Studio (Photoroom) on several photos at once; each keeps its upload so Reset returns to it. */
     photoStudio: (convId: string, photoIds: string[], options: StudioOptions, signal?: AbortSignal, review?: PhotoStudioRequest["review"]) =>
-      request<PhotoStudioResult>(`/conversations/${seg(convId)}/photos/studio`, {
-        method: "POST",
-        body: JSON.stringify({ photo_ids: photoIds, options, review } satisfies PhotoStudioRequest),
-        signal,
-      }),
+      postJson<PhotoStudioResult>(`/conversations/${seg(convId)}/photos/studio`, { photo_ids: photoIds, options, review } satisfies PhotoStudioRequest, { signal: signal }),
     /** A smaller JPEG of unsaved edits; `crop: false` keeps the whole frame to draw the crop on. */
     previewPhotoEdits: async (convId: string, photoId: string, edits: PhotoEdits, crop: boolean, signal?: AbortSignal) => {
       const res = await studioFetch(`${BASE}/conversations/${seg(convId)}/photos/${seg(photoId)}/edits/preview?crop=${crop}`, {
@@ -1294,17 +1166,14 @@ export const api = {
       return res.blob();
     },
     delete: (id: string) =>
-      request<DeleteConversationResult>(`/conversations/${seg(id)}`, { method: "DELETE" }),
+      del<DeleteConversationResult>(`/conversations/${seg(id)}`),
     reset: (id: string, opts?: { keepInputs?: boolean }) =>
       requestWithTimeout<Conversation>(`/conversations/${seg(id)}/reset`, {
         method: "POST",
         body: JSON.stringify({ keep_inputs: Boolean(opts?.keepInputs) }),
       }, "Resetting the listing took too long. Check the listing before trying Regenerate again; you do not need to restart Anteroom."),
     reorderPhotos: (convId: string, orderedIds: string[]) =>
-      request<OkResponse>(`/conversations/${seg(convId)}/photos/order`, {
-        method: "PATCH",
-        body: JSON.stringify(orderedIds),
-      }),
+      patchJson<OkResponse>(`/conversations/${seg(convId)}/photos/order`, orderedIds),
     // The composer needs the write acknowledgement, independent of the photo list read.
     uploadListingPhoto: async (convId: string, file: File): Promise<void> => {
       if (hasHostedApiSession()) {
@@ -1329,7 +1198,7 @@ export const api = {
           if (!response.ok) { errors.push(`${file.name}: could not upload this photo.`); continue; }
           uploaded.set((await response.json()).id, file.name);
         }
-        const photos = await request<ListingPhoto[]>(`/conversations/${encodeURIComponent(convId)}/photos${marketplace ? `?marketplace=${encodeURIComponent(marketplace)}` : ""}`);
+        const photos = await request<ListingPhoto[]>(`/conversations/${seg(convId)}/photos${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`);
         // Hosted storage uses a generic name. Keep this upload's source names
         // by ID, so preview rotations cannot shift after a failed upload.
         return { ok: errors.length === 0, count: uploaded.size,
@@ -1353,9 +1222,9 @@ export const api = {
   similarItems: {
     list: () => request<SimilarItems>("/similar-items"),
     dismiss: (firstId: string, secondId: string) =>
-      request<{ ok: boolean }>("/similar-items/dismiss", { method: "POST", body: JSON.stringify({ first_id: firstId, second_id: secondId }) }),
+      postJson<{ ok: boolean }>("/similar-items/dismiss", { first_id: firstId, second_id: secondId }),
     merge: (keepId: string, mergeId: string) =>
-      request<SimilarMerge>("/similar-items/merge", { method: "POST", body: JSON.stringify({ keep_id: keepId, merge_id: mergeId }) }),
+      postJson<SimilarMerge>("/similar-items/merge", { keep_id: keepId, merge_id: mergeId }),
   },
 
   listings: {
@@ -1364,21 +1233,16 @@ export const api = {
     fields: (convId: string, options?: ReadOptions) =>
       read<{ ok: boolean; forms: MarketplaceForm[] }>(`/conversations/${seg(convId)}/vendoo-api/fields`, options),
     update: (convId: string, listing: ListingData, expectedRevisionId: string) =>
-      request<ListingSaveResult>(`/conversations/${seg(convId)}/listing`, {
-        method: "PUT",
-        body: JSON.stringify({ listing, expected_revision_id: expectedRevisionId } satisfies ListingSave),
-      }),
+      putJson<ListingSaveResult>(`/conversations/${seg(convId)}/listing`, { listing, expected_revision_id: expectedRevisionId } satisfies ListingSave),
     validate: (convId: string) =>
-      request<ListingValidation>(`/conversations/${seg(convId)}/listing/validate`, { method: "POST" }),
+      postJson<ListingValidation>(`/conversations/${seg(convId)}/listing/validate`),
     revisions: (convId: string) => request<ListingRevision[]>(`/conversations/${seg(convId)}/revisions`),
     revision: (convId: string, revisionId: string) =>
       request<{ id: string; listing: ListingData }>(`/conversations/${seg(convId)}/revisions/${seg(revisionId)}`),
     restore: (convId: string, revisionId: string, expectedRevisionId: string) =>
-      request<RevisionRestoreResult>(`/conversations/${seg(convId)}/revisions/${seg(revisionId)}/restore`, {
-        method: "POST", body: JSON.stringify({ expected_revision_id: expectedRevisionId }),
-      }),
+      postJson<RevisionRestoreResult>(`/conversations/${seg(convId)}/revisions/${seg(revisionId)}/restore`, { expected_revision_id: expectedRevisionId }),
     priceDropPreview: (convId: string) =>
-      request<PriceDropPreview>(`/conversations/${seg(convId)}/price-drop/preview`, { method: "POST" }),
+      postJson<PriceDropPreview>(`/conversations/${seg(convId)}/price-drop/preview`),
     /** Stream sold comps: each source's progress, then the preview they imply. */
     priceDropComps: async (
       convId: string,
@@ -1418,10 +1282,7 @@ export const api = {
       }, "Saving the price took too long. Check the listing's price before confirming again; you do not need to restart Anteroom."),
     /** A suggested markdown for each listing, from the seller's own sales. Changes nothing. */
     markdownPreview: (conversationIds: string[]) =>
-      request<{ rows: MarkdownPreviewRow[] }>("/price-drop/batch/preview", {
-        method: "POST",
-        body: JSON.stringify({ conversation_ids: conversationIds }),
-      }),
+      postJson<{ rows: MarkdownPreviewRow[] }>("/price-drop/batch/preview", { conversation_ids: conversationIds }),
     /** Save confirmed prices as Studio revisions. */
     applyMarkdowns: (drops: MarkdownDropRequest[]) =>
       requestWithTimeout<MarkdownApplyResult>("/price-drop/batch", {
@@ -1436,125 +1297,88 @@ export const api = {
       jobs: Job[];
     }>("/jobs/queue", options),
     list: (conversationId?: string, options?: ReadOptions) => {
-      const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+      const query = conversationId ? `?conversation_id=${seg(conversationId)}` : "";
       return read<Job[]>(`/jobs${query}`, options);
     },
-    cancel: (id: string) => request<Job>(`/jobs/${seg(id)}/cancel`, { method: "POST" }),
+    cancel: (id: string) => postJson<Job>(`/jobs/${seg(id)}/cancel`),
   },
 
   settings: {
     pricingRules: () => request<PricingRules>("/settings/pricing-rules"),
     setPricingRules: (body: PricingRulesUpdate) =>
-      request<PricingRules>("/settings/pricing-rules", { method: "PUT", body: JSON.stringify(body) }),
+      putJson<PricingRules>("/settings/pricing-rules", body),
     /** The listing with its marketplace prices back on the rules; the caller saves it. */
     applyPricingRules: (listing: ListingData, marketplaces?: RuleMarketplace[]) =>
-      request<TransformedListing>("/settings/pricing-rules/apply", { method: "POST", body: JSON.stringify({ listing, marketplaces }) }),
+      postJson<TransformedListing>("/settings/pricing-rules/apply", { listing, marketplaces }),
     shippingPresets: () => request<ShippingPresets>("/settings/shipping-presets"),
     createShippingPreset: (preset: ShippingPresetInput) =>
-      request<ShippingPresets>("/settings/shipping-presets", { method: "POST", body: JSON.stringify(preset) }),
+      postJson<ShippingPresets>("/settings/shipping-presets", preset),
     updateShippingPreset: (id: string, preset: ShippingPresetInput) =>
-      request<ShippingPresets>(`/settings/shipping-presets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(preset) }),
+      putJson<ShippingPresets>(`/settings/shipping-presets/${seg(id)}`, preset),
     deleteShippingPreset: (id: string) =>
-      request<ShippingPresets>(`/settings/shipping-presets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+      del<ShippingPresets>(`/settings/shipping-presets/${seg(id)}`),
     /** The listing with the preset's package and shipping fields; the caller saves it. */
     applyShippingPreset: (id: string, listing: ListingData) =>
-      request<TransformedListing>(`/settings/shipping-presets/${encodeURIComponent(id)}/apply`, { method: "POST", body: JSON.stringify({ listing }) }),
+      postJson<TransformedListing>(`/settings/shipping-presets/${seg(id)}/apply`, { listing }),
     listingWarnings: () => request<ListingWarnings>("/settings/listing-warnings"),
     setListingWarnings: (body: { missing_sku?: boolean }) =>
-      request<ListingWarnings>("/settings/listing-warnings", { method: "PUT", body: JSON.stringify(body) }),
+      putJson<ListingWarnings>("/settings/listing-warnings", body),
     generationComps: () => request<GenerationComps>("/settings/generation-comps"),
     setGenerationComps: (enabled: boolean) =>
-      request<GenerationComps>("/settings/generation-comps", { method: "PUT", body: JSON.stringify({ enabled }) }),
+      putJson<GenerationComps>("/settings/generation-comps", { enabled }),
     saleDetection: () => request<SaleDetectionStatus>("/settings/sale-detection"),
     setSaleDetection: (marketplace: string, enabled: boolean) =>
-      request<SaleDetectionStatus>("/settings/sale-detection", {
-        method: "PUT",
-        body: JSON.stringify({ marketplace, enabled }),
-      }),
+      putJson<SaleDetectionStatus>("/settings/sale-detection", { marketplace, enabled }),
     setSaleAutodelist: (autodelist: boolean) =>
-      request<SaleDetectionStatus>("/settings/sale-detection", {
-        method: "PUT",
-        body: JSON.stringify({ autodelist }),
-      }),
+      putJson<SaleDetectionStatus>("/settings/sale-detection", { autodelist }),
     setSaleAutoAdjustQuantity: (autoAdjustQuantity: boolean) =>
-      request<SaleDetectionStatus>("/settings/sale-detection", {
-        method: "PUT",
-        body: JSON.stringify({ auto_adjust_quantity: autoAdjustQuantity }),
-      }),
+      putJson<SaleDetectionStatus>("/settings/sale-detection", { auto_adjust_quantity: autoAdjustQuantity }),
     provider: () => request<ProviderStatus>("/settings/provider"),
     setProvider: (apiKey: string) =>
-      request<OkResponse>("/settings/provider", {
-        method: "PUT",
-        body: JSON.stringify({ api_key: apiKey }),
-      }),
-    deleteKey: () => request<OkResponse>("/settings/provider/key", { method: "DELETE" }),
-    testConnection: () => request<ProviderTestResult>("/settings/provider/test", { method: "POST" }),
+      putJson<OkResponse>("/settings/provider", { api_key: apiKey }),
+    deleteKey: () => del<OkResponse>("/settings/provider/key"),
+    testConnection: () => postJson<ProviderTestResult>("/settings/provider/test"),
     testMimo: () =>
-      request<ProviderTestResult>("/settings/provider/mimo/test", { method: "POST" }),
+      postJson<ProviderTestResult>("/settings/provider/mimo/test"),
     setPreferredProvider: (order: {
       primary: ListingProviderId;
       fallback?: ListingProviderId | "none" | null;
     }) =>
-      request<{ ok: boolean; primary: ListingProviderId; fallback: ListingProviderId | "none" }>(
-        "/settings/provider/preferred",
-        {
-          method: "PUT",
-          body: JSON.stringify(order),
-        },
-      ),
+      putJson<{ ok: boolean; primary: ListingProviderId; fallback: ListingProviderId | "none" }>("/settings/provider/preferred", order),
     setPhotoProvider: (choice: PhotoProviderChoice) =>
-      request<{ ok: boolean; photo_provider: PhotoProviderChoice }>("/settings/provider/photos", {
-        method: "PUT",
-        body: JSON.stringify({ choice }),
-      }),
+      putJson<{ ok: boolean; photo_provider: PhotoProviderChoice }>("/settings/provider/photos", { choice }),
     brave: () => request<{ configured: boolean; masked_key: string | null }>("/settings/brave"),
     setBrave: (apiKey: string) =>
-      request<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/brave", {
-        method: "PUT",
-        body: JSON.stringify({ api_key: apiKey }),
-      }),
+      putJson<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/brave", { api_key: apiKey }),
     deleteBrave: () =>
-      request<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/brave", {
-        method: "DELETE",
-      }),
-    testBrave: () => request<{ ok: boolean; error?: string | null }>("/settings/brave/test", { method: "POST" }),
+      del<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/brave"),
+    testBrave: () => postJson<{ ok: boolean; error?: string | null }>("/settings/brave/test"),
     photoroom: () => request<PhotoroomKeyStatus>("/settings/photoroom"),
     setPhotoroom: (apiKey: string) =>
-      request<PhotoroomKeyStatus>("/settings/photoroom", { method: "PUT", body: JSON.stringify({ api_key: apiKey }) }),
-    deletePhotoroom: () => request<PhotoroomKeyStatus>("/settings/photoroom", { method: "DELETE" }),
+      putJson<PhotoroomKeyStatus>("/settings/photoroom", { api_key: apiKey }),
+    deletePhotoroom: () => del<PhotoroomKeyStatus>("/settings/photoroom"),
     cursor: () => request<{ configured: boolean; masked_key: string | null }>("/settings/cursor"),
     setCursor: (apiKey: string) =>
-      request<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/cursor", {
-        method: "PUT",
-        body: JSON.stringify({ api_key: apiKey }),
-      }),
+      putJson<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/cursor", { api_key: apiKey }),
     deleteCursor: () =>
-      request<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/cursor", {
-        method: "DELETE",
-      }),
-    testCursor: () => request<{ ok: boolean; error?: string | null }>("/settings/cursor/test", { method: "POST" }),
+      del<{ ok: boolean; configured: boolean; masked_key: string | null }>("/settings/cursor"),
+    testCursor: () => postJson<{ ok: boolean; error?: string | null }>("/settings/cursor/test"),
     aiKeys: () => request<{ providers: AIKeyProvider[] }>("/settings/ai-keys"),
     setAIKey: (id: KeyProviderId, apiKey: string) =>
-      request<{ ok: boolean }>(`/settings/ai-keys/${seg(id)}`, {
-        method: "PUT",
-        body: JSON.stringify({ api_key: apiKey }),
-      }),
-    deleteAIKey: (id: KeyProviderId) => request<{ ok: boolean }>(`/settings/ai-keys/${seg(id)}`, { method: "DELETE" }),
+      putJson<{ ok: boolean }>(`/settings/ai-keys/${seg(id)}`, { api_key: apiKey }),
+    deleteAIKey: (id: KeyProviderId) => del<{ ok: boolean }>(`/settings/ai-keys/${seg(id)}`),
     testAIKey: (id: KeyProviderId) =>
-      request<{ ok: boolean; error?: string | null }>(`/settings/ai-keys/${seg(id)}/test`, { method: "POST" }),
+      postJson<{ ok: boolean; error?: string | null }>(`/settings/ai-keys/${seg(id)}/test`),
     aiKeyModels: (id: KeyProviderId) => request<AIKeyModels>(`/settings/ai-keys/${seg(id)}/models`),
     setAIKeyModels: (
       id: KeyProviderId,
       models: { vision_model?: string; listing_model?: string; reasoning_effort?: string },
     ) =>
-      request<{ ok: boolean; vision_model?: string; listing_model?: string }>(`/settings/ai-keys/${seg(id)}/models`, {
-        method: "PUT",
-        body: JSON.stringify(models),
-      }),
-    openRouterSignIn: () => request<{ authorize_url: string }>("/settings/ai-keys/openrouter/sign-in", { method: "POST" }),
-    chatgptLogin: () => request<ChatGPTPendingLogin>("/settings/chatgpt/login", { method: "POST" }),
-    chatgptCancelLogin: () => request<OkResponse>("/settings/chatgpt/login", { method: "DELETE" }),
-    chatgptLogout: () => request<OkResponse>("/settings/chatgpt", { method: "DELETE" }),
+      putJson<{ ok: boolean; vision_model?: string; listing_model?: string }>(`/settings/ai-keys/${seg(id)}/models`, models),
+    openRouterSignIn: () => postJson<{ authorize_url: string }>("/settings/ai-keys/openrouter/sign-in"),
+    chatgptLogin: () => postJson<ChatGPTPendingLogin>("/settings/chatgpt/login"),
+    chatgptCancelLogin: () => del<OkResponse>("/settings/chatgpt/login"),
+    chatgptLogout: () => del<OkResponse>("/settings/chatgpt"),
     /** WebSocket that runs `claude auth login` for the sign-in terminal. */
     claudeLoginTerminalUrl: (cols: number, rows: number) => {
       const scheme = window.location.protocol === "https:" ? "wss" : "ws";
@@ -1578,10 +1402,7 @@ export const api = {
         error?: string | null;
       }>("/settings/claude/models"),
     setClaudeModels: (models: { vision_model?: string; listing_model?: string; effort?: string }) =>
-      request<OkResponse>("/settings/claude/models", {
-        method: "PUT",
-        body: JSON.stringify(models),
-      }),
+      putJson<OkResponse>("/settings/claude/models", models),
     chatgptModels: () =>
       request<{
         models: string[];
@@ -1592,13 +1413,7 @@ export const api = {
         error?: string | null;
       }>("/settings/chatgpt/models"),
     setChatGPTModels: (models: { vision_model?: string; listing_model?: string; reasoning_effort?: string }) =>
-      request<{ ok: boolean; vision_model: string; listing_model: string; reasoning_effort: string }>(
-        "/settings/chatgpt/models",
-        {
-          method: "PUT",
-          body: JSON.stringify(models),
-        },
-      ),
+      putJson<{ ok: boolean; vision_model: string; listing_model: string; reasoning_effort: string }>("/settings/chatgpt/models", models),
     cursorModels: () =>
       request<{
         models: string[];
@@ -1610,20 +1425,13 @@ export const api = {
         error?: string | null;
       }>("/settings/cursor/models"),
     setCursorModels: (models: { vision_model?: string; listing_model?: string; reasoning_effort?: string }) =>
-      request<{ ok: boolean; vision_model: string; listing_model: string }>("/settings/cursor/models", {
-        method: "PUT",
-        body: JSON.stringify(models),
-      }),
+      putJson<{ ok: boolean; vision_model: string; listing_model: string }>("/settings/cursor/models", models),
     /** Hosted only: whether this seller shares listing-quality counts. Off until they turn it on. */
     listingQualityConsent: (options?: ReadOptions) =>
       read<ListingQualityConsent>("/listing-quality/consent", options),
-    setListingQualityConsent: (enabled: boolean) => request<ListingQualityConsent>("/listing-quality/consent", {
-      method: "PUT", body: JSON.stringify({ enabled }),
-    }),
+    setListingQualityConsent: (enabled: boolean) => putJson<ListingQualityConsent>("/listing-quality/consent", { enabled }),
     sellerRegion: () => read<SellerRegion>("/settings/seller-region"),
-    setSellerRegion: (country: SellerCountry) => request<SellerRegion>("/settings/seller-region", {
-      method: "PUT", body: JSON.stringify({ country }),
-    }),
+    setSellerRegion: (country: SellerCountry) => putJson<SellerRegion>("/settings/seller-region", { country }),
     marketplaces: () =>
       request<{
         available: { id: string; label: string; fillable: boolean }[];
@@ -1631,46 +1439,31 @@ export const api = {
         fillable: string[];
       }>("/settings/marketplaces"),
     setMarketplaces: (selected: string[]) =>
-      request<{
+      putJson<{
         ok: boolean;
         available: { id: string; label: string; fillable: boolean }[];
         selected: string[];
         fillable: string[];
-      }>("/settings/marketplaces", {
-        method: "PUT",
-        body: JSON.stringify({ selected }),
-      }),
+      }>("/settings/marketplaces", { selected }),
     packageDimensions: () =>
       request<{ length: number; width: number; height: number }>("/settings/package-dimensions"),
     setPackageDimensions: (dimensions: { length: number; width: number; height: number }) =>
-      request<{ ok: boolean; length: number; width: number; height: number }>("/settings/package-dimensions", {
-        method: "PUT",
-        body: JSON.stringify(dimensions),
-      }),
+      putJson<{ ok: boolean; length: number; width: number; height: number }>("/settings/package-dimensions", dimensions),
     shipsFromZip: () => request<{ zip: string }>("/settings/ships-from-zip"),
     setShipsFromZip: (zip: string) =>
-      request<{ ok: boolean; zip: string }>("/settings/ships-from-zip", {
-        method: "PUT",
-        body: JSON.stringify({ zip }),
-      }),
+      putJson<{ ok: boolean; zip: string }>("/settings/ships-from-zip", { zip }),
     listingDefaults: () =>
       request<{ defaults: Record<string, { value: string; label: string }> }>("/settings/listing-defaults"),
     setListingDefault: (body: { path: string; value: string; label?: string }) =>
-      request<{ ok: boolean; defaults: Record<string, { value: string; label: string }> }>(
-        "/settings/listing-defaults",
-        { method: "PUT", body: JSON.stringify(body) },
-      ),
+      putJson<{ ok: boolean; defaults: Record<string, { value: string; label: string }> }>("/settings/listing-defaults", body),
     clearListingDefault: (path: string) =>
-      request<{ ok: boolean; defaults: Record<string, { value: string; label: string }> }>(
-        `/settings/listing-defaults?path=${encodeURIComponent(path)}`,
-        { method: "DELETE" },
-      ),
+      del<{ ok: boolean; defaults: Record<string, { value: string; label: string }> }>(`/settings/listing-defaults?path=${seg(path)}`),
     ebayInventoryLocation: () => request<{ location: string }>("/settings/ebay-inventory-location"),
     hiddenFields: (conversationId?: string) =>
       request<{
         always: { marketplace: string; field: string; label: string }[];
         listing: { marketplace: string; field: string; label: string }[];
-      }>(`/settings/hidden-fields${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ""}`),
+      }>(`/settings/hidden-fields${conversationId ? `?conversation_id=${seg(conversationId)}` : ""}`),
     hideField: (body: {
       marketplace: string;
       field: string;
@@ -1678,56 +1471,44 @@ export const api = {
       scope: "always" | "listing";
       conversation_id?: string;
     }) =>
-      request<{
+      putJson<{
         ok: boolean;
         always: { marketplace: string; field: string; label: string }[];
         listing: { marketplace: string; field: string; label: string }[];
-      }>("/settings/hidden-fields", {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }),
+      }>("/settings/hidden-fields", body),
     showField: (body: {
       marketplace: string;
       field: string;
       scope: "always" | "listing";
       conversation_id?: string;
     }) =>
-      request<{
+      del<{
         ok: boolean;
         always: { marketplace: string; field: string; label: string }[];
         listing: { marketplace: string; field: string; label: string }[];
-      }>("/settings/hidden-fields", {
-        method: "DELETE",
-        body: JSON.stringify(body),
-      }),
+      }>("/settings/hidden-fields", body),
     restoreAllHiddenFields: (conversationId?: string) =>
-      request<{
+      postJson<{
         ok: boolean;
         always: { marketplace: string; field: string; label: string }[];
         listing: { marketplace: string; field: string; label: string }[];
-      }>("/settings/hidden-fields/restore-all", {
-        method: "POST",
-        body: JSON.stringify({ conversation_id: conversationId }),
-      }),
+      }>("/settings/hidden-fields/restore-all", { conversation_id: conversationId }),
     restoreMatchingHiddenFields: (
       fields: { marketplace: string; field: string }[],
       conversationId?: string,
     ) =>
-      request<{
+      postJson<{
         ok: boolean;
         always: { marketplace: string; field: string; label: string }[];
         listing: { marketplace: string; field: string; label: string }[];
-      }>("/settings/hidden-fields/restore-matching", {
-        method: "POST",
-        body: JSON.stringify({ fields, conversation_id: conversationId }),
-      }),
+      }>("/settings/hidden-fields/restore-matching", { fields, conversation_id: conversationId }),
     dismissSetupGuide: () =>
-      request<{ ok: boolean; dismissed: boolean }>("/settings/setup-guide/dismiss", { method: "POST" }),
+      postJson<{ ok: boolean; dismissed: boolean }>("/settings/setup-guide/dismiss"),
     dataFolder: () =>
       request<{ path: string; contains: string[]; secrets: string }>("/settings/data-folder"),
     database: () => request<DatabaseReport>("/settings/database"),
     pruneDatabase: () =>
-      request<DatabaseReport>("/settings/database/prune", { method: "POST" }),
+      postJson<DatabaseReport>("/settings/database/prune"),
     ui: () =>
       request<{
         ok: boolean;
@@ -1754,7 +1535,7 @@ export const api = {
       stale_listing_days?: number;
       label_colors?: Record<string, LabelColor>;
     }) =>
-      request<{
+      putJson<{
         ok: boolean;
         recent_vendoo_labels: string[];
         settled_shelf_expanded: boolean;
@@ -1765,45 +1546,29 @@ export const api = {
         model_favorites: ModelFavorite[];
         stale_listing_days: number;
         label_colors: Record<string, LabelColor>;
-      }>("/settings/ui", { method: "PUT", body: JSON.stringify(body) }),
+      }>("/settings/ui", body),
     formulas: () => request<ListingFormulas>("/settings/formulas"),
     setFormulas: (body: ListingFormulasUpdate) =>
-      request<ListingFormulas>("/settings/formulas", { method: "PUT", body: JSON.stringify(body) }),
+      putJson<ListingFormulas>("/settings/formulas", body),
     agent: () => request<AgentConnectionStatus>("/settings/agent"),
-    testAgent: () => request<AgentConnectionTest>("/settings/agent/test", { method: "POST" }),
+    testAgent: () => postJson<AgentConnectionTest>("/settings/agent/test"),
     mcpTokens: {
       list: () => request<{ tokens: McpAccessToken[] }>("/settings/mcp-tokens"),
       create: (body: { name: string; expires_in_days?: number | null; permissions?: McpTokenPermissions }) =>
-        request<McpTokenCreateResponse>("/settings/mcp-tokens", {
-          method: "POST",
-          body: JSON.stringify(body),
-        }),
+        postJson<McpTokenCreateResponse>("/settings/mcp-tokens", body),
       updatePermissions: ({ tokenId, permissions }: { tokenId: string; permissions: Partial<McpTokenPermissions> }) =>
-        request<McpAccessToken>(`/settings/mcp-tokens/${encodeURIComponent(tokenId)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ permissions }),
-        }),
+        patchJson<McpAccessToken>(`/settings/mcp-tokens/${seg(tokenId)}`, { permissions }),
       revoke: (tokenId: string) =>
-        request<{ ok: boolean }>(`/settings/mcp-tokens/${encodeURIComponent(tokenId)}`, {
-          method: "DELETE",
-        }),
+        del<{ ok: boolean }>(`/settings/mcp-tokens/${seg(tokenId)}`),
     },
     mcpConnections: {
       list: () => request<{ connections: McpConnection[] }>("/settings/mcp-connections"),
       approve: ({ clientId, clientName, permissions, enable = false }: { clientId: string; clientName: string | null; permissions: McpTokenPermissions; enable?: boolean }) =>
-        request<McpConnection>(`/settings/mcp-connections/${encodeURIComponent(clientId)}`, {
-          method: "PUT",
-          body: JSON.stringify({ client_name: clientName, permissions, enable }),
-        }),
+        putJson<McpConnection>(`/settings/mcp-connections/${seg(clientId)}`, { client_name: clientName, permissions, enable }),
       updatePermissions: ({ clientId, permissions }: { clientId: string; permissions: Partial<McpTokenPermissions> }) =>
-        request<McpConnection>(`/settings/mcp-connections/${encodeURIComponent(clientId)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ permissions }),
-        }),
+        patchJson<McpConnection>(`/settings/mcp-connections/${seg(clientId)}`, { permissions }),
       disconnect: (clientId: string) =>
-        request<McpConnectionRevoked>(`/settings/mcp-connections/${encodeURIComponent(clientId)}`, {
-          method: "DELETE",
-        }),
+        del<McpConnectionRevoked>(`/settings/mcp-connections/${seg(clientId)}`),
     },
     tailscale: () =>
       request<{
@@ -1819,7 +1584,7 @@ export const api = {
         funnel: boolean;
       }>("/settings/tailscale"),
     enableTailscale: () =>
-      request<{
+      postJson<{
         available: boolean;
         installed: boolean;
         enabled: boolean;
@@ -1830,9 +1595,9 @@ export const api = {
         state: string;
         error: string | null;
         funnel: boolean;
-      }>("/settings/tailscale/enable", { method: "POST" }),
+      }>("/settings/tailscale/enable"),
     disableTailscale: () =>
-      request<{
+      postJson<{
         available: boolean;
         installed: boolean;
         enabled: boolean;
@@ -1843,7 +1608,7 @@ export const api = {
         state: string;
         error: string | null;
         funnel: boolean;
-      }>("/settings/tailscale/disable", { method: "POST" }),
+      }>("/settings/tailscale/disable"),
     errorLogs: () => request<{ entries: StudioErrorLogEntry[] }>("/settings/error-logs"),
     errorEmailDelivery: () => request<{
       visible: boolean;
@@ -1856,7 +1621,7 @@ export const api = {
       last_success_at?: number | null;
       dropped?: number;
     }>("/error-reports/delivery"),
-    clearErrorLogs: () => request<{ ok: boolean }>("/settings/error-logs", { method: "DELETE" }),
+    clearErrorLogs: () => del<{ ok: boolean }>("/settings/error-logs"),
   },
 
   extension: {
@@ -1877,7 +1642,7 @@ export const api = {
         runs_marketplace_actions?: boolean;
       }>("/extension/status"),
     pairingToken: () => request<{ token: string }>("/extension/pairing-token"),
-    reload: () => request<{ ok: boolean; sent: boolean }>("/extension/reload", { method: "POST" }),
+    reload: () => postJson<{ ok: boolean; sent: boolean }>("/extension/reload"),
   },
 
   desktop: {
@@ -1890,12 +1655,12 @@ export const api = {
         profile_dir?: string;
       }>("/desktop/chrome"),
     connectChrome: () =>
-      request<{
+      postJson<{
         ok: boolean;
         connected?: boolean;
         extension_reload?: boolean;
         via?: string;
-      }>("/desktop/chrome/connect", { method: "POST" }),
+      }>("/desktop/chrome/connect"),
   },
 
   updates: {
@@ -1924,68 +1689,41 @@ export const api = {
         error: string | null;
       }>("/updates/progress"),
     download: () =>
-      request<{ ok: boolean; updated: boolean; prepared?: boolean; sha?: string }>("/updates/download", {
-        method: "POST",
-      }),
+      postJson<{ ok: boolean; updated: boolean; prepared?: boolean; sha?: string }>("/updates/download"),
     restart: () =>
-      request<{ ok: boolean; updated: boolean; sha?: string; reloading?: boolean }>("/updates/restart", {
-        method: "POST",
-      }),
+      postJson<{ ok: boolean; updated: boolean; sha?: string; reloading?: boolean }>("/updates/restart"),
     apply: () =>
-      request<{ ok: boolean; updated: boolean; sha?: string; reloading?: boolean }>("/updates/apply", {
-        method: "POST",
-      }),
+      postJson<{ ok: boolean; updated: boolean; sha?: string; reloading?: boolean }>("/updates/apply"),
     versions: () => request<PublishedVersions>("/updates/versions"),
-    versionPlan: (tag: string) => request<VersionPlan>(`/updates/versions/${encodeURIComponent(tag)}/plan`),
+    versionPlan: (tag: string) => request<VersionPlan>(`/updates/versions/${seg(tag)}/plan`),
     installVersion: (tag: string, snapshot?: string | null) =>
-      request<{ ok: boolean; updated: boolean; version?: string; reloading?: boolean; database_restored?: boolean }>(
-        "/updates/versions/install",
-        { method: "POST", body: JSON.stringify({ tag, snapshot: snapshot ?? null }) },
-      ),
+      postJson<{ ok: boolean; updated: boolean; version?: string; reloading?: boolean; database_restored?: boolean }>("/updates/versions/install", { tag, snapshot: snapshot ?? null }),
   },
 
   home: {
     summary: (timezone = browserTimeZone()) =>
-      request<HomeSummaryResponse>(`/home?timezone=${encodeURIComponent(timezone)}`),
+      request<HomeSummaryResponse>(`/home?timezone=${seg(timezone)}`),
     upsertGoal: (
       body: GoalInput,
       timezone = browserTimeZone(),
     ) =>
-      request<HomeMutationResponse>(`/home/goals?timezone=${encodeURIComponent(timezone)}`, {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
+      postJson<HomeMutationResponse>(`/home/goals?timezone=${seg(timezone)}`, body),
     updateGoal: (
       goalId: string,
       body: GoalUpdate,
       timezone = browserTimeZone(),
     ) =>
-      request<HomeMutationResponse>(
-        `/home/goals/${encodeURIComponent(goalId)}?timezone=${encodeURIComponent(timezone)}`,
-        { method: "PATCH", body: JSON.stringify(body) },
-      ),
+      patchJson<HomeMutationResponse>(`/home/goals/${seg(goalId)}?timezone=${seg(timezone)}`, body),
     deleteGoal: (goalId: string, timezone = browserTimeZone()) =>
-      request<HomeMutationResponse>(
-        `/home/goals/${encodeURIComponent(goalId)}?timezone=${encodeURIComponent(timezone)}`,
-        { method: "DELETE" },
-      ),
+      del<HomeMutationResponse>(`/home/goals/${seg(goalId)}?timezone=${seg(timezone)}`),
     dismissAttention: (itemKey: string, kind: string, _timezone = browserTimeZone()) =>
-      request<AttentionSnoozeResult>("/home/attention/dismiss", {
-        method: "POST",
-        body: JSON.stringify({ item_key: itemKey, kind } satisfies AttentionSnoozeInput),
-      }),
+      postJson<AttentionSnoozeResult>("/home/attention/dismiss", { item_key: itemKey, kind } satisfies AttentionSnoozeInput),
     resolveAttention: (item: Pick<AttentionItem, "key" | "kind" | "fingerprint">) =>
-      request<AttentionResolveResult>("/home/attention/resolve", {
-        method: "POST",
-        body: JSON.stringify({
+      postJson<AttentionResolveResult>("/home/attention/resolve", {
           item_key: item.key, kind: item.kind, fingerprint: item.fingerprint ?? "",
         } satisfies AttentionResolveInput),
-      }),
     restoreAttention: (itemKey: string, _timezone = browserTimeZone()) =>
-      request<AttentionRestoreResult>("/home/attention/restore", {
-        method: "POST",
-        body: JSON.stringify({ item_key: itemKey } satisfies AttentionRestoreInput),
-      }),
+      postJson<AttentionRestoreResult>("/home/attention/restore", { item_key: itemKey } satisfies AttentionRestoreInput),
   },
 
   changelog: () =>

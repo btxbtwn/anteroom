@@ -20,68 +20,47 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from anteroom.services import import_reviews
+from anteroom.services.mcp_schema import WRITE_ANNOTATIONS, prop, tool_def
 
 _LINK_PLACEHOLDER = "_anteroom_import_link"
-_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
-_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
-_REVIEW_ID = {"type": "string", "description": "The review ID from get_import_matches."}
+_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
+_REVIEW_ID = prop("string", "The review ID from get_import_matches.")
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "get_import_matches",
-        "title": "List import look-alikes",
-        "description": (
-            "List marketplace listings an import left for review because they look like an item already "
-            "in Anteroom. Each has the listing (marketplace, title, price, link), the suggested existing "
-            "item (conversation_id, title, price, photo count) and why it matched. Compare them, e.g. with "
-            "get_listing and get_listing_photos, then call confirm_import_match or reject_import_match."
-        ),
-        "annotations": _READ,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "marketplace": {"type": "string", "enum": list(import_reviews.MARKETPLACES),
-                                "description": "Only listings from this marketplace."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
-            },
-            "additionalProperties": False,
+    tool_def(
+        "get_import_matches",
+        "List import look-alikes",
+        "List marketplace listings an import left for review because they look like an item already "
+        "in Anteroom. Each has the listing (marketplace, title, price, link), the suggested existing "
+        "item (conversation_id, title, price, photo count) and why it matched. Compare them, e.g. with "
+        "get_listing and get_listing_photos, then call confirm_import_match or reject_import_match.",
+        {
+            "marketplace": prop("string", "Only listings from this marketplace.", enum=import_reviews.MARKETPLACES),
+            "limit": prop("integer", minimum=1, maximum=100, default=50),
         },
-    },
-    {
-        "name": "confirm_import_match",
-        "title": "Confirm import look-alike",
-        "description": (
-            "The listing and the suggested item are the same product: link the marketplace listing to that "
-            "existing Anteroom item, exactly like Link to this item in Anteroom. The item's edits and photos "
-            "are kept. Anteroom first reads the marketplace to check the listing is still the seller's and "
-            "still for sale; nothing is listed, changed or delisted on any marketplace."
-        ),
-        "annotations": _WRITE,
-        "inputSchema": {
-            "type": "object",
-            "properties": {"review_id": _REVIEW_ID},
-            "required": ["review_id"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "reject_import_match",
-        "title": "Reject import look-alike",
-        "description": (
-            "The listing and the suggested item are different products. Anteroom stops suggesting that item "
-            "for the listing, and the seller's next Import all brings the listing in as its own item (or they "
-            "import it from Import from <marketplace>). Only changes Anteroom."
-        ),
-        "annotations": _WRITE,
-        "inputSchema": {
-            "type": "object",
-            "properties": {"review_id": _REVIEW_ID},
-            "required": ["review_id"],
-            "additionalProperties": False,
-        },
-    },
+    ),
+    tool_def(
+        "confirm_import_match",
+        "Confirm import look-alike",
+        "The listing and the suggested item are the same product: link the marketplace listing to that "
+        "existing Anteroom item, exactly like Link to this item in Anteroom. The item's edits and photos "
+        "are kept. Anteroom first reads the marketplace to check the listing is still the seller's and "
+        "still for sale; nothing is listed, changed or delisted on any marketplace.",
+        {"review_id": _REVIEW_ID},
+        required=["review_id"],
+        annotations=WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "reject_import_match",
+        "Reject import look-alike",
+        "The listing and the suggested item are different products. Anteroom stops suggesting that item "
+        "for the listing, and the seller's next Import all brings the listing in as its own item (or they "
+        "import it from Import from <marketplace>). Only changes Anteroom.",
+        {"review_id": _REVIEW_ID},
+        required=["review_id"],
+        annotations=WRITE_ANNOTATIONS,
+    ),
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {

@@ -299,9 +299,7 @@
   }
   input.input,
   select.input,
-  textarea.input,
-  .item-field .input,
-  .chat-composer-input {
+  textarea.input {
     font-size: 16px;
   }
 
@@ -394,12 +392,6 @@
     overflow: hidden;
   }
 
-  /* The title takes its own line; tabs and actions share the row below. */
-  .pr-review-title-row > .pr-review-title {
-    display: block;
-    flex-basis: 100%;
-  }
-
   .app-content.mobile-pane-workspace .main-panel {
     display: flex;
     flex-direction: column;
@@ -440,41 +432,6 @@
     min-height: 0;
   }
 
-  .app-content.mobile-pane-workspace .browser-preview {
-    display: none;
-  }
-
-  .app-content.mobile-pane-browser .main-panel {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-    border-right: none;
-  }
-
-  .app-content.mobile-pane-browser .detail-panel,
-  .app-content.mobile-pane-browser .listing-workspace-main {
-    display: none;
-  }
-
-  .app-content.mobile-pane-browser .listing-workspace {
-    display: inline-flex;
-  }
-
-  .app-content.mobile-pane-browser .browser-preview.is-open {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    max-height: none;
-  }
-
-  .browser-tool {
-    height: 32px;
-    padding: 0 12px;
-  }
-
   .chat-column {
     min-height: 0;
   }
@@ -488,11 +445,6 @@
     padding-bottom: 8px;
   }
 
-  /* Typing into a field needs the room more than the Send footer does. */
-  html[data-keyboard="open"] .listing-send-footer {
-    display: none;
-  }
-
   html[data-keyboard="open"] .mobile-mail-toolbar {
     bottom: calc(var(--keyboard-inset, 0px) + 8px);
   }
@@ -502,91 +454,6 @@
   .msg {
     min-width: 0;
     max-width: 100%;
-  }
-
-  .pr-review-meta {
-    flex-wrap: wrap;
-  }
-
-  .item-details {
-    max-height: 42%;
-    overflow-y: auto;
-  }
-
-  .item-row,
-  .item-row-3,
-  .item-row-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .field-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .editor-footer {
-    max-height: min(38vh, 280px);
-  }
-
-  .job-card-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .job-card-actions,
-  .job-card-action {
-    width: 100%;
-  }
-
-  .job-card-detail {
-    max-height: 5.5rem;
-  }
-
-  .llm-error-card .llm-error-text {
-    max-height: 5.5rem;
-  }
-
-  .llm-error-actions,
-  .llm-error-actions .btn {
-    width: 100%;
-  }
-}
-
-@media (max-width: 600px) {
-  .settings-row-control {
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-
-  .settings-model-select {
-    min-width: 0;
-    max-width: 100%;
-  }
-}
-
-@media (max-width: 480px) {
-  .item-row,
-  .item-row-3,
-  .item-row-4 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .editor-header,
-  .editor-body,
-  .editor-footer {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-
-  .tab-group {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-}
-
-@media (max-width: 900px) {
-  .browser-navigation .browser-tool {
-    min-width: 44px;
-    min-height: 44px;
   }
 }
 
@@ -614,18 +481,6 @@
     min-width: 44px;
     min-height: 44px;
     justify-content: center;
-  }
-
-  .pr-pill {
-    position: relative;
-    min-height: 36px;
-  }
-
-  /* 36px pills, 44px to the finger. */
-  .pr-pill::after {
-    content: "";
-    position: absolute;
-    inset: -4px 0;
   }
 }
 

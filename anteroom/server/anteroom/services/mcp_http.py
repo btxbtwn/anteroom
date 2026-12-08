@@ -66,6 +66,14 @@ from anteroom.services.hosted_listing_contract import (
 from anteroom.services.inventory_analytics import inventory_analytics
 from anteroom.services.marketplace_delist import removed_marketplaces
 from anteroom.services.offer_analytics import offer_analytics, offer_log
+from anteroom.services.mcp_schema import (
+    CONV_ID_SCHEMA as _CONV_ID_SCHEMA,
+    DELETE_ANNOTATIONS as _DELETE_ANNOTATIONS,
+    IDEMPOTENT_WRITE_ANNOTATIONS as _IDEMPOTENT_WRITE_ANNOTATIONS,
+    WRITE_ANNOTATIONS as _WRITE_ANNOTATIONS,
+    prop,
+    tool_def,
+)
 from anteroom.services.photos import cover_thumb_url
 from anteroom.services.unsent_edits import unsent_edits
 from anteroom.services.marketplaces import KNOWN_MARKETPLACES, get_selected_marketplaces
@@ -104,26 +112,6 @@ def server_instructions(hosted: bool) -> str:
 
 _SPECIFICS_KEYS = frozenset(f"{market}_specifics" for market in MARKETS)
 _ALLOWED_MCP_FIELDS = EDITABLE_ROOTS | {"color", "category"}
-
-_READ_ANNOTATIONS = {
-    "readOnlyHint": True,
-    "destructiveHint": False,
-    "idempotentHint": True,
-    "openWorldHint": False,
-}
-_WRITE_ANNOTATIONS = {
-    "readOnlyHint": False,
-    "destructiveHint": False,
-    "idempotentHint": False,
-    "openWorldHint": False,
-}
-_DELETE_ANNOTATIONS = {
-    "readOnlyHint": False,
-    "destructiveHint": True,
-    "idempotentHint": False,
-    "openWorldHint": False,
-}
-
 
 # The permission area and level each tool needs (``services/mcp_tokens.py``).
 TOOL_PERMISSIONS: dict[str, tuple[str, str]] = {
@@ -208,387 +196,243 @@ def tool_definitions() -> list[dict[str, Any]]:
 
     Each title also goes into the annotations, where 2025-03-26 clients read it.
     """
+    attn_keys = {"item_keys": prop("array", items=prop("string", max_length=200), min_items=1, max_items=MAX_ATTENTION_KEYS)}
+    str_prop = prop("string")
+    obj_prop = prop("object")
+    labels_prop = prop("array", items=str_prop, max_items=30)
     tools: list[dict[str, Any]] = [
-        {
-            "name": "search_inventory",
-            "title": "Search inventory",
-            "description": (
-                "Search and filter the seller's Anteroom inventory by keyword "
-                "(title, SKU, brand, labels, private notes), status, marketplace, "
-                "unsent edits, or favorites."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Optional text search across title, SKU, brand, labels, and notes."},
-                    "status": {"type": "string", "enum": ["draft", "active", "sold"], "description": "Filter by inventory status."},
-                    "marketplace": {"type": "string", "enum": sorted(MARKETS), "description": "Filter to items currently listed on this marketplace."},
-                    "unsent_edits_only": {"type": "boolean", "description": "If true, return only items with Anteroom edits not yet sent to live marketplaces."},
-                    "favorites_only": {"type": "boolean", "description": "If true, return only items the seller starred."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
-                    "offset": {"type": "integer", "minimum": 0, "default": 0},
-                },
-                "additionalProperties": False,
+        tool_def(
+            "search_inventory",
+            "Search inventory",
+            "Search and filter the seller's Anteroom inventory by keyword "
+            "(title, SKU, brand, labels, private notes), status, marketplace, "
+            "unsent edits, or favorites.",
+            {
+                "query": prop("string", "Optional text search across title, SKU, brand, labels, and notes."),
+                "status": prop("string", "Filter by inventory status.", enum=["draft", "active", "sold"]),
+                "marketplace": prop("string", "Filter to items currently listed on this marketplace.", enum=sorted(MARKETS)),
+                "unsent_edits_only": prop("boolean", "If true, return only items with Anteroom edits not yet sent to live marketplaces."),
+                "favorites_only": prop("boolean", "If true, return only items the seller starred."),
+                "limit": prop("integer", minimum=1, maximum=100, default=25),
+                "offset": prop("integer", minimum=0, default=0),
             },
-        },
-        {
-            "name": "get_listing",
-            "title": "Get listing details",
-            "description": (
-                "Inspect full Anteroom listing details, fields, marketplace specifics, "
-                "validation errors/warnings, Etsy eligibility, live/sold marketplace "
-                "status, private notes, labels, and photo metadata/URLs."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                },
-                "required": ["conversation_id"],
-                "additionalProperties": False,
+        ),
+        tool_def(
+            "get_listing",
+            "Get listing details",
+            "Inspect full Anteroom listing details, fields, marketplace specifics, "
+            "validation errors/warnings, Etsy eligibility, live/sold marketplace "
+            "status, private notes, labels, and photo metadata/URLs.",
+            {"conversation_id": _CONV_ID_SCHEMA},
+            required=["conversation_id"],
+        ),
+        tool_def(
+            "get_listing_photos",
+            "View listing photos",
+            "View a listing's photos as images, in display order, to check its fields "
+            "against them (brand and size tags, fabric content, flaws, measurements). "
+            "Pass photo_ids to view only some. Read-only.",
+            {
+                "conversation_id": _CONV_ID_SCHEMA,
+                "photo_ids": prop(
+                    "array", "Only these photos (IDs from get_listing). Default: every photo.",
+                    items=str_prop, min_items=1, max_items=MAX_PHOTO_COUNT,
+                ),
+                "max_side": prop(
+                    "integer", "Longest side of each returned image in pixels. Raise it to read small tag text.",
+                    minimum=MIN_PHOTO_SIDE, maximum=MAX_PHOTO_SIDE, default=DEFAULT_PHOTO_SIDE,
+                ),
             },
-        },
-        {
-            "name": "get_listing_photos",
-            "title": "View listing photos",
-            "description": (
-                "View a listing's photos as images, in display order, to check its fields "
-                "against them (brand and size tags, fabric content, flaws, measurements). "
-                "Pass photo_ids to view only some. Read-only."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                    "photo_ids": {
-                        "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_PHOTO_COUNT,
-                        "description": "Only these photos (IDs from get_listing). Default: every photo.",
-                    },
-                    "max_side": {
-                        "type": "integer", "minimum": MIN_PHOTO_SIDE, "maximum": MAX_PHOTO_SIDE,
-                        "default": DEFAULT_PHOTO_SIDE,
-                        "description": "Longest side of each returned image in pixels. Raise it to read small tag text.",
-                    },
-                },
-                "required": ["conversation_id"],
-                "additionalProperties": False,
+            required=["conversation_id"],
+        ),
+        tool_def(
+            "get_sales_analytics",
+            "Get sales analytics",
+            "Read sales and inventory analytics KPIs (units sold, revenue, profit, "
+            "average price, median days to sell, margin, active inventory value, "
+            "marketplace breakdown, and aging/stale items).",
+            {
+                "range": prop("string", enum=["7d", "30d", "90d", "ytd", "all", "custom"], default="30d"),
+                "start": prop("string", "ISO date YYYY-MM-DD (used when range is custom)."),
+                "end": prop("string", "ISO date YYYY-MM-DD (used when range is custom)."),
             },
-        },
-        {
-            "name": "get_sales_analytics",
-            "title": "Get sales analytics",
-            "description": (
-                "Read sales and inventory analytics KPIs (units sold, revenue, profit, "
-                "average price, median days to sell, margin, active inventory value, "
-                "marketplace breakdown, and aging/stale items)."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "range": {
-                        "type": "string",
-                        "enum": ["7d", "30d", "90d", "ytd", "all", "custom"],
-                        "default": "30d",
-                    },
-                    "start": {"type": "string", "description": "ISO date YYYY-MM-DD (used when range is custom)."},
-                    "end": {"type": "string", "description": "ISO date YYYY-MM-DD (used when range is custom)."},
-                },
-                "additionalProperties": False,
+        ),
+        tool_def(
+            "get_offer_activity",
+            "Get offer activity",
+            "Read marketplace offer analytics and recent sent offer log across "
+            "eBay, Poshmark, Mercari, and Depop.",
+            {
+                "start": prop("string", "Start ISO date YYYY-MM-DD (defaults to 29 days ago)."),
+                "end": prop("string", "End ISO date YYYY-MM-DD (defaults to today UTC)."),
+                "timezone": prop("string", "IANA timezone name, e.g. America/Chicago.", default="UTC"),
+                "limit": prop("integer", minimum=1, maximum=100, default=25),
             },
-        },
-        {
-            "name": "get_offer_activity",
-            "title": "Get offer activity",
-            "description": (
-                "Read marketplace offer analytics and recent sent offer log across "
-                "eBay, Poshmark, Mercari, and Depop."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "start": {"type": "string", "description": "Start ISO date YYYY-MM-DD (defaults to 29 days ago)."},
-                    "end": {"type": "string", "description": "End ISO date YYYY-MM-DD (defaults to today UTC)."},
-                    "timezone": {"type": "string", "default": "UTC", "description": "IANA timezone name, e.g. America/Chicago."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
-                },
-                "additionalProperties": False,
+        ),
+        tool_def(
+            "run_etsy_audit",
+            "Audit Etsy listings",
+            "Run the read-only Etsy Not-Allowed audit to find unsold Etsy listings "
+            "that fail Etsy Creativity Standards eligibility. Never delists.",
+        ),
+        tool_def(
+            "get_needs_attention",
+            "Get items that need attention",
+            "Read the seller's Home Command Center snapshot: today's activity summary, "
+            "seller goals progress, and high-priority Needs Attention inbox items "
+            "(sold elsewhere/still listed, expired sessions, failed jobs, unsent edits, "
+            "pending automation approvals/relist gaps, and potential duplicates).",
+            {"timezone": prop("string", "IANA timezone name, e.g. America/Chicago.", default="UTC")},
+        ),
+        tool_def(
+            "dismiss_attention_items",
+            "Snooze attention items",
+            "Snooze Needs Attention items by their key (from get_needs_attention). "
+            f"A snoozed item comes back after {home_dashboard.DISMISS_TTL_DAYS} days if it "
+            "still applies. Only hides the alert in Anteroom: it never changes a listing "
+            "or anything on a marketplace.",
+            attn_keys,
+            required=["item_keys"],
+            annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "resolve_attention_items",
+            "Resolve attention items",
+            "Resolve Needs Attention items by their key (from get_needs_attention) once the "
+            "seller has dealt with them. A possible-duplicate pair is marked not duplicates and "
+            "never flagged again; either listing can still be flagged against another one. Any "
+            "other item stays hidden until its situation changes (another sale, a new failure, "
+            "a new expiry), then shows again. Only hides the alert in Anteroom: it never "
+            "changes a listing or anything on a marketplace.",
+            attn_keys,
+            required=["item_keys"],
+            annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "restore_attention_items",
+            "Restore attention items",
+            "Bring snoozed or resolved Needs Attention items back into the inbox by their key.",
+            attn_keys,
+            required=["item_keys"],
+            annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "create_draft_listing",
+            "Create draft listing",
+            "Create a new draft listing in Anteroom. Does NOT publish to any "
+            "marketplace; publishing is publish_listing, and only when the seller allows it. "
+            "A title (or other field) passed here is locked as the seller's own value and "
+            "kept by generation; omit title when creating a draft for generate_listings so "
+            "generation writes the title from the photos. "
+            "To add photos afterwards, use add_listing_photos (inline base64) or "
+            "create_photo_upload_url (upload links for assistants that can run commands)."
+            + mcp_catalog_tools.WRITE_GUIDANCE,
+            {
+                "title": prop(
+                    "string",
+                    "Optional draft title. A title passed here is kept by generation; "
+                    "omit it to let generate_listings write the title.",
+                    max_length=200,
+                ),
+                "description": prop("string", max_length=20000),
+                **{k: prop("number", minimum=0) for k in ("price", "originalPrice", "cost")},
+                "quantity": prop("integer", minimum=1),
+                **{k: str_prop for k in (
+                    "condition", "brand", "size", "primaryColor", "secondaryColor", "sku",
+                    "category_path", "department",
+                )},
+                "tags": prop("array", items=str_prop),
+                **{k: str_prop for k in ("material", "style", "care", "flaws")},
+                "measurements": obj_prop,
+                "labels": labels_prop,
+                "private_notes": prop("string", max_length=10000),
+                **{f"{m}_specifics": obj_prop for m in ("ebay", "poshmark", "mercari", "depop", "etsy")},
             },
-        },
-        {
-            "name": "run_etsy_audit",
-            "title": "Audit Etsy listings",
-            "description": (
-                "Run the read-only Etsy Not-Allowed audit to find unsold Etsy listings "
-                "that fail Etsy Creativity Standards eligibility. Never delists."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
+            annotations=_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "edit_listing",
+            "Edit listing",
+            "Stage field edits on an existing Anteroom listing (title, description, "
+            "condition, price, quantity, cost, SKU, category, marketplace attributes), "
+            "or release seller-field locks with unlock_fields so generate_listings can "
+            "write those fields again. Any field set in fields is recorded in seller_fields "
+            "and kept by generation unless also listed in unlock_fields. "
+            "Set sku (or a marketplace SKU) only to a value the seller gave; never make one up. "
+            "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
+            "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
+            + mcp_catalog_tools.WRITE_GUIDANCE,
+            {
+                "conversation_id": prop("string", "Listing / conversation ID to edit."),
+                "expected_revision_id": prop("string", "Optional optimistic concurrency revision ID from get_listing."),
+                "fields": prop(
+                    "object",
+                    "Partial dictionary of editable listing fields to update "
+                    "(title, description, condition, price, originalPrice, quantity, "
+                    "cost, sku, brand, size, primaryColor, secondaryColor, category_path, "
+                    "department, tags, material, style, care, flaws, measurements, "
+                    "labels, direct_category_ids, seller_fields, and <marketplace>_specifics).",
+                ),
+                "unlock_fields": prop(
+                    "array",
+                    "Optional list of field paths to remove from seller_fields (e.g. ['title'] "
+                    "or ['title', 'ebay_specifics.title']) so generate_listings can rewrite them. "
+                    "Can be passed on its own or alongside fields (e.g. fields={'title': ''}).",
+                    items=prop("string", max_length=200),
+                    min_items=1,
+                    max_items=200,
+                ),
             },
-        },
-        {
-            "name": "get_needs_attention",
-            "title": "Get items that need attention",
-            "description": (
-                "Read the seller's Home Command Center snapshot: today's activity summary, "
-                "seller goals progress, and high-priority Needs Attention inbox items "
-                "(sold elsewhere/still listed, expired sessions, failed jobs, unsent edits, "
-                "pending automation approvals/relist gaps, and potential duplicates)."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "timezone": {"type": "string", "default": "UTC", "description": "IANA timezone name, e.g. America/Chicago."},
-                },
-                "additionalProperties": False,
+            required=["conversation_id"],
+            annotations=_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "manage_listing_photos",
+            "Manage listing photos",
+            "Reorder or remove photos attached to a listing in Anteroom. "
+            "Does not push changes to live marketplaces.",
+            {
+                "conversation_id": str_prop,
+                "action": prop("string", enum=["reorder", "remove"]),
+                "ordered_photo_ids": prop(
+                    "array",
+                    "Complete ordered list of general photo IDs (required when action is 'reorder').",
+                    items=str_prop,
+                ),
+                "photo_id": prop("string", "Photo ID to remove (required when action is 'remove')."),
             },
-        },
-        {
-            "name": "dismiss_attention_items",
-            "title": "Snooze attention items",
-            "description": (
-                "Snooze Needs Attention items by their key (from get_needs_attention). "
-                f"A snoozed item comes back after {home_dashboard.DISMISS_TTL_DAYS} days if it "
-                "still applies. Only hides the alert in Anteroom: it never changes a listing "
-                "or anything on a marketplace."
-            ),
-            "annotations": {**_WRITE_ANNOTATIONS, "idempotentHint": True},
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "item_keys": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 200},
-                        "minItems": 1,
-                        "maxItems": MAX_ATTENTION_KEYS,
-                    },
-                },
-                "required": ["item_keys"],
-                "additionalProperties": False,
+            required=["conversation_id", "action"],
+            annotations=_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "manage_labels_and_notes",
+            "Manage labels and notes",
+            "Add, remove, or replace listing labels and update private seller notes "
+            "in Anteroom without contacting marketplaces.",
+            {
+                "conversation_id": str_prop,
+                "set_labels": labels_prop,
+                "add_labels": labels_prop,
+                "remove_labels": labels_prop,
+                "private_notes": prop("string", "Replace private seller notes.", max_length=10000),
+                "append_note": prop("string", "Append a new line to private seller notes.", max_length=5000),
             },
-        },
-        {
-            "name": "resolve_attention_items",
-            "title": "Resolve attention items",
-            "description": (
-                "Resolve Needs Attention items by their key (from get_needs_attention) once the "
-                "seller has dealt with them. A possible-duplicate pair is marked not duplicates and "
-                "never flagged again; either listing can still be flagged against another one. Any "
-                "other item stays hidden until its situation changes (another sale, a new failure, "
-                "a new expiry), then shows again. Only hides the alert in Anteroom: it never "
-                "changes a listing or anything on a marketplace."
-            ),
-            "annotations": {**_WRITE_ANNOTATIONS, "idempotentHint": True},
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "item_keys": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 200},
-                        "minItems": 1,
-                        "maxItems": MAX_ATTENTION_KEYS,
-                    },
-                },
-                "required": ["item_keys"],
-                "additionalProperties": False,
+            required=["conversation_id"],
+            annotations=_WRITE_ANNOTATIONS,
+        ),
+        tool_def(
+            "delete_draft_listing",
+            "Delete draft listing",
+            "Delete an unsent Anteroom draft listing. Strictly refuses any listing that "
+            "is active, sold, has marketplace records, sales history, or jobs. "
+            "Requires confirm=true.",
+            {
+                "conversation_id": str_prop,
+                "confirm": prop("boolean", "Must be true to delete the unsent Anteroom draft."),
             },
-        },
-        {
-            "name": "restore_attention_items",
-            "title": "Restore attention items",
-            "description": "Bring snoozed or resolved Needs Attention items back into the inbox by their key.",
-            "annotations": {**_WRITE_ANNOTATIONS, "idempotentHint": True},
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "item_keys": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 200},
-                        "minItems": 1,
-                        "maxItems": MAX_ATTENTION_KEYS,
-                    },
-                },
-                "required": ["item_keys"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "create_draft_listing",
-            "title": "Create draft listing",
-            "description": (
-                "Create a new draft listing in Anteroom. Does NOT publish to any "
-                "marketplace; publishing is publish_listing, and only when the seller allows it. "
-                "A title (or other field) passed here is locked as the seller's own value and "
-                "kept by generation; omit title when creating a draft for generate_listings so "
-                "generation writes the title from the photos. "
-                "To add photos afterwards, use add_listing_photos (inline base64) or "
-                "create_photo_upload_url (upload links for assistants that can run commands)."
-                + mcp_catalog_tools.WRITE_GUIDANCE
-            ),
-            "annotations": _WRITE_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "maxLength": 200,
-                        "description": (
-                            "Optional draft title. A title passed here is kept by generation; "
-                            "omit it to let generate_listings write the title."
-                        ),
-                    },
-                    "description": {"type": "string", "maxLength": 20000},
-                    "price": {"type": "number", "minimum": 0},
-                    "originalPrice": {"type": "number", "minimum": 0},
-                    "cost": {"type": "number", "minimum": 0},
-                    "quantity": {"type": "integer", "minimum": 1},
-                    "condition": {"type": "string"},
-                    "brand": {"type": "string"},
-                    "size": {"type": "string"},
-                    "primaryColor": {"type": "string"},
-                    "secondaryColor": {"type": "string"},
-                    "sku": {"type": "string"},
-                    "category_path": {"type": "string"},
-                    "department": {"type": "string"},
-                    "tags": {"type": "array", "items": {"type": "string"}},
-                    "material": {"type": "string"},
-                    "style": {"type": "string"},
-                    "care": {"type": "string"},
-                    "flaws": {"type": "string"},
-                    "measurements": {"type": "object"},
-                    "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
-                    "private_notes": {"type": "string", "maxLength": 10000},
-                    "ebay_specifics": {"type": "object"},
-                    "poshmark_specifics": {"type": "object"},
-                    "mercari_specifics": {"type": "object"},
-                    "depop_specifics": {"type": "object"},
-                    "etsy_specifics": {"type": "object"},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "edit_listing",
-            "title": "Edit listing",
-            "description": (
-                "Stage field edits on an existing Anteroom listing (title, description, "
-                "condition, price, quantity, cost, SKU, category, marketplace attributes), "
-                "or release seller-field locks with unlock_fields so generate_listings can "
-                "write those fields again. Any field set in fields is recorded in seller_fields "
-                "and kept by generation unless also listed in unlock_fields. "
-                "Set sku (or a marketplace SKU) only to a value the seller gave; never make one up. "
-                "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
-                "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
-                + mcp_catalog_tools.WRITE_GUIDANCE
-            ),
-            "annotations": _WRITE_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string", "description": "Listing / conversation ID to edit."},
-                    "expected_revision_id": {"type": "string", "description": "Optional optimistic concurrency revision ID from get_listing."},
-                    "fields": {
-                        "type": "object",
-                        "description": (
-                            "Partial dictionary of editable listing fields to update "
-                            "(title, description, condition, price, originalPrice, quantity, "
-                            "cost, sku, brand, size, primaryColor, secondaryColor, category_path, "
-                            "department, tags, material, style, care, flaws, measurements, "
-                            "labels, direct_category_ids, seller_fields, and <marketplace>_specifics)."
-                        ),
-                    },
-                    "unlock_fields": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 200},
-                        "minItems": 1,
-                        "maxItems": 200,
-                        "description": (
-                            "Optional list of field paths to remove from seller_fields (e.g. ['title'] "
-                            "or ['title', 'ebay_specifics.title']) so generate_listings can rewrite them. "
-                            "Can be passed on its own or alongside fields (e.g. fields={'title': ''})."
-                        ),
-                    },
-                },
-                "required": ["conversation_id"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "manage_listing_photos",
-            "title": "Manage listing photos",
-            "description": (
-                "Reorder or remove photos attached to a listing in Anteroom. "
-                "Does not push changes to live marketplaces."
-            ),
-            "annotations": _WRITE_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["reorder", "remove"]},
-                    "ordered_photo_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Complete ordered list of general photo IDs (required when action is 'reorder').",
-                    },
-                    "photo_id": {
-                        "type": "string",
-                        "description": "Photo ID to remove (required when action is 'remove').",
-                    },
-                },
-                "required": ["conversation_id", "action"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "manage_labels_and_notes",
-            "title": "Manage labels and notes",
-            "description": (
-                "Add, remove, or replace listing labels and update private seller notes "
-                "in Anteroom without contacting marketplaces."
-            ),
-            "annotations": _WRITE_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string"},
-                    "set_labels": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
-                    "add_labels": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
-                    "remove_labels": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
-                    "private_notes": {"type": "string", "maxLength": 10000, "description": "Replace private seller notes."},
-                    "append_note": {"type": "string", "maxLength": 5000, "description": "Append a new line to private seller notes."},
-                },
-                "required": ["conversation_id"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "delete_draft_listing",
-            "title": "Delete draft listing",
-            "description": (
-                "Delete an unsent Anteroom draft listing. Strictly refuses any listing that "
-                "is active, sold, has marketplace records, sales history, or jobs. "
-                "Requires confirm=true."
-            ),
-            "annotations": _DELETE_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conversation_id": {"type": "string"},
-                    "confirm": {"type": "boolean", "description": "Must be true to delete the unsent Anteroom draft."},
-                },
-                "required": ["conversation_id", "confirm"],
-                "additionalProperties": False,
-            },
-        },
+            required=["conversation_id", "confirm"],
+            annotations=_DELETE_ANNOTATIONS,
+        ),
         *mcp_favorite_tools.TOOLS,
     ]
     tools.extend(mcp_catalog_tools.TOOLS)

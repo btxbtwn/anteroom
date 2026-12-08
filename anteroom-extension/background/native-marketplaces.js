@@ -56,10 +56,6 @@ function nativeDraftUrl(platform, raw) {
   } catch { return ''; }
 }
 
-function nativeFrameNavigated(error) {
-  return /Frame with ID \d+ was removed|No frame with id/i.test(String(error?.message || error));
-}
-
 async function nativeWait(tabId, test, deadline) {
   while (Date.now() < deadline) {
     const tab = await chrome.tabs.get(tabId);
@@ -174,13 +170,13 @@ const NATIVE_OPERATION_JOURNAL_PREFIX = 'native_operation_';
 const NATIVE_OPERATION_JOURNAL_LIMIT = 200;
 const NATIVE_OPERATION_JOURNAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-function nativeOperationSettled(entry) {
+function isStorageJournalSettled(entry) {
   return Boolean(entry?.finished && (entry.result?.ok === true || entry.result?.safe_to_retry === true));
 }
 
 // Bound persisted journal entries by TTL and count so chrome.storage.local never
 // fills its 10 MB quota. Unsettled / in-flight entries are never pruned.
-async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled }) {
+async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled = isStorageJournalSettled }) {
   if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.remove !== 'function') return;
   let all;
   try {
@@ -213,27 +209,28 @@ async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettl
   }
 }
 
+async function saveStorageJournal(prefix, key, entry, { maxSettled, ttlMs, isSettled = isStorageJournalSettled }) {
+  const pruneOptions = { maxSettled, ttlMs, keepKey: key, isSettled };
+  try {
+    await chrome.storage.local.set({ [key]: entry });
+  } catch (error) {
+    if (error?.name !== 'QuotaExceededError' && !/quota/i.test(String(error?.message || error))) throw error;
+    await pruneStorageJournal(prefix, pruneOptions);
+    await chrome.storage.local.set({ [key]: entry });
+  }
+  await pruneStorageJournal(prefix, pruneOptions);
+}
+
 async function saveNativeOperationJournal(key, entry) {
-  const settled = nativeOperationSettled(entry);
   let next = { ...entry, at: Date.now() };
-  if (settled && Object.hasOwn(next, 'shop_before')) {
+  if (isStorageJournalSettled(next) && Object.hasOwn(next, 'shop_before')) {
     const { shop_before: _dropped, ...compact } = next;
     next = compact;
   }
-  const pruneOptions = {
+  await saveStorageJournal(NATIVE_OPERATION_JOURNAL_PREFIX, key, next, {
     maxSettled: NATIVE_OPERATION_JOURNAL_LIMIT,
     ttlMs: NATIVE_OPERATION_JOURNAL_TTL_MS,
-    keepKey: key,
-    isSettled: nativeOperationSettled,
-  };
-  try {
-    await chrome.storage.local.set({ [key]: next });
-  } catch (error) {
-    if (error?.name !== 'QuotaExceededError' && !/quota/i.test(String(error?.message || error))) throw error;
-    await pruneStorageJournal(NATIVE_OPERATION_JOURNAL_PREFIX, pruneOptions);
-    await chrome.storage.local.set({ [key]: next });
-  }
-  await pruneStorageJournal(NATIVE_OPERATION_JOURNAL_PREFIX, pruneOptions);
+  });
   return next;
 }
 

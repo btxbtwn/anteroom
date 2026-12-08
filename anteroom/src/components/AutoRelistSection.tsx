@@ -17,14 +17,19 @@ import type {
 } from "../api/automations";
 import { optionsForField } from "../dropdownOptions";
 import { SearchableMultiSelect } from "./ListingFormControls";
-import { browserTimezone, WEEKDAY_LABELS } from "./automationsFormat";
+import { browserTimezone } from "./automationsFormat";
+import {
+  CadencePanel,
+  cadenceWindowFromConfig,
+  validateCadenceWindowForm,
+  type CadenceWindowFormState,
+} from "./CadencePanel";
 import { formatRelistCadenceSummary, formatSlotWhen } from "./draftCadenceFormat";
 import { Skeleton } from "./ui/skeleton";
 import { confirmDialog } from "../ui/confirmDialog";
 import { marketplaceName } from "./marketplaceNames";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Checkbox } from "./ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
@@ -62,20 +67,8 @@ interface RuleFormState {
   labels: string[];
 }
 
-interface RelistCadenceFormState {
-  windowStart: string;
-  windowEnd: string;
-  weekdays: number[];
-  startNextDay: boolean;
-}
-
-function formFromCadence(cadence: RelistScheduleCadence | undefined): RelistCadenceFormState {
-  return {
-    windowStart: cadence?.window_start ?? "09:00",
-    windowEnd: cadence?.window_end ?? "17:00",
-    weekdays: cadence?.weekdays?.length ? [...cadence.weekdays] : [0, 1, 2, 3, 4, 5, 6],
-    startNextDay: cadence?.start_next_day ?? false,
-  };
+function formFromCadence(cadence: RelistScheduleCadence | undefined): CadenceWindowFormState {
+  return cadenceWindowFromConfig(cadence, false);
 }
 
 function formFromRule(rule: AutoRelistRule): RuleFormState {
@@ -155,7 +148,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   });
   const [editing, setEditing] = useState<AutoRelistMarketplace | null>(null);
   const [editingCadence, setEditingCadence] = useState(false);
-  const [cadenceForm, setCadenceForm] = useState<RelistCadenceFormState>(() => formFromCadence(undefined));
+  const [cadenceForm, setCadenceForm] = useState<CadenceWindowFormState>(() => formFromCadence(undefined));
   const { data: dropdowns } = useQuery({
     queryKey: ["catalog-dropdown-options"], queryFn: api.catalog.dropdownOptions,
     staleTime: Infinity, enabled: editing !== null,
@@ -276,12 +269,9 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   };
 
   const handleSaveCadence = () => {
-    if (!cadenceForm.windowStart || !cadenceForm.windowEnd || cadenceForm.windowEnd < cadenceForm.windowStart) {
-      setError("Window end time must be at or after the start time.");
-      return;
-    }
-    if (!cadenceForm.weekdays.length) {
-      setError("Choose at least one active day for the relist cadence.");
+    const windowError = validateCadenceWindowForm(cadenceForm, "relist cadence");
+    if (windowError) {
+      setError(windowError);
       return;
     }
     setError("");
@@ -357,117 +347,47 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
         </div>
       ) : null}
 
-      <Panel divided={false}>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0 flex-1 basis-48 space-y-0.5">
-            <p className="text-sm font-medium text-foreground">Relist cadence</p>
-            <p className="text-xs text-muted-foreground">
-              {cadence ? formatRelistCadenceSummary(cadence) : "Off · 9:00 AM–5:00 PM · Every day"}
-              {cadenceEnabled
-                ? cadence?.next_scheduled_at
-                  ? ` · Next relist: ${formatSlotWhen(cadence.next_scheduled_at)}`
-                  : " · Spreads each marketplace's daily cap across this window"
-                : " · Spread Poshmark, Mercari, and Depop relists across the day"}
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            {editingCadence ? (
-              <Button size="xs" variant="ghost" disabled={busy} onClick={() => setEditingCadence(false)}>
-                Cancel
-              </Button>
-            ) : (
-              <Button size="xs" variant="outline" disabled={busy || cadenceUnavailable} onClick={openCadenceEditor}>
-                Edit cadence
-              </Button>
-            )}
-            <Switch
-              size="sm"
-              checked={cadenceEnabled}
-              disabled={busy || cadenceUnavailable}
-              aria-label="Spread auto-relists across cadence"
-              onCheckedChange={toggleCadence}
-            />
-          </div>
-        </div>
-
-        {editingCadence ? (
-          <div className="space-y-4 border-t border-border/50 px-4 py-3 text-sm">
-            <div className="flex flex-wrap items-end gap-3">
-              <FormField label="Window start">
-                <Input
-                  type="time"
-                  className="w-32 tabular-nums"
-                  aria-label="Relist cadence window start"
-                  value={cadenceForm.windowStart}
-                  disabled={busy}
-                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowStart: e.target.value }))}
-                />
-              </FormField>
-              <FormField label="Window end">
-                <Input
-                  type="time"
-                  className="w-32 tabular-nums"
-                  aria-label="Relist cadence window end"
-                  value={cadenceForm.windowEnd}
-                  disabled={busy}
-                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowEnd: e.target.value }))}
-                />
-              </FormField>
-            </div>
-
-            <fieldset className="flex flex-col gap-1.5">
-              <legend className="mb-1 text-xs font-medium text-muted-foreground">Active days</legend>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {WEEKDAY_LABELS.map((label, dayIndex) => (
-                  <label key={label} className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-foreground">
-                    <Checkbox
-                      checked={cadenceForm.weekdays.includes(dayIndex)}
-                      disabled={busy}
-                      onCheckedChange={(checked) =>
-                        setCadenceForm((prev) => ({
-                          ...prev,
-                          weekdays: checked === true
-                            ? [...new Set([...prev.weekdays, dayIndex])].sort((a, b) => a - b)
-                            : prev.weekdays.filter((d) => d !== dayIndex),
-                        }))
-                      }
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <label className="flex items-center justify-between gap-3">
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-foreground">Start on next active day</span>
-                <span className="block text-xs text-muted-foreground">
-                  Fill tomorrow&apos;s slots first instead of remaining slots today. Saving adjusts scheduled relists automatically.
-                </span>
-              </span>
-              <Switch
-                size="sm"
-                checked={cadenceForm.startNextDay}
-                disabled={busy}
-                aria-label="Start relist cadence on next active day"
-                onCheckedChange={(checked) => setCadenceForm((prev) => ({ ...prev, startNextDay: checked }))}
-              />
-            </label>
-
-            <p className="text-xs text-muted-foreground">
-              Each enabled marketplace (Poshmark, Mercari, Depop) spreads its daily cap evenly across this window. eBay Auto-recreate still runs before each listing&apos;s 30-day renewal.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="xs" disabled={busy} onClick={handleSaveCadence}>
-                {saveCadence.isPending ? <Spinner size="sm" /> : null}
-                Save cadence
-              </Button>
-              <span className="text-xs text-muted-foreground">Timezone: {timezone}</span>
-            </div>
-          </div>
-        ) : null}
-      </Panel>
+      <CadencePanel
+        title="Relist cadence"
+        summary={
+          <>
+            {cadence ? formatRelistCadenceSummary(cadence) : "Off · 9:00 AM–5:00 PM · Every day"}
+            {cadenceEnabled
+              ? cadence?.next_scheduled_at
+                ? ` · Next relist: ${formatSlotWhen(cadence.next_scheduled_at)}`
+                : " · Spreads each marketplace's daily cap across this window"
+              : " · Spread Poshmark, Mercari, and Depop relists across the day"}
+          </>
+        }
+        editing={editingCadence}
+        busy={busy}
+        saving={saveCadence.isPending}
+        editDisabled={cadenceUnavailable}
+        headerExtra={
+          <Switch
+            size="sm"
+            checked={cadenceEnabled}
+            disabled={busy || cadenceUnavailable}
+            aria-label="Spread auto-relists across cadence"
+            onCheckedChange={toggleCadence}
+          />
+        }
+        form={cadenceForm}
+        timezone={timezone}
+        windowStartAriaLabel="Relist cadence window start"
+        windowEndAriaLabel="Relist cadence window end"
+        startNextDayDescription="Fill tomorrow's slots first instead of remaining slots today. Saving adjusts scheduled relists automatically."
+        startNextDayAriaLabel="Start relist cadence on next active day"
+        footerNote={
+          <p className="text-xs text-muted-foreground">
+            Each enabled marketplace (Poshmark, Mercari, Depop) spreads its daily cap evenly across this window. eBay Auto-recreate still runs before each listing&apos;s 30-day renewal.
+          </p>
+        }
+        onEdit={openCadenceEditor}
+        onCancel={() => setEditingCadence(false)}
+        onSave={handleSaveCadence}
+        onChange={setCadenceForm}
+      />
 
       {rulesQuery.isError ? (
         <div className="flex flex-wrap items-center gap-2">

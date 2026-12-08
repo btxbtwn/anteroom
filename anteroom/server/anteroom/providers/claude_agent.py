@@ -2,21 +2,23 @@ from __future__ import annotations
 
 from anteroom.services import model_usage
 
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
-
 import json
 import logging
-import re
 from pathlib import Path
 
-from anteroom.config import user_data_root
+from anteroom.providers import claude_sessions
+from anteroom.providers.base import (
+    BaseProvider,
+    collect_stream_text,
+    ensure_scratch_dir,
+    photo_analysis_messages,
+)
 from anteroom.providers.xiaomi_mimo import (
     VISION_MAX_SIDE,
     StreamChunk,
     encode_images,
     unpack_stream_item,
 )
-from anteroom.providers import claude_sessions
 from anteroom.services import claude_auth, live_trace
 from anteroom.services.user_settings import get_claude_models, resolved_claude_models
 
@@ -37,9 +39,7 @@ SIGNED_OUT = "Claude is signed out. Sign in with Claude in Settings."
 
 
 def listing_scratch_dir() -> Path:
-    path = user_data_root() / "claude-listing-workspace"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return ensure_scratch_dir("claude-listing-workspace")
 
 
 def _image_block(url: str) -> dict | None:
@@ -150,7 +150,7 @@ async def list_models() -> list[dict]:
     return models
 
 
-class ClaudeProvider:
+class ClaudeProvider(BaseProvider):
     name = "claude"
 
     def __init__(self):
@@ -158,14 +158,10 @@ class ClaudeProvider:
         self.effort = get_claude_models().get("effort")
 
     async def test_connection(self) -> bool:
-        text = ""
-        async for chunk in self._run(
-            [{"role": "user", "content": "Reply with the single word OK."}],
-            model=self.listing_model,
-        ):
-            kind, piece = unpack_stream_item(chunk)
-            if kind == "content":
-                text += piece
+        text = await collect_stream_text(
+            self._run([{"role": "user", "content": "Reply with the single word OK."}], model=self.listing_model),
+            unpack=unpack_stream_item,
+        )
         if not text.strip():
             raise RuntimeError("Claude returned an empty reply.")
         return True
@@ -177,27 +173,17 @@ class ClaudeProvider:
         listing_rules: str = "",
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
-        system = PHOTO_ANALYSIS_SYSTEM
-        if notes:
-            system += f"\n\nUser notes: {notes}"
-        if listing_rules:
-            system += f"\n\nAdditional rules:\n{listing_rules}"
-
-        content_parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content_parts},
-        ]
+        messages = photo_analysis_messages(
+            await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+        )
         try:
-            content = ""
-            async for chunk in self._run(messages, model=self.vision_model):
-                kind, piece = unpack_stream_item(chunk)
-                if kind == "thinking":
-                    live_trace.emit("thinking", piece)
-                else:
-                    content += piece
-            if not content:
-                raise RuntimeError("Claude returned an empty listing response")
+            content = await collect_stream_text(
+                self._run(messages, model=self.vision_model),
+                unpack=unpack_stream_item,
+                include_non_thinking=True,
+                emit_thinking=True,
+                empty_error="Claude returned an empty listing response",
+            )
             return self._parse_json_response(content)
         except Exception as e:
             return {"error": str(e), "evidence": {}}
@@ -211,14 +197,11 @@ class ClaudeProvider:
             async for chunk in self._run(messages, model=self.listing_model):
                 yield chunk
             return
-        text = ""
-        async for chunk in self._run(messages, model=self.listing_model):
-            kind, piece = unpack_stream_item(chunk)
-            if kind == "content":
-                text += piece
-        if not text:
-            raise RuntimeError("Claude returned an empty listing response")
-        yield text
+        yield await collect_stream_text(
+            self._run(messages, model=self.listing_model),
+            unpack=unpack_stream_item,
+            empty_error="Claude returned an empty listing response",
+        )
 
     async def structured_chat(self, messages: list[dict], schema: dict):
         async for chunk in self._run(messages, model=self.listing_model, output_schema=schema, max_turns=3):
@@ -226,17 +209,16 @@ class ClaudeProvider:
 
     async def web_search(self, messages: list[dict]) -> dict:
         """Run ``messages`` with web search and fetch only: ``{"answer", "sources"}``."""
-        answer = ""
-        async for chunk in self._run(
-            messages,
-            model=self.listing_model,
-            tools=WEB_TOOLS,
-            preamble=WEB_SEARCH_PREAMBLE,
-            max_turns=WEB_SEARCH_MAX_TURNS,
-        ):
-            kind, piece = unpack_stream_item(chunk)
-            if kind == "content":
-                answer += piece
+        answer = await collect_stream_text(
+            self._run(
+                messages,
+                model=self.listing_model,
+                tools=WEB_TOOLS,
+                preamble=WEB_SEARCH_PREAMBLE,
+                max_turns=WEB_SEARCH_MAX_TURNS,
+            ),
+            unpack=unpack_stream_item,
+        )
         return {"answer": answer.strip(), "sources": []}
 
     async def _run(
@@ -322,18 +304,3 @@ class ClaudeProvider:
                     claude_auth.forget_status()
                     raise RuntimeError(SIGNED_OUT) from exc
                 raise RuntimeError(f"Claude error: {detail}") from exc
-
-    def _parse_json_response(self, content: str) -> dict:
-        try:
-            return {"evidence": json.loads(content)}
-        except json.JSONDecodeError:
-            pass
-
-        match = re.search(r"\{[\s\S]*\}", content)
-        if match:
-            try:
-                return {"evidence": json.loads(match.group())}
-            except json.JSONDecodeError:
-                pass
-
-        return {"evidence": {}, "raw": content}

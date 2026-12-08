@@ -4,43 +4,6 @@ import asyncio
 from typing import Any
 
 
-MAX_FRAME_CHARS = 1_500_000
-ALLOWED_MIMES = {"image/jpeg"}
-
-
-def sanitize_frame(payload: dict[str, Any], step: str = "") -> dict[str, Any] | None:
-    mime = payload.get("mime") or "image/jpeg"
-    if mime not in ALLOWED_MIMES:
-        return None
-
-    data = payload.get("data") or ""
-    if not isinstance(data, str) or not data or len(data) > MAX_FRAME_CHARS:
-        return None
-
-    url = payload.get("url") or ""
-    if not isinstance(url, str) or not url.startswith("https://"):
-        url = ""
-
-    width = payload.get("width")
-    height = payload.get("height")
-    viewport_width = payload.get("viewport_width")
-    viewport_height = payload.get("viewport_height")
-    return {
-        "mime": mime,
-        "data": data,
-        "url": url[:300],
-        "step": step or (payload.get("step") or ""),
-        "width": width if isinstance(width, int) else None,
-        "height": height if isinstance(height, int) else None,
-        "viewport_width": viewport_width if _dimension(viewport_width) else None,
-        "viewport_height": viewport_height if _dimension(viewport_height) else None,
-    }
-
-
-def _dimension(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 10_000
-
-
 class PreviewHub:
     """In-memory latest-frame fan-out. Never persists or logs image bytes."""
 

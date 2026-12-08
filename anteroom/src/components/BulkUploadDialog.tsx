@@ -4,13 +4,27 @@ import { ChevronLeftIcon, ChevronRightIcon, RotateCcwIcon, RotateCwIcon, XIcon }
 import { api } from "../api/client";
 import { rotationForTurns, type BulkUploadDefaults, type BulkUploadItem, type PhotoRotation } from "../bulkPhotoUpload";
 import { cn } from "../lib/utils";
-import { GARMENTS, garmentFields, guessGarment, type Garment } from "./garmentMeasurements";
+import {
+  applySizeTagError,
+  applySizeTagSuccess,
+  focusNextInputOnEnter,
+  photoRemovedSizePatch,
+  PhotoThumbOverlay,
+  READING_MEASUREMENTS_NOTE,
+  READING_SIZE_NOTE,
+  ReviewMeasurementsGrid,
+  ReviewRowHeader,
+  ReviewRowNotes,
+  sizeEditPatch,
+  SizeReadAnnouncement,
+  type SizeTagReviewFields,
+} from "./bulkPhotoReviewShared";
+import { guessGarment, type Garment } from "./garmentMeasurements";
 import { addLabel, splitLabels } from "./itemLabels";
 import { resolveItemLabelCost } from "./labelCosts";
 import { LabelsInput, useLabelHistory } from "./LabelsInput";
 import { dragHasFiles, listingTitleForFolder, moveItem, type PhotoFolderGroup } from "../photoDrop";
 import { applyReading, readEach } from "../measurementReading";
-import { applySizeTagReading } from "../sizeTagReading";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -23,7 +37,6 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
-import { toggleVariants } from "./ui/toggle";
 import { StudioImage } from "./StudioImage";
 import { FormField } from "./WorkspacePage";
 
@@ -38,9 +51,6 @@ const EMPTY_DEFAULTS: BulkUploadDefaults = { cog: "", labels: "" };
 
 type DragSpot = { group: number; photo: number };
 
-const READING_SIZE_NOTE = "Reading the size tag…";
-const READING_MEASUREMENTS_NOTE = "Reading the yardstick…";
-
 function createLinkedAbortController(parent?: AbortSignal): { controller: AbortController; detach: () => void } {
   const controller = new AbortController();
   if (!parent) return { controller, detach: () => {} };
@@ -53,21 +63,10 @@ function createLinkedAbortController(parent?: AbortSignal): { controller: AbortC
   return { controller, detach: () => parent.removeEventListener("abort", onParentAbort) };
 }
 
-type Row = {
+type Row = SizeTagReviewFields & {
   sku: string;
   /** The clothing size on the tag (not the shipping package size); "0" is a size. */
   size: string;
-  /** Size filled from the tag and not yet touched by the seller. */
-  sizeSuggested: boolean;
-  /** The tag was missing, unreadable, conflicting or disagrees with the typed size. */
-  sizeReview: boolean;
-  /** What the last size-tag reading found, in plain words; also progress and errors. */
-  sizeNote?: string;
-  /**
-   * The tag evidence against a typed size ("The tag reads M…"), kept apart from progress
-   * and errors so a failed or empty re-read cannot replace it. Editing the size clears it.
-   */
-  sizeWarning?: string;
   /** Bumped when a photo is removed, so a reading of the earlier photos is not applied. */
   photoSet: number;
   garment: Garment;
@@ -255,38 +254,14 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
       try {
         const result = await api.sizeTags.read(groups[index]!.files, controller.signal);
         if (controller.signal.aborted || dialogSignal?.aborted) return;
-        setRows((current) => current.map((row, i) => {
-          if (i !== index || row.photoSet !== photoSet) return row;
-          // A size an earlier reading filled is replaced, not treated as typed.
-          const outcome = applySizeTagReading(row.sizeSuggested ? "" : row.size, result);
-          // A re-read that saw nothing new (no tag, unreadable) keeps an earlier warning
-          // on a typed size: the earlier evidence still stands. Editing the size clears it.
-          if (!outcome.suggested && !outcome.needsReview && !outcome.note && row.sizeWarning) {
-            return { ...row, sizeReview: true, sizeNote: row.sizeWarning };
-          }
-          const typed = !outcome.suggested && outcome.size.trim() !== "";
-          return {
-            ...row,
-            size: outcome.size,
-            sizeSuggested: outcome.suggested,
-            sizeReview: outcome.needsReview,
-            sizeNote: outcome.note || undefined,
-            sizeWarning: typed && outcome.needsReview ? outcome.note : undefined,
-          };
-        }));
+        setRows((current) => current.map((row, i) => (
+          i !== index || row.photoSet !== photoSet ? row : { ...row, ...applySizeTagSuccess(row.size, row, result) }
+        )));
       } catch (error) {
         if (controller.signal.aborted || dialogSignal?.aborted) return;
-        const message = error instanceof Error ? error.message : "Reading failed.";
-        setRows((current) => current.map((row, i) => {
-          if (i !== index || row.photoSet !== photoSet) return row;
-          const blank = row.size.trim() === "";
-          // A size an earlier reading filled was not confirmed by this one, so it is checked too.
-          if (blank || row.sizeSuggested) {
-            return { ...row, sizeReview: true, sizeNote: `${message} ${blank ? "Type the size from the tag." : "Check the size against the tag."}` };
-          }
-          // The error is shown without dropping the tag evidence against the typed size.
-          return { ...row, sizeNote: row.sizeWarning ? `${message} ${row.sizeWarning}` : message };
-        }));
+        setRows((current) => current.map((row, i) => (
+          i !== index || row.photoSet !== photoSet ? row : { ...row, ...applySizeTagError(row.size, row, error) }
+        )));
       } finally {
         detach();
         if (sizeAbortsRef.current.get(index) === controller) sizeAbortsRef.current.delete(index);
@@ -317,24 +292,11 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
     )));
     setRows((current) => current.map((row, index) => {
       if (index !== spot.group) return row;
-      const cleared = row.sizeSuggested
-        ? { size: "", sizeSuggested: false, sizeReview: true,
-          sizeNote: "A photo was removed, so the size read from it was cleared. Read size tags again or type the size." }
-        : row.sizeWarning
-          // The tag evidence against the typed size may have come from the removed photo, and
-          // nothing records which photo it was: it no longer stands, so an empty re-read can't
-          // restore it. The size stays flagged until it is read again or checked.
-          ? { sizeWarning: undefined, sizeReview: true,
-            sizeNote: "A photo was removed, so the earlier tag check no longer applies. Read size tags again or check the tag." }
-          : row.sizeNote === READING_SIZE_NOTE
-            // Its reading is of the earlier photos and was cancelled; say so instead of "Reading…".
-            ? { sizeReview: row.size.trim() === "",
-              sizeNote: "A photo was removed while reading. Read size tags again or type the size." }
-            : {};
+      const { clearSize, patch } = photoRemovedSizePatch(row.size, row);
       const clearedMeasure = row.readNote === READING_MEASUREMENTS_NOTE
         ? { readNote: "A photo was removed while reading. Read measurements again or measure by hand." }
         : {};
-      return { ...row, ...cleared, ...clearedMeasure, photoSet: row.photoSet + 1 };
+      return { ...row, ...(clearSize ? { size: "" } : {}), ...patch, ...clearedMeasure, photoSet: row.photoSet + 1 };
     }));
   };
 
@@ -367,13 +329,7 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
     }), generate && runtime.features.has("generation"));
   };
 
-  // Enter moves on like a spreadsheet instead of submitting half a box.
-  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    const inputs = Array.from(formRef.current?.querySelectorAll<HTMLInputElement>("input") || []);
-    inputs[inputs.indexOf(event.currentTarget) + 1]?.focus();
-  };
+  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => focusNextInputOnEnter(formRef.current, event);
 
   const zoomFiles = zoom ? groups[zoom.group]!.files : [];
 
@@ -465,85 +421,32 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
                     key={group.folder ?? groupIndex}
                     className="bulk-upload-group flex min-w-0 flex-col gap-2.5 rounded-xl border border-border/60 bg-card/40 p-3"
                   >
-                    <div className="flex flex-wrap items-end justify-between gap-2.5 sm:flex-nowrap">
-                      <span
-                        className="min-w-0 flex-1 basis-full truncate font-medium text-foreground text-sm sm:basis-0"
-                        title={title}
-                      >
-                        {title}
-                        <span className="font-normal text-2xs text-muted-foreground"> · {group.files.length} photos</span>
-                      </span>
-                      <FormField label="Size" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
-                        <Input
-                          size="sm"
-                          className={cn(
-                            row.sizeSuggested && "border-dashed border-info",
-                            row.sizeReview && "border-warning",
-                          )}
-                          inputClassName={cn(
-                            row.sizeSuggested && "is-suggested",
-                            row.sizeReview && "needs-review",
-                          )}
-                          type="text"
-                          autoComplete="off"
-                          placeholder="From the tag"
-                          aria-label={`Size for ${title}`}
-                          aria-describedby={row.sizeNote ? `bulk-size-note-${groupIndex}` : undefined}
-                          title={row.sizeSuggested ? "Read from the size tag. Check it before creating." : undefined}
-                          value={row.size}
-                          onChange={(event) => {
-                            setAnnounceSizes(false);
-                            // An edit settles the old warning; a running read's note stays so a photo removal can still void it.
-                            setRow(groupIndex, {
-                              size: event.target.value, sizeSuggested: false, sizeReview: false, sizeWarning: undefined,
-                              ...(row.sizeNote === READING_SIZE_NOTE ? {} : { sizeNote: undefined }),
-                            });
-                          }}
-                          onKeyDown={onInputKeyDown}
-                        />
-                      </FormField>
-                      <FormField label="SKU" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
-                        <Input
-                          size="sm"
-                          font="mono"
-                          type="text"
-                          autoComplete="off"
-                          spellCheck={false}
-                          aria-label={`SKU for ${title}`}
-                          value={row.sku}
-                          onChange={(event) => setRow(groupIndex, { sku: event.target.value })}
-                          onKeyDown={onInputKeyDown}
-                        />
-                      </FormField>
-                      <div
-                        className="flex w-fit shrink-0 gap-0.5 rounded-lg bg-input/40 p-0.5"
-                        role="radiogroup"
-                        aria-label={`Garment type for ${title}`}
-                      >
-                        {GARMENTS.map((g) => (
-                          <button
-                            key={g.id}
-                            type="button"
-                            role="radio"
-                            tabIndex={-1}
-                            aria-checked={g.id === row.garment}
-                            data-pressed={g.id === row.garment ? "" : undefined}
-                            className={cn(toggleVariants({ variant: "segmented", size: "segmented" }))}
-                            onClick={() => {
-                              if (g.id === row.garment) return;
-                              measureAbortsRef.current.get(groupIndex)?.abort();
-                              measureAbortsRef.current.delete(groupIndex);
-                              setRow(groupIndex, {
-                                garment: g.id,
-                                ...(row.readNote === READING_MEASUREMENTS_NOTE ? { readNote: undefined } : {}),
-                              });
-                            }}
-                          >
-                            {g.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <ReviewRowHeader
+                      title={title}
+                      titleSuffix={<span className="font-normal text-2xs text-muted-foreground"> · {group.files.length} photos</span>}
+                      size={row.size}
+                      sku={row.sku}
+                      garment={row.garment}
+                      sizeSuggested={row.sizeSuggested}
+                      sizeReview={row.sizeReview}
+                      sizeNoteId={row.sizeNote ? `bulk-size-note-${groupIndex}` : undefined}
+                      sizeSuggestedTitle="Read from the size tag. Check it before creating."
+                      onSizeChange={(value) => {
+                        setAnnounceSizes(false);
+                        setRow(groupIndex, { size: value, ...sizeEditPatch(row) });
+                      }}
+                      onSkuChange={(sku) => setRow(groupIndex, { sku })}
+                      onGarmentChange={(garment) => {
+                        if (garment === row.garment) return;
+                        measureAbortsRef.current.get(groupIndex)?.abort();
+                        measureAbortsRef.current.delete(groupIndex);
+                        setRow(groupIndex, {
+                          garment,
+                          ...(row.readNote === READING_MEASUREMENTS_NOTE ? { readNote: undefined } : {}),
+                        });
+                      }}
+                      onInputKeyDown={onInputKeyDown}
+                    />
                     <div className="photo-strip">
                       {group.files.map((file, photoIndex) => {
                         const spot = { group: groupIndex, photo: photoIndex };
@@ -592,88 +495,39 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
                                 style={turns.get(file) ? { transform: `rotate(${turns.get(file)! * 90}deg)` } : undefined}
                               />
                             ) : null}
-                            <div className="photo-thumb-num">{String(photoIndex + 1).padStart(2, "0")}</div>
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              className="photo-thumb-rotate"
-                              aria-label={`Rotate photo ${photoIndex + 1} right`}
-                              title="Rotate right"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                rotate(file, 90);
-                              }}
-                            >
-                              <RotateCwIcon className="size-2.5" aria-hidden="true" />
-                            </button>
-                            {canReorder ? (
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                className="photo-thumb-delete"
-                                aria-label={`Remove photo ${photoIndex + 1}`}
-                                title="Remove photo"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  removePhoto(spot);
-                                }}
-                              >
-                                <XIcon className="size-2.5" aria-hidden="true" />
-                              </button>
-                            ) : null}
+                            <PhotoThumbOverlay
+                              index={photoIndex}
+                              canRemove={canReorder}
+                              onRotate={() => rotate(file, 90)}
+                              onRemove={() => removePhoto(spot)}
+                            />
                           </div>
                         );
                       })}
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                      {garmentFields(row.garment).map((field) => {
-                        const isSuggested = row.suggested.includes(field.key);
-                        return (
-                          <FormField label={field.label} key={`${row.garment}-${field.key}`}>
-                            <Input
-                              size="sm"
-                              className={cn(isSuggested && "border-dashed border-info")}
-                              inputClassName={isSuggested ? "is-suggested" : undefined}
-                              type="number"
-                              step="0.25"
-                              min="0"
-                              inputMode="decimal"
-                              title={isSuggested ? "Read from the photos. Check it before creating." : undefined}
-                              value={row.measurements[field.key] || ""}
-                              onChange={(event) => setRow(groupIndex, {
-                                measurements: { ...row.measurements, [field.key]: event.target.value },
-                                suggested: row.suggested.filter((key) => key !== field.key),
-                              })}
-                              onKeyDown={onInputKeyDown}
-                            />
-                          </FormField>
-                        );
+                    <ReviewMeasurementsGrid
+                      garment={row.garment}
+                      measurements={row.measurements}
+                      suggested={row.suggested}
+                      suggestedTitle="Read from the photos. Check it before creating."
+                      onChange={(fieldKey, value) => setRow(groupIndex, {
+                        measurements: { ...row.measurements, [fieldKey]: value },
+                        suggested: row.suggested.filter((key) => key !== fieldKey),
                       })}
-                    </div>
-                    {row.sizeNote ? (
-                      <p
-                        id={`bulk-size-note-${groupIndex}`}
-                        className={cn(
-                          "m-0 text-2xs leading-snug",
-                          row.sizeReview ? "text-warning-foreground" : "text-muted-foreground",
-                        )}
-                      >
-                        {row.sizeNote}
-                      </p>
-                    ) : null}
-                    {row.readNote ? (
-                      <p className="m-0 text-2xs leading-snug text-muted-foreground">{row.readNote}</p>
-                    ) : null}
+                      onInputKeyDown={onInputKeyDown}
+                    />
+                    <ReviewRowNotes
+                      sizeNoteId={`bulk-size-note-${groupIndex}`}
+                      sizeNote={row.sizeNote}
+                      sizeReview={row.sizeReview}
+                      readNote={row.readNote}
+                    />
                   </li>
                 );
               })}
             </ul>
           </DialogPanel>
-          <p className="sr-only" role="status">
-            {announceSizes
-              ? `Size tags read. ${rows.filter((row) => row.sizeSuggested).length} filled, ${rows.filter((row) => row.sizeReview).length} to check.`
-              : ""}
-          </p>
+          <SizeReadAnnouncement announce={announceSizes} items={rows} />
           <DialogFooter className="grid grid-cols-2 gap-2 max-sm:px-4 max-sm:py-3 sm:flex sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
             <Button type="button" variant="ghost" className="max-sm:order-4 sm:me-auto" onClick={onCancel}>
               Cancel

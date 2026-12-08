@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from anteroom.services import model_usage
 
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
+from anteroom.providers.base import (
+    BaseProvider,
+    collect_stream_text,
+    iter_sse_json,
+    photo_analysis_messages,
+    stream_with_fallback,
+)
 
 import json
 import ssl
@@ -363,7 +369,7 @@ async def fetch_chatgpt_models(*, force: bool = False) -> list[str]:
     return list(slugs)
 
 
-class ChatGPTCodexProvider:
+class ChatGPTCodexProvider(BaseProvider):
     name = "chatgpt"
     base_url = OPENAI_BASE_URL
 
@@ -388,28 +394,19 @@ class ChatGPTCodexProvider:
         listing_rules: str = "",
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
-        system = PHOTO_ANALYSIS_SYSTEM
-        if notes:
-            system += f"\n\nUser notes: {notes}"
-        if listing_rules:
-            system += f"\n\nAdditional rules:\n{listing_rules}"
-
-        content_parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content_parts},
-        ]
+        messages = photo_analysis_messages(
+            await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+        )
         content = ""
         try:
             for attempt in range(2):
-                content = ""
                 try:
-                    async for chunk in self._stream(messages, self.vision_model):
-                        kind, piece = unpack_stream_item(chunk)
-                        if kind == "thinking":
-                            live_trace.emit("thinking", piece)
-                        else:
-                            content += piece
+                    content = await collect_stream_text(
+                        self._stream(messages, self.vision_model),
+                        unpack=unpack_stream_item,
+                        include_non_thinking=True,
+                        emit_thinking=True,
+                    )
                     break
                 except (httpx.TransportError, ssl.SSLError):
                     if attempt:
@@ -426,24 +423,15 @@ class ChatGPTCodexProvider:
             yield content
 
     async def chat(self, messages: list[dict], stream: bool = True):
-        if stream:
-            yielded = False
-            try:
-                async for content in self._stream(messages, model=self.listing_model):
-                    if content:
-                        yielded = True
-                        yield content
-            except Exception:
-                if yielded:
-                    raise
-                async for content in self._complete(messages, model=self.listing_model):
-                    yield content
-                return
-            if not yielded:
-                async for content in self._complete(messages, model=self.listing_model):
-                    yield content
+        if not stream:
+            async for content in self._complete(messages, model=self.listing_model):
+                yield content
             return
-        async for content in self._complete(messages, model=self.listing_model):
+        async for content in stream_with_fallback(
+            lambda: self._stream(messages, model=self.listing_model),
+            lambda: self._complete(messages, model=self.listing_model),
+            fallback_is_stream=True,
+        ):
             yield content
 
     async def structured_chat(self, messages: list[dict], schema: dict):
@@ -507,18 +495,7 @@ class ChatGPTCodexProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise RuntimeError(self._http_error(resp))
-                    async for line in resp.aiter_lines():
-                        if not line:
-                            continue
-                        data_str = line[5:].strip() if line.startswith("data:") else line.strip()
-                        if not data_str or data_str == "[DONE]":
-                            if data_str == "[DONE]":
-                                break
-                            continue
-                        try:
-                            payload = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
+                    async for payload in iter_sse_json(resp):
                         response = payload.get("response") or {}
                         call.usage(response.get("usage") or payload.get("usage"))
                         if payload.get("type") in {"response.failed", "response.incomplete", "response.refusal.done"}:
@@ -532,24 +509,19 @@ class ChatGPTCodexProvider:
 
     async def quick_chat(self, messages: list[dict]):
         """Use the model's lowest supported effort for mechanical JSON repair."""
-        text = ""
-        async for chunk in self._stream(messages, self.listing_model, reasoning_effort="none"):
-            kind, piece = unpack_stream_item(chunk)
-            if kind == "content":
-                text += piece
-        if not text:
-            raise RuntimeError("ChatGPT returned an empty repair response")
-        yield text
+        yield await collect_stream_text(
+            self._stream(messages, self.listing_model, reasoning_effort="none"),
+            unpack=unpack_stream_item,
+            empty_error="ChatGPT returned an empty repair response",
+        )
 
     async def _complete(self, messages: list[dict], model: str):
-        text = ""
-        async for chunk in self._stream(messages, model):
-            kind, piece = unpack_stream_item(chunk)
-            if kind != "thinking":
-                text += piece
-        if not text:
-            raise RuntimeError("ChatGPT returned an empty listing response")
-        yield text
+        yield await collect_stream_text(
+            self._stream(messages, model),
+            unpack=unpack_stream_item,
+            include_non_thinking=True,
+            empty_error="ChatGPT returned an empty listing response",
+        )
 
     async def web_search(self, messages: list[dict]) -> dict:
         """Run ``messages`` with the native web search tool: ``{"answer", "sources"}``."""
@@ -625,18 +597,7 @@ class ChatGPTCodexProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise RuntimeError(self._http_error(resp))
-                    async for line in resp.aiter_lines():
-                        if not line:
-                            continue
-                        data_str = line[5:].strip() if line.startswith("data:") else line.strip()
-                        if not data_str or data_str == "[DONE]":
-                            if data_str == "[DONE]":
-                                break
-                            continue
-                        try:
-                            payload = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
+                    async for payload in iter_sse_json(resp):
                         response = payload.get("response") or {}
                         call.usage(response.get("usage") or payload.get("usage"))
                         text = _responses_text(payload)
@@ -645,20 +606,3 @@ class ChatGPTCodexProvider:
                         items = _output_items(payload)
                         if items:
                             yield StreamChunk(json.dumps(items), "output")
-
-    def _parse_json_response(self, content: str) -> dict:
-        import re
-
-        try:
-            return {"evidence": json.loads(content)}
-        except json.JSONDecodeError:
-            pass
-
-        match = re.search(r"\{[\s\S]*\}", content)
-        if match:
-            try:
-                return {"evidence": json.loads(match.group())}
-            except json.JSONDecodeError:
-                pass
-
-        return {"evidence": {}, "raw": content}

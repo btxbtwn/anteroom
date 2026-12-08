@@ -679,37 +679,6 @@ class ValidationCasesTest(unittest.TestCase):
             result.errors,
         )
 
-    def test_etsy_category_optionals_are_filled_or_dna(self):
-        from anteroom.services.etsy_fields import ensure_etsy_category_optionals
-
-        listing = dict(VALID_LISTING)
-        listing["title"] = "Notations XL Floral Blouse Pink Regular"
-        listing["etsy_specifics"] = {
-            **VALID_LISTING["etsy_specifics"],
-            "when_made": "2010 - 2019 (Recently)",
-        }
-        self.assertTrue(ensure_etsy_category_optionals(listing))
-        etsy = listing["etsy_specifics"]
-        self.assertIn(etsy["clothingStyle"], {"Boho & hippie", "Minimalist"})
-        self.assertEqual(etsy["neckline"], "Crew")
-        self.assertEqual(etsy["closure"], "Pullover")
-        self.assertIn(etsy["fabricPattern"], {"Floral", "Solid"})
-        self.assertEqual(etsy["sleeveLength"], "Short sleeve")
-        # Rows that do not apply stay empty, never "Does Not Apply".
-        for key in ("holiday", "occasion", "graphic", "sustainability"):
-            self.assertNotIn(key, etsy)
-        result = validate_listing(listing, 5, selected_marketplaces=["etsy"])
-        optional_errors = [
-            err for err in result.errors
-            if str(err.get("field") or "").startswith("etsy_specifics.")
-            and err["field"] not in {
-                "etsy_specifics.who_made",
-                "etsy_specifics.what_is",
-                "etsy_specifics.when_made",
-            }
-        ]
-        self.assertFalse(optional_errors, optional_errors)
-
     def test_etsy_optional_rejects_dna_for_must_fill(self):
         listing = dict(VALID_LISTING)
         listing["etsy_specifics"] = {
@@ -1322,33 +1291,6 @@ console.log(JSON.stringify(result));
         result = json.loads(proc.stdout)
         self.assertFalse(result["previous"])
         self.assertTrue(result["current"])
-
-    def test_ask_chat_prompt_includes_field_context(self):
-        components = Path(__file__).resolve().parents[2] / "src" / "components"
-        fill_log = sorted(p for p in (components / "fillLog").glob("*.ts") if not p.name.endswith(".test.ts"))
-        panel = "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in [*fill_log,
-                         components / "ListingEditor.tsx", components / "CopyableLlmError.tsx"]
-        )
-        self.assertIn("function askChatGapsPrompt", panel)
-        self.assertIn("function askChatTargetCount", panel)
-        self.assertIn("Listing:", panel)
-        self.assertIn("Marketplace:", panel)
-        self.assertIn("Current value:", panel)
-        self.assertIn("Fill ${n} empty field", panel)
-        self.assertIn("askChatGapsPrompt", panel)
-        self.assertNotIn("Apply on Vendoo", panel)
-        self.assertNotIn("Set Vendoo category", panel)
-        self.assertIn("function leftoverGeneratedValue", panel)
-        self.assertIn("isAlreadySetEntry", panel)
-
-        self.assertNotIn("Ask chat to retry", panel)
-        # One bulk Ask-chat button under Update Vendoo (full draft schema), not a
-        # second listing-JSON-only copy in the Fields panel.
-        self.assertNotIn("Ask chat for fields generation could not resolve", panel)
-        self.assertIn("emptyFieldsButtonLabel", panel)
-
 
 
 if __name__ == "__main__":

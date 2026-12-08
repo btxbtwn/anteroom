@@ -24,14 +24,8 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.catalog import CategoryFieldSchema
 from anteroom.services.hosted_listing_contract import MARKETS
+from anteroom.services.mcp_schema import CONV_ID_SCHEMA, READ_ANNOTATIONS, prop, tool_def
 from anteroom.services.text_retrieval import rank_texts
-
-_READ_ANNOTATIONS = {
-    "readOnlyHint": True,
-    "destructiveHint": False,
-    "idempotentHint": True,
-    "openWorldHint": False,
-}
 
 NAMES = {"ebay": "eBay", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop", "etsy": "Etsy"}
 _CATEGORY_MARKETS: tuple[str, ...] = ("general", *sorted(MARKETS))
@@ -46,152 +40,109 @@ _FORM_SOURCES = {
 }
 _FORM_PLACEHOLDER = "_anteroom_form_refresh"
 
+_MARKET_PROP = prop("string", enum=sorted(MARKETS))
+
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "search_categories",
-        "title": "Search marketplace categories",
-        "description": (
-            "Find a marketplace's own categories by words (\"women's denim jacket\"). Returns each "
-            "category's path and id. Write a marketplace's id to direct_category_ids.<marketplace> "
-            "(create_draft_listing / edit_listing); for marketplace 'general' write the path to "
-            "category_path. Read-only."
-        ),
-        "annotations": _READ_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "marketplace": {"type": "string", "enum": list(_CATEGORY_MARKETS)},
-                "query": {"type": "string", "minLength": 1, "maxLength": 200},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
-            },
-            "required": ["marketplace", "query"],
-            "additionalProperties": False,
+    tool_def(
+        "search_categories",
+        "Search marketplace categories",
+        "Find a marketplace's own categories by words (\"women's denim jacket\"). Returns each "
+        "category's path and id. Write a marketplace's id to direct_category_ids.<marketplace> "
+        "(create_draft_listing / edit_listing); for marketplace 'general' write the path to "
+        "category_path. Read-only.",
+        {
+            "marketplace": prop("string", enum=_CATEGORY_MARKETS),
+            "query": prop("string", min_length=1, max_length=200),
+            "limit": prop("integer", minimum=1, maximum=50, default=10),
         },
-    },
-    {
-        "name": "get_category_attributes",
-        "title": "Get category fields",
-        "description": (
-            "List the fields a marketplace category asks for: path (where the value goes in "
-            "edit_listing fields; dots are nested keys), label, required, type, multi, and the allowed "
-            "values. Where an option has a value, save the value, not the label. Long lists are left "
-            "out with a hint to use search_attribute_options. eBay and Etsy return the category's item "
-            "specifics as Anteroom last read them; Poshmark, Mercari and Depop return every field their "
-            "form shows for that category. Read-only."
-        ),
-        "annotations": _READ_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "marketplace": {"type": "string", "enum": sorted(MARKETS)},
-                "category_id": {"type": "string", "description": "An id from search_categories for this marketplace."},
-            },
-            "required": ["marketplace", "category_id"],
-            "additionalProperties": False,
+        required=["marketplace", "query"],
+    ),
+    tool_def(
+        "get_category_attributes",
+        "Get category fields",
+        "List the fields a marketplace category asks for: path (where the value goes in "
+        "edit_listing fields; dots are nested keys), label, required, type, multi, and the allowed "
+        "values. Where an option has a value, save the value, not the label. Long lists are left "
+        "out with a hint to use search_attribute_options. eBay and Etsy return the category's item "
+        "specifics as Anteroom last read them; Poshmark, Mercari and Depop return every field their "
+        "form shows for that category. Read-only.",
+        {
+            "marketplace": _MARKET_PROP,
+            "category_id": prop("string", "An id from search_categories for this marketplace."),
         },
-    },
-    {
-        "name": "search_attribute_options",
-        "title": "Search allowed field values",
-        "description": (
-            "Search the values one field of a marketplace category accepts (brands, sizes, "
-            "materials…). field is a path or label from get_category_attributes. Without a query, "
-            "returns the first values in the marketplace's order. Read-only."
-        ),
-        "annotations": _READ_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "marketplace": {"type": "string", "enum": sorted(MARKETS)},
-                "category_id": {"type": "string"},
-                "field": {"type": "string", "maxLength": 300},
-                "query": {"type": "string", "maxLength": 200},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 25},
-            },
-            "required": ["marketplace", "category_id", "field"],
-            "additionalProperties": False,
+        required=["marketplace", "category_id"],
+    ),
+    tool_def(
+        "search_attribute_options",
+        "Search allowed field values",
+        "Search the values one field of a marketplace category accepts (brands, sizes, "
+        "materials…). field is a path or label from get_category_attributes. Without a query, "
+        "returns the first values in the marketplace's order. Read-only.",
+        {
+            "marketplace": _MARKET_PROP,
+            "category_id": prop("string"),
+            "field": prop("string", max_length=300),
+            "query": prop("string", max_length=200),
+            "limit": prop("integer", minimum=1, maximum=200, default=25),
         },
-    },
-    {
-        "name": "get_marketplace_form",
-        "title": "Get a listing's marketplace form",
-        "description": (
-            "Read the fields and current values one marketplace's form shows for a listing in the "
-            "Anteroom editor, with which are required and what each accepts. Says where the form came "
-            "from and when its fields were read. By default uses saved data. Set refresh=true and supply "
-            "expected_revision_id to read the current choices on that marketplace, including Mercari "
-            "prepaid quotes for the saved package. Uses the seller's marketplace connection when needed. "
-            "Never saves a listing revision or changes a marketplace listing."
-        ),
-        "annotations": {**_READ_ANNOTATIONS, "openWorldHint": True},
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplace": {"type": "string", "enum": sorted(MARKETS)},
-                "refresh": {"type": "boolean", "default": False},
-                "expected_revision_id": {"type": "string", "description": "Current revision ID from get_listing, required for refresh."},
-                "field": {"type": "string", "description": "With refresh, return choices for this field path or label."},
-                "query": {"type": "string", "description": "Filter a refreshed field's choices by label."},
-            },
-            "required": ["conversation_id", "marketplace"],
-            "additionalProperties": False,
+        required=["marketplace", "category_id", "field"],
+    ),
+    tool_def(
+        "get_marketplace_form",
+        "Get a listing's marketplace form",
+        "Read the fields and current values one marketplace's form shows for a listing in the "
+        "Anteroom editor, with which are required and what each accepts. Says where the form came "
+        "from and when its fields were read. By default uses saved data. Set refresh=true and supply "
+        "expected_revision_id to read the current choices on that marketplace, including Mercari "
+        "prepaid quotes for the saved package. Uses the seller's marketplace connection when needed. "
+        "Never saves a listing revision or changes a marketplace listing.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "marketplace": _MARKET_PROP,
+            "refresh": prop("boolean", default=False),
+            "expected_revision_id": prop("string", "Current revision ID from get_listing, required for refresh."),
+            "field": prop("string", "With refresh, return choices for this field path or label."),
+            "query": prop("string", "Filter a refreshed field's choices by label."),
         },
-    },
-    {
-        "name": "reload_marketplace_form",
-        "title": "Reload a listing's marketplace form",
-        "description": (
-            "Read one marketplace's current form for a listing and save it to the listing, exactly like "
-            "Reload choices in the Anteroom editor. Use it when a listing's validation says \"Reload its "
-            "fields before listing\" after its category, weight or another choice changed. Pass "
-            "expected_revision_id from get_listing; refused if the listing changed since. Returns the new "
-            "revision_id and what that marketplace's form still needs. Saves only Anteroom's listing: never "
-            "publishes, saves a marketplace draft or changes a live listing."
-        ),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplace": {"type": "string", "enum": sorted(MARKETS)},
-                "expected_revision_id": {"type": "string", "description": "current_revision_id from get_listing."},
-            },
-            "required": ["conversation_id", "marketplace", "expected_revision_id"],
-            "additionalProperties": False,
+        required=["conversation_id", "marketplace"],
+        annotations={**READ_ANNOTATIONS, "openWorldHint": True},
+    ),
+    tool_def(
+        "reload_marketplace_form",
+        "Reload a listing's marketplace form",
+        "Read one marketplace's current form for a listing and save it to the listing, exactly like "
+        "Reload choices in the Anteroom editor. Use it when a listing's validation says \"Reload its "
+        "fields before listing\" after its category, weight or another choice changed. Pass "
+        "expected_revision_id from get_listing; refused if the listing changed since. Returns the new "
+        "revision_id and what that marketplace's form still needs. Saves only Anteroom's listing: never "
+        "publishes, saves a marketplace draft or changes a live listing.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "marketplace": _MARKET_PROP,
+            "expected_revision_id": prop("string", "current_revision_id from get_listing."),
         },
-    },
-    {
-        "name": "get_auto_relist_status",
-        "title": "Preview Auto-Relist readiness",
-        "description": (
-            "Read Auto-Relist and eBay Auto-Recreate rules and preview due candidates from Anteroom's "
-            "records. Shows the remaining cap, proposed prices, pending attempts, retry backoff, and known "
-            "listing requirements. Does not run relists, reconcile attempts, or verify live connections."
-        ),
-        "annotations": _READ_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "marketplace": {"type": "string", "enum": ["poshmark", "ebay", "mercari", "depop"]},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25,
-                          "description": "Maximum candidate details to include per marketplace."},
-            },
-            "additionalProperties": False,
+        required=["conversation_id", "marketplace", "expected_revision_id"],
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
+    tool_def(
+        "get_auto_relist_status",
+        "Preview Auto-Relist readiness",
+        "Read Auto-Relist and eBay Auto-Recreate rules and preview due candidates from Anteroom's "
+        "records. Shows the remaining cap, proposed prices, pending attempts, retry backoff, and known "
+        "listing requirements. Does not run relists, reconcile attempts, or verify live connections.",
+        {
+            "marketplace": prop("string", enum=["poshmark", "ebay", "mercari", "depop"]),
+            "limit": prop("integer", "Maximum candidate details to include per marketplace.", minimum=1, maximum=100, default=25),
         },
-    },
-    {
-        "name": "get_account_settings",
-        "title": "Get account settings",
-        "description": (
-            "Read the seller's region, currency and eBay site, which marketplaces Anteroom offers in "
-            "that region, and each marketplace's publishing connection and any separate Cloud session. "
-            "Check Chrome sign-in in Settings → Connections. Never returns tokens, cookies or account names. "
-            "Read-only."
-        ),
-        "annotations": _READ_ANNOTATIONS,
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
+    ),
+    tool_def(
+        "get_account_settings",
+        "Get account settings",
+        "Read the seller's region, currency and eBay site, which marketplaces Anteroom offers in "
+        "that region, and each marketplace's publishing connection and any separate Cloud session. "
+        "Check Chrome sign-in in Settings → Connections. Never returns tokens, cookies or account names. "
+        "Read-only.",
+    ),
 ]
 
 # Reloading a form saves it to the listing, so it needs the same access as edit_listing.

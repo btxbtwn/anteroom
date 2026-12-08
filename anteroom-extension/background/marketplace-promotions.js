@@ -25,28 +25,11 @@ function promotionKey(actionId) {
   return `${PROMOTION_JOURNAL_PREFIX}${actionId}`;
 }
 
-function promotionEntrySettled(entry) {
-  return Boolean(entry?.finished && (entry.result?.ok === true || entry.result?.safe_to_retry === true));
-}
-
-async function prunePromotionJournal(keepKey) {
-  await pruneStorageJournal(PROMOTION_JOURNAL_PREFIX, {
+async function savePromotionJournal(key, entry) {
+  await saveStorageJournal(PROMOTION_JOURNAL_PREFIX, key, entry, {
     maxSettled: PROMOTION_JOURNAL_LIMIT,
     ttlMs: PROMOTION_JOURNAL_TTL_MS,
-    keepKey,
-    isSettled: promotionEntrySettled,
   });
-}
-
-async function savePromotionJournal(key, entry) {
-  try {
-    await chrome.storage.local.set({ [key]: entry });
-  } catch (error) {
-    if (error?.name !== 'QuotaExceededError' && !/quota/i.test(String(error?.message || error))) throw error;
-    await prunePromotionJournal(key);
-    await chrome.storage.local.set({ [key]: entry });
-  }
-  await prunePromotionJournal(key);
 }
 
 // Result checks and the original polling call can finish concurrently. Keep a
@@ -63,11 +46,6 @@ async function settlePromotionJournal(key, result) {
   promotionSettlements.set(key, pending);
   try { return await pending; }
   finally { if (promotionSettlements.get(key) === pending) promotionSettlements.delete(key); }
-}
-
-function poshmarkCents(amount) {
-  const value = Number(amount?.val ?? amount);
-  return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
 }
 
 async function poshmarkOwnPost(client, account, id) {
@@ -94,11 +72,6 @@ async function poshmarkOfferRules(deadline) {
     throw marketplaceError('Poshmark’s offer-to-likers rules changed. Anteroom needs an update before sending offers.', { code: 'schema_drift' });
   }
   return { minimum, maximum };
-}
-
-// Whole dollars, as Poshmark's own offer form computes them.
-function poshmarkOfferCents(priceCents, percent) {
-  return Math.floor((priceCents / 100) * (100 - percent) / 100) * 100;
 }
 
 async function poshmarkOfferShipping(client, account, id, offerCents) {
@@ -548,8 +521,6 @@ function promotionRefusal(error) {
   // A write whose answer was lost is uncertain; everything else is a refusal.
   return marketplaceFailure(error, error?.code !== 'uncertain' && error?.rejected !== false);
 }
-
-const INACTIVE_OFFER_STATUSES = new Set(['declined', 'expired', 'cancelled', 'canceled', 'accepted', 'completed', 'rejected']);
 
 async function checkMarketplacePromotion(payload) {
   const entry = MARKETPLACE_PROMOTIONS[payload?.marketplace];

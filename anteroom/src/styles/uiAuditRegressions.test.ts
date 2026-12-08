@@ -18,13 +18,6 @@ describe("UI audit CSS regressions", () => {
     expect(controlsCss).toMatch(/@media\s*\(forced-colors:\s*active\)[\s\S]*input\[type="checkbox"\]:not\(\[data-slot\]\):checked::after[\s\S]*background-color:\s*HighlightText/);
   });
 
-  it("keeps mobile confirm dialog footer buttons at a 44px minimum touch target", async () => {
-    const overlaysCss = await readCss("./overlays.css");
-    const mobileBlock = overlaysCss.slice(overlaysCss.indexOf("@media (max-width: 900px)"));
-    expect(mobileBlock).toMatch(/\.confirm-dialog-footer\s+\.btn\s*\{[\s\S]*?min-height:\s*44px/);
-    expect(mobileBlock).not.toMatch(/\.confirm-dialog-footer\s+\.btn\s*\{[\s\S]*?min-height:\s*32px/);
-  });
-
   it("scrolls hosted auth pages vertically and colors auth alerts with destructive foreground", async () => {
     const workspaceCss = await readCss("../cloud/workspace.css");
     expect(workspaceCss).toMatch(/\.cloud-auth\{[^}]*height:100%[^}]*overflow-y:auto/);
