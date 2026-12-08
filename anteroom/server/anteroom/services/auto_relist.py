@@ -49,7 +49,9 @@ from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
     mercari_whole_dollars,
     poshmark_fractional_price_error,
+    poshmark_smart_minimum,
 )
+from anteroom.services.listing_result import ListingProblem
 from anteroom.services.marketplace_delist import listings_for
 from anteroom.services.marketplace_identity import listing_id as extract_listing_id
 from anteroom.services.seller_overrides import (
@@ -1759,22 +1761,35 @@ def _prepare_price_revision(
     is live on keeps the price it had: one that would move with General is held
     where it was.
     """
-    if new_price is None or current_revision_id is None:
+    if current_revision_id is None:
         return current_revision_id
     rev = db.get(ListingRevision, current_revision_id)
     if rev is None or not isinstance(rev.listing_json, dict):
         return current_revision_id
     current_val = price_for(rev.listing_json, marketplace)
-    if current_val is not None and round(float(current_val), 2) == round(new_price, 2):
+    updated = rev.listing_json
+    if new_price is not None and (current_val is None or round(float(current_val), 2) != round(new_price, 2)):
+        live_elsewhere = {
+            market for (market,) in db.query(MarketplaceListing.marketplace).filter(
+                MarketplaceListing.conversation_id == conv_id,
+                MarketplaceListing.marketplace != marketplace,
+                MarketplaceListing.state.in_(LIVE_STATES),
+            )
+        }
+        updated = _general_with_relist_price(updated, marketplace, new_price, live_elsewhere)
+    if marketplace == "poshmark":
+        from anteroom.services import direct_preflight
+
+        conv = db.get(Conversation, conv_id)
+        if conv is None:
+            return None
+        snapshot = direct_preflight.prepare(db, conv, updated, marketplace)
+        specifics = snapshot.get("poshmark_specifics")
+        smart = specifics.get("smartSell") if isinstance(specifics, dict) else None
+        if isinstance(smart, dict) and smart.get("enabled") is True and poshmark_smart_minimum(snapshot) == 0:
+            raise ListingProblem("Enter a positive Lowest Price for Poshmark Smart Sell, or turn Smart Sell off.")
+    if updated is rev.listing_json:
         return current_revision_id
-    live_elsewhere = {
-        market for (market,) in db.query(MarketplaceListing.marketplace).filter(
-            MarketplaceListing.conversation_id == conv_id,
-            MarketplaceListing.marketplace != marketplace,
-            MarketplaceListing.state.in_(LIVE_STATES),
-        )
-    }
-    updated = _general_with_relist_price(rev.listing_json, marketplace, new_price, live_elsewhere)
     saved = listing_persistence.save_revision(
         db,
         conv_id,
@@ -2380,7 +2395,6 @@ def _reserve_relist_attempt(
         preflight_error = readiness_error or price_error
         if marketplace == "ebay" and not preflight_error:
             from anteroom.services.ebay_listing_promotion import selection
-            from anteroom.services.listing_result import ListingProblem
 
             saved = db.get(ListingRevision, current_revision_id) if current_revision_id else None
             if saved is not None:
@@ -2388,9 +2402,12 @@ def _reserve_relist_attempt(
                     selection(saved.listing_json)
                 except ListingProblem as exc:
                     preflight_error = str(exc)
-        revision_id = None if preflight_error else _prepare_price_revision(
-            db, conv_id, marketplace, new_price, current_revision_id,
-        )
+        revision_id = None
+        if not preflight_error:
+            try:
+                revision_id = _prepare_price_revision(db, conv_id, marketplace, new_price, current_revision_id)
+            except ListingProblem as exc:
+                preflight_error = str(exc)
         if not revision_id:
             _clear_scheduled_slot(db, conv_id, marketplace)
             outcome = _record_log(

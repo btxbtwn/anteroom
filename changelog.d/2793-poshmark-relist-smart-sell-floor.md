@@ -1,0 +1,1 @@
+- Poshmark Auto-Relist keeps your live listing up if Smart Sell is enabled and the replacement has no positive Lowest Price.
