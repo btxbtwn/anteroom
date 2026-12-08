@@ -141,12 +141,17 @@ async def run_reconnect_catchup(
             except Exception:  # noqa: BLE001
                 log.exception("Reconnect scheduled draft publish sweep failed")
 
-            # 5. Opt-in unattended Auto-Relist rules that waited for Chrome.
+            # 5. Opt-in unattended Auto-Relist rules (and pre-dispatch Chrome-interrupted
+            # replacement publishes) that waited for Chrome.
             try:
                 if not process_handoff.draining() and await in_worker_session(_has_due_auto_relist, moment):
                     with process_handoff.marketplace_work():
                         await auto_relist.run_auto_relist(
-                            now=moment, scheduled=True, ignore_throttle=True, time_budget=RELIST_PASS_BUDGET,
+                            now=moment,
+                            scheduled=True,
+                            ignore_throttle=True,
+                            chrome_reconnected=True,
+                            time_budget=RELIST_PASS_BUDGET,
                         )
             except asyncio.CancelledError:
                 raise
@@ -162,10 +167,17 @@ async def run_reconnect_catchup(
             except Exception:  # noqa: BLE001
                 log.exception("Reconnect Chrome sale check failed")
 
-        # 7. Due seller-enabled promotion automation rounds.
+        # 7. Backfill recent likes for automatic offers, then resume due or
+        # Chrome-interrupted seller-enabled promotion automation rounds.
         if can_promote and not process_handoff.draining():
             try:
-                await promotion_automations.tick(skip_cloud=hosted)
+                await promotion_automations.check_new_likes(skip_cloud=hosted)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("Reconnect recent-like offer backfill failed")
+            try:
+                await promotion_automations.tick(skip_cloud=hosted, chrome_reconnected=True)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001

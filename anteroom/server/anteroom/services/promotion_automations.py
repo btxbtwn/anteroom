@@ -814,7 +814,10 @@ def _mark_send_skipped(db: Session, send_id: str, exc: PromotionError) -> str:
     send = db.get(ListingPromotion, send_id)
     if send is None:
         return scrub(str(exc)) or "The marketplace did not answer."
-    send.state, send.note = "skipped", str(exc)[:300]
+    # A pre-dispatch Chrome disconnect must be recorded as ``failed`` (with ``sent_at=None``)
+    # so like-feed backfills and offer scans retry the listing once Chrome reconnects.
+    send.state = "failed" if exc.code == "chrome" else "skipped"
+    send.note = str(exc)[:300]
     with quiet_changes(db):
         db.commit()
     return _skip_reason(exc, send)
@@ -1063,7 +1066,7 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                 reason = await in_worker_session(_mark_send_skipped, send_id, exc)
                 if exc.code in ("busy", "paused", "chrome"):
                     stop_note = "Stopped: another job needed Chrome." if exc.code == "busy" else str(exc)
-                    counts["skipped"] += 1
+                    counts["failed" if exc.code == "chrome" else "skipped"] += 1
                     break
                 counts["skipped"] += 1
                 reasons[reason] += 1
@@ -1181,22 +1184,58 @@ def _pause(db: Session, row: PromotionAutomation, reason: str, *, signed_out: bo
     return note
 
 
+def _is_chrome_disconnect_note(note: str | None) -> bool:
+    if not note:
+        return False
+    from anteroom.services.hosted_browser_relay import CHROME_DISCONNECTED
+
+    text = str(note).strip()
+    return text.startswith("Connect Chrome first.") or text.startswith(CHROME_DISCONNECTED)
+
+
+def _chrome_interrupted_automation_ids(db: Session, candidates: list[PromotionAutomation]) -> set[str]:
+    """Enabled rules whose latest finished round stopped because Chrome was disconnected."""
+    candidate_ids = [row.id for row in candidates]
+    if not candidate_ids:
+        return set()
+    latest_by_rule: dict[str, tuple[datetime | None, str | None]] = {}
+    for automation_id, finished_at, note in (
+        db.query(PromotionRun.automation_id, PromotionRun.finished_at, PromotionRun.note)
+        .filter(PromotionRun.automation_id.in_(candidate_ids))
+        .order_by(PromotionRun.started_at.desc(), PromotionRun.id.desc())
+        .all()
+    ):
+        latest_by_rule.setdefault(automation_id, (finished_at, note))
+    return {
+        automation_id
+        for automation_id, (finished_at, note) in latest_by_rule.items()
+        if finished_at is not None and _is_chrome_disconnect_note(note)
+    }
+
+
 def _due_automations(
     db: Session,
     moment: datetime,
     *,
     marketplaces: tuple[str, ...] | None = None,
     skip_cloud: bool = False,
+    chrome_reconnected: bool = False,
 ) -> list[tuple[str, datetime, str, str]]:
     from anteroom.services import cloud_sessions
     query = db.query(PromotionAutomation).filter(
-        PromotionAutomation.enabled.is_(True), PromotionAutomation.next_run_at <= moment,
+        PromotionAutomation.enabled.is_(True),
+        PromotionAutomation.next_run_at.is_not(None) if chrome_reconnected else PromotionAutomation.next_run_at <= moment,
     )
     if marketplaces is not None:
         query = query.filter(PromotionAutomation.marketplace.in_(marketplaces))
     rows = query.order_by(PromotionAutomation.next_run_at).all()
     if skip_cloud:
         rows = [row for row in rows if not cloud_sessions.has_active_write_session(row.marketplace, db)]
+    if chrome_reconnected:
+        due_now = [row for row in rows if row.next_run_at is not None and row.next_run_at <= moment]
+        future = [row for row in rows if row.next_run_at is not None and row.next_run_at > moment]
+        interrupted_ids = _chrome_interrupted_automation_ids(db, future)
+        rows = due_now + [row for row in future if row.id in interrupted_ids]
     return [(row.id, row.next_run_at, row.marketplace, row.action) for row in rows if row.next_run_at is not None]
 
 
@@ -1211,11 +1250,18 @@ async def tick(
     marketplaces: tuple[str, ...] | None = None,
     skip_cloud: bool = False,
     listed_index: ListedIndex | None = None,
+    chrome_reconnected: bool = False,
 ) -> int:
     """Run every due automation, one at a time. A busy slot waits for the next tick."""
     moment = now or _now()
     due = await in_worker_session(
-        lambda db: _due_automations(db, moment, marketplaces=marketplaces, skip_cloud=skip_cloud)
+        lambda db: _due_automations(
+            db,
+            moment,
+            marketplaces=marketplaces,
+            skip_cloud=skip_cloud,
+            chrome_reconnected=chrome_reconnected,
+        )
     )
     lane = "cloud" if marketplaces is not None else "chrome" if skip_cloud else "desktop"
     history = tick_history(lane)

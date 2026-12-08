@@ -21,7 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import case, func, or_, select, text
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
@@ -1970,7 +1970,8 @@ def _reconcile_pending_relists(
             changed = True
             continue
         reason_text = str(row.reason or "")
-        aged_out = row.created_at <= moment - PENDING_NO_JOB_GRACE
+        pending_since = _resumed_at_from_reason(reason_text) or row.created_at
+        aged_out = pending_since <= moment - PENDING_NO_JOB_GRACE
         deleting = reason_text.startswith(PENDING_STAGE_DELETING)
         receipt = _delete_receipt(db, row) if deleting else None
         verification = (receipt or {}).get("verification")
@@ -2481,6 +2482,205 @@ def _update_attempt_stage(
     db.commit()
 
 
+CHROME_RELIST_RESUME_WINDOW = timedelta(days=7)
+_RESUMED_AT_MARKER = "resumed_at="
+
+
+def _resumed_at_from_reason(reason: str | None) -> datetime | None:
+    """Parse ``resumed_at=<iso>`` from a claimed reconnect-resume reason, or None."""
+    if not reason or _RESUMED_AT_MARKER not in reason:
+        return None
+    for part in str(reason).split("|"):
+        segment = part.strip()
+        if segment.startswith(_RESUMED_AT_MARKER):
+            raw = segment[len(_RESUMED_AT_MARKER):].strip()
+            try:
+                return _as_naive_utc(datetime.fromisoformat(raw))
+            except ValueError:
+                return None
+    return None
+
+
+def _is_chrome_disconnect_relist_reason(reason: str | None) -> bool:
+    if not reason:
+        return False
+    from anteroom.services.extension_connection import is_chrome_disconnected_refusal
+    from anteroom.services.hosted_browser_relay import CHROME_DISCONNECTED
+
+    text_val = str(reason).strip()
+    if "Update Anteroom Bridge" in text_val:
+        return False
+    return (
+        is_chrome_disconnected_refusal(text_val)
+        or text_val.endswith("Connect Chrome first.")
+        or text_val.endswith(CHROME_DISCONNECTED)
+    )
+
+
+def _load_chrome_interrupted_relist_resumes(
+    db: Session,
+    moment: datetime,
+    marketplace: str | None = None,
+    *,
+    check_chrome: bool = False,
+) -> list[dict[str, Any]]:
+    """Claim recent ``down_needs_relist`` attempts whose replacement publish never dispatched due to Chrome disconnect."""
+    query = db.query(MarketplaceRelistRule).filter(MarketplaceRelistRule.enabled.is_(True))
+    if marketplace:
+        market_norm = str(marketplace).strip().lower()
+        if market_norm not in RELIST_MARKETPLACES:
+            raise AutoRelistError("Auto-relist supports Poshmark, eBay, Mercari, and Depop.")
+        query = query.filter(MarketplaceRelistRule.marketplace == market_norm)
+    rules = {rule.marketplace: rule for rule in query.all()}
+    if not rules:
+        return []
+    eligible_markets = [
+        market for market in rules
+        if not (check_chrome and _executor_refusal(db, market) is not None)
+    ]
+    if not eligible_markets:
+        return []
+
+    cutoff = moment - CHROME_RELIST_RESUME_WINDOW
+    candidates = (
+        db.query(MarketplaceRelistLog)
+        .filter(
+            MarketplaceRelistLog.marketplace.in_(eligible_markets),
+            MarketplaceRelistLog.status == "down_needs_relist",
+            MarketplaceRelistLog.native_job_id.is_(None),
+            MarketplaceRelistLog.created_at >= cutoff,
+        )
+        .order_by(MarketplaceRelistLog.created_at.desc(), MarketplaceRelistLog.id.desc())
+        .all()
+    )
+    if not candidates:
+        return []
+
+    # Only consider the newest log row for each (conversation_id, marketplace) pair.
+    seen_pairs: set[tuple[str, str]] = set()
+    latest_candidates: list[MarketplaceRelistLog] = []
+    for row in candidates:
+        pair = (row.conversation_id, row.marketplace)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        if not _is_chrome_disconnect_relist_reason(row.reason):
+            continue
+        newer = (
+            db.query(MarketplaceRelistLog.id)
+            .filter(
+                MarketplaceRelistLog.conversation_id == row.conversation_id,
+                MarketplaceRelistLog.marketplace == row.marketplace,
+                or_(
+                    MarketplaceRelistLog.created_at > row.created_at,
+                    (MarketplaceRelistLog.created_at == row.created_at) & (MarketplaceRelistLog.id > row.id),
+                ),
+            )
+            .first()
+        )
+        if newer is not None:
+            continue
+        latest_candidates.append(row)
+
+    if not latest_candidates:
+        return []
+
+    conv_ids = list({row.conversation_id for row in latest_candidates})
+    sold_convs = {
+        sold_id
+        for (sold_id,) in db.query(MarketplaceSale.conversation_id)
+        .filter(
+            MarketplaceSale.conversation_id.in_(conv_ids),
+            MarketplaceSale.order_status.in_((*PAID_STATUSES, "cancellation_pending")),
+        )
+        .all()
+        if sold_id is not None
+    }
+    convs = {
+        conv.id: conv
+        for conv in db.query(Conversation).filter(Conversation.id.in_(conv_ids)).all()
+    }
+    listings = {
+        row.conversation_id: row
+        for row in db.query(Listing).filter(Listing.conversation_id.in_(conv_ids)).all()
+    }
+    ml_state_by_pair = {
+        (conv_id, market): state
+        for conv_id, market, state in db.query(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+        )
+        .filter(
+            MarketplaceListing.conversation_id.in_(conv_ids),
+            MarketplaceListing.marketplace.in_(eligible_markets),
+        )
+        .all()
+    }
+
+    claimed: list[dict[str, Any]] = []
+    for row in latest_candidates:
+        conv = convs.get(row.conversation_id)
+        if conv is None or conv.status == "sold" or row.conversation_id in sold_convs:
+            continue
+        listing = listings.get(row.conversation_id)
+        if (
+            listing is None
+            or not listing.current_revision_id
+            or not row.price_revision_id
+            or listing.current_revision_id != row.price_revision_id
+        ):
+            continue
+        ml_state = ml_state_by_pair.get((row.conversation_id, row.marketplace))
+        if ml_state is not None and (ml_state in LIVE_STATES or ml_state in UNSETTLED_STATES):
+            continue
+        original_reason = row.reason
+        result = db.execute(
+            update(MarketplaceRelistLog)
+            .execution_options(synchronize_session=False)
+            .where(
+                MarketplaceRelistLog.id == row.id,
+                MarketplaceRelistLog.status == "down_needs_relist",
+                MarketplaceRelistLog.native_job_id.is_(None),
+            )
+            .values(
+                status="relist_pending",
+                reason=f"{PENDING_STAGE_PUBLISHING} | {_RESUMED_AT_MARKER}{moment.isoformat()} | Resuming replacement listing after Chrome reconnect.",
+            )
+        )
+        if getattr(result, "rowcount", 0) != 1:
+            continue
+        claimed.append({
+            "attempt_id": row.id,
+            "conversation_id": row.conversation_id,
+            "marketplace": row.marketplace,
+            "old_listing_id": row.old_listing_id,
+            "old_price": row.old_price,
+            "new_price": row.new_price,
+            "rule_id": rules[row.marketplace].id,
+            "revision_id": row.price_revision_id,
+            "original_reason": original_reason,
+        })
+    if claimed:
+        db.commit()
+    return claimed
+
+
+def _restore_deferred_chrome_resume(db: Session, attempt_id: str, original_reason: str | None) -> None:
+    """Put a claimed resume back to ``down_needs_relist`` if shutdown or a blocker stopped it before dispatch."""
+    db.execute(
+        update(MarketplaceRelistLog)
+        .execution_options(synchronize_session=False)
+        .where(
+            MarketplaceRelistLog.id == attempt_id,
+            MarketplaceRelistLog.status == "relist_pending",
+            MarketplaceRelistLog.native_job_id.is_(None),
+        )
+        .values(status="down_needs_relist", reason=original_reason)
+    )
+    db.commit()
+
+
 async def run_auto_relist(
     *,
     now: datetime | None = None,
@@ -2489,6 +2689,7 @@ async def run_auto_relist(
     scheduled: bool = False,
     respect_backoff: bool = True,
     ignore_throttle: bool = False,
+    chrome_reconnected: bool = False,
     delister=None,
     lister=None,
     time_budget: timedelta | None = None,
@@ -2505,6 +2706,8 @@ async def run_auto_relist(
         raise AutoRelistError(sandbox.LISTING_DETAIL, 403)
     moment = _as_naive_utc(now) or _now()
     check_chrome = scheduled and delister is None and not dry_run
+    # Reconcile pending rows and build the regular plan BEFORE claiming reconnect resumes
+    # so freshly claimed resumes are never reconciled in the same pass before dispatch.
     plan = await in_worker_session(
         lambda db: _load_enabled_rules_and_candidates(
             db,
@@ -2517,7 +2720,14 @@ async def run_auto_relist(
             ignore_throttle=ignore_throttle,
         )
     )
-    if not plan:
+    chrome_resumes: list[dict[str, Any]] = []
+    if scheduled and not dry_run and chrome_reconnected:
+        chrome_resumes = await in_worker_session(
+            lambda db: _load_chrome_interrupted_relist_resumes(
+                db, moment, marketplace, check_chrome=check_chrome,
+            )
+        )
+    if not plan and not chrome_resumes:
         return []
     if dry_run:
         return [
@@ -2581,11 +2791,19 @@ async def run_auto_relist(
         }
 
     async def _run_list(
-        conv_id: str, marketplace: str, revision_id: str, attempt_id: str, rule_id: str
+        conv_id: str,
+        marketplace: str,
+        revision_id: str,
+        attempt_id: str,
+        rule_id: str,
+        *,
+        on_dispatch=None,
     ) -> dict[str, Any]:
         if lister is not None:
             if not await in_worker_session(_rule_enabled, rule_id):
                 return {"ok": False, "skipped": True, "error": RULE_DISABLED_AFTER_DELETE}
+            if on_dispatch is not None:
+                on_dispatch(True)
             return await lister(conv_id, marketplace, revision_id)
         from anteroom.services.automation_actions import IDLE_TIMEOUT_S, _turn, _wait_until_free, wait_for_native_result
         from anteroom.services.native_marketplaces import BUSY, ListRequest, NativeMarketplaceError, list_now
@@ -2598,6 +2816,8 @@ async def run_auto_relist(
                     if not await in_worker_session(_rule_enabled, rule_id):
                         return {"ok": False, "skipped": True, "error": RULE_DISABLED_AFTER_DELETE}
                     try:
+                        if on_dispatch is not None:
+                            on_dispatch(True)
                         res = await list_now(
                             conv_id,
                             cast(Any, marketplace),
@@ -2608,8 +2828,17 @@ async def run_auto_relist(
                         if exc.reason == "relist_rule_disabled":
                             return {"ok": False, "skipped": True, "error": RULE_DISABLED_AFTER_DELETE}
                         if exc.reason != BUSY:
-                            return {"ok": False, "error": str(exc)}
+                            from anteroom.services.extension_connection import is_chrome_disconnected_refusal
+
+                            return {
+                                "ok": False,
+                                "error": str(exc),
+                                "error_code": exc.reason,
+                                "pre_dispatch_chrome": exc.reason == "chrome_unavailable" and is_chrome_disconnected_refusal(str(exc)),
+                            }
                         # The job gate refused before any marketplace write.
+                        if on_dispatch is not None:
+                            on_dispatch(False)
                         await asyncio.sleep(0.5)
                     else:
                         break
@@ -2648,6 +2877,94 @@ async def run_auto_relist(
     blocked_markets: set[str] = set()
     discarded_pre_dispatch = False
     started = clock.monotonic()
+
+    # Resume any recent mid-relist replacement publishes that stopped pre-dispatch on Chrome disconnect.
+    remaining_resumes = list(chrome_resumes)
+    active_pre_dispatch: dict[str, Any] | None = None
+    try:
+        for resume_idx, resume_entry in enumerate(chrome_resumes):
+            remaining_resumes.pop(0)
+            market = resume_entry["marketplace"]
+            if (
+                process_handoff.draining()
+                or market in blocked_markets
+                or (time_budget is not None and resume_idx and clock.monotonic() - started >= time_budget.total_seconds())
+            ):
+                await in_worker_session(
+                    _restore_deferred_chrome_resume,
+                    resume_entry["attempt_id"],
+                    resume_entry.get("original_reason"),
+                )
+                continue
+            conv_id = resume_entry["conversation_id"]
+            attempt_id = resume_entry["attempt_id"]
+            active_pre_dispatch = resume_entry
+
+            def _mark_dispatched(dispatched: bool, entry: dict[str, Any] = resume_entry) -> None:
+                nonlocal active_pre_dispatch
+                active_pre_dispatch = None if dispatched else entry
+
+            list_res = await _run_list(
+                conv_id,
+                market,
+                resume_entry["revision_id"],
+                attempt_id,
+                resume_entry["rule_id"],
+                on_dispatch=_mark_dispatched,
+            )
+            active_pre_dispatch = None
+            new_id_val = list_res.get("listing_id") or extract_listing_id(market, list_res.get("listing_url"))
+            if not list_res.get("ok") or not new_id_val:
+                blocked_markets.add(market)
+                error_msg = str(list_res.get("error") or "Old listing was delisted, but relist did not confirm.")
+                if list_res.get("skipped"):
+                    status = "skipped_rule_disabled"
+                elif list_res.get("timed_out"):
+                    status = "relist_pending"
+                else:
+                    status = "down_needs_relist"
+                    if market == "mercari":
+                        error_msg = _mercari_recovery_reason(error_msg)
+                outcomes.append(await in_worker_session(_record_log_payload, {
+                    "attempt_id": attempt_id,
+                    "conv_id": conv_id,
+                    "marketplace": market,
+                    "old_listing_id": resume_entry["old_listing_id"],
+                    "new_listing_id": None,
+                    "old_price": resume_entry["old_price"],
+                    "new_price": resume_entry["new_price"],
+                    "status": status,
+                    "native_job_id": list_res.get("native_job_id"),
+                    "reason": error_msg,
+                    "moment": moment if now is not None else _now(),
+                }))
+                continue
+            outcomes.append(await in_worker_session(_record_log_payload, {
+                "attempt_id": attempt_id,
+                "conv_id": conv_id,
+                "marketplace": market,
+                "old_listing_id": resume_entry["old_listing_id"],
+                "new_listing_id": str(new_id_val),
+                "old_price": resume_entry["old_price"],
+                "new_price": resume_entry["new_price"],
+                "status": "completed",
+                "reason": list_res.get("warning"),
+                "moment": moment if now is not None else _now(),
+                "new_listing_url": list_res.get("listing_url"),
+            }))
+    except BaseException:
+        to_restore = ([active_pre_dispatch] if active_pre_dispatch is not None else []) + remaining_resumes
+        for deferred in to_restore:
+            try:
+                await asyncio.shield(in_worker_session(
+                    _restore_deferred_chrome_resume,
+                    deferred["attempt_id"],
+                    deferred.get("original_reason"),
+                ))
+            except Exception:  # noqa: BLE001 - best-effort cleanup on cancellation
+                log.warning("Auto-relist could not restore deferred resume %s", deferred["attempt_id"], exc_info=True)
+        raise
+
     for index, entry in enumerate(plan):
         if process_handoff.draining():
             log.info("Auto-relist stops for this Machine's shutdown; %d due listings wait for the next one.", len(plan) - index)
