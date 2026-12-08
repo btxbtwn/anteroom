@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1453 — 2026-12-08
+
+- Poshmark Auto-Relist keeps your live listing up if Smart Sell is enabled and the replacement has no positive Lowest Price.
+
 ## 0.1.1452 — 2026-12-08
 
 - Added daily **Relist cadence** and scheduled relist slots for Auto-Relist (Poshmark, Mercari, and Depop) so sellers can spread relists evenly across their chosen hours and active days, see upcoming scheduled relists, and skip individual slots with automatic reflow.
