@@ -30,9 +30,19 @@ def test_hosted_image_carries_the_favicon_the_server_serves():
     dockerignore = (ROOT / '.dockerignore').read_text(encoding='utf-8').splitlines()
     assert '!anteroom/public/' in dockerignore
     assert '!anteroom/public/favicon.png' in dockerignore
+    assert 'web_dir / "favicon.ico"' in hosted
+    assert '!anteroom/public/favicon.ico' in dockerignore
+    assert 'web_dir / "apple-touch-icon.png"' in hosted
+    assert '!anteroom/public/apple-touch-icon.png' in dockerignore
+    assert 'web_dir / "og-image.png"' in hosted
+    assert '!anteroom/public/og-image.png' in dockerignore
     assert 'web_dir / "privacy.html"' in hosted
     assert '!anteroom/public/privacy.html' in dockerignore
     assert 'web_dir / "terms.html"' in hosted
     assert '!anteroom/public/terms.html' in dockerignore
+    assert 'web_dir / "404.html"' in hosted
+    assert '!anteroom/public/404.html' in dockerignore
     assert 'web_dir / "robots.txt"' in hosted
     assert '!anteroom/public/robots.txt' in dockerignore
+    assert 'web_dir / "sitemap.xml"' in hosted
+    assert '!anteroom/public/sitemap.xml' in dockerignore

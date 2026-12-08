@@ -4,3 +4,5 @@ Allow: /privacy
 Allow: /terms
 Disallow: /api/
 Disallow: /internal/
+
+Sitemap: https://myanteroom.com/sitemap.xml

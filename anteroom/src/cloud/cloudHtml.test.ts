@@ -41,5 +41,10 @@ it("publishes SEO, canonical, Open Graph, and Twitter metadata", () => {
   expect(page).toContain('<link rel="canonical" href="https://myanteroom.com/" />');
   expect(page).toContain('<meta property="og:title" content="Anteroom — One listing. Every storefront." />');
   expect(page).toContain('<meta property="og:url" content="https://myanteroom.com/" />');
-  expect(page).toContain('<meta name="twitter:card" content="summary" />');
+  expect(page).toContain('<meta property="og:image" content="https://myanteroom.com/og-image.png" />');
+  expect(page).toContain('<meta property="og:image:width" content="1200" />');
+  expect(page).toContain('<meta property="og:image:height" content="630" />');
+  expect(page).toContain('<meta name="twitter:card" content="summary_large_image" />');
+  expect(page).toContain('<meta name="twitter:image" content="https://myanteroom.com/og-image.png" />');
+  expect(page).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />');
 });

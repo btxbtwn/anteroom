@@ -228,6 +228,31 @@ class ResponseHeadersMiddleware:
 # approve an app such as Claude, ChatGPT or Gemini.
 OAUTH_CONSENT_PATH = "/oauth/consent"
 
+_PUBLIC_WEB_PATHS = frozenset({
+    "/",
+    OAUTH_CONSENT_PATH,
+    "/favicon.png",
+    "/favicon.ico",
+    "/apple-touch-icon.png",
+    "/og-image.png",
+    "/privacy",
+    "/terms",
+    "/robots.txt",
+    "/sitemap.xml",
+})
+
+
+class _HostedAssetFiles(StaticFiles):
+    """Serve Vite-hashed assets immutably while revalidating unhashed boot scripts."""
+
+    def file_response(self, full_path, stat_result, scope, status_code: int = 200):
+        from anteroom.static_files import IMMUTABLE, REVALIDATE
+
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        name = Path(os.fspath(full_path)).name
+        response.headers["Cache-Control"] = REVALIDATE if name == "theme-boot.js" else IMMUTABLE
+        return response
+
 
 class SellerSessionMiddleware:
     def __init__(self, app):
@@ -264,9 +289,19 @@ class SellerSessionMiddleware:
             )
             or scope["path"].startswith("/internal/")
             or (scope["method"] in {"GET", "HEAD"} and scope["app"].state.web_dir is not None
-                and (scope["path"] in {"/", OAUTH_CONSENT_PATH, "/favicon.png", "/privacy", "/terms", "/robots.txt"} or scope["path"].startswith("/assets/")))
+                and (scope["path"] in _PUBLIC_WEB_PATHS or scope["path"].startswith("/assets/")))
         ):
             await self.app(scope, receive, send)
+            return
+        web_dir = scope["app"].state.web_dir
+        if (
+            web_dir is not None
+            and scope["method"] in {"GET", "HEAD"}
+            and not scope["path"].startswith(("/api/", "/internal/"))
+            and "text/html" in Headers(scope=scope).get("accept", "").lower()
+            and (web_dir / "404.html").is_file()
+        ):
+            await FileResponse(web_dir / "404.html", status_code=404, media_type="text/html")(scope, receive, send)
             return
         try:
             values = Headers(scope=scope).getlist("authorization")
@@ -776,7 +811,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.add_api_route('/api/conversations/{conv_id}/copy', copy_conversation, methods=['POST'], response_model=Conversation)
     app.add_api_route('/api/conversations/{conv_id}/copy-result/{request_id}', copy_result, methods=['GET'], response_model=Conversation)
     if web_dir is not None:
-        app.mount("/assets", StaticFiles(directory=web_dir / "assets"), name="cloud-assets")
+        app.mount("/assets", _HostedAssetFiles(directory=web_dir / "assets"), name="cloud-assets")
 
         @app.get("/", include_in_schema=False)
         @app.get(OAUTH_CONSENT_PATH, include_in_schema=False)
@@ -785,7 +820,19 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
 
         @app.get("/favicon.png", include_in_schema=False)
         def web_favicon():
-            return FileResponse(web_dir / "favicon.png", media_type="image/png")
+            return FileResponse(web_dir / "favicon.png", media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/favicon.ico", include_in_schema=False)
+        def web_favicon_ico():
+            return FileResponse(web_dir / "favicon.ico", media_type="image/x-icon", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/apple-touch-icon.png", include_in_schema=False)
+        def web_apple_touch_icon():
+            return FileResponse(web_dir / "apple-touch-icon.png", media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/og-image.png", include_in_schema=False)
+        def web_og_image():
+            return FileResponse(web_dir / "og-image.png", media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
         @app.get("/privacy", include_in_schema=False)
         def web_privacy():
@@ -798,7 +845,11 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
 
         @app.get("/robots.txt", include_in_schema=False)
         def web_robots():
-            return FileResponse(web_dir / "robots.txt", media_type="text/plain")
+            return FileResponse(web_dir / "robots.txt", media_type="text/plain", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/sitemap.xml", include_in_schema=False)
+        def web_sitemap():
+            return FileResponse(web_dir / "sitemap.xml", media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get(mcp_oauth.METADATA_PATH, include_in_schema=False)
     @app.get(mcp_oauth.METADATA_PATH + mcp_oauth.MCP_PATH, include_in_schema=False)
