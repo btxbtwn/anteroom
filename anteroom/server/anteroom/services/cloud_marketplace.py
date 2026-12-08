@@ -186,6 +186,9 @@ async def execute(
     On ``web`` Machines, forwards the command to the ``worker`` Machine so
     credentials are never decrypted on ``web``.
     """
+    from anteroom.services.chrome_wait_connections import check_released
+
+    check_released("cloud marketplace")
     market = str(marketplace or "").lower()
     if not cloud_sessions.is_cloud_enabled(market):
         return {
@@ -488,6 +491,9 @@ async def _execute_local(
     timeout: float = _DEFAULT_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Run a single marketplace operation locally in an isolated Node subprocess."""
+    from anteroom.services.chrome_wait_connections import check_released
+
+    check_released("cloud marketplace")
     market = str(marketplace or "").lower()
     seller = _seller_id()
 

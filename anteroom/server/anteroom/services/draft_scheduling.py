@@ -489,6 +489,11 @@ def scheduled_ebay_ad_rate() -> str | None:
     return (_active_claim.get() or {}).get("confirmed_ebay_ad_rate")
 
 
+def scheduled_confirmed_at() -> object | None:
+    """The seller's recorded confirmation timestamp for the scheduled publish running now."""
+    return (_active_claim.get() or {}).get("scheduled_confirmed_at")
+
+
 def _confirmed_ebay_rate(snapshot: dict, markets: list[str], rate: str | None) -> str | None:
     if "ebay" not in markets:
         return None
@@ -1085,7 +1090,7 @@ def unschedule_on_edit(db: Session, conv_id: str, *, reason: str | None = None) 
 
     Does not commit: participates in the caller's save transaction.
     """
-    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
+    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).with_for_update().first()
     if listing is None or listing.scheduled_status != "scheduled":
         return False
     cleared = _clear_schedule(
@@ -1111,7 +1116,7 @@ def unschedule_on_sale(db: Session, conv_id: str | None) -> bool:
         return False
     if db.scalar(select(Conversation.id).where(Conversation.id == conv_id).with_for_update()) is None:
         return False
-    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
+    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).with_for_update().first()
     if listing is None or listing.scheduled_status != "scheduled":
         return False
     conv = db.get(Conversation, conv_id, populate_existing=True)

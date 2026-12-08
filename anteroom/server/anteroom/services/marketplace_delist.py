@@ -365,8 +365,8 @@ MARKS = ("listed", "sold", "not_listed")
 def mark(db: Session, conv_id: str, marketplace: str, state: str, url: str | None = None,
          relink_deleted: bool = False, *, expected_job_id: str | None = None) -> dict:
     # Serialise duplicate validation and the local write with other seller
-    # marks and direct action starts in this process.
-    with start_gate():
+    # marks and direct action starts across processes.
+    with start_gate(db):
         if expected_job_id:
             record = MarketplaceListingRepo(db).get(conv_id, marketplace)
             event = JobRepo(db).latest_event(expected_job_id, "native_result")
@@ -713,14 +713,25 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
     from types import SimpleNamespace
 
     from anteroom import sandbox
-    from anteroom.database import in_worker_session
+    from anteroom.database import claim_in_worker_session, in_worker_session
     from anteroom.services.sale_delist_followup import _enabled
 
     if sandbox.enabled():
         raise DelistError(403, sandbox.LISTING_DETAIL)
 
-    names, known, job_id, cloud_names = await in_worker_session(
-        _open_delist, conv_id, marketplaces, confirm, expected, sale_id, requested_by, relist_rule_id
+    async def _undo_open_delist(claimed) -> None:
+        _, _, claimed_job_id, _ = claimed
+        try:
+            await in_worker_session(
+                lambda db: JobRepo(db).update_status(
+                    claimed_job_id, "failed", "native_delist", error="The delist was cancelled before it started.",
+                )
+            )
+        finally:
+            release_api_job(claimed_job_id)
+
+    names, known, job_id, cloud_names = await claim_in_worker_session(
+        _open_delist, _undo_open_delist, conv_id, marketplaces, confirm, expected, sale_id, requested_by, relist_rule_id
     )
     job = SimpleNamespace(id=job_id)
     failed = False
@@ -759,6 +770,28 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
                     raise
                 skipped = names[index:]
                 break
+            from anteroom.services import marketplace_write_permit as permits
+
+            if sale_id is not None:
+                write_permit = permits.for_sale_delist_followup(
+                    name, conv_id, sale_id=sale_id, expected_listing_id=entry["listing_id"], job_id=job_id,
+                )
+            elif relist_rule_id is not None:
+                write_permit = permits.for_auto_relist(
+                    name, "delist", conv_id, relist_rule_id=relist_rule_id,
+                    job_id=job_id, expected_listing_id=entry["listing_id"],
+                )
+            elif requested_by and requested_by.startswith("mcp:"):
+                write_permit = permits.for_mcp(
+                    name, "delist", conv_id, requested_by=requested_by, confirm=confirm,
+                    job_id=job_id, expected_listing_id=entry["listing_id"],
+                )
+            else:
+                write_permit = permits.for_seller_confirm(
+                    name, "delist", conv_id, confirm=confirm,
+                    job_id=job_id, expected_listing_id=entry["listing_id"],
+                )
+            permits.require_permit(write_permit, marketplace=name, action="delist", listing_id=entry["listing_id"])
             payload = {"marketplace": name, "listing_id": entry["listing_id"], "confirm": True}
             if relist_rule_id is not None and name == "depop":
                 payload["action"] = "relist"
@@ -933,10 +966,10 @@ def _require_followup_sale(db: Session, conv_id: str, sale_id: str, names: list[
 
 def _start_followup_delete(db: Session, conv_id: str, name: str, base: dict, job_id: str,
                            sale_id: str) -> dict | None:
-    # Serialize the local start with order recovery; the row lock also fences
+    # Serialize the start with order recovery across processes; the row lock also fences
     # concurrent writes to this sale from other processes until the start commits.
     # No database connection or lock is held while the marketplace responds.
-    with start_gate():
+    with start_gate(db):
         _require_followup_sale(db, conv_id, sale_id, [name], lock=True)
         return _start_delete(db, conv_id, name, base, job_id)
 

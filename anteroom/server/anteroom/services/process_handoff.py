@@ -90,6 +90,8 @@ def hold(engine, name: str = LEASE) -> bool:
     if not routing_enabled():
         return True
     with engine.begin() as connection:
+        if getattr(getattr(connection, 'dialect', None), 'name', None) == 'postgresql':
+            connection.execute(text("SET LOCAL statement_timeout = '5000'"))
         return bool(connection.scalar(
             text('SELECT anteroom_private.hold_process_lease(:name, :machine, :seconds)'),
             {'name': name, 'machine': machine_id(), 'seconds': LEASE_S},
@@ -142,6 +144,10 @@ async def lead(engine, starts: dict[str, Callable[[], Callable[[], None]]],
 
     async def renew() -> None:
         for name, start in starts.items():
+            # Anchor lease validity to when the DB call started, not when it returned:
+            # Postgres sets expires_at during hold(), so a slow DB call cannot extend
+            # this Machine's local view past the real database lease expiry.
+            call_started = time.monotonic()
             try:
                 held = await asyncio.to_thread(hold, engine, name)
             except SQLAlchemyError:
@@ -149,9 +155,15 @@ async def lead(engine, starts: dict[str, Callable[[], Callable[[], None]]],
                 held = None
             now = time.monotonic()
             if held:
-                renewed[name] = now
-                if name not in stops and not _draining.is_set():
-                    stops[name] = start()
+                if now - call_started >= LEASE_S - RENEW_S:
+                    # The DB call itself consumed the safety margin (matches ProcessHandoff.tla).
+                    if name in stops:
+                        log.warning('Lease renewal for %s exceeded safety margin; stopping schedulers', name)
+                        await asyncio.to_thread(stops.pop(name))
+                else:
+                    renewed[name] = call_started
+                    if name not in stops and not _draining.is_set():
+                        stops[name] = start()
             elif name in stops and (held is False or now - renewed[name] >= LEASE_S - RENEW_S):
                 log.warning('This Machine no longer holds the %s lease', name)
                 await asyncio.to_thread(stops.pop(name))
@@ -159,8 +171,10 @@ async def lead(engine, starts: dict[str, Callable[[], Callable[[], None]]],
     drained = False
     try:
         while not _draining.is_set():
+            cycle_started = time.monotonic()
             await renew()
-            await asyncio.to_thread(_draining.wait, RENEW_S)
+            wait_s = max(0.0, RENEW_S - (time.monotonic() - cycle_started))
+            await asyncio.to_thread(_draining.wait, wait_s)
         # New device claims are refused while draining: move the devices now, not after the grace.
         await asyncio.to_thread(release_routes, engine)
         drained = True

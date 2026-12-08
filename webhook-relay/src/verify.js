@@ -54,14 +54,33 @@ export function parseEbaySignatureHeader(header) {
 
 // eBay signs with DER-encoded ECDSA; Web Crypto wants raw r||s.
 export function derToRaw(der, size) {
+  if (!(der instanceof Uint8Array) || der.length < 6) {
+    throw new Error("DER signature too short");
+  }
   let offset = 0;
   if (der[offset++] !== 0x30) throw new Error("not a DER sequence");
   let length = der[offset++];
-  if (length & 0x80) offset += length & 0x7f;
+  if (length & 0x80) {
+    const count = length & 0x7f;
+    if (count === 0 || count > 2 || offset + count > der.length) {
+      throw new Error("invalid DER sequence length");
+    }
+    length = 0;
+    for (let i = 0; i < count; i += 1) {
+      length = (length << 8) | der[offset++];
+    }
+  }
+  if (offset + length !== der.length) {
+    throw new Error("DER sequence length mismatch");
+  }
   const parts = [];
   for (let n = 0; n < 2; n += 1) {
+    if (offset + 2 > der.length) throw new Error("truncated DER integer");
     if (der[offset++] !== 0x02) throw new Error("not a DER integer");
     length = der[offset++];
+    if ((length & 0x80) || length === 0 || offset + length > der.length) {
+      throw new Error("invalid DER integer length");
+    }
     let value = der.slice(offset, offset + length);
     offset += length;
     while (value.length > size && value[0] === 0) value = value.slice(1);
@@ -70,6 +89,7 @@ export function derToRaw(der, size) {
     padded.set(value, size - value.length);
     parts.push(padded);
   }
+  if (offset !== der.length) throw new Error("trailing DER bytes");
   const raw = new Uint8Array(size * 2);
   raw.set(parts[0], 0);
   raw.set(parts[1], size);

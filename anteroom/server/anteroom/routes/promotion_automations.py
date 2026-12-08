@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.services import promotion_automations
 from anteroom.services.listing_promotions import PromotionError
+from anteroom.services.marketplace_write_permit import StrictTrue
 
 router = APIRouter(prefix="/api/promotion-automations", tags=["promotions"])
 Ids = Annotated[list[Annotated[str, Field(max_length=64)]], Field(max_length=promotion_automations.MAX_LISTED_ITEMS)]
@@ -52,7 +53,7 @@ class AutomationBody(BaseModel):
 
 
 class Confirm(BaseModel):
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 def _error(exc: PromotionError) -> HTTPException:
