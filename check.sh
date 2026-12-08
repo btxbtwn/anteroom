@@ -84,7 +84,7 @@ if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
 fi
 
 if component frontend; then
-  run "Anteroom frontend" bash -c "cd anteroom && npm run lint && npm run knip && npm test && npm run build"
+  run "Anteroom frontend" bash -c "cd anteroom && npm run lint && npm run lint:cloud-runner && npm run knip && npm test && npm run build"
   run "Anteroom hosted build" bash -c "cd anteroom && ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation ./node_modules/.bin/vite build"
 fi
 
@@ -100,7 +100,12 @@ if component backend; then
       npm ci --include=optional --no-audit --no-fund && node -e \"require('impit')\"
     fi
   "
-  run "Anteroom cloud runner" node --test anteroom/server/anteroom/cloud_runner/*.test.cjs
+  run "Anteroom cloud runner" bash -c "
+    if [[ -x anteroom/node_modules/.bin/oxlint ]]; then
+      (cd anteroom && npm run lint:cloud-runner)
+    fi
+    node --test anteroom/server/anteroom/cloud_runner/*.test.cjs
+  "
   # Browser ports isolate the later live sandboxes, not the in-process backend
   # fixtures, which exercise the app's normal configured loopback origins.
   run "Anteroom backend" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n auto"
@@ -131,7 +136,7 @@ PY"
 fi
 
 if component health; then
-  run "Anteroom code health" bash -c "cd anteroom && '$PY' -m ruff check server && '$BIN/lint-imports' && '$PY' scripts/check-dead-code.py && '$PY' scripts/check-design.py"
+  run "Anteroom code health" bash -c "cd anteroom && '$PY' -m ruff check server && '$PY' -m ruff format --check server/anteroom/domain && '$BIN/lint-imports' && '$PY' scripts/check-dead-code.py && '$PY' scripts/check-design.py"
   run "Anteroom types" bash -c "cd anteroom && CI=true '$PY' -m basedpyright"
   if component source_contracts && ! component backend; then
     run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
@@ -172,6 +177,7 @@ fi
 if component extension; then
   run "Extension" bash -c "
     anteroom/node_modules/.bin/oxlint -c anteroom-extension/.oxlintrc.json --deny-warnings anteroom-extension
+    anteroom/node_modules/.bin/tsc --noEmit -p anteroom-extension/tsconfig.json
     { git ls-files 'anteroom-extension/*.js'; git ls-files --others --exclude-standard 'anteroom-extension/*.js'; } | sort -u | grep -F -x -f <(printf '%s\n' \"\$CHANGED\") | xargs -r -n1 node --check
     node --test 'anteroom-extension/tests/*.test.js'
     '$PY' -m json.tool anteroom-extension/manifest.json >/dev/null
@@ -181,7 +187,14 @@ if component extension; then
 fi
 
 if component relay; then
-  run "Webhook relay" bash -c "cd webhook-relay && { { [[ -x node_modules/.bin/vitest ]] && npm ls --all --include=dev >/dev/null 2>&1; } || npm ci --include=dev; } && npm test"
+  run "Webhook relay" bash -c "
+    cd webhook-relay
+    { { [[ -x node_modules/.bin/vitest ]] && npm ls --all --include=dev >/dev/null 2>&1; } || npm ci --include=dev; }
+    if [[ -x ../anteroom/node_modules/.bin/oxlint && -x ../anteroom/node_modules/.bin/tsc ]]; then
+      npm run lint && npm run typecheck
+    fi
+    npm test
+  "
 fi
 
 if changed '^skills/'; then

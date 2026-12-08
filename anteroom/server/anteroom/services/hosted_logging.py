@@ -31,6 +31,11 @@ class HostedFormatter(logging.Formatter):
             service_seller_id = getattr(current(), "seller_id", None)
         except RuntimeError:
             service_seller_id = None
+        from anteroom.services.correlation import current_correlation_id
+
+        cid = current_correlation_id() or (context or {}).get('scope', {}).get('anteroom_correlation_id')
+        if cid and f"cid={cid}" not in text:
+            text = f"{text} [cid={cid}]"
         for identity in (seller_id, service_seller_id):
             if identity:
                 text = text.replace(identity, '[seller removed]')

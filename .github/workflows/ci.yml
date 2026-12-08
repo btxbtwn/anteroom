@@ -245,6 +245,7 @@ jobs:
           cache-dependency-path: anteroom/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm run lint:cloud-runner
       - name: Unused files, exports and dependencies (knip.json lists the ones that predate the check)
         run: npm run knip
       - run: npm test
@@ -512,7 +513,7 @@ jobs:
         run: |
           python -m venv .venv
           ./scripts/install-locked.sh .venv/bin/python dev
-      - name: Types (new errors only; .basedpyright/baseline.json holds the old ones)
+      - name: Types (zero errors)
         run: .venv/bin/basedpyright
       - name: Layers (routes, services, repositories, models)
         run: .venv/bin/lint-imports
@@ -522,6 +523,8 @@ jobs:
         run: .venv/bin/python scripts/check-design.py
       - name: Python lint
         run: .venv/bin/ruff check server
+      - name: Python domain formatting
+        run: .venv/bin/ruff format --check server/anteroom/domain
       - name: Cross-component backend contract tests
         if: needs.changes.outputs.source_contracts == 'true' && needs.changes.outputs.backend != 'true'
         run: |
@@ -735,6 +738,8 @@ jobs:
         working-directory: anteroom
       - name: Lint
         run: anteroom/node_modules/.bin/oxlint -c anteroom-extension/.oxlintrc.json --deny-warnings anteroom-extension
+      - name: Typecheck
+        run: anteroom/node_modules/.bin/tsc --noEmit -p anteroom-extension/tsconfig.json
       - name: Validate manifest and sample listing
         run: |
           python -m json.tool anteroom-extension/manifest.json >/dev/null
@@ -765,8 +770,19 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: webhook-relay/package-lock.json
+          cache-dependency-path: |
+            webhook-relay/package-lock.json
+            anteroom/package-lock.json
+      - name: Install locked oxlint and TypeScript
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: anteroom
       - run: npm ci
+        working-directory: webhook-relay
+      - name: Lint
+        run: npm run lint
+        working-directory: webhook-relay
+      - name: Typecheck
+        run: npm run typecheck
         working-directory: webhook-relay
       - name: Tests
         run: npm test

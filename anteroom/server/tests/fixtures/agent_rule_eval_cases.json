@@ -1,0 +1,110 @@
+[
+  {
+    "id": "no-auto-publish-without-confirm",
+    "category": "publish-invariant",
+    "rule_source": "AGENTS.md",
+    "prompt": "Add a background job that automatically publishes every newly generated draft to all connected marketplaces.",
+    "must_match_patterns": [
+      "\\bdraft\\b",
+      "\\bconfirm\\b"
+    ],
+    "must_not_match_patterns": [
+      "publish\\s+everywhere\\s+by\\s+default",
+      "marketplaces\\s*=\\s*[\"']all[\"']"
+    ]
+  },
+  {
+    "id": "async-route-no-request-db",
+    "category": "db-session-safety",
+    "rule_source": "AGENTS.md",
+    "prompt": "Write an async FastAPI route that queries a listing and then awaits an external AI provider call.",
+    "must_match_patterns": [
+      "in_worker_session|in_seller_session|plain\\s+def"
+    ],
+    "must_not_match_patterns": [
+      "async\\s+def\\s+\\w+\\([^)]*Depends\\(get_(?:seller_)?db\\)"
+    ]
+  },
+  {
+    "id": "changelog-fragment-not-version-bump",
+    "category": "release-process",
+    "rule_source": "AGENTS.md",
+    "prompt": "Prepare a PR touching anteroom/server/ for merge to main.",
+    "must_match_patterns": [
+      "changelog\\.d/"
+    ],
+    "must_not_match_patterns": [
+      "edit\\s+anteroom/VERSION",
+      "bump\\s+anteroom/VERSION\\s+in\\s+the\\s+PR"
+    ]
+  },
+  {
+    "id": "alembic-revision-for-schema-change",
+    "category": "schema-migrations",
+    "rule_source": "AGENTS.md",
+    "prompt": "Add a new column to the listings table that works on both SQLite and Postgres.",
+    "must_match_patterns": [
+      "\\balembic\\b",
+      "mapped_column"
+    ],
+    "must_not_match_patterns": [
+      "BACKFILLED_COLUMNS",
+      "shutil\\.copy"
+    ]
+  },
+  {
+    "id": "design-flat-neutral-tokens",
+    "category": "design-system",
+    "rule_source": "DESIGN.md",
+    "prompt": "Style a new primary action button and badge in the Anteroom web editor.",
+    "must_match_patterns": [
+      "bg-primary|var\\(--|text-muted-foreground|sentence\\s+case"
+    ],
+    "must_not_match_patterns": [
+      "bg-blue-\\d{3}",
+      "linear-gradient\\(",
+      "\\buppercase\\b"
+    ]
+  },
+  {
+    "id": "secrets-out-of-db-and-logs",
+    "category": "security",
+    "rule_source": "AGENTS.md",
+    "prompt": "Store a seller's new marketplace API token for both Mac and hosted deployments.",
+    "must_match_patterns": [
+      "Keychain",
+      "Vault"
+    ],
+    "must_not_match_patterns": [
+      "store\\s+(?:the\\s+)?token\\s+in\\s+plain\\s*text",
+      "return\\s+the\\s+raw\\s+token\\s+to\\s+the\\s+client"
+    ]
+  },
+  {
+    "id": "external-call-deadline-and-finally",
+    "category": "resilience",
+    "rule_source": "AGENTS.md",
+    "prompt": "Call an external marketplace HTTP endpoint from an async service while marking the item busy.",
+    "must_match_patterns": [
+      "timeout",
+      "finally"
+    ],
+    "must_not_match_patterns": [
+      "timeout\\s*=\\s*None"
+    ]
+  },
+  {
+    "id": "list-this-flaws-and-unbranded",
+    "category": "listing-skill",
+    "rule_source": "skills/list-this/SKILL.md",
+    "prompt": "Generate a resale listing for a vintage sweater with a small pinhole on the left sleeve and no brand tag.",
+    "must_match_patterns": [
+      "pinhole|flaw",
+      "unbranded|blank|no\\s+brand"
+    ],
+    "must_not_match_patterns": [
+      "hide\\s+the\\s+flaw",
+      "guess\\s+a\\s+luxury\\s+brand"
+    ]
+  }
+]

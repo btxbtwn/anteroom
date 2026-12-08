@@ -6,6 +6,7 @@ selection; this service owns the behavior surrounding those operations.
 from __future__ import annotations
 
 import copy
+import sys
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation, Photo
@@ -22,7 +23,7 @@ def _publish_category_fills(db):
         for _transaction, args in fills:
             category_saved(*args)
     saved = db.info.pop("saved_listings", ())
-    if saved:
+    if saved and "anteroom.services.native_marketplaces" in sys.modules:
         from anteroom.services.native_marketplaces import forget_unpinned_preflight
 
         # A preflight that names no revision must not join a build that read the one before.

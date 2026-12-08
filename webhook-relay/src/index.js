@@ -1,4 +1,5 @@
 import { Directory } from "./directory.js";
+import { resolveCorrelationId, withCorrelationHeader } from "./correlation.js";
 import { CALL_TIMEOUT_MS } from "./deadline.js";
 import {
   ebayAuthorizeUrl,
@@ -519,32 +520,38 @@ async function handleStudio(request, env, url, deviceId, ctx) {
   return json({ error: "not found" }, 404);
 }
 
+async function routeRequest(request, env, ctx) {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (pathname === "/" || pathname === "/health") return json({ ok: true });
+  if (pathname === "/privacy") return privacyPage();
+  if (pathname === "/ebay") {
+    if (request.method === "GET") return handleEbayChallenge(env, url);
+    if (request.method === "POST") return handleEbayNotification(request, env);
+  }
+  if (pathname === "/etsy" && request.method === "POST") return handleEtsyWebhook(request, env);
+  const callback = /^\/oauth\/(ebay|etsy)\/callback$/.exec(pathname);
+  if (callback && request.method === "GET") {
+    if (await ipRateLimited(request, env.OAUTH_CALLBACK_LIMITER)) return rateLimitResponse();
+    return handleOAuthCallback(env, callback[1], url);
+  }
+  if (pathname === "/devices" && request.method === "POST") return handleRegister(request, env);
+  if (pathname.startsWith("/studio/")) {
+    const token = bearer(request);
+    if (!token) return json({ error: "unauthorized" }, 401);
+    // The Directory lookup decides whether the bearer is valid, so bound lookups here.
+    if (await ipRateLimited(request, env.STUDIO_AUTH_LIMITER)) return rateLimitResponse();
+    const deviceId = await directory(env).deviceForToken(await sha256Hex(token));
+    if (!deviceId) return json({ error: "unauthorized" }, 401);
+    return handleStudio(request, env, url, deviceId, ctx);
+  }
+  return json({ error: "not found" }, 404);
+}
+
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const { pathname } = url;
-    if (pathname === "/" || pathname === "/health") return json({ ok: true });
-    if (pathname === "/privacy") return privacyPage();
-    if (pathname === "/ebay") {
-      if (request.method === "GET") return handleEbayChallenge(env, url);
-      if (request.method === "POST") return handleEbayNotification(request, env);
-    }
-    if (pathname === "/etsy" && request.method === "POST") return handleEtsyWebhook(request, env);
-    const callback = /^\/oauth\/(ebay|etsy)\/callback$/.exec(pathname);
-    if (callback && request.method === "GET") {
-      if (await ipRateLimited(request, env.OAUTH_CALLBACK_LIMITER)) return rateLimitResponse();
-      return handleOAuthCallback(env, callback[1], url);
-    }
-    if (pathname === "/devices" && request.method === "POST") return handleRegister(request, env);
-    if (pathname.startsWith("/studio/")) {
-      const token = bearer(request);
-      if (!token) return json({ error: "unauthorized" }, 401);
-      // The Directory lookup decides whether the bearer is valid, so bound lookups here.
-      if (await ipRateLimited(request, env.STUDIO_AUTH_LIMITER)) return rateLimitResponse();
-      const deviceId = await directory(env).deviceForToken(await sha256Hex(token));
-      if (!deviceId) return json({ error: "unauthorized" }, 401);
-      return handleStudio(request, env, url, deviceId, ctx);
-    }
-    return json({ error: "not found" }, 404);
+    const cid = resolveCorrelationId(request, randomToken);
+    const response = await routeRequest(request, env, ctx);
+    return withCorrelationHeader(response, cid);
   },
 };

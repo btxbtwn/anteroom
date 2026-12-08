@@ -637,3 +637,38 @@ def test_domain_marketplace_record_matches_model_fields() -> None:
 
     assert set(MARKETPLACE_DISPLAY_NAMES) == set(DIRECT_MARKETPLACES)
     assert set(MarketplaceListingRecord.__annotations__) == set(FIELDS)
+
+
+def test_safety_sensitive_feature_flags_default_false() -> None:
+    """Every safety-sensitive feature flag in the central registry defaults OFF."""
+    from anteroom.services import feature_flags
+
+    unsafe = [
+        name
+        for name, flag in feature_flags.FLAGS.items()
+        if flag.safety_sensitive and (flag.default or flag.rollout_percent > 0 or flag.allow_sellers)
+    ]
+    assert not unsafe, f"Safety-sensitive feature flags must default off with 0% rollout: {unsafe}"
+
+
+def test_extension_relay_and_cloud_runner_checks_wired_in_check_sh_and_ci() -> None:
+    """Keep extension tsc, webhook-relay lint/typecheck, cloud-runner lint, and domain format wired in both places."""
+    check_sh = (ROOT / "check.sh").read_text(encoding="utf-8")
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    required_checks = (
+        "tsc --noEmit -p anteroom-extension/tsconfig.json",
+        "lint:cloud-runner",
+        "ruff format --check server/anteroom/domain",
+        "npm run lint",
+        "npm run typecheck",
+    )
+    for snippet in required_checks:
+        assert snippet in check_sh, f"Missing {snippet!r} in check.sh"
+        assert snippet in ci_yml, f"Missing {snippet!r} in .github/workflows/ci.yml"
+
+
+def test_agents_md_stays_within_prompt_budget() -> None:
+    """Keep AGENTS.md concise so enforceable rules migrate into deterministic checks instead of prompt bloat."""
+    agents_bytes = len((ROOT / "AGENTS.md").read_bytes())
+    assert agents_bytes <= 20_000, f"AGENTS.md is {agents_bytes} bytes (budget 20000); move enforceable rules into tests"
