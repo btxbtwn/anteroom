@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1454 — 2026-12-08
+
+- Fixed men's bottoms size normalization (`31 x 30` → waist `31` + eBay inseam) and Mercari waist size matching (`31` → `31 in.`) so eBay, Mercari, and Depop sizes populate cleanly during draft generation without mis-matching disjoint kids' size ranges.
+- Ensured listing weight always determines Depop package size over a conflicting model-guessed tier when unlocked.
+- Improved Mercari and Depop brand lookup so `"Polo by Ralph Lauren"` resolves to `"Polo Ralph Lauren"` instead of unbranded/`Other`.
+- Cleaned up generated listing copy by replacing `"Measurements: See photos"` placeholders on marketplace tabs when concrete measurements exist, collapsing duplicate words in titles, deduplicating identical flaw bullets, and tightening photo-analysis rules for missing buttons, detail close-ups, and handwritten tag names.
+
 ## 0.1.1453 — 2026-12-08
 
 - Poshmark Auto-Relist keeps your live listing up if Smart Sell is enabled and the replacement has no positive Lowest Price.
