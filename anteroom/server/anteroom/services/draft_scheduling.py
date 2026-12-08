@@ -35,7 +35,7 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_values import ValidationResult
 from anteroom.models.listing_video import ListingVideo
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
-from anteroom.services import process_handoff
+from anteroom.services import clock, process_handoff
 from anteroom.services.marketplace_delist import MARKETPLACES
 from anteroom.services.validation import validate_listing
 from anteroom.services.vendoo_import import parse_notes
@@ -503,7 +503,7 @@ def _confirmed_ebay_rate(snapshot: dict, markets: list[str], rate: str | None) -
 
 
 def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return clock.naive_utc_now()
 
 
 def _as_naive_utc(value: datetime | str) -> datetime:

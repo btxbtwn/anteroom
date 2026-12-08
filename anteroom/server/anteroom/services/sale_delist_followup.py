@@ -23,7 +23,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import logging
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -32,6 +31,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.models.seller_change import SellerChange
+from anteroom.services import clock
 
 log = logging.getLogger("anteroom.sale_delist_followup")
 
@@ -107,7 +107,7 @@ def _invalidate_sweep_cache(seller_id: str) -> None:
 
 
 def _now() -> datetime:
-    return datetime.now(UTC)
+    return clock.utc_now()
 
 
 def _time(value) -> datetime | None:
@@ -379,7 +379,7 @@ async def run(*, session_factory=None, chrome_reconnected: bool = False) -> None
         if key in _running:
             _rerun_on_reconnect.add(key)
             return
-    now = time.monotonic()
+    now = clock.monotonic()
     if key in _running or now < _next.get(key, 0):
         return
     _running.add(key)
@@ -495,7 +495,7 @@ def start() -> None:
 
     The task copies the caller's seller context, so a hosted sweep stays in that seller's rows.
     """
-    if _seller_key() in _running or time.monotonic() < _next.get(_seller_key(), 0):
+    if _seller_key() in _running or clock.monotonic() < _next.get(_seller_key(), 0):
         return
     task = asyncio.get_running_loop().create_task(run())
     _tasks.add(task)

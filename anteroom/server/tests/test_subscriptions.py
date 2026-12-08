@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from io import BytesIO
+import os
 from types import SimpleNamespace
 
 from fastapi import FastAPI, Request
@@ -11,12 +12,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 import sqlalchemy as sa
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from anteroom.database import Base, load_models
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.subscription import PlanUsageEvent, SellerPlan
 from anteroom.routes import subscriptions as subscription_routes
@@ -37,11 +36,10 @@ OPERATOR_ID = "99999999-9999-9999-9999-999999999999"
 
 
 @pytest.fixture
-def db(monkeypatch):
-    load_models()
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(bind=engine)
+def db(migrated_engine, monkeypatch):
+    if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+        assert migrated_engine.dialect.name == "postgresql"
+    sessions = sessionmaker(bind=migrated_engine)
     monkeypatch.setattr("anteroom.database.SessionLocal", sessions)
     monkeypatch.delenv(subscriptions.UNLIMITED_EMAILS_ENV, raising=False)
     monkeypatch.delenv("ANTEROOM_OPERATOR_USER_ID", raising=False)

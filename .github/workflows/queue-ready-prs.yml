@@ -41,6 +41,7 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
+      actions: read
     steps:
       # Always main: workflow_run and schedule run this file from the default
       # branch, and the script and main's Alembic head are read from it.

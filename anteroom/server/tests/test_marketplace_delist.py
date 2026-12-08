@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from anteroom.database import Base, get_db
+from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.queries import ConversationRepo
@@ -31,9 +31,14 @@ URLS = {
 
 
 class MarketplaceDelistTest(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _inject_migrated_engine(self, migrated_engine):
+        self._migrated_engine = migrated_engine
+
     def setUp(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        engine = self._migrated_engine
+        if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+            self.assertEqual(engine.dialect.name, "postgresql")
         self.db = sessionmaker(bind=engine)()
         app.dependency_overrides[get_db] = lambda: self.db
         # Delist and Check sales open their own sessions on worker threads.

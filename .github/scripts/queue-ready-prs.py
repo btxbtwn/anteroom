@@ -57,6 +57,18 @@ DEPLOY_SENSITIVE_FILES = {
     ".github/workflows/version.yml",
     ".github/workflows/queue-ready-prs.yml",
 }
+HOSTED_IMAGE_FILES = {
+    "deploy/fly/Dockerfile",
+    ".dockerignore",
+    ".github/workflows/hosted-image-validation.yml",
+    ".github/hosted-image-smoke.sh",
+    "anteroom/pyproject.toml",
+    "anteroom/uv.lock",
+    "anteroom/package.json",
+    "anteroom/package-lock.json",
+}
+HOSTED_IMAGE_CHECK = "Build and smoke hosted image (amd64)"
+FIX_MAIN_LABEL = "fix-main"
 QUICK, LINKED_ISSUE, FULL = "Quick checks", "Linked issue", "CI"
 BOTS = {"dependabot", "dependabot[bot]", "renovate", "renovate[bot]"}
 HOSTED_REPO = "btxbtwn/anteroom"
@@ -86,6 +98,7 @@ query($owner: String!, $name: String!, $cursor: String, $handoff: Boolean! = fal
           nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
         }
         closingIssuesReferences(first: 1) { nodes { number } }
+        labels(first: 20) { nodes { name } }
         files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
         reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
         comments(last: 40) { pageInfo { hasPreviousPage } nodes { createdAt body } }
@@ -144,6 +157,40 @@ def is_deploy_sensitive(pr: dict) -> bool:
     )
 
 
+def needs_hosted_image_check(pr: dict) -> bool:
+    """Whether this PR touches hosted-image build files covered by hosted-image-validation.yml."""
+    if pr["files"]["pageInfo"]["hasNextPage"]:
+        return True
+    return any(item["path"] in HOSTED_IMAGE_FILES for item in pr["files"]["nodes"])
+
+
+def has_fix_main_label(pr: dict) -> bool:
+    """Whether this PR carries the escape-hatch label allowing it to queue while main's CI is red."""
+    nodes = (pr.get("labels") or {}).get("nodes") or []
+    return any((node.get("name") or "").strip().lower() == FIX_MAIN_LABEL for node in nodes)
+
+
+def main_ci_failure_reason(runs: list[dict]) -> str | None:
+    """Return a reason string when main's newest completed push CI run failed, else None."""
+    for run in runs:
+        if run.get("status") != "completed":
+            continue
+        conclusion = (run.get("conclusion") or "").lower()
+        if conclusion in ("cancelled", "skipped"):
+            continue
+        if conclusion in ("success", "neutral"):
+            return None
+        run_id = run.get("id")
+        return f"main's latest push CI run #{run_id} ended with {conclusion or 'unknown'}"
+    return None
+
+
+def main_ci_red(repo: str) -> str | None:
+    """Read main's recent push CI runs and report if the newest completed run is red."""
+    payload = api(repo, "actions/workflows/ci.yml/runs?branch=main&event=push&per_page=10")
+    return main_ci_failure_reason(payload.get("workflow_runs") or [])
+
+
 def may_add_revision(pr: dict) -> bool:
     """Adds an Alembic revision, or has more files than were read and so might."""
     return bool(added_revisions(pr)) or pr["files"]["pageInfo"]["hasNextPage"]
@@ -188,6 +235,8 @@ def blocker(pr: dict, *, merge_queue: bool = False) -> str | None:
             return f"{name} is {checks.get(name, 'missing')}"
     if checks.get(FULL) not in (None, "SUCCESS"):
         return f"{FULL} is {checks[FULL]} on this head"
+    if needs_hosted_image_check(pr) and checks.get(HOSTED_IMAGE_CHECK) != "SUCCESS":
+        return f"{HOSTED_IMAGE_CHECK} is {checks.get(HOSTED_IMAGE_CHECK, 'missing')}"
     open_threads = sum(1 for thread in pr["reviewThreads"]["nodes"] if not thread["isResolved"])
     if open_threads:
         return f"{open_threads} open review thread(s)"
@@ -233,7 +282,12 @@ def parents_of(text: str) -> list[str]:
 
 
 def plan(
-    prs: list[dict], main_head: str | None, revision_parents, *, merge_queue: bool = False,
+    prs: list[dict],
+    main_head: str | None,
+    revision_parents,
+    *,
+    merge_queue: bool = False,
+    main_ci_failure: str | None = None,
 ) -> tuple[list[dict], list[tuple[int, str]]]:
     """(pull requests to queue, [(number, why not)]) in ascending number order.
 
@@ -249,6 +303,8 @@ def plan(
     migration_queued = any((pr["autoMergeRequest"] or pr.get("mergeQueueEntry")) and may_add_revision(pr) for pr in prs)
     for pr in sorted(prs, key=lambda item: item["number"]):
         why = blocker(pr, merge_queue=merge_queue)
+        if why is None and main_ci_failure and not has_fix_main_label(pr):
+            why = f"paused while main is red ({main_ci_failure}); add '{FIX_MAIN_LABEL}' label to override"
         revisions = added_revisions(pr)
         deploy_sensitive = merge_queue and is_deploy_sensitive(pr)
         if why is None and solo_in_queue:
@@ -515,7 +571,14 @@ def main() -> int:
     # open, and this checkout would still show the head from before it landed.
     main_now = gh("api", f"repos/{args.repo}/commits/main", "--jq", ".sha").strip()
     main_head = head_revision(Path(args.versions)) if main_now == checkout_commit() else None
-    queue, skipped = plan(prs, main_head, revision_parents, merge_queue=merge_queue)
+    main_ci_failure = main_ci_red(args.repo)
+    queue, skipped = plan(
+        prs,
+        main_head,
+        revision_parents,
+        merge_queue=merge_queue,
+        main_ci_failure=main_ci_failure,
+    )
     lines = [f"#{number}: not queued ({why})." for number, why in skipped]
     failed = False
     for pr in queue:

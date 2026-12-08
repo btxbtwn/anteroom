@@ -1347,8 +1347,8 @@ class LiveReleaseReconcileTests(unittest.TestCase):
         self.assertLess(guard, gate)
         self.assertIn('echo "skip=true" >> "$GITHUB_OUTPUT"\n            exit 0\n          fi', gate_step)
         # Every step after the gate still waits on that skip output, as before.
-        self.assertEqual(deploy_job.count("if: steps.gate.outputs.skip != 'true'"), 15)
-        self.assertEqual(deploy_job.count("steps.wait.outputs.deferred != 'true'"), 14)
+        self.assertEqual(deploy_job.count("if: steps.gate.outputs.skip != 'true'"), 16)
+        self.assertEqual(deploy_job.count("steps.wait.outputs.deferred != 'true'"), 15)
         # Nothing that builds, migrates, imports or rolls out.
         for forbidden in ("flyctl deploy", "alembic", "category-trees", "deploy-gate.py", "--build-only", "--image"):
             self.assertNotIn(forbidden, job.replace("--alembic-cwd anteroom", ""))

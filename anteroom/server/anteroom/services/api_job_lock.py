@@ -32,6 +32,7 @@ from sqlalchemy import CursorResult, or_, select, update
 from sqlalchemy.orm import Session
 
 from anteroom.models.job import ACTIVE_JOB_STATUSES, RUNNING_JOB_STATUSES, Job
+from anteroom.services import clock
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ _UPDATE_JOB = update(Job).execution_options(synchronize_session=False)
 
 
 def _now() -> datetime:
-    return datetime.now(UTC)
+    return clock.utc_now()
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

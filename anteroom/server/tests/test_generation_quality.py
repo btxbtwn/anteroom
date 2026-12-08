@@ -189,12 +189,24 @@ def labelled_outputs(cases):
             set_path(listing, field, expected)
         for field in case.get("unsupported_fields", []):
             set_path(listing, field, "")
-        if case["id"] == "mens_bottoms":
-            listing["title"] = "Fixture 34 Casual Jeans Blue Regular"
-        if case["id"] == "unreadable_tags":
-            listing["title"] = "Casual Blue T-Shirt Regular Fit"
-        if case["id"] == "seller_flaw_measurement":
-            listing["description"] = "Casual blue cotton tee with a classic fit.\n\nFlaws:\n- Small hole on left cuff\nSee photos for details.\n\nMeasurements: Pit to pit: 20 inches"
+        brand = str(listing.get("brand") or "").strip()
+        size = str(listing.get("size") or "").strip()
+        prefix = " ".join(part for part in (brand, size) if part)
+        listing["title"] = f"{prefix} Casual Item Blue Regular".strip()
+        flaws = case.get("flaws_disclosed") or []
+        contains = case.get("description_contains") or []
+        desc_parts = ["Casual pre-owned item with a classic fit."]
+        if flaws:
+            flaw_lines = [
+                "- " + " ".join(term.split("|")[0] for term in flaw)
+                for flaw in flaws
+            ]
+            desc_parts.append("Flaws:\n" + "\n".join(flaw_lines) + "\nSee photos for details.")
+        extra_text = [t for t in contains if t != "Measurements:"]
+        if extra_text:
+            desc_parts.append("Details: " + " ".join(extra_text))
+        desc_parts.append("Measurements: " + (" ".join(extra_text) if extra_text else "See photos for measurements."))
+        listing["description"] = "\n\n".join(desc_parts)
         if case["id"] == "photo_flaws_everywhere":
             listing["title"] = "Wrangler XL Casual Button-Down Shirt Beige Regular"
             listing["description"] = (
@@ -208,9 +220,12 @@ def labelled_outputs(cases):
 
 def test_evaluation_corpus_detects_fabrication_ignored_clears_and_missing_cases():
     cases = json.loads((Path(__file__).parent / "fixtures/generation_cases.json").read_text())
+    assert len(cases) >= 25
     outputs = labelled_outputs(cases)
     report = evaluate_outputs(cases, outputs)
     assert report["passed"], report
+    total_flaws = report["metrics"]["photo_flaws_disclosed"]["total"]
+    assert total_flaws >= 4
     outputs["unreadable_tags"]["brand"] = "Invented Brand"
     outputs["deliberate_clear"]["depop_specifics"]["style"] = ["Vintage"]
     outputs.pop("seller_flaw_measurement")
@@ -222,7 +237,8 @@ def test_evaluation_corpus_detects_fabrication_ignored_clears_and_missing_cases(
     assert report["metrics"]["unsupported_facts_omitted"]["rate"] < 1
     assert report["metrics"]["fact_accuracy"]["rate"] < 1
     assert report["metrics"]["output_present"]["rate"] < 1
-    assert report["metrics"]["photo_flaws_disclosed"] == {"passed": 3, "total": 4, "rate": 0.75}
+    assert report["metrics"]["photo_flaws_disclosed"]["passed"] == total_flaws - 1
+    assert report["metrics"]["photo_flaws_disclosed"]["total"] == total_flaws
 
 
 
