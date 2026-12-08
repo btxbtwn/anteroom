@@ -1,8 +1,8 @@
 // Mercari draft saving from the extension worker, with no marketplace tab.
-// Operations and their persisted-query hashes come from Mercari's own web
-// client (recorded 2026-10-24, hashes rebuilt from its bundle and checked
-// against recorded requests). Each operation reads a fresh session from
-// Mercari's own /v1/initialize with the seller's cookies; nothing is stored.
+// Operations, canonical GraphQL documents, and their persisted-query hashes
+// come from Mercari's own web client (re-verified 2026-12-08 on build
+// r-v3.106.82). Each operation reads a fresh session from Mercari's own
+// /v1/initialize with the seller's cookies; nothing is stored.
 const MERCARI_API = 'https://www.mercari.com/v1/api';
 const MERCARI_INITIALIZE = 'https://www.mercari.com/v1/initialize';
 const MERCARI_SESSION_RETRY_MS = 2000;
@@ -15,11 +15,175 @@ const MERCARI_OPERATIONS = {
   uploadDraftItemImageMutation: '03efaac0867744458287998448d0d8af22779b8503403a41e4baac0f6e63fa10',
   addDraftItemMutation: '2b7de5aa72261ef11ab70a37cd06eb470bf6c57097d3e9f346f57025c4fc9a97',
   editDraftItemMutation: 'ffa6c1877d5e39fdc8a6dbc0b875cf3612c3733282ace58d2cb08430a7bd6506',
-  draftItemQuery: 'b3ba0939427d2b9bdc1d81375ac69db21f9366ee42142bd70e209ca3c65950c7',
+  draftItemQuery: '2b70a457f8dc235775739039febdeb2e632648648085b92b46f8b1393734eeb4',
   listDraftItemMutation: '4278f248431b9448e423c8466457e2d4b819158cce67c38084d060b211e225a3',
-  // The live-item edit of /sell/edit/[itemId] (build r-v3.104.70), hashed the
-  // way the client hashes the drafts' operations above.
   editListing: '53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d',
+};
+// Canonical Apollo APQ query documents whose SHA-256 digests match
+// MERCARI_OPERATIONS above. Sent on PersistedQueryNotFound so Mercari's APQ
+// gateway re-registers and executes the operation even after a client build
+// rotates hashes or evicts its APQ cache.
+const MERCARI_DRAFT_ITEM_FRAGMENT = `fragment DraftItemFragment on Item {
+  id
+  name
+  price
+  status
+  updated
+  subStatus
+  itemType
+  isAutoPriceDrop
+  photos {
+    thumbnail
+    __typename
+  }
+  draftItemType
+  draftItemStatus
+  draftItemWarnings {
+    field
+    message
+    __typename
+  }
+  draftItemActionsRequired {
+    field
+    message
+    __typename
+  }
+  __typename
+}`;
+const MERCARI_OPERATION_QUERIES = {
+  uploadDraftItemImageMutation: `mutation uploadDraftItemImageMutation($input: UploadDraftItemImageInput!) {
+  uploadDraftItemImage(input: $input) {
+    images {
+      id
+      imageUrl
+      __typename
+    }
+    __typename
+  }
+}`,
+  addDraftItemMutation: `mutation addDraftItemMutation($input: AddDraftItemInput!) {
+  addDraftItem(input: $input) {
+    item {
+      ...DraftItemFragment
+      __typename
+    }
+    __typename
+  }
+}
+
+${MERCARI_DRAFT_ITEM_FRAGMENT}`,
+  editDraftItemMutation: `mutation editDraftItemMutation($input: EditDraftItemInput!) {
+  editDraftItem(input: $input) {
+    ...DraftItemFragment
+    __typename
+  }
+}
+
+${MERCARI_DRAFT_ITEM_FRAGMENT}`,
+  draftItemQuery: `query draftItemQuery($input: DraftItemInput!) {
+  draftItem(input: $input) {
+    itemId: id
+    name
+    description
+    photos {
+      id
+      imageUrl
+      base64
+      __typename
+    }
+    itemCondition {
+      id
+      name
+      __typename
+    }
+    shippingPayer {
+      id
+      __typename
+    }
+    price
+    itemSize {
+      id
+      __typename
+    }
+    brand {
+      id
+      name
+      initials
+      alternateString
+      displayOrder
+      __typename
+    }
+    itemCategory {
+      id
+      name
+      level
+      parentId
+      displayOrder
+      itemSizeGroupId
+      __typename
+    }
+    shippingClasses {
+      id
+      name
+      fee
+      maxWeight
+      etaForSeller
+      carrierDisplayName
+      handlingType
+      __typename
+    }
+    shippingPackageWeight {
+      weight
+      unit
+      __typename
+    }
+    shippingPackageDimension {
+      length
+      width
+      height
+      unit
+      __typename
+    }
+    seller {
+      id
+      zipCode
+      __typename
+    }
+    imei
+    isAutoPriceDrop
+    minPriceForAutoPriceDrop
+    shippingProtectionStatus
+    draftItemWarnings {
+      field
+      message
+      __typename
+    }
+    draftItemActionsRequired {
+      field
+      message
+      __typename
+    }
+    draftItemType
+    draftItemStatus
+    externalItemId
+    importSource
+    __typename
+  }
+}`,
+  listDraftItemMutation: `mutation listDraftItemMutation($input: ListDraftItemInput!) {
+  listDraftItem(input: $input)
+}`,
+  editListing: `mutation editListing($input: EditListingInput!) {
+  editListing(input: $input) {
+    id
+    seller {
+      id
+      numSellItems
+      __typename
+    }
+    __typename
+  }
+}`,
 };
 const MERCARI_PHOTO_EDGE = 1200;
 
@@ -628,13 +792,33 @@ function mercariFailure(operationName, errors, write, { readOnly = false } = {})
   return marketplaceError(`Mercari refused ${label}.`, { code: 'rejected', marketplace_message: own || 'Mercari returned no data.', fields });
 }
 
+function mercariWithQuery(body, multipart, operationName) {
+  const query = MERCARI_OPERATION_QUERIES[operationName];
+  if (!query) return { body, multipart };
+  if (multipart) {
+    const raw = multipart.get('operations');
+    if (typeof raw !== 'string') return { body, multipart };
+    let ops;
+    try { ops = JSON.parse(raw); } catch { return { body, multipart }; }
+    if (ops?.query) return { body, multipart };
+    const next = new FormData();
+    for (const [key, value] of multipart.entries()) {
+      next.append(key, key === 'operations' ? JSON.stringify({ ...ops, query }) : value);
+    }
+    return { body, multipart: next };
+  }
+  if (!body || body.query) return { body, multipart };
+  return { body: { ...body, query }, multipart };
+}
+
 // One GraphQL request. A rejected session ("Unauthorized", HTTP 401/403) is
 // read again from /v1/initialize after a short wait and the request sent again,
 // at most twice: Mercari refused it before doing anything. A safe request is
 // also sent again when Mercari could not reach its own API, and read-only
-// requests retry Mercari's temporary GraphQL error. Mercari now and then
-// answers a known operation hash with PersistedQueryNotFound and runs nothing;
-// that request is sent once more before it counts as a changed form.
+// requests retry Mercari's temporary GraphQL error. When Mercari answers a
+// persisted-query hash with PersistedQueryNotFound, it ran nothing; we resend
+// once with the canonical GraphQL query document attached (standard Apollo APQ
+// registration) before counting it as a changed form.
 // ``resend: false`` sends exactly once.
 async function mercariRequest(body, { multipart = null, deadline, operationName = body?.operationName, retry = false, resend = true }) {
   const write = !operationName.endsWith('Query') && !/^\s*query\b/.test(body?.query || '');
@@ -645,13 +829,15 @@ async function mercariRequest(body, { multipart = null, deadline, operationName 
   );
   const readOnly = retry && isRead;
   let queryMissed = false;
+  let requestBody = body;
+  let requestMultipart = multipart;
   for (let attempt = 0; ; attempt += 1) {
     const headers = mercariHeaders(await mercariCurrentSession(deadline));
-    if (!multipart) headers['content-type'] = 'application/json';
+    if (!requestMultipart) headers['content-type'] = 'application/json';
     let failure;
     try {
       const { data } = await marketplaceFetch(MERCARI_API, { marketplace: 'mercari', step: operationName, method: 'POST', headers,
-        body: multipart || JSON.stringify(body), deadline, timeoutMs: multipart ? 45000 : 25000, retry });
+        body: requestMultipart || JSON.stringify(requestBody), deadline, timeoutMs: requestMultipart ? 45000 : 25000, retry });
       if (!data.errors?.length && data.data) return data.data;
       failure = mercariFailure(operationName, data.errors, write && !retry, { readOnly });
     } catch (error) {
@@ -664,8 +850,10 @@ async function mercariRequest(body, { multipart = null, deadline, operationName 
     if (!resend || attempt >= 2 || !(sessionRefused || unreachable || temporaryRead || missed) || Date.now() + MERCARI_SESSION_RETRY_MS + 1000 >= deadline) throw failure;
     marketplaceLog('mercari', operationName, { retry: attempt + 1, error_code: failure.code });
     await marketplaceSleep(MERCARI_SESSION_RETRY_MS);
-    if (missed) queryMissed = true;
-    else await mercariCurrentSession(deadline, true);
+    if (missed) {
+      queryMissed = true;
+      ({ body: requestBody, multipart: requestMultipart } = mercariWithQuery(requestBody, requestMultipart, operationName));
+    } else await mercariCurrentSession(deadline, true);
   }
 }
 

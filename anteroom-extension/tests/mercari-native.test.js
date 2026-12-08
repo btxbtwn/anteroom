@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const vm = require('node:vm');
 const { loadWorker, reply } = require('./worker-context');
 
 const listing = { title: 'Test jacket', description: 'Private draft', price: 24.6, condition: 'Pre-Owned - Good',
@@ -107,6 +109,7 @@ test('a new Mercari draft uploads photos, saves once, and is confirmed by readin
   assert.deepEqual(requests[2].body.variables, { input: { common: { name: 'Test jacket', isAutoPriceDrop: false, description: 'Private draft', price: 2500, categoryId: 303, conditionId: 3, shipping: SHIPPING, imageIds: ['i1', 'i2'] } } });
   assert.equal(requests[2].body.extensions.persistedQuery.sha256Hash, '2b7de5aa72261ef11ab70a37cd06eb470bf6c57097d3e9f346f57025c4fc9a97');
   assert.deepEqual(requests[3].body.variables, { input: { draftItemId: 'm9AbC123' } });
+  assert.equal(requests[3].body.extensions.persistedQuery.sha256Hash, '2b70a457f8dc235775739039febdeb2e632648648085b92b46f8b1393734eeb4');
   assert.ok(requests.every(r => r.url === 'https://www.mercari.com/v1/api' && r.headers['x-csrf-token'] === 'private-csrf'
     && r.headers.authorization === 'Bearer private-session'));
   assert.ok(requests.every(r => !('x-socure-device-token' in r.headers)));
@@ -234,15 +237,56 @@ test('a changed Mercari form is reported as needing an update', async () => {
   assert.equal(result.safe_to_retry, true);
 });
 
-test('a single PersistedQueryNotFound from Mercari is sent once more and the draft is saved and read back', async () => {
+test('a single PersistedQueryNotFound from Mercari is sent once more with its query document and the draft is saved and read back', async () => {
   const missed = new Set();
   const once = op => (missed.has(op) ? null : (missed.add(op), reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] })));
-  const { c, opsOf, initializes } = worker({ http: op => (op === 'addDraftItemMutation' || op === 'draftItemQuery' ? once(op) : null) });
+  const { c, requests, opsOf, initializes } = worker({ http: op => (op === 'addDraftItemMutation' || op === 'draftItemQuery' ? once(op) : null) });
   const result = await c.runMercariNative(message());
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/' });
   assert.deepEqual(opsOf(), ['uploadDraftItemImageMutation', 'uploadDraftItemImageMutation',
     'addDraftItemMutation', 'addDraftItemMutation', 'draftItemQuery', 'draftItemQuery']);
   assert.equal(initializes.length, 1);
+  // First attempt sends only the APQ hash; the retry sends the full GraphQL document to register it.
+  const { MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES } = vm.runInContext('({ MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES })', c);
+  const adds = requests.filter(r => r.body.operationName === 'addDraftItemMutation');
+  const reads = requests.filter(r => r.body.operationName === 'draftItemQuery');
+  assert.equal(adds[0].body.query, undefined);
+  assert.equal(adds[1].body.query, MERCARI_OPERATION_QUERIES.addDraftItemMutation);
+  assert.equal(adds[1].body.extensions.persistedQuery.sha256Hash, MERCARI_OPERATIONS.addDraftItemMutation);
+  assert.equal(reads[0].body.query, undefined);
+  assert.equal(reads[1].body.query, MERCARI_OPERATION_QUERIES.draftItemQuery);
+  assert.equal(reads[1].body.extensions.persistedQuery.sha256Hash, MERCARI_OPERATIONS.draftItemQuery);
+});
+
+test('a multipart upload PersistedQueryNotFound retries with the full query in operations', async () => {
+  let missed = false;
+  const { c, requests, opsOf } = worker({ http: op => (op === 'uploadDraftItemImageMutation' && !missed
+    ? (missed = true, reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] })) : null) });
+  const result = await c.runMercariNative(message());
+  assert.equal(result.ok, true);
+  assert.equal(opsOf().filter(op => op === 'uploadDraftItemImageMutation').length, 3);
+  const { MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES } = vm.runInContext('({ MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES })', c);
+  const uploads = requests.filter(r => r.body.multipart && JSON.parse(r.body.multipart.get('operations')).operationName === 'uploadDraftItemImageMutation');
+  const firstOps = JSON.parse(uploads[0].body.multipart.get('operations'));
+  const retried = uploads.find(u => JSON.parse(u.body.multipart.get('operations')).query);
+  assert.equal(firstOps.query, undefined);
+  assert.ok(retried, 'expected one upload retry to include the GraphQL query');
+  const retryOps = JSON.parse(retried.body.multipart.get('operations'));
+  assert.equal(retryOps.query, MERCARI_OPERATION_QUERIES.uploadDraftItemImageMutation);
+  assert.equal(retryOps.extensions.persistedQuery.sha256Hash, MERCARI_OPERATIONS.uploadDraftItemImageMutation);
+  assert.deepEqual(JSON.parse(retried.body.multipart.get('map')), { 0: ['variables.input.photos.0'] });
+  assert.ok(retried.body.multipart.get('0'));
+});
+
+test('every Mercari persisted operation hash matches the SHA-256 of its canonical query', () => {
+  const c = loadWorker();
+  const { MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES } = vm.runInContext('({ MERCARI_OPERATIONS, MERCARI_OPERATION_QUERIES })', c);
+  for (const [name, hash] of Object.entries(MERCARI_OPERATIONS)) {
+    const query = MERCARI_OPERATION_QUERIES[name];
+    assert.equal(typeof query, 'string', `missing query document for ${name}`);
+    const digest = crypto.createHash('sha256').update(query, 'utf8').digest('hex');
+    assert.equal(digest, hash, `hash mismatch for ${name}`);
+  }
 });
 
 test('a PersistedQueryNotFound that repeats is sent only once more', async () => {
