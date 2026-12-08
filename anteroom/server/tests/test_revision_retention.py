@@ -1,7 +1,6 @@
 """Exercise retention against the migrated schema on both database engines."""
 from datetime import datetime, timedelta
 
-from alembic import command
 from sqlalchemy import Text, cast, event, func, select, text
 from sqlalchemy.orm import Session
 
@@ -17,7 +16,6 @@ from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.services import schema_migrations
 from anteroom.services.hosted_database import SellerDatabaseSession
 from test_hosted_drafts import BOB
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID
 
 
@@ -37,11 +35,10 @@ def seed_older_copies(db: Session, revision: ListingRevision) -> list[ListingRev
     return copies
 
 
-def test_prunes_in_batches_without_reading_listing_bodies(migration_engine):  # noqa: F811
+def test_prunes_in_batches_without_reading_listing_bodies(engine_at_revision):
     from anteroom.repositories.revision_retention import prune_listing
 
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "c7e4a9b2f108")
+    engine = engine_at_revision("c7e4a9b2f108")
     schema_migrations.ensure_schema(engine)
     base = datetime(2026, 9, 1)
     with Session(engine) as db:

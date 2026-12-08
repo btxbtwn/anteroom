@@ -14,10 +14,9 @@ SECRETS = {
 }
 
 
-def test_upgrade_removes_depop_cloud_sessions_and_their_secrets(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_removes_depop_cloud_sessions_and_their_secrets(engine_at_revision):
+    engine = engine_at_revision("5d83c1a9f4e2-1")
     config = migration_config(engine)
-    command.upgrade(config, "5d83c1a9f4e2-1")
     postgres = engine.dialect.name == "postgresql"
     previous = MetaData()
     sessions = Table("cloud_marketplace_sessions", previous, autoload_with=engine)

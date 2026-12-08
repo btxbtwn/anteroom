@@ -6,7 +6,10 @@ FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df93
 WORKDIR /src/anteroom
 COPY anteroom/package.json anteroom/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY anteroom/ ./
+COPY anteroom/VERSION anteroom/index.html anteroom/cloud.html anteroom/tsconfig.json anteroom/vite.config.ts ./
+COPY anteroom/desktop/AppIcon.png ./desktop/AppIcon.png
+COPY anteroom/public/ ./public/
+COPY anteroom/src/ ./src/
 COPY skills/list-this/references/listing-editor-fields.json /src/skills/list-this/references/listing-editor-fields.json
 # The site tells the seller when Chrome runs an older Anteroom Bridge than this one.
 COPY anteroom-extension/manifest.json /src/anteroom-extension/manifest.json
@@ -43,6 +46,12 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=cloud-runner /usr/local/bin/node /usr/local/bin/node
+COPY --from=requirements /requirements.txt /tmp/requirements.txt
+# The app itself is not pip-installed: PYTHONPATH serves it from its source
+# folder, and installing it would build it with an unpinned setuptools.
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt \
+    && useradd --create-home --uid 10001 anteroom
 COPY deploy/fly/supabase-prod-ca-2021.crt /app/supabase-prod-ca-2021.crt
 COPY anteroom/VERSION /app/anteroom/VERSION
 COPY CHANGELOG.md /app/CHANGELOG.md
@@ -55,13 +64,7 @@ COPY skills/list-this/SKILL.md /app/skills/list-this/SKILL.md
 COPY skills/list-this/references/ /app/skills/list-this/references/
 # Bulk listing reads measurements from measure-this scripts.
 COPY skills/measure-this/ /app/skills/measure-this/
-COPY --from=requirements /requirements.txt /tmp/requirements.txt
-# The app itself is not pip-installed: PYTHONPATH serves it from its source
-# folder, and installing it would build it with an unpinned setuptools.
-RUN pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt \
-    && chmod -R a+rX /app/skills /app/anteroom /app/anteroom-extension /app/CHANGELOG.md \
-    && useradd --create-home --uid 10001 anteroom
+RUN chmod -R a+rX /app/skills /app/anteroom /app/anteroom-extension /app/CHANGELOG.md
 COPY --from=web /src/anteroom/dist /app/web
 ENV ANTEROOM_DATA_DIR=/home/anteroom/.local/share/anteroom
 USER anteroom

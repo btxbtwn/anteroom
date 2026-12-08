@@ -5,13 +5,12 @@ its store's table declaration is isolated from today's ORM model.
 """
 import logging
 import runpy
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from anteroom.repositories.error_email import EmailStore
 from anteroom.services.error_alerts import build_report
@@ -28,27 +27,8 @@ def report(line):
 
 
 @pytest.fixture
-def previous_engine(tmp_path):
-    from anteroom.database import engine as configured
-
-    if configured.dialect.name == 'sqlite':
-        engine = create_engine(f"sqlite:///{tmp_path / 'mail.db'}")
-        command.upgrade(alembic_config(str(engine.url)), 'c3f1a9d27e64')
-        yield engine
-        engine.dispose()
-        return
-    name = 'mail_migration_' + uuid.uuid4().hex
-    admin = configured.execution_options(isolation_level='AUTOCOMMIT')
-    with admin.connect() as connection:
-        connection.execute(text(f'CREATE DATABASE "{name}"'))
-    engine = create_engine(configured.url.set(database=name))
-    try:
-        command.upgrade(alembic_config(engine.url.render_as_string(hide_password=False)), 'c3f1a9d27e64')
-        yield engine
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+def previous_engine(engine_at_revision):
+    return engine_at_revision('c3f1a9d27e64')
 
 
 def migrate(engine):

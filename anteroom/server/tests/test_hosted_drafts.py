@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from test_seller_sessions import PROJECT_URL, USER_ID, jwks, signing_keys, session_token  # noqa: F401
 from anteroom.hosted import create_app
 from anteroom.models.conversation import Conversation
-from anteroom.services import schema_migrations
 
 BOB = str(uuid.uuid4())
 
@@ -17,7 +16,6 @@ BOB = str(uuid.uuid4())
 def cloud(migrated_engine, jwks, monkeypatch):  # noqa: F811
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted data routes require PostgreSQL')
-    schema_migrations.ensure_schema(migrated_engine)
     monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     with TestClient(create_app(PROJECT_URL)) as client:
         yield client, migrated_engine

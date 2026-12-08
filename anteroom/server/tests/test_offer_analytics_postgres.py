@@ -24,18 +24,20 @@ REVISION = 'fd7c3a5d05ea'
 
 
 @pytest.fixture
-def pg_engine(migration_engine):  # noqa: F811
-    if migration_engine.dialect.name != 'postgresql':
+def pg_engine_at(engine_at_revision):
+    from anteroom.database import engine as application_engine
+
+    if application_engine.dialect.name != 'postgresql':
         pytest.skip('Requires real PostgreSQL migration and RLS execution')
-    return migration_engine
+    return engine_at_revision
 
 
 def config(engine):
     return alembic_config(engine.url.render_as_string(hide_password=False))
 
 
-def test_concurrent_index_partial_failure_can_be_retried(pg_engine, monkeypatch):
-    command.upgrade(config(pg_engine), PREVIOUS)
+def test_concurrent_index_partial_failure_can_be_retried(pg_engine_at, monkeypatch):
+    pg_engine = pg_engine_at(PREVIOUS)
     original = Operations.create_index
     def interrupted(self, name, *args, **kwargs):
         if name == 'ix_listing_promotions_seller_sent':
@@ -67,9 +69,9 @@ def seed(db, seller, counts):
             created_at=now, sent_at=now, expires_at=now))
 
 
-def test_postgres_aggregates_and_rls_exclude_other_seller_even_with_wrong_predicate(pg_engine):
+def test_postgres_aggregates_and_rls_exclude_other_seller_even_with_wrong_predicate(pg_engine_at):
     # SellerDatabaseSession checks RLS for all current models, not just this migration.
-    command.upgrade(config(pg_engine), 'head')
+    pg_engine = pg_engine_at('head')
     alice, bob = str(uuid.uuid4()), str(uuid.uuid4())
     with Session(pg_engine) as db:
         seed(db, alice, [2, 5, 0, -100])
@@ -93,8 +95,8 @@ def test_postgres_aggregates_and_rls_exclude_other_seller_even_with_wrong_predic
             assert set(db.scalars(select(EbayOfferAttempt.user_id))) == {seller}
 
 
-def test_invalid_concurrent_index_is_rebuilt(pg_engine):
-    command.upgrade(config(pg_engine), PREVIOUS)
+def test_invalid_concurrent_index_is_rebuilt(pg_engine_at):
+    pg_engine = pg_engine_at(PREVIOUS)
     # A failed unique concurrent build creates a real invalid catalog entry.
     # Duplicate default-owner rows make that failure deterministic.
     with pg_engine.begin() as connection:
@@ -116,8 +118,8 @@ def test_invalid_concurrent_index_is_rebuilt(pg_engine):
         assert connection.execute(text("SELECT sent_at FROM ebay_offer_attempts WHERE id = 'old-worker'")).scalar_one() is None
 
 
-def test_invalid_promotion_recent_index_is_rebuilt(pg_engine):
-    command.upgrade(config(pg_engine), 'd7be65e14c2f')
+def test_invalid_promotion_recent_index_is_rebuilt(pg_engine_at):
+    pg_engine = pg_engine_at('d7be65e14c2f')
     # A failed unique concurrent build leaves a real INVALID index behind.
     with pg_engine.begin() as connection:
         for key in ('one', 'two'):

@@ -1056,13 +1056,12 @@ def test_hosted_connected_app_permissions_are_seller_scoped_and_can_be_turned_of
     assert _tool_names(client, alice_app) == READ_TOOLS | FEEDBACK_TOOLS
 
 
-def test_existing_mcp_tokens_keep_full_access_after_migration(migration_engine):  # noqa: F811
+def test_existing_mcp_tokens_keep_full_access_after_migration(engine_at_revision):
     from alembic import command
 
     from test_seller_ownership import migration_config
 
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "3f6a9d2c7b14")
+    engine = engine_at_revision("3f6a9d2c7b14")
     owner = str(uuid.uuid4())
     with engine.begin() as db:
         db.execute(sa.text("""

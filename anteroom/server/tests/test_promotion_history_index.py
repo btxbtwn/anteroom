@@ -19,10 +19,9 @@ from anteroom.services.promotion_automations import _waiting_for_likes
 from anteroom.services import promotion_automations
 
 
-def test_upgrade_indexes_recent_history_without_changing_waiting_results(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_indexes_recent_history_without_changing_waiting_results(engine_at_revision):
+    engine = engine_at_revision("d7be65e14c2f")
     config = migration_config(engine)
-    command.upgrade(config, "d7be65e14c2f")
     now = datetime(2026, 11, 15, 23, 30)
     with Session(engine) as db:
         rule = PromotionAutomation(id="history-rule", name="Offers", marketplace="poshmark", action="offer", min_likes=2)
@@ -82,9 +81,8 @@ def test_upgrade_indexes_recent_history_without_changing_waiting_results(migrati
         assert _waiting_for_likes(db, rule, now) == {"few", "offered", "tie"}
 
 
-def test_conflicting_timestamp_ties_never_allow_an_unconfirmed_send_to_repeat(migration_engine):  # noqa: F811
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "head")
+def test_conflicting_timestamp_ties_never_allow_an_unconfirmed_send_to_repeat(migrated_engine):
+    engine = migrated_engine
     index = next(index for index in ListingPromotion.__table__.indexes if index.name == "ix_listing_promotions_rule_recent")
     now = datetime(2026, 11, 15, 23, 30)
     with Session(engine) as db:

@@ -11,10 +11,9 @@ from anteroom.database import Base
 from anteroom.models.marketplace_listing import MarketplaceListing
 
 
-def test_upgrade_backfills_live_listings_with_their_last_list(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_backfills_live_listings_with_their_last_list(engine_at_revision):
+    engine = engine_at_revision("a7d3e5c1b9f4")
     config = migration_config(engine)
-    command.upgrade(config, "a7d3e5c1b9f4")
     first, relisted, updated = datetime(2026, 7, 1), datetime(2026, 11, 8, 4, 43), datetime(2026, 11, 9)
     with engine.begin() as connection:
         tables = {name: Table(name, MetaData(), autoload_with=connection)

@@ -11,10 +11,9 @@ MERCARI_SECRET = "22222222-2222-4222-8222-222222222222"
 POSHMARK_SECRET = "33333333-3333-4333-8333-333333333333"
 
 
-def test_upgrade_removes_mercari_cloud_sessions_and_their_secrets(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_removes_mercari_cloud_sessions_and_their_secrets(engine_at_revision):
+    engine = engine_at_revision("e4f6c0a40d63-1")
     config = migration_config(engine)
-    command.upgrade(config, "e4f6c0a40d63-1")
     postgres = engine.dialect.name == "postgresql"
     previous = MetaData()
     sessions = Table("cloud_marketplace_sessions", previous, autoload_with=engine)

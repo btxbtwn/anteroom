@@ -63,11 +63,12 @@ class RecoveryEvidenceTests(unittest.TestCase):
         self.jobs = [{'id': i, 'run_id': 42, 'name': name,
                       'status': 'completed', 'conclusion': 'success'} for i, name in enumerate(
                           ['prepare', *['checks / '+n for n in sorted(verification.CHECKS)], 'evidence'], 1)]
-        ids = [verification.digest(verification.REGRESSION), verification.digest('another-test')]
+        ids = [verification.digest(verification.REGRESSION), verification.digest('another-test'),
+               verification.digest('third-test'), verification.digest('fourth-test')]
         self.inventories = [{**{k: self.source[k] for k in ['target', 'tree', 'run_id', 'attempt']},
                              'database': db, 'group': group, 'expected': ids,
                              'selected': [ids[group-1]], 'passed': [ids[group-1]], 'skipped': []}
-                            for db in ['sqlite', 'postgres'] for group in [1, 2]]
+                            for db in ['sqlite', 'postgres'] for group in [1, 2, 3, 4]]
         reg_case_id = verification.digest('pw-chat-streaming')
         full_browser = [
             {'id': verification.digest('desktop-case'), 'project': 'desktop', 'file': verification.digest('chat'), 'expected': 'passed'},
@@ -100,7 +101,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
         for i, p in enumerate(self.inventories, 102):
             self.add_artifact(i, f"verification-inventory-{p['database']}-{p['group']}-42-1",
                               f"inventory-{p['database']}-{p['group']}.json", p)
-        self.add_artifact(106, 'verification-browser-42-1', 'verification-browser.json', self.browser_inventory)
+        self.add_artifact(102 + len(self.inventories), 'verification-browser-42-1', 'verification-browser.json', self.browser_inventory)
         self.pin = replace(self.pin, receipt_digest=self.artifacts[0]['digest'])
         self.calls = []
 
@@ -144,7 +145,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
         result = self.check()
         self.assertFalse(result['deployment_authorized'])
         self.assertEqual(result['target'], self.pin.target)
-        self.assertEqual(result['backend_inventory']['postgres']['passed'], 2)
+        self.assertEqual(result['backend_inventory']['postgres']['passed'], 4)
         self.assertTrue(result['browser_inventory']['regression']['passed'])
         self.assertEqual(result['live_reconciliation'], 'not performed')
         self.assertEqual(result['native_changes'], ['anteroom-ios/example.swift'])
@@ -187,7 +188,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
             'scope': self.receipt['scope'],
             'native_validation': self.receipt['native_validation'],
         }
-        self.artifacts = self.artifacts[:6]
+        self.artifacts = self.artifacts[:-1]
         self.rewrite(0, 'verification-receipt.json', receipt_s1)
         self.rewrite(1, 'verification-source.json', source)
         pin = replace(pin, receipt_digest=self.artifacts[0]['digest'])
@@ -195,30 +196,31 @@ class RecoveryEvidenceTests(unittest.TestCase):
         self.assertEqual(report['target'], pin.target)
         self.assertFalse(report['deployment_authorized'])
         self.assertNotIn('browser_inventory', report)
-        self.add_artifact(106, 'verification-browser-42-1', 'verification-browser.json', self.browser_inventory)
+        self.add_artifact(102 + len(self.inventories), 'verification-browser-42-1', 'verification-browser.json', self.browser_inventory)
         with self.assertRaises(ValueError):
             recovery.verify(pin, self.fetch, self.downloads.__getitem__, self.git)
 
     def test_browser_regression_skip_retry_altered_file_or_tampered_browser_summary_reject(self):
         # Retried phone-webkit chatStreaming pass fails closed.
+        browser_idx = len(self.artifacts) - 1
         retried = copy.deepcopy(self.browser_inventory)
         retried['cases'][2]['attempts'] = [
             {'status': 'failed', 'duration': 10, 'retry': 0},
             {'status': 'passed', 'duration': 15, 'retry': 1},
         ]
-        self.rewrite(6, 'verification-browser.json', retried)
+        self.rewrite(browser_idx, 'verification-browser.json', retried)
         with self.assertRaisesRegex(ValueError, 'first attempt'):
             self.check()
-        self.rewrite(6, 'verification-browser.json', self.browser_inventory)
+        self.rewrite(browser_idx, 'verification-browser.json', self.browser_inventory)
 
         # Skipped phone-webkit chatStreaming case fails closed.
         skipped = copy.deepcopy(self.browser_inventory)
         skipped['cases'][2]['expected'] = 'skipped'
         skipped['cases'][2]['attempts'] = [{'status': 'skipped', 'duration': 0, 'retry': 0}]
-        self.rewrite(6, 'verification-browser.json', skipped)
+        self.rewrite(browser_idx, 'verification-browser.json', skipped)
         with self.assertRaisesRegex(ValueError, 'first attempt'):
             self.check()
-        self.rewrite(6, 'verification-browser.json', self.browser_inventory)
+        self.rewrite(browser_idx, 'verification-browser.json', self.browser_inventory)
 
         # Altered browser test file at target or historical failure fails closed.
         for key in (

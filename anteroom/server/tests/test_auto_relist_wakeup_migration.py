@@ -18,12 +18,11 @@ def _due_owners(engine) -> set[str]:
         return set(connection.scalars(sa.text("SELECT owner_id FROM anteroom_private.due_automation_owners()")))
 
 
-def test_due_owners_wait_the_relist_interval_and_downgrade_restores_five_minutes(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_due_owners_wait_the_relist_interval_and_downgrade_restores_five_minutes(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("due_automation_owners() exists only on the hosted Postgres database")
     config = migration_config(engine)
-    command.upgrade(config, "head")
     now = datetime.now(UTC).replace(tzinfo=None)
     ran = {minutes: str(uuid.uuid4()) for minutes in (10, 40)}
     ebay_narrow_due = str(uuid.uuid4())

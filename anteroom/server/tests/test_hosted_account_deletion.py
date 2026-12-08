@@ -479,18 +479,18 @@ def test_cloud_session_fence_downgrade(migration_engine, receipt_state):  # noqa
             db.commit()
 
 
-def test_storage_trigger_serializes_with_deletion(migration_engine):  # noqa: F811
+def test_storage_trigger_serializes_with_deletion(engine_at_revision):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from anteroom.database import engine as application_engine
     from anteroom.services import schema_migrations
     from anteroom.services.hosted_database import SellerDatabaseSession
-    engine = migration_engine
-    if engine.dialect.name != 'postgresql':
+
+    if application_engine.dialect.name != 'postgresql':
         pytest.skip('Deletion fences require Postgres')
     # Add the managed Storage stand-in after older Storage-policy migrations;
     # the new fence migration must attach to an existing Storage table.
-    from alembic import command
-    command.upgrade(schema_migrations.alembic_config(engine.url.render_as_string(hide_password=False)), 'b81d24e7a930')
+    engine = engine_at_revision('b81d24e7a930')
     with engine.begin() as db:
         db.execute(text('CREATE SCHEMA storage; CREATE TABLE storage.objects (bucket_id text, name text)'))
     schema_migrations.ensure_schema(engine)

@@ -219,11 +219,12 @@ def verify(pin, fetch, download, git):
             or sorted(j['name'] for j in jobs if not j['name'].startswith('checks / ')) != ['evidence', 'prepare']):
         raise ValueError('Final job inventory is incomplete or contains untrusted jobs.')
     checks = evidence.validate_jobs(jobs, pin.ci_blob, git)
+    sqlite_shards, postgres_shards = evidence.backend_shard_counts(pin.ci_blob, git)
     suffix = f'{pin.run_id}-{pin.attempt}'
     names = {f'verification-receipt-{suffix}': 'verification-receipt.json',
              f'verification-source-{suffix}': 'verification-source.json'}
-    for db in ('sqlite', 'postgres'):
-        for group in (1, 2):
+    for db, count in (('sqlite', sqlite_shards), ('postgres', postgres_shards)):
+        for group in range(1, count + 1):
             names[f'verification-inventory-{db}-{group}-{suffix}'] = f'inventory-{db}-{group}.json'
     browser_evidence = pin.browser_regression_blob is not None or pin.incident_blob is not None
     if browser_evidence:
@@ -239,7 +240,7 @@ def verify(pin, fetch, download, git):
     if canonical(payloads[f'verification-source-{suffix}']) != canonical(source):
         raise ValueError('Source artifact does not match independently reconstructed target/base Git objects.')
     inventories = [payloads[name] for name in names if name.startswith('verification-inventory-')]
-    summary = evidence.validate_inventory(inventories, source)
+    summary = evidence.validate_inventory(inventories, source, shard_counts=(sqlite_shards, postgres_shards))
     browser_summary = (
         evidence.validate_browser_inventory(payloads[f'verification-browser-{suffix}'], source)
         if browser_evidence

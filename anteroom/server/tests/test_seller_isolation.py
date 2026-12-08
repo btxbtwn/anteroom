@@ -23,7 +23,6 @@ BOB = str(uuid.uuid4())
 def seller_engine(migrated_engine):
     if migrated_engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL enforces hosted row security")
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         db.add_all([
             Conversation(id="alice", title="Alice coat", user_id=ALICE),
@@ -168,21 +167,21 @@ def test_missing_table_protection_is_refused(seller_engine):
             db.scalars(select(Conversation.id)).all()
 
 
-def test_upgrade_of_existing_owned_records_keeps_owners(migration_engine):  # noqa: F811
-    if migration_engine.dialect.name != "postgresql":
-        pytest.skip("PostgreSQL enforces hosted row security")
-    from alembic import command
-    from test_seller_ownership import migration_config
+def test_upgrade_of_existing_owned_records_keeps_owners(engine_at_revision):
+    from anteroom.database import engine as application_engine
 
-    command.upgrade(migration_config(migration_engine), "d8b6f2a19c40")
+    if application_engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL enforces hosted row security")
+
+    engine = engine_at_revision("d8b6f2a19c40")
     # Seed through that revision's own table: the current model names columns
     # later revisions added.
-    previous = Table("conversations", MetaData(), autoload_with=migration_engine)
-    with migration_engine.begin() as connection:
+    previous = Table("conversations", MetaData(), autoload_with=engine)
+    with engine.begin() as connection:
         connection.execute(previous.insert(), [{"id": "before-alice", "user_id": ALICE}, {"id": "before-bob", "user_id": BOB}])
-    schema_migrations.ensure_schema(migration_engine)
+    schema_migrations.ensure_schema(engine)
     for user, item in [(ALICE, "before-alice"), (BOB, "before-bob")]:
-        with SellerDatabaseSession(bind=migration_engine, user_id=user) as db:
+        with SellerDatabaseSession(bind=engine, user_id=user) as db:
             assert db.scalars(select(Conversation.id)).all() == [item]
 
 

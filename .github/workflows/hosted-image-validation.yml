@@ -32,12 +32,25 @@ jobs:
           persist-credentials: false
       - name: Check Postgres readiness polling with mocked Docker
         run: python3 .github/scripts/test-hosted-image-smoke.py
-      - name: Build exact source and smoke on disposable data
+      - name: Prepare isolated Docker config for Buildx
         shell: bash
         run: |
+          mkdir -p image-validation "$RUNNER_TEMP/image-docker-config" "$RUNNER_TEMP/buildx-cache"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/image-docker-config" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Restore BuildKit layer cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: ${{ runner.os }}-hosted-image-${{ hashFiles('deploy/fly/Dockerfile', 'anteroom/uv.lock', 'anteroom/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-hosted-image-
+      - name: Build exact source and smoke on disposable data
+        shell: bash
+        env:
+          DOCKER_BUILDX_CACHE_DIR: ${{ runner.temp }}/buildx-cache
+        run: |
           set -euo pipefail
-          mkdir -p image-validation "$RUNNER_TEMP/image-docker-config"
-          export DOCKER_CONFIG="$RUNNER_TEMP/image-docker-config"
           bash .github/hosted-image-smoke.sh 2>&1 | tee image-validation/run.log
       - name: Retain source, image and runtime evidence
         if: always()

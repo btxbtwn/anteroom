@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -10,26 +11,38 @@ from pathlib import Path
 import pytest
 
 
-def _postgres_database(worker: str) -> None:
+def _test_run_uid() -> str:
+    """Stable short identifier shared across the controller and all xdist workers."""
+    raw = (
+        os.environ.get("ANTEROOM_TEST_RUN_UID")
+        or os.environ.get("PYTEST_XDIST_TESTRUNUID")
+        or f"pid{os.getpid()}"
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()[:12]
+
+
+def _postgres_database(worker: str, *, create: bool = True) -> None:
     """Point the app at a fresh Postgres database for this worker.
 
     Set ``ANTEROOM_TEST_DATABASE_URL`` to a server URL (any database on it) to
     run the suite on Postgres; each xdist worker gets its own database there.
     """
-    import psycopg
     from sqlalchemy.engine import make_url
 
     base = make_url(os.environ["ANTEROOM_TEST_DATABASE_URL"])
     name = f"anteroom_test_{worker}"
-    admin = base.set(drivername="postgresql").render_as_string(hide_password=False)
-    with psycopg.connect(admin, autocommit=True) as connection:
-        # Roles are cluster-wide. Create the operator role before any worker's
-        # migrations install grants, rather than from a later per-test fixture.
-        connection.execute("""DO $$ BEGIN
-            CREATE ROLE anteroom_api NOLOGIN;
-            EXCEPTION WHEN duplicate_object THEN NULL; END $$""")
-        connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        connection.execute(f'CREATE DATABASE "{name}"')
+    if create:
+        import psycopg
+
+        admin = base.set(drivername="postgresql").render_as_string(hide_password=False)
+        with psycopg.connect(admin, autocommit=True) as connection:
+            # Roles are cluster-wide. Create the operator role before any worker's
+            # migrations install grants, rather than from a later per-test fixture.
+            connection.execute("""DO $$ BEGIN
+                CREATE ROLE anteroom_api NOLOGIN;
+                EXCEPTION WHEN duplicate_object THEN NULL; END $$""")
+            connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            connection.execute(f'CREATE DATABASE "{name}"')
     os.environ["ANTEROOM_DATABASE_URL"] = base.set(database=name).render_as_string(hide_password=False)
 
 
@@ -41,12 +54,16 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "sqlite_only(reason): needs the Mac's SQLite database file")
     config.addinivalue_line("markers", "hosted_logging: exercises hosted stderr logging installation")
     worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if worker is None:
+        # Set before xdist spawns workers so controller and every worker share one template namespace.
+        os.environ.setdefault("ANTEROOM_TEST_RUN_UID", uuid.uuid4().hex[:12])
     if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
         # Timestamps are stored as UTC without a zone, and Supabase sessions run
         # in UTC. A local server (pgserver on the Mac) defaults to the host's
         # zone, which shifts every aware datetime written into those columns.
         os.environ["PGTZ"] = "UTC"
-        _postgres_database(worker or "main")
+        # Skip creating/dropping a database when only collecting node IDs (e.g. pg_timing_seed).
+        _postgres_database(worker or "main", create=not config.option.collectonly)
         # Workers migrate fresh databases at once and queue on the shared
         # seller role; the deploy's lock timeout is tested on its own.
         os.environ.setdefault("ANTEROOM_MIGRATION_LOCK_TIMEOUT", "0")
@@ -54,6 +71,31 @@ def pytest_configure(config):
     worker_dir = base / (worker or "main")
     worker_dir.mkdir(parents=True, exist_ok=True)
     os.environ["ANTEROOM_DATA_DIR"] = str(worker_dir)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Drop shared per-revision Postgres template DBs once all workers finish."""
+    if hasattr(session.config, "workerinput") or session.config.option.collectonly:
+        return
+    raw_url = os.environ.get("ANTEROOM_TEST_DATABASE_URL")
+    if not raw_url:
+        return
+    import psycopg
+    from psycopg import sql
+    from sqlalchemy.engine import make_url
+
+    uid = _test_run_uid()
+    admin = make_url(raw_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    try:
+        with psycopg.connect(admin, autocommit=True, connect_timeout=5) as connection:
+            rows = connection.execute(
+                "SELECT datname FROM pg_database WHERE datname LIKE %s OR datname LIKE %s",
+                (f"anteroom_tpl_{uid}_%", f"anteroom_wtpl_%_{uid}"),
+            ).fetchall()
+            for (dbname,) in rows:
+                connection.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname)))
+    except Exception:
+        pass
 
 
 def pytest_collection_modifyitems(config, items):
@@ -205,7 +247,7 @@ def _local_test_client_origin():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _isolate_studio_settings(tmp_path_factory):
+def _isolate_studio_settings(tmp_path_factory, _revision_templates):
     previous = os.environ.get("ANTEROOM_DATA_DIR")
     root = tmp_path_factory.mktemp("studio-settings")
     os.environ["ANTEROOM_DATA_DIR"] = str(root)
@@ -214,9 +256,16 @@ def _isolate_studio_settings(tmp_path_factory):
     }) + "\n")
     # Code paths such as queue dispatch open the app's own SessionLocal. Create its
     # schema up front like app startup does, so results do not depend on test order.
-    from anteroom.database import init_db
+    from anteroom.database import engine as app_engine, init_db, load_models
 
-    init_db()
+    if app_engine.dialect.name == "postgresql" and os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+        # Clone this worker's default database from the shared head template
+        # instead of replaying all migrations concurrently on every worker.
+        load_models()
+        app_engine.dispose()
+        _revision_templates.pg_reset_database_from_head(app_engine.url.database)
+    else:
+        init_db()
     yield
     if previous is None:
         os.environ.pop("ANTEROOM_DATA_DIR", None)
@@ -348,55 +397,316 @@ def _fresh_category_leaves():
     agent_categories._leaves.clear()
 
 
-@pytest.fixture(scope="session")
-def _migrated_template_db(tmp_path_factory):
-    """Migrate one template database per xdist worker so hosted tests clone instead of re-running Alembic."""
-    import sqlalchemy as sa
+def _make_test_engine(url: str):
+    """Create a test engine: pooled on Postgres to avoid per-query connect + RLS check churn."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.pool import QueuePool
 
-    from anteroom.database import engine as application_engine, make_engine
-    from anteroom.services import schema_migrations
+    from anteroom.database import POSTGRES_NETWORK_DEADLINES, database_url, make_engine
 
-    if application_engine.dialect.name == "sqlite":
-        template_path = tmp_path_factory.mktemp("migrated-sqlite-template") / "template.db"
-        engine = make_engine(f"sqlite:///{template_path}")
+    normalized = database_url(url)
+    if make_url(normalized).get_backend_name() == "sqlite":
+        return make_engine(normalized)
+    return create_engine(
+        normalized,
+        poolclass=QueuePool,
+        pool_size=2,
+        max_overflow=10,
+        connect_args={**POSTGRES_NETWORK_DEADLINES, "prepare_threshold": None},
+        echo=False,
+        hide_parameters=True,
+    )
+
+
+class _RevisionTemplateCache:
+    """Session-scoped incremental template database cache by Alembic revision.
+
+    Builds each revision template at most once per test run (shared across xdist
+    workers on Postgres, per worker on SQLite), upgrading incrementally from the
+    nearest valid cached ancestor so historical migration tests clone in ~100ms
+    instead of replaying 100+ revisions from scratch.
+    """
+
+    def __init__(self, sqlite_dir: Path):
+        self._sqlite_dir = sqlite_dir
+        self._sqlite: dict[str, Path] = {}
+        self._worker = os.environ.get("PYTEST_XDIST_WORKER") or "main"
+        self._uid = _test_run_uid()
+        self._worker_head_tpl: str | None = None
+        self._admin_engine = None
+
+    def _pg_admin(self):
+        if self._admin_engine is None:
+            from sqlalchemy import create_engine
+            from sqlalchemy.pool import NullPool
+
+            from anteroom.database import POSTGRES_NETWORK_DEADLINES, database_url, engine as application_engine
+
+            raw = os.environ.get("ANTEROOM_TEST_DATABASE_URL") or application_engine.url.render_as_string(hide_password=False)
+            self._admin_engine = create_engine(
+                database_url(raw),
+                poolclass=NullPool,
+                isolation_level="AUTOCOMMIT",
+                connect_args={**POSTGRES_NETWORK_DEADLINES, "prepare_threshold": None},
+            )
+        return self._admin_engine
+
+    def pg_reset_database_from_head(self, dbname: str) -> None:
+        import sqlalchemy as sa
+
+        shared_head = self.pg_ensure_template("head")
+        admin = self._pg_admin()
+        with admin.connect() as connection:
+            connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'))
+        self._pg_clone_locked(admin, shared_head, dbname)
+
+    @staticmethod
+    def _resolve_revision(target: str) -> str:
+        from anteroom.services import schema_migrations
+
+        if target == "head":
+            return schema_migrations.head_revision()
+        sd = schema_migrations.script_directory()
+        rev = next(sd.iterate_revisions(target, "base"), None)
+        if rev is None:
+            raise ValueError(f"Unknown Alembic revision: {target}")
+        return rev.revision
+
+    @staticmethod
+    def _best_ancestor(target_id: str, available_ids: set[str]) -> str | None:
+        from anteroom.services import schema_migrations
+
+        if not available_ids:
+            return None
+        sd = schema_migrations.script_directory()
+        target_ancestors = {r.revision for r in sd.walk_revisions("base", target_id)}
+        for rev in sd.walk_revisions("base", target_id):
+            if rev.revision == target_id or rev.revision not in available_ids:
+                continue
+            anc = {r.revision for r in sd.walk_revisions("base", rev.revision)}
+            steps = {r.revision for r in sd.iterate_revisions(target_id, rev.revision)}
+            if (anc | steps) == target_ancestors and not (anc & steps):
+                return rev.revision
+        return None
+
+    def sqlite_template(self, revision: str) -> Path:
+        from alembic import command
+
+        from anteroom.database import make_engine
+        from anteroom.services import schema_migrations
+
+        rev_id = self._resolve_revision(revision)
+        if rev_id in self._sqlite:
+            return self._sqlite[rev_id]
+        dest = self._sqlite_dir / f"{rev_id}.db"
+        ancestor = self._best_ancestor(rev_id, set(self._sqlite))
+        if ancestor is not None:
+            shutil.copyfile(self._sqlite[ancestor], dest)
+        engine = make_engine(f"sqlite:///{dest}")
         try:
-            schema_migrations.ensure_schema(engine)
+            command.upgrade(schema_migrations.alembic_config(str(engine.url)), rev_id)
         finally:
             engine.dispose()
-        yield ("sqlite", template_path)
-        return
+        self._sqlite[rev_id] = dest
+        return dest
 
-    worker = os.environ.get("PYTEST_XDIST_WORKER") or "main"
-    template_name = f"anteroom_migrated_template_{worker}_{uuid.uuid4().hex[:8]}"
-    admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
-    with admin.connect() as connection:
-        connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{template_name}" WITH (FORCE)'))
-        connection.execute(sa.text(f'CREATE DATABASE "{template_name}"'))
-    template_engine = make_engine(
-        application_engine.url.set(database=template_name).render_as_string(hide_password=False)
-    )
-    try:
-        schema_migrations.ensure_schema(template_engine)
-    finally:
-        template_engine.dispose()
-    # Ensure no lingering session blocks CREATE DATABASE ... TEMPLATE in this worker.
-    with admin.connect() as connection:
+    def _pg_template_name(self, rev_id: str) -> str:
+        slug = rev_id if len(rev_id) <= 24 else hashlib.sha256(rev_id.encode()).hexdigest()[:16]
+        return f"anteroom_tpl_{self._uid}_{slug}"
+
+    @staticmethod
+    def _pg_terminate_sessions(connection, dbname: str) -> None:
+        import sqlalchemy as sa
+
         connection.execute(
             sa.text(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 "WHERE datname = :name AND pid <> pg_backend_pid()"
             ),
-            {"name": template_name},
+            {"name": dbname},
         )
-    try:
-        yield ("postgresql", template_name)
-    finally:
+
+    def _pg_clone_locked(self, admin, template_name: str, target_name: str) -> None:
+        import sqlalchemy as sa
+
         with admin.connect() as connection:
-            connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{template_name}" WITH (FORCE)'))
+            connection.execute(
+                sa.text("SELECT pg_advisory_lock(hashtext(:key))"),
+                {"key": f"clone:{template_name}"},
+            )
+            try:
+                connection.execute(
+                    sa.text(f'CREATE DATABASE "{target_name}" TEMPLATE "{template_name}" STRATEGY FILE_COPY')
+                )
+            finally:
+                connection.execute(
+                    sa.text("SELECT pg_advisory_unlock(hashtext(:key))"),
+                    {"key": f"clone:{template_name}"},
+                )
+
+    def pg_ensure_template(self, revision: str) -> str:
+        import sqlalchemy as sa
+        from alembic import command
+
+        from anteroom.database import engine as application_engine
+        from anteroom.services import schema_migrations
+
+        rev_id = self._resolve_revision(revision)
+        tpl_name = self._pg_template_name(rev_id)
+        admin = self._pg_admin()
+
+        # Fast path: template already published atomically by this or another worker.
+        with admin.connect() as connection:
+            if connection.execute(
+                sa.text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                {"name": tpl_name},
+            ).first():
+                return tpl_name
+
+        # Build once under a per-revision advisory lock and publish via atomic RENAME.
+        lock_key = f"build:{self._uid}:{rev_id}"
+        with admin.connect() as lock_conn:
+            lock_conn.execute(sa.text("SELECT pg_advisory_lock(hashtext(:key))"), {"key": lock_key})
+            try:
+                if lock_conn.execute(
+                    sa.text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                    {"name": tpl_name},
+                ).first():
+                    return tpl_name
+
+                prefix = f"anteroom_tpl_{self._uid}_"
+                existing_rows = lock_conn.execute(
+                    sa.text("SELECT datname FROM pg_database WHERE datname LIKE :pat"),
+                    {"pat": f"{prefix}%"},
+                ).scalars().all()
+                available_ids = {name[len(prefix):] for name in existing_rows}
+                ancestor = self._best_ancestor(rev_id, available_ids)
+
+                staging = f"anteroom_stg_{self._worker}_{uuid.uuid4().hex[:8]}"
+                try:
+                    if ancestor is not None:
+                        self._pg_clone_locked(admin, self._pg_template_name(ancestor), staging)
+                    else:
+                        lock_conn.execute(sa.text(f'CREATE DATABASE "{staging}"'))
+                    staging_url = application_engine.url.set(database=staging).render_as_string(hide_password=False)
+                    command.upgrade(schema_migrations.alembic_config(staging_url), rev_id)
+                    self._pg_terminate_sessions(lock_conn, staging)
+                    lock_conn.execute(sa.text(f'ALTER DATABASE "{staging}" RENAME TO "{tpl_name}"'))
+                except Exception:
+                    lock_conn.execute(sa.text(f'DROP DATABASE IF EXISTS "{staging}" WITH (FORCE)'))
+                    raise
+            finally:
+                lock_conn.execute(sa.text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": lock_key})
+        return tpl_name
+
+    def pg_worker_head_template(self) -> str:
+        """Clone the shared head template once per worker so migrated_engine never contends."""
+        import sqlalchemy as sa
+
+        if self._worker_head_tpl is not None:
+            return self._worker_head_tpl
+
+        shared_head = self.pg_ensure_template("head")
+        worker_tpl = f"anteroom_wtpl_{self._worker}_{self._uid}"
+        admin = self._pg_admin()
+        with admin.connect() as connection:
+            connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{worker_tpl}" WITH (FORCE)'))
+        self._pg_clone_locked(admin, shared_head, worker_tpl)
+        self._worker_head_tpl = worker_tpl
+        return worker_tpl
+
+    def clone_pg(self, revision: str, prefix: str = "hosted_rev_") -> tuple[str, object]:
+        import sqlalchemy as sa
+
+        from anteroom.database import engine as application_engine
+
+        admin = self._pg_admin()
+        name = prefix + uuid.uuid4().hex
+        if revision == "head":
+            worker_tpl = self.pg_worker_head_template()
+            with admin.connect() as connection:
+                connection.execute(
+                    sa.text(f'CREATE DATABASE "{name}" TEMPLATE "{worker_tpl}" STRATEGY FILE_COPY')
+                )
+        else:
+            tpl_name = self.pg_ensure_template(revision)
+            self._pg_clone_locked(admin, tpl_name, name)
+        engine = _make_test_engine(application_engine.url.set(database=name).render_as_string(hide_password=False))
+        return name, engine
+
+    def cleanup_worker(self) -> None:
+        import sqlalchemy as sa
+
+        if self._worker_head_tpl is not None:
+            admin = self._pg_admin()
+            with admin.connect() as connection:
+                connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{self._worker_head_tpl}" WITH (FORCE)'))
+            self._worker_head_tpl = None
+        if self._admin_engine is not None:
+            self._admin_engine.dispose()
+            self._admin_engine = None
+
+
+@pytest.fixture(scope="session")
+def _revision_templates(tmp_path_factory):
+    cache = _RevisionTemplateCache(tmp_path_factory.mktemp("revision-sqlite-templates"))
+    try:
+        yield cache
+    finally:
+        cache.cleanup_worker()
+
+
+@pytest.fixture(scope="session")
+def _migrated_template_db(_revision_templates):
+    """Ensure this worker has a ready head template DB (shared across xdist on Postgres)."""
+    from anteroom.database import engine as application_engine
+
+    if application_engine.dialect.name == "sqlite":
+        yield ("sqlite", _revision_templates.sqlite_template("head"))
+        return
+    yield ("postgresql", _revision_templates.pg_worker_head_template())
 
 
 @pytest.fixture
-def migrated_engine(tmp_path, monkeypatch, _migrated_template_db):
+def engine_at_revision(tmp_path, monkeypatch, _revision_templates):
+    """Factory fixture returning a fresh isolated DB cloned at any Alembic revision."""
+    import sqlalchemy as sa
+
+    from anteroom.database import engine as application_engine, make_engine
+    from anteroom.services import backups
+
+    monkeypatch.setattr(backups, "BACKUPS_DIR", str(tmp_path / "backups"))
+    created: list[tuple[str, object, str | None]] = []
+
+    def open_db(revision: str, *, dialect: str | None = None):
+        target_dialect = dialect or application_engine.dialect.name
+        if target_dialect == "sqlite":
+            template = _revision_templates.sqlite_template(revision)
+            target = tmp_path / f"rev_{len(created)}.db"
+            shutil.copyfile(template, target)
+            engine = make_engine(f"sqlite:///{target}")
+            created.append(("sqlite", engine, None))
+            return engine
+        name, engine = _revision_templates.clone_pg(revision, prefix="rev_migrated_")
+        created.append(("postgresql", engine, name))
+        return engine
+
+    try:
+        yield open_db
+    finally:
+        admin = None
+        for target_dialect, engine, name in reversed(created):
+            engine.dispose()
+            if target_dialect == "postgresql" and name is not None:
+                if admin is None:
+                    admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
+                with admin.connect() as connection:
+                    connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+@pytest.fixture
+def migrated_engine(tmp_path, monkeypatch, _revision_templates):
     """Isolated database already migrated to Alembic head (cloned from this worker's template)."""
     import sqlalchemy as sa
 
@@ -404,23 +714,19 @@ def migrated_engine(tmp_path, monkeypatch, _migrated_template_db):
     from anteroom.services import backups
 
     monkeypatch.setattr(backups, "BACKUPS_DIR", str(tmp_path / "backups"))
-    dialect, template = _migrated_template_db
-    if dialect == "sqlite":
+    if application_engine.dialect.name == "sqlite":
         target = tmp_path / "migrated.db"
-        shutil.copyfile(template, target)
+        shutil.copyfile(_revision_templates.sqlite_template("head"), target)
         engine = make_engine(f"sqlite:///{target}")
         yield engine
         engine.dispose()
         return
 
-    name = "hosted_migrated_" + uuid.uuid4().hex
-    admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
-    with admin.connect() as connection:
-        connection.execute(sa.text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
-    engine = make_engine(application_engine.url.set(database=name).render_as_string(hide_password=False))
+    name, engine = _revision_templates.clone_pg("head", prefix="hosted_migrated_")
     try:
         yield engine
     finally:
         engine.dispose()
+        admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
         with admin.connect() as connection:
             connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))

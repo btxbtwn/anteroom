@@ -9,7 +9,7 @@ import pytest
 from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, inspect, select, text
+from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -99,10 +99,9 @@ def provider(monkeypatch):
 
 
 @pytest.fixture
-def local(tmp_path, monkeypatch):
-    engine = create_engine(f"sqlite:///{tmp_path / 'plaid.db'}")
+def local(engine_at_revision, monkeypatch):
+    engine = engine_at_revision("049b76a1ce20", dialect="sqlite")
     config = migration_config(engine)
-    command.upgrade(config, "049b76a1ce20")
     assert "plaid_connections" not in inspect(engine).get_table_names()
     command.upgrade(config, "head")
     monkeypatch.setattr(database, "_local_sessions", lambda: Session(engine))

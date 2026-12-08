@@ -1,0 +1,1 @@
+- Speed up CI and local checks by caching Alembic schema metadata and per-revision template databases, applying non-durable Postgres test settings, scaling backend CI to 4 shards, caching Playwright browsers with 4 internal shards, splitting minimal Python extras, and running independent frontend/code-health checks in parallel.

@@ -13,10 +13,9 @@ from anteroom.services import schema_migrations
 from anteroom.services.hosted_database import SellerDatabaseSession
 
 
-def test_saved_listing_upgrade_preserves_values_and_seller_security(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_saved_listing_upgrade_preserves_values_and_seller_security(engine_at_revision):
+    engine = engine_at_revision("e5b1d7a3c920")
     config = schema_migrations.alembic_config(engine.url.render_as_string(hide_password=False))
-    command.upgrade(config, "e5b1d7a3c920")
     owners = [str(uuid.uuid4()), str(uuid.uuid4())]
     body = {"sku": "coat-雪", "price": 42.75, "quantity": 3, "cost": None,
             "brand": "Chase", "category_path": ["Clothing", "Tops"],

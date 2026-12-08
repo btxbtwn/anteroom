@@ -6,7 +6,7 @@ import pytest
 from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
@@ -24,13 +24,11 @@ EXPENSE = {"incurred_date": "2026-01-10", "amount_cents": 1200, "category": "shi
 
 
 @pytest.fixture
-def expenses(tmp_path):
+def expenses(engine_at_revision):
     from anteroom.services.schema_migrations import alembic_config
 
-    url = f"sqlite:///{tmp_path / 'expenses.sqlite3'}"
-    config = alembic_config(url)
-    command.upgrade(config, "8580524be7de")
-    engine = create_engine(url)
+    engine = engine_at_revision("8580524be7de", dialect="sqlite")
+    config = alembic_config(str(engine.url))
     assert "business_expenses" not in inspect(engine).get_table_names()
     command.upgrade(config, "head")
     assert "business_expenses" in inspect(engine).get_table_names()
@@ -44,7 +42,6 @@ def expenses(tmp_path):
     app.dependency_overrides[get_db] = session
     with TestClient(app) as client:
         yield client, engine
-    engine.dispose()
 
 
 def test_crud_and_ownership_registry(expenses):

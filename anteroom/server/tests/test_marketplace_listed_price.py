@@ -11,10 +11,9 @@ from anteroom.database import Base
 from anteroom.models.marketplace_listing import MarketplaceListing
 
 
-def test_upgrade_backfills_live_listings_with_the_price_they_were_sent(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_backfills_live_listings_with_the_price_they_were_sent(engine_at_revision):
+    engine = engine_at_revision("ca4d82e917f6")
     config = migration_config(engine)
-    command.upgrade(config, "ca4d82e917f6")
     listing = {"title": "Coat", "price": 40, "poshmark_specifics": {"poshmarkPrice": 48},
                "ebay_specifics": {"price": 99}, "seller_fields": ["poshmark_specifics.poshmarkPrice"]}
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -38,15 +37,14 @@ def test_upgrade_backfills_live_listings_with_the_price_they_were_sent(migration
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
 
 
-def test_price_record_time_is_not_backfilled_from_unrelated_updates(migration_engine):  # noqa: F811
+def test_price_record_time_is_not_backfilled_from_unrelated_updates(engine_at_revision):
     from sqlalchemy import text
     from sqlalchemy.orm import Session
 
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
-    engine = migration_engine
+    engine = engine_at_revision("d0e4f3a92b68")
     config = migration_config(engine)
-    command.upgrade(config, "d0e4f3a92b68")
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO conversations (id, title) VALUES ('price-time', 'Coat')"))
         connection.execute(text("INSERT INTO marketplace_listings (id, conversation_id, marketplace, state, listed_price, created_at, updated_at) "

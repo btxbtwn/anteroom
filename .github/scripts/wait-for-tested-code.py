@@ -72,10 +72,14 @@ CI_ALWAYS_REQUIRED_JOBS = frozenset({"Changed components", "Changelog", "Repo ch
 CI_COMPONENT_JOBS: dict[str, tuple[str, ...]] = {
     "frontend": ("Studio frontend",),
     "backend": (
-        "Studio backend (1/2)",
-        "Studio backend (2/2)",
-        "Studio backend Postgres (1/2)",
-        "Studio backend Postgres (2/2)",
+        "Studio backend (1/4)",
+        "Studio backend (2/4)",
+        "Studio backend (3/4)",
+        "Studio backend (4/4)",
+        "Studio backend Postgres (1/4)",
+        "Studio backend Postgres (2/4)",
+        "Studio backend Postgres (3/4)",
+        "Studio backend Postgres (4/4)",
     ),
     "browser": ("Studio browser tests (sandbox)", "Studio browser tests (hosted)"),
     "health": ("Studio code health",),
@@ -835,6 +839,21 @@ def _is_version_only(changed_mod, run_git, before: str, tip: str, path: str, *, 
         return False
 
 
+def _backend_jobs_for_commit(run_git, tip: str) -> tuple[str, ...]:
+    try:
+        ci_text = run_git("show", f"{tip}:{CI_WORKFLOW_PATH}")
+    except (subprocess.SubprocessError, OSError, KeyError, ValueError):
+        return CI_COMPONENT_JOBS["backend"]
+    sq = re.search(r"^\s+name: Studio backend \(\$\{\{ matrix\.group \}\}/(\d+)\)$", ci_text, re.MULTILINE)
+    pg = re.search(r"^\s+name: Studio backend Postgres \(\$\{\{ matrix\.group \}\}/(\d+)\)$", ci_text, re.MULTILINE)
+    if sq is None or pg is None:
+        return CI_COMPONENT_JOBS["backend"]
+    return (
+        *(f"Studio backend ({i}/{sq.group(1)})" for i in range(1, int(sq.group(1)) + 1)),
+        *(f"Studio backend Postgres ({i}/{pg.group(1)})" for i in range(1, int(pg.group(1)) + 1)),
+    )
+
+
 def _required_push_jobs(changed_mod, run_git, before: str, tip: str, local_files: list[str]) -> set[str]:
     top_level = set(run_git("ls-tree", "--name-only", tip).splitlines())
     pre_rename = "vendoo-studio" in top_level and "anteroom" not in top_level
@@ -849,7 +868,10 @@ def _required_push_jobs(changed_mod, run_git, before: str, tip: str, local_files
     required = set(CI_ALWAYS_REQUIRED_JOBS)
     for component, needed in selected.items():
         if needed:
-            required.update(CI_COMPONENT_JOBS[component])
+            if component == "backend":
+                required.update(_backend_jobs_for_commit(run_git, tip))
+            else:
+                required.update(CI_COMPONENT_JOBS[component])
     return required
 
 

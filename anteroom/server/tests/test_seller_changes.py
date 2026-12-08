@@ -216,15 +216,15 @@ def test_the_feed_is_published_to_realtime(feed_engine):
             "AND tablename = 'seller_changes'")) == 1
 
 
-def test_previous_release_upgrades_to_the_feed(migration_engine):  # noqa: F811
+def test_previous_release_upgrades_to_the_feed(engine_at_revision):
     from alembic import command
 
-    config = migration_config(migration_engine)
-    command.upgrade(config, "3b9d6f2a1c47")
-    with migration_engine.begin() as connection:
+    engine = engine_at_revision("3b9d6f2a1c47")
+    config = migration_config(engine)
+    with engine.begin() as connection:
         connection.execute(text("INSERT INTO conversations (id, title) VALUES ('before-feed', 'Coat')"))
     command.upgrade(config, "head")
-    with migration_engine.connect() as connection:
+    with engine.connect() as connection:
         assert connection.scalar(text("SELECT title FROM conversations WHERE id = 'before-feed'")) == "Coat"
         assert connection.scalar(text("SELECT count(*) FROM seller_changes")) == 0
 

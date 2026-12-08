@@ -182,7 +182,12 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 ["prepare", *["checks / " + n for n in sorted(verification.CHECKS)], "evidence"], 1
             )
         ]
-        ids = [verification.digest(self.required_nodeid), verification.digest("other-test")]
+        ids = [
+            verification.digest(self.required_nodeid),
+            verification.digest("other-test"),
+            verification.digest("third-test"),
+            verification.digest("fourth-test"),
+        ]
         self.inventories = [
             {
                 **{k: self.source[k] for k in ("target", "tree", "run_id", "attempt")},
@@ -194,7 +199,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 "skipped": [],
             }
             for db in ("sqlite", "postgres")
-            for group in (1, 2)
+            for group in (1, 2, 3, 4)
         ]
         reg_case_id = verification.digest("pw-fixed-case")
         full_browser = [
@@ -242,7 +247,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 f"inventory-{inv['database']}-{inv['group']}.json",
                 inv,
             )
-        self._add_artifact(106, "verification-browser-42-1", "verification-browser.json", self.browser_inventory)
+        self._add_artifact(102 + len(self.inventories), "verification-browser-42-1", "verification-browser.json", self.browser_inventory)
         self.pin = recovery.EvidencePin(
             repository=self.repo,
             repository_id=10,
@@ -425,9 +430,10 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             mutated = copy.deepcopy(self.browser_inventory)
             mutated["cases"][2].update(mutation)
             raw = _archive("verification-browser.json", mutated)
-            self.downloads[106] = raw
-            self.artifacts[6]["size_in_bytes"] = len(raw)
-            self.artifacts[6]["digest"] = "sha256:" + hashlib.sha256(raw).hexdigest()
+            browser_art = self.artifacts[-1]
+            self.downloads[browser_art["id"]] = raw
+            browser_art["size_in_bytes"] = len(raw)
+            browser_art["digest"] = "sha256:" + hashlib.sha256(raw).hexdigest()
             with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "first attempt"):
                 self.gate.verify_historical_checkpoint(
                     self.repo,
@@ -1458,10 +1464,14 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
                 "Repo checks",
                 "CI",
                 "Studio frontend",
-                "Studio backend (1/2)",
-                "Studio backend (2/2)",
-                "Studio backend Postgres (1/2)",
-                "Studio backend Postgres (2/2)",
+                "Studio backend (1/4)",
+                "Studio backend (2/4)",
+                "Studio backend (3/4)",
+                "Studio backend (4/4)",
+                "Studio backend Postgres (1/4)",
+                "Studio backend Postgres (2/4)",
+                "Studio backend Postgres (3/4)",
+                "Studio backend Postgres (4/4)",
                 "Studio browser tests (sandbox)",
                 "Studio browser tests (hosted)",
                 "Studio code health",
@@ -1708,14 +1718,14 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
         # Required job skipped -> fail closed.
         orig_jobs = copy.deepcopy(self.jobs)
         for job in self.jobs:
-            if job["name"] == "Studio backend Postgres (2/2)":
+            if job["name"] == "Studio backend Postgres (2/4)":
                 job["conclusion"] = "skipped"
         state, detail = self.gate.verify_push_coverage(
             self.repo, self.c1, self.all_checked, self.prod, self.release,
             fetch=self.fake_fetch, git_fn=self.fake_git,
         )
         self.assertEqual(state, "failed")
-        self.assertIn("Studio backend Postgres (2/2)", detail)
+        self.assertIn("Studio backend Postgres (2/4)", detail)
 
         # Unselected job failed -> fail closed.
         self.jobs = copy.deepcopy(orig_jobs)
@@ -2008,8 +2018,8 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
         for job_name in self.gate.CI_ALWAYS_REQUIRED_JOBS:
             self.assertIn(f"name: {job_name}\n", ci_text)
         self.assertIn("name: Studio frontend\n", ci_text)
-        self.assertIn("name: Studio backend (${{ matrix.group }}/2)\n", ci_text)
-        self.assertIn("name: Studio backend Postgres (${{ matrix.group }}/2)\n", ci_text)
+        self.assertIn("name: Studio backend (${{ matrix.group }}/4)\n", ci_text)
+        self.assertIn("name: Studio backend Postgres (${{ matrix.group }}/4)\n", ci_text)
         self.assertIn("name: Studio browser tests (${{ matrix.suite.name }})\n", ci_text)
         self.assertIn("name: Studio code health\n", ci_text)
         self.assertIn("name: Dependency audit\n", ci_text)

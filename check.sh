@@ -84,8 +84,28 @@ if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
 fi
 
 if component frontend; then
-  run "Anteroom frontend" bash -c "cd anteroom && npm run lint && npm run lint:cloud-runner && npm run knip && npm test && npm run build"
-  run "Anteroom hosted build" bash -c "cd anteroom && ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation ./node_modules/.bin/vite build"
+  run "Anteroom frontend" bash -c '
+    cd anteroom
+    logs=$(mktemp -d)
+    trap "rm -rf \"$logs\"" EXIT
+    npm run lint >"$logs/lint.log" 2>&1 & p_lint=$!
+    npm run lint:cloud-runner >"$logs/lint-cloud-runner.log" 2>&1 & p_lint_cloud=$!
+    npm run knip >"$logs/knip.log" 2>&1 & p_knip=$!
+    npm test >"$logs/test.log" 2>&1 & p_test=$!
+    VITE_CACHE_DIR="$logs/vite-desktop" VITE_OUT_DIR=dist npm run build >"$logs/build.log" 2>&1 & p_build=$!
+    ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation VITE_CACHE_DIR="$logs/vite-hosted" VITE_OUT_DIR="$logs/dist-hosted" ./node_modules/.bin/vite build >"$logs/hosted.log" 2>&1 & p_hosted=$!
+    failed=0
+    for pair in "lint:$p_lint" "lint-cloud-runner:$p_lint_cloud" "knip:$p_knip" "test:$p_test" "build:$p_build" "hosted:$p_hosted"; do
+      name="${pair%%:*}"; pid="${pair#*:}"; rc=0
+      wait "$pid" || rc=$?
+      if [[ "$rc" -ne 0 ]]; then
+        echo "--- frontend:$name FAILED (exit $rc) ---" >&2
+        cat "$logs/$name.log" >&2
+        failed=1
+      fi
+    done
+    exit "$failed"
+  '
 fi
 
 # Backend tests also inspect frontend, extension and skill sources. The shared
@@ -123,8 +143,18 @@ def terminate(signum, frame):
     raise SystemExit(128 + signum)
 signal.signal(signal.SIGTERM, terminate)
 with tempfile.TemporaryDirectory(prefix='anteroom-check-postgres-') as root:
-    server = get_server(Path(root) / 'postgres', cleanup_mode='delete')
+    pgdir = Path(root) / 'postgres'
+    server = get_server(pgdir, cleanup_mode='delete')
     try:
+        if (pgdir / 'PG_VERSION').exists():
+            import psycopg
+            from sqlalchemy.engine import make_url
+            admin = make_url(server.get_uri()).set(drivername='postgresql').render_as_string(hide_password=False)
+            with psycopg.connect(admin, autocommit=True) as conn:
+                for guc in ('fsync = off', 'synchronous_commit = off', 'full_page_writes = off',
+                            'autovacuum = off', 'checkpoint_timeout = 3600', 'max_wal_size = 4096'):
+                    conn.execute(f'ALTER SYSTEM SET {guc}')
+                conn.execute('SELECT pg_reload_conf()')
         env = {key: value for key, value in os.environ.items() if key not in ('ANTEROOM_PORT', 'ANTEROOM_WEB_PORT')}
         env.update(ANTEROOM_TEST_DATABASE_URL=server.get_uri(), ANTEROOM_DATA_DIR=str(Path(root) / 'data'))
         sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto'], env=env))
@@ -136,8 +166,28 @@ PY"
 fi
 
 if component health; then
-  run "Anteroom code health" bash -c "cd anteroom && '$PY' -m ruff check server && '$PY' -m ruff format --check server/anteroom/domain && '$BIN/lint-imports' && '$PY' scripts/check-dead-code.py && '$PY' scripts/check-design.py"
-  run "Anteroom types" bash -c "cd anteroom && CI=true '$PY' -m basedpyright"
+  run "Anteroom code health and types" bash -c "
+    cd anteroom
+    logs=\$(mktemp -d)
+    trap 'rm -rf \"\$logs\"' EXIT
+    '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
+    '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
+    '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
+    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
+    '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
+    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+    failed=0
+    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
+      wait \"\$pid\" || rc=\$?
+      if [[ \"\$rc\" -ne 0 ]]; then
+        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
+        cat \"\$logs/\$name.log\" >&2
+        failed=1
+      fi
+    done
+    exit \"\$failed\"
+  "
   if component source_contracts && ! component backend; then
     run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
   fi
@@ -158,8 +208,40 @@ fi
 
 if component browser; then
   if [[ "$FAST" == "0" ]]; then
-    run "Anteroom browser tests (sandbox)" bash -c "cd anteroom && node scripts/check-bridge-network.mjs && node scripts/check-bridge-connection.mjs && output=\$(mktemp -d) && bash scripts/check-browser-shards.sh \"\$output\" --serial"
-    run "Anteroom browser tests (hosted)" bash -c "cd anteroom && npm run e2e:hosted"
+    run "Anteroom browser tests (sandbox)" bash -c '
+      cd anteroom
+      logs=$(mktemp -d)
+      output=$(mktemp -d)
+      trap "rm -rf \"$logs\" \"$output\"" EXIT
+      node scripts/check-bridge-network.mjs >"$logs/bridge-net.log" 2>&1 & p_net=$!
+      node scripts/check-bridge-connection.mjs >"$logs/bridge-conn.log" 2>&1 & p_conn=$!
+      ./node_modules/.bin/vite build >"$logs/vite.log" 2>&1 & p_vite=$!
+      failed=0
+      for pair in "bridge-net:$p_net" "bridge-conn:$p_conn" "vite:$p_vite"; do
+        name="${pair%%:*}"; pid="${pair#*:}"; rc=0
+        wait "$pid" || rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+          echo "--- sandbox-prep:$name FAILED (exit $rc) ---" >&2
+          cat "$logs/$name.log" >&2
+          failed=1
+        fi
+      done
+      [[ "$failed" -eq 0 ]] || exit 1
+      ANTEROOM_SANDBOX_PREBUILT=1 bash scripts/check-browser-shards.sh "$output"
+    '
+    run "Anteroom browser tests (hosted)" bash -c '
+      cd anteroom
+      logs=$(mktemp -d)
+      trap "rm -rf \"$logs\"" EXIT
+      ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop VITE_CACHE_DIR="$logs/vite-desktop" npm run e2e:hosted -- --project=desktop >"$logs/desktop.log" 2>&1 & p_desktop=$!
+      ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone VITE_CACHE_DIR="$logs/vite-phone" npm run e2e:hosted -- --project=phone >"$logs/phone.log" 2>&1 & p_phone=$!
+      rc_d=0; rc_p=0
+      wait "$p_desktop" || rc_d=$?
+      wait "$p_phone" || rc_p=$?
+      if [[ "$rc_d" -ne 0 ]]; then echo "--- hosted:desktop FAILED ($rc_d) ---" >&2; cat "$logs/desktop.log" >&2; fi
+      if [[ "$rc_p" -ne 0 ]]; then echo "--- hosted:phone FAILED ($rc_p) ---" >&2; cat "$logs/phone.log" >&2; fi
+      [[ "$rc_d" -eq 0 && "$rc_p" -eq 0 ]]
+    '
   else
     skip "Anteroom browser tests" "--fast"
   fi

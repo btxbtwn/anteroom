@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - id: changes
         env:
@@ -83,6 +83,9 @@ jobs:
             *) base="" ;;
           esac
           if [ "$FULL_VERIFICATION" = "true" ]; then base=""; fi
+          if [ -n "$base" ] && [ "${base//0/}" != "" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+            git fetch --no-tags --depth=50 origin "$base" 2>/dev/null || git fetch --no-tags --unshallow origin 2>/dev/null || true
+          fi
           queued=false
           if [ "$QUEUED" = "true" ] && [ "$MERGE_QUEUE_ENABLED" != "true" ]; then queued=true; fi
           python3 .github/scripts/changed-components.py --base "$base" --workflow "$workflow" --queued "$queued" >> "$GITHUB_OUTPUT"
@@ -94,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Include the tested merge's parents for the PR comparison.
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -108,6 +111,9 @@ jobs:
             # The event's base SHA can predate a release already in that merge.
             python anteroom/scripts/check-changelog.py --base "$(git rev-parse HEAD^1)"
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ] && [ -n "$MERGE_GROUP_BASE" ]; then
+            if ! git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+              git fetch --no-tags --depth=50 origin "$MERGE_GROUP_BASE" 2>/dev/null || git fetch --no-tags --unshallow origin 2>/dev/null || true
+            fi
             python anteroom/scripts/check-changelog.py --base "$MERGE_GROUP_BASE" --branch main
           else
             python anteroom/scripts/check-changelog.py
@@ -244,18 +250,40 @@ jobs:
           cache: npm
           cache-dependency-path: anteroom/package-lock.json
       - run: npm ci
-      - run: npm run lint
-      - run: npm run lint:cloud-runner
-      - name: Unused files, exports and dependencies (knip.json lists the ones that predate the check)
-        run: npm run knip
-      - run: npm test
-      - run: npm run build
-      - name: Build hosted workspace
-        env:
-          ANTEROOM_HOSTED_BUILD: "1"
-          VITE_SUPABASE_URL: "https://build-validation.supabase.co"
-          VITE_SUPABASE_PUBLISHABLE_KEY: "public-build-validation"
-        run: ./node_modules/.bin/vite build
+      - name: Lint, knip, unit tests, typecheck and desktop/hosted builds
+        run: |
+          mkdir -p "$RUNNER_TEMP/frontend-logs"
+          npm run lint >"$RUNNER_TEMP/frontend-logs/lint.log" 2>&1 &
+          pid_lint=$!
+          npm run lint:cloud-runner >"$RUNNER_TEMP/frontend-logs/lint-cloud-runner.log" 2>&1 &
+          pid_lint_cloud=$!
+          npm run knip >"$RUNNER_TEMP/frontend-logs/knip.log" 2>&1 &
+          pid_knip=$!
+          npm test >"$RUNNER_TEMP/frontend-logs/test.log" 2>&1 &
+          pid_test=$!
+          ./node_modules/.bin/tsc -b >"$RUNNER_TEMP/frontend-logs/tsc.log" 2>&1 &
+          pid_tsc=$!
+          VITE_CACHE_DIR="$RUNNER_TEMP/vite-desktop" VITE_OUT_DIR=dist \
+            ./node_modules/.bin/vite build >"$RUNNER_TEMP/frontend-logs/build-desktop.log" 2>&1 &
+          pid_desktop=$!
+          ANTEROOM_HOSTED_BUILD=1 \
+            VITE_SUPABASE_URL="https://build-validation.supabase.co" \
+            VITE_SUPABASE_PUBLISHABLE_KEY="public-build-validation" \
+            VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted" VITE_OUT_DIR="$RUNNER_TEMP/dist-hosted" \
+            ./node_modules/.bin/vite build >"$RUNNER_TEMP/frontend-logs/build-hosted.log" 2>&1 &
+          pid_hosted=$!
+          failed=0
+          for pair in "lint:$pid_lint" "lint-cloud-runner:$pid_lint_cloud" "knip:$pid_knip" "test:$pid_test" "tsc:$pid_tsc" "build-desktop:$pid_desktop" "build-hosted:$pid_hosted"; do
+            name="${pair%%:*}"
+            pid="${pair#*:}"
+            rc=0
+            wait "$pid" || rc=$?
+            echo "::group::Frontend check: $name (exit $rc)"
+            cat "$RUNNER_TEMP/frontend-logs/$name.log" || true
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
 
   studio-browser-projects:
     name: Studio browser project (${{ matrix.project }})
@@ -292,24 +320,51 @@ jobs:
       - name: Install locked Python dependencies
         run: |
           python -m venv .venv
-          ./scripts/install-locked.sh .venv/bin/python dev
+          ./scripts/install-locked.sh .venv/bin/python sandbox
       - name: Install locked npm dependencies
         run: npm ci
+      - id: pw-version
+        name: Read locked Playwright version
+        run: echo "version=$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        name: Cache Playwright browser binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_ENGINES }}-${{ steps.pw-version.outputs.version }}
       - name: Install Playwright OS dependencies
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install-deps "${browsers[@]}"
       - name: Install Playwright browser binaries
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
-      - name: Compile Bridge network rules in Chromium
+      - name: Build frontend bundle and verify Bridge in Chromium
         if: matrix.project == 'desktop'
-        run: node scripts/check-bridge-network.mjs
-      - name: Verify remembered Bridge approval in Chromium
-        if: matrix.project == 'desktop'
-        run: node scripts/check-bridge-connection.mjs
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-prep-logs"
+          node scripts/check-bridge-network.mjs >"$RUNNER_TEMP/desktop-prep-logs/bridge-network.log" 2>&1 &
+          pid_net=$!
+          node scripts/check-bridge-connection.mjs >"$RUNNER_TEMP/desktop-prep-logs/bridge-connection.log" 2>&1 &
+          pid_conn=$!
+          ./node_modules/.bin/vite build >"$RUNNER_TEMP/desktop-prep-logs/vite-build.log" 2>&1 &
+          pid_vite=$!
+          failed=0
+          for pair in "bridge-network:$pid_net" "bridge-connection:$pid_conn" "vite-build:$pid_vite"; do
+            name="${pair%%:*}"
+            pid="${pair#*:}"
+            rc=0
+            wait "$pid" || rc=$?
+            echo "::group::$name (exit $rc)"
+            cat "$RUNNER_TEMP/desktop-prep-logs/$name.log" || true
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
       - name: Build frontend bundle for sandbox browser project
+        if: matrix.project != 'desktop'
         run: ./node_modules/.bin/vite build
       - name: Run sharded sandbox project (${{ matrix.project }})
         if: ${{ !cancelled() }}
@@ -368,14 +423,24 @@ jobs:
       - name: Install locked Python dependencies
         run: |
           python -m venv .venv
-          ./scripts/install-locked.sh .venv/bin/python dev
+          ./scripts/install-locked.sh .venv/bin/python hosted-sandbox
       - name: Install locked npm dependencies
         run: npm ci
+      - id: pw-version
+        name: Read locked Playwright version
+        run: echo "version=$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        name: Cache Playwright browser binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_ENGINES }}-${{ steps.pw-version.outputs.version }}
       - name: Install Playwright OS dependencies
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install-deps "${browsers[@]}"
       - name: Install Playwright browser binaries
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
@@ -512,24 +577,44 @@ jobs:
       - name: Install
         run: |
           python -m venv .venv
-          ./scripts/install-locked.sh .venv/bin/python dev
-      - name: Types (zero errors)
-        run: .venv/bin/basedpyright
-      - name: Layers (routes, services, repositories, models)
-        run: .venv/bin/lint-imports
-      - name: Unused functions, methods and classes
-        run: .venv/bin/python scripts/check-dead-code.py
-      - name: Design rules (DESIGN.md; design_baseline.json holds the old cases)
-        run: .venv/bin/python scripts/check-design.py
-      - name: Python lint
-        run: .venv/bin/ruff check server
-      - name: Python domain formatting
-        run: .venv/bin/ruff format --check server/anteroom/domain
-      - name: Cross-component backend contract tests
-        if: needs.changes.outputs.source_contracts == 'true' && needs.changes.outputs.backend != 'true'
+          ./scripts/install-locked.sh .venv/bin/python lint
+      - name: Run code health checks in parallel
+        env:
+          RUN_SOURCE_CONTRACTS: ${{ needs.changes.outputs.source_contracts == 'true' && needs.changes.outputs.backend != 'true' }}
         run: |
-          mapfile -t contract_tests < <(.venv/bin/python ../.github/scripts/source-contract-tests.py)
-          ANTEROOM_DATA_DIR="${{ runner.temp }}/anteroom-contract-data" .venv/bin/python -m pytest -q "${contract_tests[@]}"
+          mkdir -p "$RUNNER_TEMP/code-health-logs"
+          .venv/bin/basedpyright >"$RUNNER_TEMP/code-health-logs/basedpyright.log" 2>&1 &
+          pid_types=$!
+          .venv/bin/lint-imports >"$RUNNER_TEMP/code-health-logs/lint-imports.log" 2>&1 &
+          pid_layers=$!
+          .venv/bin/python scripts/check-dead-code.py >"$RUNNER_TEMP/code-health-logs/dead-code.log" 2>&1 &
+          pid_dead=$!
+          .venv/bin/python scripts/check-design.py >"$RUNNER_TEMP/code-health-logs/design.log" 2>&1 &
+          pid_design=$!
+          .venv/bin/ruff check server >"$RUNNER_TEMP/code-health-logs/ruff.log" 2>&1 &
+          pid_ruff=$!
+          .venv/bin/ruff format --check server/anteroom/domain >"$RUNNER_TEMP/code-health-logs/ruff-format.log" 2>&1 &
+          pid_ruff_format=$!
+          pairs=("basedpyright:$pid_types" "lint-imports:$pid_layers" "dead-code:$pid_dead" "design:$pid_design" "ruff:$pid_ruff" "ruff-format:$pid_ruff_format")
+          if [ "$RUN_SOURCE_CONTRACTS" = "true" ]; then
+            (
+              mapfile -t contract_tests < <(.venv/bin/python ../.github/scripts/source-contract-tests.py)
+              ANTEROOM_DATA_DIR="${{ runner.temp }}/anteroom-contract-data" .venv/bin/python -m pytest -q "${contract_tests[@]}"
+            ) >"$RUNNER_TEMP/code-health-logs/source-contracts.log" 2>&1 &
+            pairs+=("source-contracts:$!")
+          fi
+          failed=0
+          for pair in "${pairs[@]}"; do
+            name="${pair%%:*}"
+            pid="${pair#*:}"
+            rc=0
+            wait "$pid" || rc=$?
+            echo "::group::Code health: $name (exit $rc)"
+            cat "$RUNNER_TEMP/code-health-logs/$name.log" || true
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
 
   dependency-audit:
     name: Dependency audit
@@ -538,7 +623,7 @@ jobs:
     uses: ./.github/workflows/dependency-audit.yml
 
   studio-backend:
-    name: Studio backend (${{ matrix.group }}/2)
+    name: Studio backend (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
@@ -550,7 +635,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2]
+        group: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: anteroom
@@ -568,9 +653,9 @@ jobs:
           cache-dependency-glob: anteroom/uv.lock
       - name: Install
         run: |
-          # pytest-split (in the dev extra) divides the suite between the
+          # pytest-split (in the test extra) divides the suite between the
           # shards; the full suite still runs, each test exactly once per database.
-          ./scripts/install-locked.sh python dev
+          ./scripts/install-locked.sh python test
       - name: Check hosted release seller verification
         if: matrix.group == 1
         run: python -m unittest discover -s ../deploy/fly -p test_release_smoke.py
@@ -579,7 +664,7 @@ jobs:
         run: python ../.github/scripts/test-verification-inventory.py
         env:
           PYTEST_PLUGINS: ""
-      - run: python -m pytest -q -n auto --splits 2 --group ${{ matrix.group }}
+      - run: python -m pytest -q -n auto --splits 4 --group ${{ matrix.group }}
         env:
           VERIFICATION_INVENTORY_PATH: ${{ runner.temp }}/inventory-sqlite-${{ matrix.group }}.json
           ANTEROOM_DATA_DIR: ${{ runner.temp }}/anteroom-data
@@ -595,7 +680,7 @@ jobs:
           retention-days: 30
 
   studio-backend-postgres:
-    name: Studio backend Postgres (${{ matrix.group }}/2)
+    name: Studio backend Postgres (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
@@ -607,7 +692,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2]
+        group: [1, 2, 3, 4]
     services:
       postgres:
         # Pinned by digest (the postgres:16 index on 2026-11-11); Dependabot
@@ -640,9 +725,9 @@ jobs:
           cache-dependency-glob: anteroom/uv.lock
       - name: Install
         run: |
-          # pytest-split (in the dev extra) divides the suite between the
+          # pytest-split (in the test extra) divides the suite between the
           # shards; the full suite still runs, each test exactly once per database.
-          ./scripts/install-locked.sh python dev
+          ./scripts/install-locked.sh python test
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "22"
@@ -662,6 +747,24 @@ jobs:
           python ../.github/scripts/test-pg-inventory.py
         env:
           PYTEST_PLUGINS: ""
+      - name: Tune disposable Postgres for test throughput
+        env:
+          ANTEROOM_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          python - <<'PY'
+          import os, psycopg
+          with psycopg.connect(os.environ["ANTEROOM_TEST_DATABASE_URL"], autocommit=True) as conn:
+              for guc in (
+                  "fsync = off",
+                  "synchronous_commit = off",
+                  "full_page_writes = off",
+                  "autovacuum = off",
+                  "checkpoint_timeout = '1h'",
+                  "max_wal_size = '4GB'",
+              ):
+                  conn.execute(f"ALTER SYSTEM SET {guc}")
+              conn.execute("SELECT pg_reload_conf()")
+          PY
       # Each xdist worker creates its own database on this server. Seed the
       # splitter from reviewed file averages for the current test inventory.
       # --clean-durations replaces the seed with this run's own observations.
@@ -670,7 +773,7 @@ jobs:
           mkdir "${{ runner.temp }}/pg-observations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}"
           test ! -e "${{ runner.temp }}/pg-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json"
           PYTEST_PLUGINS='' python -m pytest --collect-only -q -p pg_timing_seed >/dev/null
-          python -m pytest --rootdir=. -q -n auto -p pg_inventory --splits 2 --group ${{ matrix.group }} \
+          python -m pytest --rootdir=. -q -n auto -p pg_inventory --splits 4 --group ${{ matrix.group }} \
           --store-durations --clean-durations \
           --durations-path "${{ runner.temp }}/pg-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json"
         env:
@@ -723,7 +826,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Include the tested merge's parents for the version comparison.
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -833,6 +936,16 @@ jobs:
         with:
           name: pg-duration-observations-${{ github.run_id }}-2
           path: ${{ runner.temp }}/pg-inventories/2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.changes.outputs.backend == 'true'
+        with:
+          name: pg-duration-observations-${{ github.run_id }}-3
+          path: ${{ runner.temp }}/pg-inventories/3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.changes.outputs.backend == 'true'
+        with:
+          name: pg-duration-observations-${{ github.run_id }}-4
+          path: ${{ runner.temp }}/pg-inventories/4
       - name: Verify exact Postgres shard coverage and observations
         if: needs.changes.outputs.backend == 'true'
         run: >-
@@ -840,4 +953,4 @@ jobs:
           --directory "${{ runner.temp }}/pg-inventories"
           --commit "$(git rev-parse HEAD)" --lock anteroom/uv.lock
           --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"
-          --dependency-result "${{ needs.studio-backend-postgres.result }}"
+          --dependency-result "${{ needs.studio-backend-postgres.result }}" --splits 4

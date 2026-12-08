@@ -10,10 +10,9 @@ from anteroom.models.conversation import Conversation
 from anteroom.services.sales_ledger import delete_seller_sale
 
 
-def test_previous_release_finished_rows_default_to_seller_owned(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_previous_release_finished_rows_default_to_seller_owned(engine_at_revision):
+    engine = engine_at_revision("fd7c3a5d05ea")
     config = migration_config(engine)
-    command.upgrade(config, "fd7c3a5d05ea")
     assert "settled_by_seller" not in {column["name"] for column in inspect(engine).get_columns("conversations")}
     previous = MetaData()
     conversations = Table("conversations", previous, autoload_with=engine)
@@ -49,10 +48,9 @@ def test_previous_release_finished_rows_default_to_seller_owned(migration_engine
         assert connection.scalar(select(sales.c.id).where(sales.c.id == "legacy-sale")) is None
 
 
-def test_settlement_provenance_round_trips_without_losing_items_or_sales(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_settlement_provenance_round_trips_without_losing_items_or_sales(migrated_engine):
+    engine = migrated_engine
     config = migration_config(engine)
-    command.upgrade(config, "head")
     current = MetaData()
     conversations = Table("conversations", current, autoload_with=engine)
     sales = Table("marketplace_sales", current, autoload_with=engine)

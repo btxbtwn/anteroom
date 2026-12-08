@@ -48,7 +48,7 @@ class PostgresTimingArtifacts(unittest.TestCase):
         self.assertIn("if: success() && steps.postgres-tests.outcome == 'success'", postgres)
         self.assertIn('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', postgres)
         self.assertIn('retention-days: 7', postgres)
-        self.assertIn('--splits 2 --group ${{ matrix.group }}', postgres)
+        self.assertIn('--splits 4 --group ${{ matrix.group }}', postgres)
 
     def assert_hash_only_upload_paths(self, value, allowed):
         entries = [line.strip() for line in value.splitlines() if line.strip()]

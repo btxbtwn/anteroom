@@ -8,9 +8,22 @@ import { projects, singleVmJob } from "./browser-project-evidence.mjs";
 import { verifyProjectCollections } from "./verify-browser-evidence.mjs";
 
 export const PROJECT_PORTS = Object.freeze({
-  desktop: Object.freeze([{ api: "4329", web: "5184" }, { api: "4335", web: "5190" }]),
-  phone: Object.freeze([{ api: "4331", web: "5186" }, { api: "4337", web: "5192" }]),
-  "phone-webkit": Object.freeze([{ api: "4333", web: "5188" }, { api: "4339", web: "5194" }]),
+  desktop: Object.freeze([
+    { api: "4329", web: "5184" },
+    { api: "4335", web: "5190" },
+    { api: "4345", web: "5200" },
+    { api: "4351", web: "5206" },
+  ]),
+  phone: Object.freeze([
+    { api: "4331", web: "5186" },
+    { api: "4337", web: "5192" },
+    { api: "4347", web: "5202" },
+    { api: "4353", web: "5208" },
+  ]),
+  "phone-webkit": Object.freeze([
+    { api: "4333", web: "5188" },
+    { api: "4339", web: "5194" },
+  ]),
 });
 
 export function mergeShardEvidence(directory, shardFiles) {
