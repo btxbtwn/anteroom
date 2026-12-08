@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1456 — 2026-12-08
+
+- Tighten automated safety, authentication, and network-timeout checks across the app, browser bridge, and webhook relay to prevent hung requests and regressions before release.
+- Trim and sync the listing-generation instructions with current marketplace options so generated drafts stay within prompt limits and use valid Depop, Poshmark, and eBay values.
+
 ## 0.1.1455 — 2026-12-08
 
 - Show a live, dismissible **Getting started** checklist on **Today** (with live status for AI, marketplaces, and creating or importing your first listings) that can be reopened anytime from **Settings → General** on both web and Mac.
