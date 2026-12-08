@@ -78,7 +78,6 @@ FROZEN_IMPORT_LINTER_IGNORES_BY_CONTRACT: dict[str, frozenset[str]] = {
         "anteroom.routes.hosted_workspace -> anteroom.models.job",
         "anteroom.routes.hosted_workspace -> anteroom.models.listing",
         "anteroom.routes.hosted_workspace -> anteroom.models.marketplace_listing",
-        "anteroom.routes.hosted_workspace -> anteroom.models.sourcing",
         "anteroom.routes.jobs -> anteroom.models.conversation",
         "anteroom.routes.listing_videos -> anteroom.models.conversation",
         "anteroom.routes.listing_videos -> anteroom.models.job",

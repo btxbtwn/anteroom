@@ -857,53 +857,6 @@ export interface DatabaseReport {
   pruned?: { vendoo_drafts: number; duplicate_events: number; deleted: number };
 }
 
-/** What a bought box, or a store's boxes together, have returned so far. */
-export interface BoxTotals {
-  spent: number;
-  listings: number;
-  listed: number;
-  sold: number;
-  returned: number;
-  profit: number;
-  roi: number | null;
-  /** Of the sellable pieces when the counts are known, else of the listings made. */
-  sell_through: number | null;
-  /** Sold within 30, 60 and 90 days of buying; only windows the boxes are old enough for. */
-  sell_through_by_age: { days: number; sold: number; of: number; rate: number | null }[];
-  unsold_asking: number;
-  median_days: number | null;
-  /** Average sale price. */
-  asp: number | null;
-  /** Sales at the premium price or above. */
-  sold_premium: number;
-  /** Null until the seller records how many pieces were not worth listing. */
-  unsellable: number | null;
-  unsellable_rate: number | null;
-}
-
-export interface SourceBox extends BoxTotals {
-  id: string;
-  /** "raghouse", "tvf", or the name of any other store. */
-  store: string;
-  title: string;
-  url: string | null;
-  price: number;
-  shipping: number;
-  pieces: number | null;
-  /** Pieces less the unsellable ones, once the piece count is known. */
-  sellable: number | null;
-  estimate_per_piece: number | null;
-  list_shipping: number | null;
-  bought_at: string | null;
-  /** The box's delivered cost spread over its sellable pieces. */
-  cost_per_piece: number | null;
-}
-
-export interface SourceStoreResults extends BoxTotals {
-  store: string;
-  boxes: number;
-}
-
 export interface StockLocation {
   id: string;
   name: string;
@@ -914,23 +867,6 @@ export interface StockLocation {
 
 export interface StockLocations {
   locations: StockLocation[];
-}
-
-export interface SourceBoxes {
-  boxes: SourceBox[];
-  stores: SourceStoreResults[];
-}
-
-export interface SourceBoxInput {
-  store: string;
-  title: string;
-  price: number;
-  shipping: number;
-  pieces: number | null;
-  unsellable?: number | null;
-  url?: string | null;
-  estimate_per_piece?: number | null;
-  list_shipping?: number | null;
 }
 
 /** One measurement read from yardstick photos: a value only when two reads agree within 1/4 in. */

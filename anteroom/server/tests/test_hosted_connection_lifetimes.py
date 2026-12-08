@@ -586,7 +586,7 @@ def test_inventory_list_closes_the_seller_session_before_returning(monkeypatch):
     monkeypatch.setattr(hosted_workspace, 'ConversationRepo', Repo)
     from anteroom.services.inventory_analytics import AnalyticsInputs
     monkeypatch.setattr('anteroom.services.inventory_analytics.read_analytics_inputs',
-                        lambda _db: AnalyticsInputs({}, {}, [], {}, {}))
+                        lambda _db: AnalyticsInputs({}, [], {}, {}))
     assert hosted_workspace.inventory_response(DB()) == []
     assert closed == ['closed']
 
@@ -733,7 +733,7 @@ def test_hosted_db_dependencies_release_before_response_streaming():
 def test_sqlalchemy_error_on_shared_route_returns_private_503(cloud, signing_keys, monkeypatch):  # noqa: F811
     from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-    from anteroom.services import boxes
+    from anteroom.services import stock_locations
 
     client, _engine = cloud
     alice = headers(signing_keys)
@@ -741,8 +741,8 @@ def test_sqlalchemy_error_on_shared_route_returns_private_503(cloud, signing_key
     def fail_pool(*_args, **_kwargs):
         raise PoolTimeout('QueuePool secret-connection-string')
 
-    monkeypatch.setattr(boxes, 'results', fail_pool)
-    response = client.get('/api/boxes', headers=alice)
+    monkeypatch.setattr(stock_locations, 'item_counts', fail_pool)
+    response = client.get('/api/stock-locations', headers=alice)
     assert response.status_code == 503
     assert response.headers['retry-after'] == '5'
     assert response.headers['cache-control'] == 'no-store'

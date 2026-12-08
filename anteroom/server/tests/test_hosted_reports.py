@@ -3,7 +3,7 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 
 
-def test_reports_exports_boxes_and_calendar_are_account_scoped(cloud, signing_keys):  # noqa: F811
+def test_reports_exports_and_calendar_are_account_scoped(cloud, signing_keys):  # noqa: F811
     client, _engine = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
     identity = client.post('/api/conversations', headers=alice, json={'title': 'Private Alice coat'}).json()['id']
@@ -20,10 +20,6 @@ def test_reports_exports_boxes_and_calendar_are_account_scoped(cloud, signing_ke
     assert exported.status_code == 200, exported.text
     assert 'Private Alice coat' in exported.text
     assert 'Private Alice coat' not in client.get(export_path, headers=bob).text
-    boxes = client.post('/api/boxes', headers=alice, json={'store': 'My supplier', 'title': 'Private lot', 'price': 50})
-    assert boxes.status_code == 200, boxes.text
-    assert 'Private lot' in client.get('/api/boxes', headers=alice).text
-    assert 'Private lot' not in client.get('/api/boxes', headers=bob).text
     body = {'title': 'Private sale plan', 'marketplace': 'ebay', 'start_date': '2026-11-01', 'end_date': '2026-11-02',
             'timezone': 'UTC', 'discount_percent': 10, 'fee_percent': 15, 'shipping_cost': 5, 'minimum_profit': 3}
     calendar = client.post('/api/analytics/calendar', headers=alice, json=body)

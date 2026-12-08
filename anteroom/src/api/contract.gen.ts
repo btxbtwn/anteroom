@@ -132,8 +132,6 @@ export interface Conversation {
   status: string;
   /** When a pending publish is scheduled, in UTC. */
   scheduled_publish_at?: string | null;
-  /** The wholesale box this item came out of. */
-  box_id?: string | null;
   /** Where the item is stocked, which decides its ship-from. */
   stock_location_id?: string | null;
   settled_at?: string | null;
@@ -199,8 +197,7 @@ export interface Conversation {
 
 /**
  * A new listing, or the fields of one to change. A field left out stays as it is;
- * a null ``box_id`` takes the listing out of its box, and a null ``stock_location_id``
- * leaves the item with no stock location.
+ * a null ``stock_location_id`` leaves the item with no stock location.
  */
 export interface ConversationInput {
   title?: string | null;
@@ -224,8 +221,6 @@ export interface ConversationSummary {
   status: string;
   /** When a pending publish is scheduled, in UTC. */
   scheduled_publish_at?: string | null;
-  /** The wholesale box this item came out of. */
-  box_id?: string | null;
   /** Where the item is stocked, which decides its ship-from. */
   stock_location_id?: string | null;
   settled_at?: string | null;

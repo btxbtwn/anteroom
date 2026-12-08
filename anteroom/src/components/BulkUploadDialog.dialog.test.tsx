@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopRuntime, WorkspaceRuntimeProvider } from "../app/runtime";
 import { api } from "../api/client";
+import type { LabelPoolSummary } from "../api/contract.gen";
 import type { Conversation, ListingPhoto } from "../api/types";
 import { BulkUploadDialog } from "./BulkUploadDialog";
 import { RegenerateReviewDialog } from "./RegenerateReviewDialog";
@@ -31,8 +32,47 @@ function pressEscape(target: EventTarget = document.activeElement ?? document.bo
 describe("BulkUploadDialog shared dialog contract", () => {
   const groups = [{ folder: "Coat", files: [new File(["img"], "coat.jpg", { type: "image/jpeg" })] }];
 
-  async function mountBulk(onCancel = vi.fn()) {
-    vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [], stores: [] });
+  async function mountBulk({
+    onCancel = vi.fn(),
+    onConfirm = vi.fn(),
+    recentLabels = [],
+    hiddenLabels = [],
+    labelColors = {},
+    itemLabels = [],
+    availableLabels = [],
+    pools = [],
+  }: {
+    onCancel?: () => void;
+    onConfirm?: (...args: unknown[]) => void;
+    recentLabels?: string[];
+    hiddenLabels?: string[];
+    labelColors?: Record<string, string>;
+    itemLabels?: string[];
+    availableLabels?: string[];
+    pools?: LabelPoolSummary[];
+  } = {}) {
+    vi.spyOn(api.conversations, "list").mockResolvedValue(
+      itemLabels.length ? [{ id: "c-1", title: "Item", status: "active", created_at: "", updated_at: "", vendoo_labels: itemLabels } as never] : [],
+    );
+    vi.spyOn(api.settings, "ui").mockResolvedValue({
+      theme: "system",
+      listing_names: "title",
+      recent_vendoo_labels: recentLabels,
+      hidden_vendoo_labels: hiddenLabels,
+      label_colors: labelColors,
+      stale_listing_days: 60,
+      model_favorites: [],
+    } as never);
+    const setUi = vi.spyOn(api.settings, "setUi").mockResolvedValue({
+      theme: "system",
+      listing_names: "title",
+      recent_vendoo_labels: recentLabels,
+      hidden_vendoo_labels: hiddenLabels,
+      label_colors: labelColors,
+      stale_listing_days: 60,
+      model_favorites: [],
+    } as never);
+    vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools, available_labels: availableLabels });
     vi.stubGlobal("URL", class extends URL {
       static createObjectURL() { return "blob:coat"; }
       static revokeObjectURL() {}
@@ -46,14 +86,14 @@ describe("BulkUploadDialog shared dialog contract", () => {
     await act(async () => root.render(
       <WorkspaceRuntimeProvider value={desktopRuntime}>
         <QueryClientProvider client={client}>
-          <BulkUploadDialog groups={groups} onCancel={onCancel} onConfirm={vi.fn()} />
+          <BulkUploadDialog groups={groups} onCancel={onCancel} onConfirm={onConfirm as never} />
         </QueryClientProvider>
       </WorkspaceRuntimeProvider>,
     ));
-    return { root, client, host, outsideButton, onCancel };
+    return { root, client, host, outsideButton, onCancel, onConfirm, setUi };
   }
 
-  it("uses shared ui/dialog, Button, Input, icon close button, and plain Cost of goods label", async () => {
+  it("uses shared ui/dialog, Button, Input, icon close button, and plain Cost of goods label without Box", async () => {
     const { root, client, host } = await mountBulk();
     try {
       const popup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
@@ -73,6 +113,109 @@ describe("BulkUploadDialog shared dialog contract", () => {
       expect(popup?.textContent).toContain("Cost of goods");
       expect(popup?.textContent).not.toContain("Cost of goods (COG)");
       expect(popup?.textContent).not.toContain("Box, COG");
+      expect(popup?.querySelector('[aria-label="Box"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      host.remove();
+    }
+  });
+
+  it("shows full label history dropdown on click, picks labels, shows label COG note, and submits uncommitted text", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const { root, client, host, setUi } = await mountBulk({
+      onCancel,
+      onConfirm,
+      recentLabels: ["Bin 4", "HiddenOne"],
+      hiddenLabels: ["HiddenOne"],
+      itemLabels: ["SpringDrop"],
+      availableLabels: ["Raghouse Lot"],
+      labelColors: { ColoredTag: "teal" },
+      pools: [{
+        label: "Raghouse Lot",
+        key: "raghouse lot",
+        currency: "USD",
+        currencies: ["USD"],
+        mixed_currencies: false,
+        expense_count: 1,
+        total_spent_cents: 10000,
+        spent: 100,
+        item_count: 10,
+        total_units: 10,
+        sold_units: 0,
+        pooled_units: 10,
+        overridden_units: 0,
+        overridden_cost_cents: 0,
+        remaining_pool_cents: 10000,
+        cost_per_unit: null,
+        pool_exceeded: false,
+        multi_label_item_count: 0,
+        returned: 0,
+        profit: -100,
+        roi: -1,
+        warnings: [],
+      }],
+    });
+    try {
+      const labelsInput = document.querySelector<HTMLInputElement>("#bulk-upload-labels")!;
+      expect(labelsInput).not.toBeNull();
+
+      // Clicking Labels opens the history dropdown with all non-hidden labels from every source.
+      await act(async () => labelsInput.click());
+      await settle(() => {
+        const listbox = document.querySelector('[role="listbox"]');
+        expect(listbox).not.toBeNull();
+        const options = Array.from(listbox!.querySelectorAll('[role="option"]')).map((el) => el.textContent?.trim());
+        expect(options).toEqual(["Bin 4", "SpringDrop", "Raghouse Lot", "ColoredTag"]);
+      });
+
+      // Pressing Enter with empty draft advances focus instead of silently attaching the first history label.
+      await act(async () => {
+        labelsInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(document.querySelector('[aria-label="Remove Bin 4 from this item"]')).toBeNull();
+
+      // Re-open, type a substring ("Bin") when "Bin 4" exists: Enter commits "Bin" literally unless ArrowDown chose a suggestion.
+      await act(async () => labelsInput.click());
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => {
+        setter.call(labelsInput, "Bin");
+        labelsInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        labelsInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(document.querySelector('[aria-label="Remove Bin from this item"]')).not.toBeNull();
+      expect(document.querySelector('[aria-label="Remove Bin 4 from this item"]')).toBeNull();
+
+      // Clicking a suggestion adds it as a badge and shows the expense-linked COG note even when cost_per_unit is null (0 items yet).
+      const raghouseOption = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((el) => el.textContent?.trim() === "Raghouse Lot")!;
+      await act(async () => raghouseOption.click());
+      expect(document.querySelector('[aria-label="Remove Raghouse Lot from this item"]')).not.toBeNull();
+      expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("Raghouse Lot's inventory expense pool");
+
+      // Escape closes the label dropdown first without closing the dialog.
+      await act(async () => pressEscape(labelsInput));
+      expect(document.querySelector('[role="listbox"]')).toBeNull();
+      expect(onCancel).not.toHaveBeenCalled();
+
+      // Uncommitted typed label text is still included when creating drafts, and remembered in history.
+      await act(async () => {
+        setter.call(labelsInput, "FreshTag");
+        labelsInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const createOnly = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.trim() === "Create drafts only")!;
+      await act(async () => createOnly.click());
+
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onConfirm.mock.calls[0][0]).toEqual({ cog: "", labels: "Bin, Raghouse Lot, FreshTag" });
+      expect(setUi).toHaveBeenCalledWith({
+        remember_labels: ["Bin", "Raghouse Lot", "FreshTag"],
+        restore_labels: ["Bin", "Raghouse Lot", "FreshTag"],
+      });
     } finally {
       await act(async () => root.unmount());
       client.clear();
@@ -82,7 +225,7 @@ describe("BulkUploadDialog shared dialog contract", () => {
 
   it("traps focus inside the dialog and closes on Escape (closing photo zoom first)", async () => {
     const onCancel = vi.fn();
-    const { root, client, host, outsideButton } = await mountBulk(onCancel);
+    const { root, client, host, outsideButton } = await mountBulk({ onCancel });
     try {
       // Base UI Dialog installs focus guards and hides background content from assistive tech.
       expect(document.querySelectorAll("[data-base-ui-focus-guard]").length).toBeGreaterThan(0);

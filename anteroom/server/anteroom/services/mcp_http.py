@@ -35,7 +35,6 @@ from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
 from anteroom.services import (
-    boxes,
     draft_scheduling,
     home_dashboard,
     inventory_labels,
@@ -138,7 +137,6 @@ TOOL_PERMISSIONS: dict[str, tuple[str, str]] = {
     "delete_draft_listing": ("listings", "write"),
     "get_sales_analytics": ("analytics", "read"),
     "get_offer_activity": ("analytics", "read"),
-    "get_sourcing_roi": ("analytics", "read"),
     "run_etsy_audit": ("analytics", "read"),
     "get_needs_attention": ("attention", "read"),
     "dismiss_attention_items": ("attention", "write"),
@@ -217,7 +215,7 @@ def tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Search and filter the seller's Anteroom inventory by keyword "
                 "(title, SKU, brand, labels, private notes), status, marketplace, "
-                "unsent edits, sourcing box, or favorites."
+                "unsent edits, or favorites."
             ),
             "annotations": _READ_ANNOTATIONS,
             "inputSchema": {
@@ -227,7 +225,6 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "status": {"type": "string", "enum": ["draft", "active", "sold"], "description": "Filter by inventory status."},
                     "marketplace": {"type": "string", "enum": sorted(MARKETS), "description": "Filter to items currently listed on this marketplace."},
                     "unsent_edits_only": {"type": "boolean", "description": "If true, return only items with Anteroom edits not yet sent to live marketplaces."},
-                    "box_id": {"type": "string", "description": "Filter to items belonging to a specific sourcing box ID."},
                     "favorites_only": {"type": "boolean", "description": "If true, return only items the seller starred."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -318,23 +315,6 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "end": {"type": "string", "description": "End ISO date YYYY-MM-DD (defaults to today UTC)."},
                     "timezone": {"type": "string", "default": "UTC", "description": "IANA timezone name, e.g. America/Chicago."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "get_sourcing_roi",
-            "title": "Get sourcing ROI",
-            "description": (
-                "Read sourcing box and supplier/store ROI analytics (spend, profit, "
-                "ROI, sell-through, average selling price, unsold asking value)."
-            ),
-            "annotations": _READ_ANNOTATIONS,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "store": {"type": "string", "description": "Optional case-insensitive store/supplier filter."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
                 },
                 "additionalProperties": False,
             },
@@ -486,7 +466,6 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "measurements": {"type": "object"},
                     "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
                     "private_notes": {"type": "string", "maxLength": 10000},
-                    "box_id": {"type": "string"},
                     "ebay_specifics": {"type": "object"},
                     "poshmark_specifics": {"type": "object"},
                     "mercari_specifics": {"type": "object"},
@@ -868,7 +847,6 @@ def _dispatch_tool(
         "get_listing_photos": _tool_get_listing_photos,
         "get_sales_analytics": _tool_get_sales_analytics,
         "get_offer_activity": _tool_get_offer_activity,
-        "get_sourcing_roi": _tool_get_sourcing_roi,
         "run_etsy_audit": _tool_run_etsy_audit,
         "get_needs_attention": _tool_get_needs_attention,
         "dismiss_attention_items": _tool_dismiss_attention_items,
@@ -908,7 +886,6 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     if marketplace_filter and marketplace_filter not in MARKETS:
         raise McpToolError(f"marketplace must be one of: {', '.join(sorted(MARKETS))}.")
     unsent_only = bool(args.get("unsent_edits_only"))
-    box_id = str(args.get("box_id") or "").strip() or None
     favorites_only = bool(args.get("favorites_only"))
     limit = _bounded_int(args.get("limit"), default=25, minimum=1, maximum=100)
     offset = _bounded_int(args.get("offset"), default=0, minimum=0, maximum=10000)
@@ -916,15 +893,13 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     conv_query = select(Conversation).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
     if status_filter:
         conv_query = conv_query.where(Conversation.status == status_filter)
-    if box_id:
-        conv_query = conv_query.where(Conversation.box_id == box_id)
     if favorites_only:
         conv_query = conv_query.where(Conversation.favorite.is_(True))
     convs = list(db.scalars(conv_query).all())
     if not convs:
         return {"total": 0, "offset": offset, "limit": limit, "items": []}
 
-    has_conv_filter = bool(status_filter or box_id or favorites_only)
+    has_conv_filter = bool(status_filter or favorites_only)
     conv_ids = [c.id for c in convs]
 
     # Read compact stored inventory_fields plus only the two extra keys search_inventory
@@ -1033,7 +1008,6 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             "sold_marketplaces": sold_markets,
             "unsent_edits": has_unsent,
             "photo_count": photo_counts.get(conv.id, 0),
-            "box_id": conv.box_id,
             "favorite": bool(conv.favorite),
             "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
         })
@@ -1106,7 +1080,6 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         "conversation_id": conv.id,
         "status": conv.status,
         "current_revision_id": revision.id if revision else None,
-        "box_id": conv.box_id,
         "created_at": conv.created_at.isoformat() if conv.created_at else None,
         "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
         "unsent_edits": has_unsent,
@@ -1270,23 +1243,6 @@ def _tool_get_offer_activity(db: Session, args: dict[str, Any], **_kw: Any) -> d
     }
 
 
-def _tool_get_sourcing_roi(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    store_filter = str(args.get("store") or "").strip().casefold()
-    limit = _bounded_int(args.get("limit"), default=50, minimum=1, maximum=100)
-    data = boxes.results(db)
-    box_rows = data.get("boxes") or []
-    store_rows = data.get("stores") or []
-    if store_filter:
-        box_rows = [row for row in box_rows if store_filter in str(row.get("store") or "").casefold()]
-        store_rows = [row for row in store_rows if store_filter in str(row.get("store") or "").casefold()]
-    return {
-        "store_count": len(store_rows),
-        "box_count": len(box_rows),
-        "stores": store_rows[:limit],
-        "boxes": box_rows[:limit],
-    }
-
-
 def _tool_run_etsy_audit(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     items = etsy_not_allowed_live(db)
     return {
@@ -1398,14 +1354,8 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
     if len(title) > 200:
         raise McpToolError("title must be at most 200 characters.")
     private_notes = args.get("private_notes")
-    box_id = str(args.get("box_id") or "").strip() or None
-    if box_id is not None:
-        from anteroom.models.sourcing import SourceBox
 
-        if db.get(SourceBox, box_id) is None:
-            raise McpToolError("Sourcing box not found.")
-
-    raw_fields = {k: v for k, v in args.items() if k not in {"private_notes", "box_id", "title"}}
+    raw_fields = {k: v for k, v in args.items() if k not in {"private_notes", "title"}}
     listing_data = _normalize_incoming_fields(raw_fields)
     if title:
         listing_data["title"] = title
@@ -1420,7 +1370,7 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
         )
     notes_str = json.dumps(initial_notes_dict) if initial_notes_dict else None
 
-    conv = Conversation(title=title or None, notes=notes_str, box_id=box_id, status="draft")
+    conv = Conversation(title=title or None, notes=notes_str, status="draft")
     db.add(conv)
     db.flush()
 

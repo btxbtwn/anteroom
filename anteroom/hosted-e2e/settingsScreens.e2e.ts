@@ -190,9 +190,9 @@ for (const scheme of ["light", "dark"] as const) {
       await shot("settings-ships-from");
 
       await openPage(page, "Analytics", phone);
-      await page.getByRole("tab", { name: "Boxes", exact: true }).click();
-      await expect(page.getByText("Boxes you bought", { exact: true })).toBeVisible();
-      await shot("analytics-boxes");
+      await page.getByRole("tab", { name: "Expenses", exact: true }).click();
+      await expect(page.getByRole("tab", { name: "Boxes", exact: true })).toHaveCount(0);
+      await shot("analytics-expenses");
       expect(errors).toEqual([]);
     });
   });

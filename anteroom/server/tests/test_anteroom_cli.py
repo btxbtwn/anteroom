@@ -47,7 +47,7 @@ def _transport(handler):
 
 
 def test_destructive_rules_cover_publish_and_leave_reads_alone():
-    assert is_destructive("DELETE", "/api/boxes/1", set())
+    assert is_destructive("DELETE", "/api/stock-locations/1", set())
     assert is_destructive("POST", "/api/conversations/c/vendoo-api/list", {"marketplaces", "confirm"})
     assert is_destructive("POST", "/api/conversations/c/vendoo-api/delist", set())
     assert is_destructive("POST", "/api/conversations/c/native-marketplaces/ebay/update", set())
@@ -90,9 +90,9 @@ def test_catalog_matches_every_route(catalog_file):
     by_path = {(command["method"], command["path"]): command for command in catalog["commands"]}
     assert by_path[("GET", "/api/health")]["name"] == "health get"
     assert by_path[("GET", "/api/status")]["name"] == "health status"
-    assert by_path[("GET", "/api/boxes")]["name"] == "boxes list"
-    assert by_path[("POST", "/api/boxes")]["name"] == "boxes create"
-    assert by_path[("DELETE", "/api/boxes/{box_id}")]["name"] == "boxes delete"
+    assert by_path[("GET", "/api/stock-locations")]["name"] == "stock-locations list"
+    assert by_path[("POST", "/api/stock-locations")]["name"] == "stock-locations create"
+    assert by_path[("DELETE", "/api/stock-locations/{location_id}")]["name"] == "stock-locations delete"
     assert by_path[("GET", "/api/conversations")]["name"] == "conversations list"
     assert by_path[("DELETE", "/api/conversations/{conv_id}")]["destructive"] is True
     publish = by_path[("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list")]
@@ -184,7 +184,7 @@ def test_delete_and_publish_require_confirm(catalog_file, config_dir, capsys):
         called["path"] = request.url.path
         return httpx.Response(200, json={"ok": True})
 
-    code = main(["boxes", "delete", "--box-id", "b1", "--json"], transport=_transport(handler))
+    code = main(["stock-locations", "delete", "--location-id", "loc-1", "--json"], transport=_transport(handler))
     payload = json.loads(capsys.readouterr().out)
     assert code == 4
     assert called["n"] == 0
@@ -230,7 +230,7 @@ def test_api_request_escape_hatch(catalog_file, config_dir, capsys):
     assert code == 0
     assert json.loads(capsys.readouterr().out)["data"]["status"] == "ok"
 
-    code = main(["api", "request", "DELETE", "/api/boxes/b1", "--json"], transport=_transport(handler))
+    code = main(["api", "request", "DELETE", "/api/stock-locations/loc-1", "--json"], transport=_transport(handler))
     assert code == 4
 
 
@@ -427,7 +427,7 @@ def test_mcp_lists_tools_and_calls_health(catalog_file, config_dir):
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
-        "params": {"name": "boxes__delete", "arguments": {"box_id": "b1"}},
+        "params": {"name": "stock_locations__delete", "arguments": {"location_id": "loc-1"}},
     })
     assert refused["result"]["isError"] is True
 

@@ -23,13 +23,13 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
   },
   {
     id: "help-bulk-upload",
-    title: "Upload a whole box at once",
+    title: "Upload a batch of items at once",
     steps: [
       "Put each item's photos in its own folder. Drop all the folders on the window together, or press **Add Folder** and pick the folder that holds them.",
-      "In **Set details for … listings**, set what applies to every item: the **Box** it came from, the **Cost of goods (COG)** and **Labels** such as a bin.",
+      "In **Set details for … listings**, set what applies to every item: **Cost of goods** and **Labels** (such as a bin or inventory purchase label).",
       "For each item, type the **Size** from its tag and the **SKU**, pick **Top**, **Pants** or **Skirt**, and type the measurements in inches.",
       "Press **Read size tags** to fill blank sizes from the size tag in the photos. A size you typed stays. When a tag is missing, unreadable or shows two sizes, the item says so and the size stays blank for you to type.",
-      "Press **Read measurements** to fill blank measurements from the yardstick in the photos. Filled boxes are outlined, so check them.",
+      "Press **Read measurements** to fill blank measurements from the yardstick in the photos. Filled fields are outlined, so check them.",
       "Press **Create and generate** to write every listing, or **Create drafts only** to write them later.",
     ],
   },
@@ -56,13 +56,12 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     ],
   },
   {
-    id: "help-boxes",
-    title: "Record boxes you bought",
+    id: "help-inventory-purchases",
+    title: "Track inventory purchase costs by label",
     steps: [
-      "Open **Analytics** in the sidebar and switch to **Boxes**.",
-      "Press **Add a box**, fill in the store, box, price, shipping and pieces, and press **Add box**.",
-      "When you upload that box's items, pick it in **Box** so each piece carries its share of the cost.",
-      "Record any unsellable pieces on the box so their cost counts toward the pieces that sell.",
+      "Open **Analytics** in the sidebar and switch to **Expenses**.",
+      "Add an **Inventory purchases** expense and attach a **Label** (for example, a sourcing haul or wholesale lot).",
+      "Tag each item from that purchase with the same label in **Bulk listing** or **Item Details** so Anteroom calculates its per-item Cost of goods automatically.",
     ],
   },
   {

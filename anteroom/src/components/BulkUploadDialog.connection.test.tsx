@@ -15,7 +15,17 @@ it.each([
   const file = new File(["synthetic"], "coat.jpg", { type: "image/jpeg" });
   const groups = [{ folder: "Coat", files: [file] }];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const boxes = vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [], stores: [] });
+  const convs = vi.spyOn(api.conversations, "list").mockResolvedValue([]);
+  const ui = vi.spyOn(api.settings, "ui").mockResolvedValue({
+    theme: "system",
+    listing_names: "title",
+    recent_vendoo_labels: [],
+    hidden_vendoo_labels: [],
+    label_colors: {},
+    stale_listing_days: 60,
+    model_favorites: [],
+  } as never);
+  const labelCosts = vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
   const read = vi.spyOn(api.measurements, "read").mockRejectedValue(new Error(message));
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL() { return "blob:synthetic"; }
@@ -54,6 +64,6 @@ it.each([
     expect(confirm).not.toHaveBeenCalled(); expect(cancel).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount()); client.clear(); host.remove();
-    boxes.mockRestore(); read.mockRestore(); vi.unstubAllGlobals();
+    convs.mockRestore(); ui.mockRestore(); labelCosts.mockRestore(); read.mockRestore(); vi.unstubAllGlobals();
   }
 });

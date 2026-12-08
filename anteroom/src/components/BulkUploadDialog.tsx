@@ -1,14 +1,13 @@
 import { useWorkspaceRuntime } from "../app/runtime";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, RotateCcwIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { api } from "../api/client";
-import type { SourceBox } from "../api/types";
 import { rotationForTurns, type BulkUploadDefaults, type BulkUploadItem, type PhotoRotation } from "../bulkPhotoUpload";
 import { cn } from "../lib/utils";
-import { formatMoney } from "./analyticsFormat";
-import { BOXES_QUERY_KEY, boxStoreName } from "./boxPurchases";
 import { GARMENTS, garmentFields, guessGarment, type Garment } from "./garmentMeasurements";
+import { addLabel, splitLabels } from "./itemLabels";
+import { resolveItemLabelCost } from "./labelCosts";
+import { LabelsInput, useLabelHistory } from "./LabelsInput";
 import { dragHasFiles, listingTitleForFolder, moveItem, type PhotoFolderGroup } from "../photoDrop";
 import { applyReading, readEach } from "../measurementReading";
 import { applySizeTagReading } from "../sizeTagReading";
@@ -24,7 +23,6 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { toggleVariants } from "./ui/toggle";
 import { StudioImage } from "./StudioImage";
 import { FormField } from "./WorkspacePage";
@@ -82,22 +80,17 @@ type Row = {
 
 /**
  * Everything a bulk upload needs in one window, before anything is created:
- * photo order, the box, cost of goods and labels every draft shares, and each
- * item's own size, SKU and measurements. Click a photo to enlarge or turn it.
+ * photo order, cost of goods and labels every draft shares, and each item's
+ * own size, SKU and measurements. Click a photo to enlarge or turn it.
  * Outside clicks are ignored so a stray click cannot throw away what was typed;
  * Escape, the close button and Cancel close it cleanly.
  */
-/** The chosen box as the seller reads it. */
-function boxLabel(boxes: readonly SourceBox[], boxId: string | undefined): string {
-  const row = boxId ? boxes.find((box) => box.id === boxId) : undefined;
-  return row ? `${boxStoreName(row.store)} · ${row.title}` : "Not from a box";
-}
-
 export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }: Props) {
   const runtime = useWorkspaceRuntime();
   const [defaults, setDefaults] = useState<BulkUploadDefaults>(EMPTY_DEFAULTS);
-  const boxes = useQuery({ queryKey: BOXES_QUERY_KEY, queryFn: api.boxes.list }).data?.boxes ?? [];
-  const box = boxes.find((row) => row.id === defaults.boxId);
+  const [labelDraft, setLabelDraft] = useState("");
+  const labelDraftRef = useRef("");
+  const labelHistory = useLabelHistory(true);
   const [groups, setGroups] = useState(initialGroups);
   const [rows, setRows] = useState<Row[]>(() => initialGroups.map((group) => ({
     sku: "",
@@ -347,10 +340,23 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
 
   const cogNumber = defaults.cog.trim() ? Number(defaults.cog) : null;
   const invalidCog = cogNumber !== null && (!Number.isFinite(cogNumber) || cogNumber < 0);
+  const effectiveLabels = useMemo(() => {
+    let combined = defaults.labels;
+    for (const part of splitLabels(labelDraft)) combined = addLabel(combined, part);
+    return combined;
+  }, [defaults.labels, labelDraft]);
+  const resolvedCost = useMemo(
+    () => resolveItemLabelCost(splitLabels(effectiveLabels), defaults.cog, labelHistory.labelPools),
+    [effectiveLabels, defaults.cog, labelHistory.labelPools],
+  );
 
   const confirm = (generate: boolean) => {
     if (invalidCog) return;
-    onConfirm(defaults, groups.map((group, index) => {
+    let finalLabels = defaults.labels;
+    for (const part of splitLabels(labelDraftRef.current)) finalLabels = addLabel(finalLabels, part);
+    const nextDefaults = { ...defaults, labels: finalLabels };
+    labelHistory.rememberLabels(finalLabels);
+    onConfirm(nextDefaults, groups.map((group, index) => {
       const rotations = new Map<File, PhotoRotation>();
       for (const file of group.files) {
         const degrees = rotationForTurns(turns.get(file) || 0);
@@ -398,30 +404,12 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
           <DialogHeader className="pe-12 max-sm:px-4 max-sm:pt-4 max-sm:pb-2">
             <DialogTitle>Set details for {count} listings</DialogTitle>
             <DialogDescription>
-              Box, cost of goods and labels go on every draft. Add each item's size, SKU and measurements
+              Cost of goods and labels go on every draft. Add each item's size, SKU and measurements
               below; check anything read from photos before creating.
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-4 max-sm:px-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
-              {boxes.length ? (
-                <FormField label="Box">
-                  <Select
-                    value={defaults.boxId || ""}
-                    onValueChange={(value) => setDefaults((current) => ({ ...current, boxId: value || undefined }))}
-                  >
-                    <SelectTrigger aria-label="Box">
-                      <SelectValue>{boxLabel(boxes, defaults.boxId)}</SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      <SelectItem value="">Not from a box</SelectItem>
-                      {boxes.map((row) => (
-                        <SelectItem key={row.id} value={row.id}>{boxStoreName(row.store)} · {row.title}</SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </FormField>
-              ) : null}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField label="Cost of goods">
                 <Input
                   ref={cogRef}
@@ -430,27 +418,38 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
                   step="0.01"
                   inputMode="decimal"
                   aria-invalid={invalidCog || undefined}
-                  placeholder={box?.cost_per_piece != null ? box.cost_per_piece.toFixed(2) : "0.00"}
+                  placeholder={resolvedCost.primaryPool?.cost_per_unit != null ? resolvedCost.primaryPool.cost_per_unit.toFixed(2) : "0.00"}
                   value={defaults.cog}
                   onChange={(event) => setDefaults((current) => ({ ...current, cog: event.target.value }))}
                   onKeyDown={onInputKeyDown}
                 />
-                {box?.cost_per_piece != null ? (
+                {resolvedCost.primaryPool && !resolvedCost.hasManualCost ? (
                   <span className="font-normal text-2xs text-muted-foreground">
-                    Leave blank to use the box's {formatMoney(box.cost_per_piece)} a piece.
+                    Leave blank to auto-calculate from {resolvedCost.primaryPool.label}'s inventory expense pool.
                   </span>
                 ) : null}
+                {resolvedCost.warnings.map((warning) => (
+                  <span key={warning} role="status" className="font-normal text-2xs text-warning-foreground">
+                    {warning}
+                  </span>
+                ))}
               </FormField>
-              <FormField label="Labels">
-                <Input
-                  type="text"
-                  placeholder="To List, Bin 4"
+              <FormField label="Labels" htmlFor="bulk-upload-labels">
+                <LabelsInput
+                  id="bulk-upload-labels"
                   value={defaults.labels}
-                  onChange={(event) => setDefaults((current) => ({ ...current, labels: event.target.value }))}
-                  onKeyDown={onInputKeyDown}
+                  onChange={(labels) => setDefaults((current) => ({ ...current, labels }))}
+                  onDraftChange={(draft) => {
+                    labelDraftRef.current = draft;
+                    setLabelDraft(draft);
+                  }}
+                  placeholder="To List, Bin 4"
+                  onEmptyEnter={onInputKeyDown}
+                  floating
+                  history={labelHistory}
                 />
                 <span className="font-normal text-2xs text-muted-foreground">
-                  Separate multiple labels with commas.
+                  Pick from your labels or separate new ones with commas.
                 </span>
               </FormField>
             </div>

@@ -39,7 +39,7 @@ def test_upgrade_retires_sourcing_artifacts_and_preserves_bought_boxes(migration
             "price": 250.0, "shipping": 35.0, "pieces": 10, "bought_at": now, "created_at": now,
         })
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "c7a3e9f41b28")
 
     assert not inspect(engine).has_table("scout_checks")
     assert inspect(engine).has_table("source_boxes")
@@ -61,5 +61,5 @@ def test_upgrade_retires_sourcing_artifacts_and_preserves_bought_boxes(migration
                 "SELECT to_regprocedure('anteroom_private.due_sourcing_owners(integer, text[], text, text)')"
             ))
             assert fn_exists is not None
-    command.upgrade(config, "head")
+    command.upgrade(config, "c7a3e9f41b28")
     assert not inspect(engine).has_table("scout_checks")

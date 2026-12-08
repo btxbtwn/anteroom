@@ -27,7 +27,7 @@ def is_blank(db: Session, conv: Conversation) -> bool:
     """True while the draft holds nothing the seller added: no photo, text, chat or marketplace record."""
     if (conv.title or "").strip() not in ("", NEW_LISTING_TITLE):
         return False
-    if (conv.notes or "").strip() or conv.box_id or conv.settled_at:
+    if (conv.notes or "").strip() or conv.settled_at:
         return False
     return not any(
         db.scalar(select(exists().where(model.conversation_id == conv.id))) for model in _CONTENT

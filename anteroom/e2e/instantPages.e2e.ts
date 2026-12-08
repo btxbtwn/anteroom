@@ -24,7 +24,7 @@ async function watchForLoading(page: Page) {
 const loadingSeen = (page: Page) => page.evaluate(() => (window as unknown as { loadingSeen: string[] }).loadingSeen);
 
 test("sidebar pages open with their data already loaded", async ({ page, phone }, info) => {
-  const warmed = Promise.all(["/api/boxes", "/api/automations", "/api/marketplace-accounts"].map((path) =>
+  const warmed = Promise.all(["/api/sales-ledger", "/api/automations", "/api/marketplace-accounts"].map((path) =>
     page.waitForResponse((response) => new URL(response.url()).pathname === path)));
   // The dev server loads hundreds of modules; keep timings for all of them.
   await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000));
@@ -37,7 +37,7 @@ test("sidebar pages open with their data already loaded", async ({ page, phone }
   await watchForLoading(page);
 
   const pages = [
-    { name: "Analytics", ready: page.getByText("Boxes you bought", { exact: true }) },
+    { name: "Analytics", ready: page.getByRole("tab", { name: "Sales records", exact: true }) },
     { name: "Automations", ready: page.getByRole("heading", { name: "Automations", exact: true }) },
     { name: "Settings", ready: page.getByRole("heading", { name: phone ? "Settings" : "Theme", exact: true }) },
   ];
@@ -45,7 +45,6 @@ test("sidebar pages open with their data already loaded", async ({ page, phone }
     if (phone) await page.getByRole("button", { name: "Open navigation" }).first().click();
     await page.evaluate(() => { (window as unknown as { loadingSeen: string[] }).loadingSeen.length = 0; });
     await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name, exact: true }).click();
-    if (name === "Analytics") await page.getByRole("tab", { name: "Boxes" }).click();
     await expect(ready.first()).toBeVisible();
     await page.screenshot({ path: info.outputPath(`${name.toLowerCase()}.png`) });
     expect(await loadingSeen(page), `${name} showed a loading state`).toEqual([]);

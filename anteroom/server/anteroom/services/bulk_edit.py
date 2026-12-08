@@ -143,7 +143,7 @@ def digest(value) -> str:
 
 
 def basis(conv: Conversation, revision_id: str) -> str:
-    return digest([revision_id, conv.notes, conv.status, conv.settled_at, conv.box_id])
+    return digest([revision_id, conv.notes, conv.status, conv.settled_at])
 
 
 def verified_leaf(db: Session, marketplace: str, category_id: str, name: str) -> dict:

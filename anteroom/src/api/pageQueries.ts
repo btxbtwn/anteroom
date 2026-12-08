@@ -46,8 +46,6 @@ export function homeQuery(timezone = browserTimeZone()) {
   };
 }
 
-export const boxesQuery = { queryKey: ["boxes"] as const, queryFn: api.boxes.list, gcTime: KEEP_MS };
-
 export const automationsQuery = { queryKey: ["automations"] as const, queryFn: () => api.automations.list(), gcTime: KEEP_MS };
 export const automationApprovalsQuery = { queryKey: ["automation-approvals"] as const, queryFn: () => api.automations.approvals(), gcTime: KEEP_MS };
 export const automationGapsQuery = { queryKey: ["automation-gaps"] as const, queryFn: () => api.errors.list(), gcTime: KEEP_MS };
@@ -125,7 +123,6 @@ export async function prefetchPageReads(client: QueryClient, runtime: Runtime, n
   if (runtime.views.has("analytics")) {
     tasks.push(() => prefetch(salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest", timezone }, 1)));
     tasks.push(() => prefetch(salesOverviewQuery(localSales.start, localSales.end, "all", timezone)));
-    tasks.push(() => prefetch(boxesQuery));
   }
   if (runtime.views.has("automations")) {
     tasks.push(

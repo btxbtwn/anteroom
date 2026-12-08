@@ -29,7 +29,6 @@ from anteroom.repositories.queries import (
 )
 from anteroom.models.conversation import utcnow
 from anteroom.models.marketplace_listing import LIVE_STATES
-from anteroom.services import boxes
 from anteroom.services.listing_copy import CopyRequest
 from anteroom.services.listing_delete import ListingBusy, delete_listing, wipe_contents
 from anteroom.services.photos import cover_thumb_url, delete_photo_files, photo_url
@@ -42,6 +41,7 @@ router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 class ConversationCreate(BaseModel):
     title: str | None = None
     notes: str | None = None
+    # Transition window through 2027-01-07: accept and ignore box_id from older clients.
     box_id: str | None = None
     stock_location_id: str | None = None
 
@@ -49,14 +49,12 @@ class ConversationCreate(BaseModel):
 @router.post("", response_model=Conversation, responses=NOT_FOUND)
 def create_conversation(body: ConversationCreate, db: Session = Depends(get_db)):
     repo = ConversationRepo(db)
-    if body.box_id and boxes.get_box(db, body.box_id) is None:
-        raise HTTPException(404, "Box not found")
     if body.stock_location_id:
         from anteroom.services import stock_locations
 
         if stock_locations.get_location(db, body.stock_location_id) is None:
             raise HTTPException(404, "Location not found")
-    conv = repo.create(title=body.title, notes=body.notes, box_id=body.box_id)
+    conv = repo.create(title=body.title, notes=body.notes)
     if body.stock_location_id:
         conv.stock_location_id = body.stock_location_id
         db.commit()
@@ -146,7 +144,7 @@ class ConversationUpdate(BaseModel):
     notes: str | None = None
     # Item Details' changed keys, merged into the notes as they are now.
     note_changes: dict | None = None
-    # Null takes the listing out of its box; leaving it out changes nothing.
+    # Transition window through 2027-01-07: accept and ignore box_id from older clients.
     box_id: str | None = None
     # Where the item is stocked. Null clears it; leaving it out changes nothing.
     stock_location_id: str | None = None
@@ -213,12 +211,6 @@ def update_conversation(conv_id: str, body: ConversationUpdate, db: Session = De
         # A listing the seller renamed keeps that name when the listing saves
         # or regenerates, instead of following the listing's title.
         conv.notes = merge_notes(conv.notes, {"titlePinned": True})
-    if "box_id" in body.model_fields_set and body.box_id != conv.box_id:
-        try:
-            boxes.assign_box(db, conv, body.box_id)
-        except LookupError as exc:
-            raise HTTPException(404, "Box not found") from exc
-        changed = True
     if "stock_location_id" in body.model_fields_set and body.stock_location_id != conv.stock_location_id:
         from anteroom.services import stock_locations
 
@@ -604,7 +596,6 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         notes=conv.notes,
         status=conv.status,
         scheduled_publish_at=row.get("scheduled_publish_at"),
-        box_id=conv.box_id,
         stock_location_id=conv.stock_location_id,
         settled_at=_iso(conv.settled_at),
         unsettled_at=_iso(conv.unsettled_at),

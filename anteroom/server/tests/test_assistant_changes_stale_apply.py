@@ -7,7 +7,7 @@ from test_business_assistant import changes_reply, propose, seed, workspace  # n
 
 def test_apply_refuses_a_listing_edited_after_the_proposal(workspace, monkeypatch):  # noqa: F811
     db, client = workspace
-    _box, _jeans, coat = (row.id for row in seed(db))
+    _jeans, coat = (row.id for row in seed(db))
     _response, saved = propose(client, monkeypatch, changes_reply({"listing": coat, "set": {"title": "Assistant title"}}))
     assert saved["changes"]["items"][0]["fields"][0]["old"] == "Carhartt | Chore Coat"
 
@@ -29,7 +29,7 @@ def test_interrupted_apply_resumes_without_reapplying_completed_items(workspace,
     from anteroom.routes import assistant
 
     db, client = workspace
-    _box, jeans, coat = (row.id for row in seed(db))
+    jeans, coat = (row.id for row in seed(db))
     _, saved = propose(client, monkeypatch, changes_reply(
         {"listing": jeans, "set": {"asking": 40}},
         {"listing": coat, "set": {"asking": 100}},

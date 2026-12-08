@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Bulk listing, as on web and desktop: everything is set up in one place
 /// before anything is created. Pick photos, group each item's photos, set the
-/// box, cost and labels every draft shares and each item's SKU and
+/// cost and labels every draft shares and each item's SKU and
 /// measurements, then create the drafts, or create and generate them.
 /// Nothing is listed or sent.
 struct BulkListingView: View {
@@ -32,8 +32,6 @@ struct BulkListingView: View {
     @State private var unreadable = 0
     @State private var cog = ""
     @State private var labels = ""
-    @State private var boxID: String?
-    @State private var boxes: [SourceBox] = []
     @State private var reading: Set<UUID> = []
     @State private var readingSizes: Set<UUID> = []
     @State private var capturedSizeReads: Set<UUID> = []
@@ -110,8 +108,6 @@ struct BulkListingView: View {
             .fullScreenCover(isPresented: $showingCamera) {
                 MultiShotCamera(limit: nil) { shots in addCaptured(shots) }
             }
-            // The box list is optional; without it every draft is "Not from a box".
-            .task { if let rows = try? await api.boxes() { boxes = rows } }
         }
     }
 
@@ -213,13 +209,6 @@ struct BulkListingView: View {
 
     private var sharedSection: some View {
         Section {
-            Picker("Box", selection: $boxID) {
-                Text("Not from a box").tag(String?.none)
-                ForEach(boxes) { box in
-                    Text(box.label).tag(Optional(box.id))
-                }
-            }
-            .frame(minHeight: 44)
             WorkspaceField("Cost of goods") {
                 TextField("$0.00", text: $cog).keyboardType(.decimalPad)
             }
@@ -504,7 +493,7 @@ struct BulkListingView: View {
     }
 
     /// Each item becomes its own draft, side by side: create it with its
-    /// notes and box, upload its photos in order, then turn the ones the
+    /// notes, upload its photos in order, then turn the ones the
     /// seller turned. A failed item never stops the others.
     private func create(generate: Bool) {
         guard !creating, plan.loose.isEmpty, !plan.items.isEmpty, reading.isEmpty, readingSizes.isEmpty else { return }
@@ -541,7 +530,7 @@ struct BulkListingView: View {
         let listing: ConversationSummary
         do {
             let notes = try BulkListingPlan.notes(cog: cog, labels: labels, item: item)
-            listing = try await api.createListing(notes: notes, boxID: boxID)
+            listing = try await api.createListing(notes: notes)
         } catch {
             problems.append("Item \(number) wasn't created. \(error.localizedDescription)")
             return nil

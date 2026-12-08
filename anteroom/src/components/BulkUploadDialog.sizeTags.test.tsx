@@ -36,7 +36,9 @@ async function settle(check: () => void) {
 }
 
 async function openDialog(onConfirm = vi.fn(), dialogGroups = groups) {
-  vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [] } as never);
+  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
+  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
+  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = document.createElement("div");
   document.body.append(host);
@@ -121,7 +123,9 @@ it("clears a tag size when its photos change and ignores a reading of the earlie
   const read = vi.spyOn(api.sizeTags, "read")
     .mockResolvedValueOnce(tagReads.Shorts!).mockResolvedValueOnce(tagReads.Jeans!).mockResolvedValueOnce(tagReads.Tee!);
   const twoPhotos = groups.map((group) => ({ ...group, files: [...group.files, new File(["y"], `${group.folder}-2.jpg`, { type: "image/jpeg" })] }));
-  vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [] } as never);
+  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
+  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
+  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -358,7 +362,9 @@ it("paces hosted uploads without limiting concurrent model reads, cancels queued
     ],
   }));
   const hostedRuntime = { ...desktopRuntime, hosted: true };
-  vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [] } as never);
+  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
+  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
+  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = document.createElement("div");
   document.body.append(host);
@@ -493,7 +499,9 @@ it("cancels a queued measurement read when photos are reordered so the old order
     ],
   }));
   const hostedRuntime = { ...desktopRuntime, hosted: true };
-  vi.spyOn(api.boxes, "list").mockResolvedValue({ boxes: [] } as never);
+  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
+  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
+  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = document.createElement("div");
   document.body.append(host);

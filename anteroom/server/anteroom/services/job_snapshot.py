@@ -6,12 +6,10 @@ import copy
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
-from anteroom.models.sourcing import SourceBox
 
 if TYPE_CHECKING:
     from anteroom.services.depop_category import DepopLeaves
@@ -29,7 +27,6 @@ def prepare_listing_snapshot(
     """Prepare one listing. Pass ``label_cost`` when preparing many listings so
     the label expense pools are read once instead of once per listing."""
     from anteroom.services import label_costs, stock_locations
-    from anteroom.services.boxes import cost_share, get_box
     from anteroom.services.marketplaces import selected_fillable_platforms
     from anteroom.services.registry import RegistryService
     from anteroom.services.vendoo_import import parse_notes
@@ -41,7 +38,6 @@ def prepare_listing_snapshot(
     snapshot, notes = _prepare_fields(
         conv,
         listing_json,
-        lambda box_id: cost_share(get_box(db, box_id)),
         label_cost=label_cost,
         prefer_listing_category=prefer_listing_category,
     )
@@ -57,22 +53,17 @@ def prepare_listing_snapshots(db: Session, items: list[tuple[Conversation, dict]
     if not items:
         return {}
     from anteroom.services import depop_category, label_costs, stock_locations
-    from anteroom.services.boxes import cost_share
     from anteroom.services.marketplaces import selected_fillable_platforms
     from anteroom.services.registry import RegistryService
     from anteroom.services.vendoo_import import parse_notes
 
-    box_ids = {conv.box_id for conv, _ in items if conv.box_id}
-    box_costs = {box.id: cost_share(box) for box in db.scalars(
-        select(SourceBox).where(SourceBox.id.in_(box_ids))
-    )} if box_ids else {}
     derived_label_costs = label_costs.item_label_costs(
         db, [(conv.id, parse_notes(getattr(conv, "notes", None))) for conv, _ in items],
     )
     locations = {location.id: location for location in stock_locations.list_locations(db)}
     depop_leaves = depop_category.preload_leaves(db, [listing for _, listing in items])
     prepared = [
-        _prepare_fields(conv, listing, box_costs.get, label_cost=derived_label_costs.get, depop_leaves=depop_leaves)
+        _prepare_fields(conv, listing, label_cost=derived_label_costs.get, depop_leaves=depop_leaves)
         for conv, listing in items
     ]
     registry = RegistryService(db)
@@ -90,7 +81,6 @@ def prepare_listing_snapshots(db: Session, items: list[tuple[Conversation, dict]
 def _prepare_fields(
     conv,
     listing_json: dict,
-    box_cost: Callable[[str], float | None],
     *,
     label_cost: Callable[[str], float | None] | None = None,
     prefer_listing_category: bool = False,
@@ -121,14 +111,12 @@ def _prepare_fields(
     except ValueError:
         cog = None
     # Precedence: manual item COG (notes, then the listing's own cost) ->
-    # label expense pool -> SourceBox. The label pool already treats a listing
-    # cost as an override, so it must not replace that cost here.
+    # label expense pool. The label pool already treats a listing cost as an
+    # override, so it must not replace that cost here.
     if cog is None and label_cost is not None and getattr(conv, "id", None) and not _has_cost(
         listing_snapshot.get("cost")
     ):
         cog = label_cost(conv.id)
-    if cog is None and getattr(conv, "box_id", None):
-        cog = box_cost(conv.box_id)
     if cog is not None:
         listing_snapshot["cost"] = cog
     seller_notes = str(conv_notes.get("sellerNotes") or "").strip()

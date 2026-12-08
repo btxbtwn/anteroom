@@ -10,7 +10,7 @@ export interface ResolvedItemCost {
   hasManualCost: boolean;
   manualCostValue: number | null;
   effectiveCost: number | null;
-  source: "manual" | "label" | "box" | null;
+  source: "manual" | "label" | null;
   warnings: string[];
 }
 
@@ -45,7 +45,6 @@ function parseNonNegativeNumber(value: string | number | null | undefined): numb
 export function resolveItemLabelCost(
   labels: readonly string[],
   manualCost: string | number | null | undefined,
-  boxCost: number | null | undefined,
   pools: readonly LabelPoolSummary[],
 ): ResolvedItemCost {
   const byKey = new Map<string, LabelPoolSummary>();
@@ -112,19 +111,6 @@ export function resolveItemLabelCost(
       manualCostValue: null,
       effectiveCost: primaryPool.cost_per_unit,
       source: "label",
-      warnings,
-    };
-  }
-  const normalizedBox = parseNonNegativeNumber(boxCost);
-  if (normalizedBox != null) {
-    return {
-      matchingPools,
-      primaryPool,
-      hasMultipleLinkedLabels,
-      hasManualCost: false,
-      manualCostValue: null,
-      effectiveCost: normalizedBox,
-      source: "box",
       warnings,
     };
   }

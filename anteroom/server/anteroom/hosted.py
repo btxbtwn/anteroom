@@ -682,13 +682,13 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.include_router(mac_ai_router)
     from anteroom.routes.hosted_attachments import router as attachment_router
     app.include_router(attachment_router)
-    from anteroom.routes import analytics, boxes, home, mcp, sale_calendar, sales_ledger
+    from anteroom.routes import analytics, home, mcp, sale_calendar, sales_ledger
     from anteroom.routes import business_expenses, plaid, stock_locations
     # Ahead of the shared routers: these whole-shop reads are kept per seller.
     for snapshot_router in (analytics.hosted_router, home.hosted_router, sales_ledger.hosted_router,
                             business_expenses.hosted_router):
         app.include_router(snapshot_router)
-    for shared_router in (analytics.router, boxes.router, home.router, mcp.router, sale_calendar.router, sales_ledger.router,
+    for shared_router in (analytics.router, home.router, mcp.router, sale_calendar.router, sales_ledger.router,
                           business_expenses.router, plaid.router, stock_locations.router):
         app.include_router(shared_router)
     from anteroom.routes.photos import edit_router

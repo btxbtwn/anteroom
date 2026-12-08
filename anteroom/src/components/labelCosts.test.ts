@@ -52,21 +52,21 @@ describe("labelCosts helpers", () => {
     expect(formatPoolAmount(-12.8, "CAD")).toBe("-CAD 12.80");
   });
 
-  it("follows manual > label > box precedence", () => {
+  it("follows manual > label precedence", () => {
     const pool = makePool();
-    expect(resolveItemLabelCost(["InPersonThrifting"], "12.50", 9, [pool])).toMatchObject({
+    expect(resolveItemLabelCost(["InPersonThrifting"], "12.50", [pool])).toMatchObject({
       source: "manual",
       effectiveCost: 12.5,
       primaryPool: pool,
     });
-    expect(resolveItemLabelCost(["inpersonthrifting"], "", 9, [pool])).toMatchObject({
+    expect(resolveItemLabelCost(["inpersonthrifting"], "", [pool])).toMatchObject({
       source: "label",
       effectiveCost: 6.4,
       primaryPool: pool,
     });
-    expect(resolveItemLabelCost(["UnlinkedLabel"], "", 9, [pool])).toMatchObject({
-      source: "box",
-      effectiveCost: 9,
+    expect(resolveItemLabelCost(["UnlinkedLabel"], "", [pool])).toMatchObject({
+      source: null,
+      effectiveCost: null,
       primaryPool: null,
     });
   });
@@ -84,7 +84,7 @@ describe("labelCosts helpers", () => {
       key: "betahaul",
       cost_per_unit: 8,
     });
-    const resolved = resolveItemLabelCost(["BetaHaul", "AlphaHaul"], "", null, [beta, alpha]);
+    const resolved = resolveItemLabelCost(["BetaHaul", "AlphaHaul"], "", [beta, alpha]);
     expect(resolved.primaryPool?.label).toBe("AlphaHaul");
     expect(resolved.hasMultipleLinkedLabels).toBe(true);
     expect(resolved.effectiveCost).toBe(5);

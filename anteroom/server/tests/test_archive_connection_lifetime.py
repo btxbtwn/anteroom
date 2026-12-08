@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
-from anteroom.models.sourcing import SourceBox
+from anteroom.models.conversation import Conversation
 from anteroom.models.user_preference import UserPreference
-from anteroom.services import boxes, schema_migrations
+from anteroom.services import inventory_analytics, schema_migrations
 from anteroom.services.hosted_context import HostedSettingsStore
 from anteroom.services.hosted_database import SellerDatabaseSession
 from anteroom.services.service_context import ServiceContext, current, use
@@ -51,12 +51,12 @@ def seller_checkouts(engine):
 
 
 @pytest.fixture(params=[True, False], ids=['autoflush', 'no-autoflush'])
-def archived_boxes(migrated_engine, request):
+def archived_conversations(migrated_engine, request):
     engine = migrated_engine
     schema_migrations.ensure_schema(engine)
     with Session(engine) as db:
         db.add(UserPreference(user_id=USER_ID, key='settings', value={ARCHIVED_KEY: 'already archived'}))
-        db.add(SourceBox(id='kept-box', user_id=USER_ID, store='Synthetic', title='Kept box', price=30, pieces=3))
+        db.add(Conversation(id='kept-conv', user_id=USER_ID, title='Kept item', status='draft'))
         db.commit()
 
     def sessions():
@@ -68,40 +68,38 @@ def archived_boxes(migrated_engine, request):
     return engine, sessions, context
 
 
-def test_boxes_marker_read_does_not_checkout_beside_its_existing_read(archived_boxes):
-    engine, sessions, context = archived_boxes
+def test_analytics_marker_read_does_not_checkout_beside_its_existing_read(archived_conversations):
+    engine, sessions, context = archived_conversations
     with seller_checkouts(engine) as counts:
         with use(context), sessions() as db:
-            # Real boxes.results first reads SourceBox, THEN checks the archive
-            # marker through load_rows. No injected waits or small pool needed.
-            first = boxes.results(db)
-            second = boxes.results(db)
+            first = inventory_analytics.load_rows(db)
+            second = inventory_analytics.load_rows(db)
             assert first == second
-            assert [row['id'] for row in first['boxes']] == ['kept-box']
+            assert [row.conversation_id for row in first] == ['kept-conv']
         assert counts['settings_reads'] == 1, 'Keep the execution settings snapshot memoized'
         assert counts['peak'] == 1, 'An archive marker must not require a second simultaneous connection'
 
 
-def test_archived_marker_check_preserves_the_callers_pending_changes(archived_boxes):
-    engine, sessions, context = archived_boxes
+def test_archived_marker_check_preserves_the_callers_pending_changes(archived_conversations):
+    engine, sessions, context = archived_conversations
     with use(context), sessions() as db:
-        box = db.scalars(select(SourceBox).where(SourceBox.id == 'kept-box')).one()
+        conv = db.scalars(select(Conversation).where(Conversation.id == 'kept-conv')).one()
         transaction = db.get_transaction()
-        box.title = 'Uncommitted edit'
-        pending = SourceBox(id='pending-box', user_id=USER_ID, store='Synthetic', title='Pending', price=5)
+        conv.title = 'Uncommitted edit'
+        pending = Conversation(id='pending-conv', user_id=USER_ID, title='Pending', status='draft')
         db.add(pending)
         ensure_archived(db)
         assert db.get_transaction() is transaction
-        assert box in db.dirty and pending in db.new
-        assert box.title == 'Uncommitted edit'
+        assert conv in db.dirty and pending in db.new
+        assert conv.title == 'Uncommitted edit'
         db.rollback()
     with Session(engine) as db:
-        assert db.scalars(select(SourceBox.title).where(SourceBox.id == 'kept-box')).one() == 'Kept box'
-        assert db.get(SourceBox, 'pending-box') is None
+        assert db.scalars(select(Conversation.title).where(Conversation.id == 'kept-conv')).one() == 'Kept item'
+        assert db.get(Conversation, 'pending-conv') is None
 
 
 @pytest.mark.parametrize('already_archived', [True, False], ids=['saved-marker', 'first-archive'])
-def test_hosted_boxes_marker_check_is_seller_scoped_without_nested_checkout(
+def test_hosted_analytics_marker_check_is_seller_scoped_without_nested_checkout(
     cloud, signing_keys, already_archived,  # noqa: F811
 ):
     client, engine = cloud
@@ -109,14 +107,14 @@ def test_hosted_boxes_marker_check_is_seller_scoped_without_nested_checkout(
         for owner, name in [(USER_ID, 'Alice'), (BOB, 'Bob')]:
             db.add(UserPreference(user_id=owner, key='settings',
                                   value={ARCHIVED_KEY: 'already archived'} if already_archived else {}))
-            db.add(SourceBox(id=name, user_id=owner, store=name, title=name, price=30, pieces=3))
+            db.add(Conversation(id=name, user_id=owner, title=name, status='draft'))
         db.commit()
     with seller_checkouts(engine) as counts:
-        for owner, name in [(USER_ID, 'Alice'), (BOB, 'Bob')]:
-            response = client.get('/api/boxes', headers=headers(signing_keys, owner))
+        for owner, _name in [(USER_ID, 'Alice'), (BOB, 'Bob')]:
+            response = client.get('/api/analytics', headers=headers(signing_keys, owner))
             assert response.status_code == 200, response.text
-            assert [row['id'] for row in response.json()['boxes']] == [name]
-        assert counts['peak'] == 1, 'A boxes read must not reserve another connection for its marker'
+            assert response.json()['inventory']['draft'] == 1
+        assert counts['peak'] == 1, 'An analytics read must not reserve another connection for its marker'
     # First-run archival must still durably mark each seller independently.
     with Session(engine) as db:
         settings = dict(db.execute(select(UserPreference.user_id, UserPreference.value)).all())
