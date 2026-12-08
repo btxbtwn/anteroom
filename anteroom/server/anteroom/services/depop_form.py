@@ -139,6 +139,10 @@ def listed_brand(name: str) -> str:
     brands = _brands_by_fold()
     if wanted in brands:
         return brands[wanted]
+    if " by " in wanted:
+        without_by = re.sub(r"\s+by\s+", " ", wanted).strip()
+        if without_by in brands:
+            return brands[without_by]
     starts = [brand for fold, brand in brands.items() if fold.startswith(wanted + " ")]
     return starts[0] if len(starts) == 1 else "Other"
 

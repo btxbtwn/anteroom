@@ -1343,6 +1343,10 @@ test('a boys jacket draft sends Depop\'s category, brand, location, and parcel',
   assert.equal(new URL(quote.url).searchParams.get('gender'), null);
   assert.equal(call(c, 'depopBrandId', brands, 'Columbia'), 'columbia-sportswear');
   assert.equal(call(c, 'depopBrandId', brands, 'Columbia Sportswear'), 'columbia-sportswear');
+  assert.equal(
+    call(c, 'depopBrandId', [{ id: 'polo-ralph-lauren', name: 'Polo Ralph Lauren', status: 'active' }, { id: 'other', name: 'Other', status: 'active' }], 'Polo by Ralph Lauren'),
+    'polo-ralph-lauren',
+  );
   const split = [
     { id: 'a', name: 'Columbia One', status: 'active' },
     { id: 'b', name: 'Columbia Two', status: 'active' },

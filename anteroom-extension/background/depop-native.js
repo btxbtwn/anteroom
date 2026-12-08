@@ -129,6 +129,11 @@ function depopBrandId(brands, name) {
   if (wanted && wanted !== 'other') {
     const exact = rows.filter(row => [depopBrandLabel(row), row.id].some(value => String(value || '').trim().toLowerCase() === wanted));
     if (exact.length === 1) return String(exact[0].id);
+    if (/\s+by\s+/.test(wanted)) {
+      const withoutBy = wanted.replace(/\s+by\s+/g, ' ').trim();
+      const byExact = rows.filter(row => [depopBrandLabel(row), row.id].some(value => String(value || '').trim().toLowerCase() === withoutBy));
+      if (byExact.length === 1) return String(byExact[0].id);
+    }
     const prefix = rows.filter(row => depopBrandLabel(row).toLowerCase().startsWith(`${wanted} `));
     if (prefix.length === 1) return String(prefix[0].id);
   }

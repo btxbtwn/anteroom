@@ -848,17 +848,30 @@ _INSEAM_LABEL_RE = re.compile(r"(?i)\binseam\b\s*[:=]?\s*(\d{1,2})(?:\.5)?")
 def _is_mens_bottoms(listing: dict) -> bool:
     ebay = listing.get("ebay_specifics")
     ebay = ebay if isinstance(ebay, dict) else {}
-    # "women" also contains "men", so only a leading "men" counts as menswear.
-    department = str(listing.get("department") or ebay.get("department") or "").strip().lower()
-    category = str(listing.get("category_path") or "").strip().lower()
-    if not department.startswith("men") and not category.startswith("men"):
+    # "women" also contains "men", so check word-level department and category segments.
+    ebay_dept = next(
+        (value for key, value in ebay.items() if str(key).casefold() == "department" and str(value or "").strip()),
+        "",
+    )
+    department = str(listing.get("department") or ebay_dept or "").strip().lower()
+    if department.startswith("women"):
         return False
+    category = str(listing.get("category_path") or "").strip().lower()
+    segments = [part.strip() for part in category.split(">") if part.strip()]
+    is_men_dept = department.startswith("men")
+    is_men_cat = any(seg.startswith("men") for seg in segments) and not any(seg.startswith("women") for seg in segments)
+    if not is_men_dept and not is_men_cat:
+        return False
+    ebay_type = next(
+        (value for key, value in ebay.items() if str(key).casefold() == "type" and str(value or "").strip()),
+        "",
+    )
     haystack = " ".join(
         str(value or "")
         for value in (
             listing.get("category_path"),
             listing.get("title"),
-            ebay.get("type"),
+            ebay_type,
         )
     )
     return bool(_BOTTOMS_RE.search(haystack))
@@ -894,7 +907,7 @@ def _store_bottoms_inseam(listing: dict, inseam: str) -> bool:
         return False
     ebay = listing.get("ebay_specifics")
     ebay = dict(ebay) if isinstance(ebay, dict) else {}
-    if str(ebay.get("inseam") or "").strip():
+    if any(str(key).casefold() == "inseam" and str(value or "").strip() for key, value in ebay.items()):
         return False
     ebay["inseam"] = inseam
     listing["ebay_specifics"] = ebay
@@ -1334,7 +1347,8 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
                 from anteroom.services.mercari_form import match_size_id
 
                 category = str((listing.get("direct_category_ids") or {}).get("mercari") or "")
-                native_id = match_size_id({**listing, prefix[:-1]: {**block, "size": wanted}}, category)
+                match_block = {k: v for k, v in block.items() if k != "nativeSizeId"}
+                native_id = match_size_id({**listing, prefix[:-1]: {**match_block, "size": wanted}}, category)
                 if native_id and native_id in (row.get("option_values") or {}).values():
                     block[key] = native_id
                     continue
@@ -1383,6 +1397,84 @@ def _weight_from_mercari_package(listing: dict) -> bool:
     return True
 
 
+def dedupe_title_words(title: str, brand: str = "") -> str:
+    """Collapse consecutive repeated words and trailing duplicate keywords outside the brand."""
+    tokens = str(title or "").split()
+    if len(tokens) < 2:
+        return " ".join(tokens)
+    brand_tokens = str(brand or "").split()
+    protected = 0
+    if brand_tokens and len(tokens) >= len(brand_tokens):
+        if [t.casefold() for t in tokens[: len(brand_tokens)]] == [t.casefold() for t in brand_tokens]:
+            protected = len(brand_tokens)
+    kept = list(tokens[:protected])
+    for token in tokens[protected:]:
+        norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", token.casefold())
+        prev_norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", kept[-1].casefold()) if len(kept) > protected else ""
+        if norm and norm == prev_norm:
+            continue
+        kept.append(token)
+    # Drop trailing repeated style/keyword words (e.g. "... Western ... Western").
+    while len(kept) > protected + 1:
+        last_norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", kept[-1].casefold())
+        if len(last_norm) < 3 or not last_norm.isalpha():
+            break
+        earlier = {re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", t.casefold()) for t in kept[protected:-1]}
+        if last_norm in earlier:
+            kept.pop()
+        else:
+            break
+    return " ".join(kept)
+
+
+def _sync_marketplace_copy(listing: dict, seed: dict) -> bool:
+    """Propagate cleaned titles, deduplicated flaws, and concrete measurements to unlocked marketplace copy."""
+    from anteroom.services.listing_carryover import (
+        _measurements_from_description,
+        description_block,
+        list_flaws_in_description,
+        set_description_block,
+    )
+    from anteroom.services.seller_overrides import is_locked
+    from anteroom.services.skill_formulas import description_has_section, description_lists_flaws
+
+    changed = False
+    brand = str(listing.get("brand") or "")
+    general_measurements = _measurements_from_description(listing.get("description"))
+    measurements_label = "Measurements" if description_has_section("Measurements") else "Measurement"
+    lists_flaws = description_lists_flaws()
+
+    for market in ("ebay", "poshmark", "mercari", "depop", "etsy"):
+        key = f"{market}_specifics"
+        block = listing.get(key)
+        if not isinstance(block, dict):
+            continue
+        updated_block = dict(block)
+        block_changed = False
+        raw_title = updated_block.get("title")
+        if isinstance(raw_title, str) and raw_title.strip() and not is_locked(seed, f"{key}.title"):
+            cleaned_title = dedupe_title_words(raw_title, brand)
+            if cleaned_title != raw_title:
+                updated_block["title"] = cleaned_title
+                block_changed = True
+        raw_desc = updated_block.get("description")
+        if isinstance(raw_desc, str) and raw_desc.strip() and not is_locked(seed, f"{key}.description"):
+            cleaned_desc = raw_desc
+            if lists_flaws:
+                cleaned_desc = list_flaws_in_description(cleaned_desc)
+            if general_measurements and description_block(cleaned_desc, "measurements?") and not _measurements_from_description(cleaned_desc):
+                cleaned_desc = set_description_block(
+                    cleaned_desc, "measurements?", f"{measurements_label}: {general_measurements}",
+                )
+            if cleaned_desc != raw_desc:
+                updated_block["description"] = cleaned_desc
+                block_changed = True
+        if block_changed:
+            listing[key] = updated_block
+            changed = True
+    return changed
+
+
 def apply_send_readiness_fixes(listing: dict) -> bool:
     """Deterministic fixes so generated listings clear common Send blockers."""
     from anteroom.services.validation import normalize_listing_dropdowns
@@ -1397,6 +1489,15 @@ def apply_send_readiness_fixes(listing: dict) -> bool:
         changed = True
     if align_size_fields(listing):
         changed = True
+    raw_title = listing.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        from anteroom.services.seller_overrides import is_locked
+
+        if not is_locked(listing, "title"):
+            cleaned_title = dedupe_title_words(raw_title, str(listing.get("brand") or ""))
+            if cleaned_title != raw_title:
+                listing["title"] = cleaned_title
+                changed = True
     if strip_pricing_from_description(listing):
         changed = True
     if strip_uncertainty_from_description(listing):
@@ -2131,13 +2232,10 @@ def persist_generated_listing(
         listing["poshmark_specifics"] = specifics
     from anteroom.services.native_contract import constrain_generated
 
-    # Men's bottoms: normalization stored the inseam on the generated eBay block,
-    # and apply_send_readiness_fixes computed Depop's weight-derived parcelSize;
-    # the model's native blocks (copied before them) are about to replace both.
+    # Men's bottoms: normalization stored the inseam on the generated eBay block;
+    # the model's native blocks (copied before it) are about to replace it.
     stored_inseam = str((listing.get("ebay_specifics") or {}).get("inseam") or "").strip() \
         if isinstance(listing.get("ebay_specifics"), dict) else ""
-    stored_parcel = str((listing.get("depop_specifics") or {}).get("parcelSize") or "").strip() \
-        if isinstance(listing.get("depop_specifics"), dict) else ""
     for market, block in native_blocks.items():
         listing[f"{market}_specifics"] = block
     restored_ebay = native_blocks.get("ebay")
@@ -2145,12 +2243,13 @@ def persist_generated_listing(
             and not any(key.casefold() == "inseam" and str(value or "").strip() for key, value in restored_ebay.items()):
         listing["ebay_specifics"] = {**restored_ebay, "inseam": stored_inseam}
     restored_depop = native_blocks.get("depop")
-    if isinstance(restored_depop, dict) \
-            and not any(key in restored_depop for key in ("parcelSize", "parcel_size")):
+    if isinstance(restored_depop, dict) and not is_locked(seed, "depop_specifics.parcelSize"):
         from anteroom.services.depop_fields import _infer_depop_parcel_size
 
-        parcel = stored_parcel or _infer_depop_parcel_size(listing) or "Medium"
-        listing["depop_specifics"] = {**restored_depop, "parcelSize": parcel}
+        weight_parcel = _infer_depop_parcel_size(listing)
+        if weight_parcel:
+            cleaned_depop = {k: v for k, v in restored_depop.items() if k != "parcel_size"}
+            listing["depop_specifics"] = {**cleaned_depop, "parcelSize": weight_parcel}
     if follow_locked_size and native_blocks:
         _apply_locked_size_types(listing, seed)
         # The direct tabs' blocks were copied from the model before alignment.
@@ -2169,6 +2268,7 @@ def persist_generated_listing(
         _drop_unformed_size_ids(listing, seed)
     if measured_size:
         _apply_measured_generation_size(listing, seed, measured_size, size_source, raw_generated_size)
+    _sync_marketplace_copy(listing, seed)
     constrain_generated(listing, seed)
     if shipping_preset:
         from anteroom.services.shipping_presets import apply_marketplace_shipping

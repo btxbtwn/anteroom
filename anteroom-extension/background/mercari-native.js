@@ -523,7 +523,12 @@ function mercariBrandPresent(id) {
 
 function mercariBrandLookup(name, deadline) {
   return mercariCatalogData(deadline).then(master => {
-    const hit = master.itemBrands.find(entry => marketplaceNameKey(entry.name) === marketplaceNameKey(name));
+    const key = marketplaceNameKey(name);
+    let hit = master.itemBrands.find(entry => marketplaceNameKey(entry.name) === key);
+    if (!hit && /\s+by\s+/i.test(String(name || ''))) {
+      const withoutBy = marketplaceNameKey(String(name).replace(/\s+by\s+/gi, ' '));
+      hit = master.itemBrands.find(entry => marketplaceNameKey(entry.name) === withoutBy);
+    }
     const id = Number(hit?.id);
     return Number.isInteger(id) && id > 0 ? id : null;
   });

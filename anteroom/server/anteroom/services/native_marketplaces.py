@@ -1079,14 +1079,29 @@ def _for_chrome(snapshot: dict, marketplace: str) -> dict:
         listing[block] = {**(listing[block] if isinstance(listing.get(block), dict) else {}), key: price}
         if marketplace == "depop":
             listing["price"] = price
-    if marketplace == "depop":
-        from anteroom.services.depop_form import normalized_depop_fields
+    if marketplace == "mercari":
+        from anteroom.services.mercari_form import resolve_brand
 
+        resolved_brand, no_brand = resolve_brand(listing)
+        existing_mercari = listing.get("mercari_specifics")
+        mercari_spec: dict = dict(existing_mercari) if isinstance(existing_mercari, dict) else {}
+        if resolved_brand and not no_brand and mercari_spec.get("brand") != "":
+            mercari_spec["brand"] = resolved_brand
+            listing["mercari_specifics"] = mercari_spec
+    if marketplace == "depop":
+        from anteroom.services.depop_form import listed_brand, normalized_depop_fields
+        from anteroom.services.seller_overrides import marketplace_text
+
+        existing_depop = listing.get("depop_specifics")
+        depop_spec: dict = dict(existing_depop) if isinstance(existing_depop, dict) else {}
         normalized = normalized_depop_fields(listing)
         if normalized:
-            existing_depop = listing.get("depop_specifics")
-            depop_spec: dict = dict(existing_depop) if isinstance(existing_depop, dict) else {}
             depop_spec.update(normalized)
+        if depop_spec.get("brand") != "":
+            resolved_depop_brand = listed_brand(marketplace_text(listing, "depop", "brand"))
+            if resolved_depop_brand and resolved_depop_brand != "Other":
+                depop_spec["brand"] = resolved_depop_brand
+        if depop_spec:
             listing["depop_specifics"] = depop_spec
     region = seller_region().country
     if region != "US":

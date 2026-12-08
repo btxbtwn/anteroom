@@ -7,16 +7,21 @@ FLAW_REVIEW_RULES = (
     'Flaw review: the photos are numbered in the order given (Photo 1 is the first). '
     'Check every photo on its own for damage before you summarize condition, including back views, '
     'inside and lining shots, collar and neck tag photos, care and size tag close-ups, the placket and '
-    'buttons, cuffs, pockets, seams and hem. Damage seen only in a tag, inside or back photo is still a flaw.\n'
+    'buttons, cuffs, pockets, seams and hem. Damage seen only in a tag, inside or back photo is still a flaw. '
+    'Treat close-up detail photos of a placket, fabric section, back, cuff, or hem as likely flaw shots and '
+    'inspect them closely for missing buttons/snaps/hardware, fading, discoloration, stains, or holes.\n'
     '- photoReview: one entry per photo, in order: {photo: its number, view: what it shows '
     "(e.g. 'back', 'inside collar / neck tag'), flaws: every mark or damage visible in it, empty when none}.\n"
     '- visibleFlaws: one entry per distinct flaw: {description: what it is (stain, ink mark, bleach spot, '
-    "hole, fray, fading, pilling, cracked seam tape...), location: where on the item (e.g. 'upper back, left "
+    'hole, fray, fading, discoloration, pilling, missing button or snap, cracked seam tape, handwritten name '
+    "or marker on tag...), location: where on the item (e.g. 'upper back, left "
     "shoulder', 'front placket beside the 2nd button', 'inside neck seam tape'), count: how many marks, "
-    'photos: the photo numbers that show it}.\n'
-    'Never merge separate flaws in different places into one entry. When several marks of the same kind '
-    "sit together, keep one entry and give the real count (count 3, 'several small blue ink marks'), never "
-    "'one spot'. A faint or uncertain mark is still listed, described as possible. "
+    'photos: every photo number that shows this same flaw (e.g. full view, measurement view, and close-up)}.\n'
+    'Never merge separate flaws in different places into one entry, and never split the same flaw seen across '
+    'multiple photos into duplicate entries — list all photo numbers showing that flaw in photos. When several '
+    "marks of the same kind sit together, keep one entry and give the real count (count 3, 'several small blue "
+    "ink marks'), never 'one spot'. A faint or uncertain mark is still listed, described as possible. "
+    'Handwritten pen or marker names on a neck or care tag are flaws, never part of the brand name. '
     'Lint and wrinkles are not flaws.'
 )
 
