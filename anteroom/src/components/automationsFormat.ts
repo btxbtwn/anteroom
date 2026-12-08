@@ -241,7 +241,7 @@ export function describeActions(actions: AutomationAction[]): string {
 
 export function listedSourceLabel(source: string | null | undefined): string {
   if (source === "publish_job") return "publish job";
-  if (source === "vendoo_job") return "Vendoo";
+  if (source === "vendoo_job") return "imported date";
   if (source === "item_listed") return "item date";
   if (source === "marketplace_listing") return "marketplace record";
   return "listed date";

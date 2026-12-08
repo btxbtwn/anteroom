@@ -80,10 +80,6 @@ def listing_fields(conv_id: str, db: Session = Depends(get_db, scope="function")
     as on the Mac. The web never asks Chrome for a schema, so an unread leaf shows
     Etsy's live properties and the listing's own values. Database reads and Etsy's
     token lookup block, so this plain function runs in FastAPI's threadpool."""
-    from anteroom.services import listing_mode
-    if listing_mode.read(db) == "vendoo":
-        from anteroom.routes.vendoo_api import listing_fields as vendoo_fields
-        return vendoo_fields(conv_id, db)
     from anteroom.models.listing_values import marketplace_dropdown_forms
     from anteroom.services.category_fields import listing_category_ids, load_fields
 

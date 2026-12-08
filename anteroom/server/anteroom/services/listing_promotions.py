@@ -32,9 +32,9 @@ from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.listing_promotion import ListingPromotion, MarketplaceOfferFloor
 from anteroom.models.promotion_automation import PromotionAutomation
 from anteroom.repositories.queries import JobRepo, ListingRepo
-from anteroom.services import browser_bridge, listing_mode, mercari_offer_cooldown, offer_preview_refusals
+from anteroom.services import browser_bridge, mercari_offer_cooldown, offer_preview_refusals
 from anteroom.services.depop_offer_eligibility import expected_preview_refusal
-from anteroom.services.api_job_lock import claim_api_job, release_api_job
+from anteroom.services.api_job_lock import claim_api_job, release_api_job, start_gate
 from anteroom.services.ebay_api import dollars, money_cents
 from anteroom.services.listing_result import scrub
 from anteroom.services.marketplace_diagnostics import failure_context
@@ -724,7 +724,7 @@ async def perform_account_action(
         require_chrome(marketplace, db=db)
         repo = JobRepo(db)
         extra = dict(extra_payload)
-        with listing_mode.guard(db, "direct"):
+        with start_gate(db):
             if repo.get_active() or has_active_account_send(db):
                 raise PromotionError(409, "Another automation job is queued or running. Wait for it to finish.", "busy")
             db.refresh(automation)
@@ -854,7 +854,7 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
     from anteroom.services.hosted_database import quiet_changes
 
     automated = bool(row.automation_id)
-    with listing_mode.guard(db, "direct"), quiet_changes(db, enabled=automated):
+    with start_gate(db), quiet_changes(db, enabled=automated):
         if repo.get_active() or has_active_account_send(db):
             raise PromotionError(409, "Another automation job is queued or running. Wait for it to finish.", "busy")
         # Again under the seller's lock (shared by every Machine on Postgres):

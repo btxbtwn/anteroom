@@ -482,7 +482,7 @@ def _first_choices(db, marketplaces: list[str], analysis: str, notes: str, overr
     if override:
         node = db.query(CategoryTreeNode).filter_by(marketplace="general", path=override).first()
         if not node:
-            raise RuntimeError("The selected General category is not in Vendoo's tree. Choose a current category.")
+            raise RuntimeError("The selected General category is not in the category tree. Choose a current category.")
         if node.is_leaf and not node.has_children:
             selected["general"] = node.path
         else:

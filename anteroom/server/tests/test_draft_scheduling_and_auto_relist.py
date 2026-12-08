@@ -1987,22 +1987,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         lister.assert_not_called()
         self._assert_prices_put_back(conv, before)
 
-    def test_a_relist_is_not_reserved_outside_direct_listing_mode(self):
-        from fastapi import HTTPException
-
-        conv, rev, _before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
-        delister = AsyncMock(return_value={"ok": True})
-
-        with patch("anteroom.services.listing_mode.read", return_value="vendoo"), self.assertRaises(HTTPException):
-            asyncio.run(auto_relist.run_auto_relist(
-                now=_now(), delister=delister, lister=AsyncMock(return_value={"ok": True, "listing_id": "5f00000000000000000000b2"}),
-            ))
-
-        delister.assert_not_called()
-        self.db.expire_all()
-        self.assertIsNone(self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv.id).first())
-        self.assertEqual(self.db.query(Listing).filter_by(conversation_id=conv.id).one().current_revision_id, rev.id)
-
     def test_a_stuck_delete_whose_listing_is_still_live_is_settled_failed(self):
         conv, rev, before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
         started = _now() - timedelta(minutes=20)

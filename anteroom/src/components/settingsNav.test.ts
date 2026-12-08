@@ -35,7 +35,7 @@ describe("searchSettings", () => {
     expect(SETTINGS_NAV_ITEMS.map((item) => item.id)).toEqual(["general", "usage", "listings", "assistant", "providers", "connections", "notifications", "agents", "data", "logs", "experimental", "help"]);
     expect(searchSettings("mcp").map((item) => item.id)).toEqual(["agent-cli"]);
     expect(searchSettings("claude desktop").map((item) => item.id)).toEqual(["agent-cli"]);
-    expect(searchSettings("vendoo")).toContainEqual(expect.objectContaining({section: "experimental", targetId: "listing-mode"}));
+    expect(searchSettings("vendoo")).toEqual([]);
     expect(SETTINGS_SEARCH_ITEMS.find((item) => item.id === "chrome")?.title).toBe("Chrome");
     expect(searchSettings("inventory location").map((item) => item.id)).toEqual(["ships-from-zip"]);
     expect(searchSettings("ships from").map((item) => item.id)).toEqual(["ships-from-zip"]);

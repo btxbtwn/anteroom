@@ -41,13 +41,13 @@ SIGNED_COMMANDS_CAPABILITY = "marketplace.signed_commands"
 # on the writes in SIGNED_COMMANDS, and do not hash photos. SIGNED_COMMANDS_CAPABILITY
 # replaces it; remove this name and SIGNED_COMMANDS after 2027-02-01.
 SIGNED_APPROVALS = "marketplace.signed_approvals"
-# Commands that change something: a marketplace listing, a Vendoo draft, or a
+# Commands that change something: a marketplace listing or a
 # message to a buyer. ``marketplace.result`` is here because it may resume an
 # interrupted List.
-SIGNED_COMMANDS = frozenset({"job.vendoo_api", "marketplace.execute", "marketplace.result",
+SIGNED_COMMANDS = frozenset({"marketplace.execute", "marketplace.result",
                              "marketplace.delete", "marketplace.promote"})
 # The commands whose photos the page reads and relays beside them (src/cloud/chromeRelay.ts).
-PHOTO_COMMANDS = frozenset({"job.vendoo_api", "marketplace.execute"})
+PHOTO_COMMANDS = frozenset({"marketplace.execute"})
 # The token is minted when the page takes the command, so this covers loading
 # its photos and handing it to Chrome, not the marketplace call itself.
 APPROVAL_TTL_S = 300

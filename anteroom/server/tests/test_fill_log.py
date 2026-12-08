@@ -106,7 +106,7 @@ class FillLogHelpersTest(unittest.TestCase):
             {"marketplace": "ebay", "field": "Type", "value": "T-Shirt"},
         ])
         self.assertIn("Saved to the listing JSON:", summary)
-        self.assertIn("Vendoo / SKU: ABC-1", summary)
+        self.assertIn("General / SKU: ABC-1", summary)
         self.assertIn("eBay / Type: T-Shirt", summary)
 
     def test_listing_value_for_field_maps_leftover_labels(self):

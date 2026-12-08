@@ -97,7 +97,7 @@ test('without a configured key every command is refused, reads included', async 
 
 test('every command the hosted API relays needs an approval, reads and cancel included', async () => {
   const s = await setup();
-  const types = ['job.vendoo_api', 'marketplace.execute', 'marketplace.result', 'marketplace.delete', 'marketplace.promote',
+  const types = ['marketplace.execute', 'marketplace.result', 'marketplace.delete', 'marketplace.promote',
     'job.cancel', 'marketplace.promotion_check', 'marketplace.promotion_result', 'marketplace.like_events',
     'marketplace.sessions', 'marketplace.connect', 'marketplace.import.page', 'marketplace.import.listing', 'marketplace.sales_history'];
   for (const type of types) {

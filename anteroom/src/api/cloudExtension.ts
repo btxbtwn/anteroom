@@ -13,7 +13,6 @@ export interface RelayedCommand { type: string; job_id: string | null; message_i
 export interface RelayedPhoto { id: string; mime_type: string; base64: string }
 // How long each command may take in Chrome, a little past the server's own wait.
 const COMMAND_TIMEOUT_MS: Record<string, number> = {
-  "job.vendoo_api": 250_000,
   "marketplace.promotion_check": 100_000, "marketplace.promote": 160_000, "marketplace.promotion_result": 30_000, "marketplace.like_events": 55_000,
   "marketplace.sales_history": 1_210_000,
   "marketplace.execute": 290_000, "marketplace.result": 75_000, "marketplace.delete": 100_000, "job.cancel": 10_000,
@@ -33,7 +32,7 @@ const ERRORS: Record<string, string> = {
  * and checking the server's signed approval on every write. */
 export const RELAY_CAPABILITIES = [
   "marketplace.actions", "marketplace.regions", "marketplace.sessions", "marketplace.sales_history",
-  "marketplace.promotions", "marketplace.import", "marketplace.form.read", "vendoo.drafts",
+  "marketplace.promotions", "marketplace.import", "marketplace.form.read",
   "marketplace.signed_approvals", "marketplace.signed_commands",
 ] as const;
 const BRIDGE_ACTIONS: readonly string[] = ["poshmark.form.read", ...RELAY_CAPABILITIES, "marketplace.cloud_connect"];

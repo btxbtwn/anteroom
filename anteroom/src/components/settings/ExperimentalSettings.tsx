@@ -9,31 +9,13 @@ export function ExperimentalSettings() {
   const prefs = useQuery(settingsUiQuery);
   const save = useMutation({
     mutationFn: api.settings.setUi,
-    onSuccess: (result, change) => {
+    onSuccess: (result) => {
       client.setQueryData(["settings-ui"], result);
-      if (!change.listing_mode) return;
-      void client.invalidateQueries({ queryKey: ["listing-fields"] });
-      void client.invalidateQueries({ queryKey: ["native-editor-form"] });
     },
   });
 
   return (
     <SettingsSection id="experimental" title="Experimental">
-      <SettingsRow
-        id="listing-mode"
-        title="Use Vendoo"
-        description="On uses Vendoo for draft review and listing. Off uses direct marketplace forms and actions."
-        control={
-          <Switch
-            aria-label="Use Vendoo"
-            checked={prefs.data?.listing_mode === "vendoo"}
-            disabled={prefs.isPending || prefs.isError || save.isPending}
-            onCheckedChange={value => save.mutate({ listing_mode: value ? "vendoo" : "direct" })}
-          />
-        }
-      >
-        {prefs.error || (save.error && save.variables?.listing_mode) ? <SettingsNote tone="error">{prefs.error?.message || save.error?.message}</SettingsNote> : null}
-      </SettingsRow>
       <SettingsRow
         id="jev-field-review"
         title="Check draft fields with Jev"
@@ -47,7 +29,7 @@ export function ExperimentalSettings() {
           />
         }
       >
-        {save.error && save.variables?.jev_field_review !== undefined ? <SettingsNote tone="error">{save.error.message}</SettingsNote> : null}
+        {prefs.error || (save.error && save.variables?.jev_field_review !== undefined) ? <SettingsNote tone="error">{prefs.error?.message || save.error?.message}</SettingsNote> : null}
       </SettingsRow>
     </SettingsSection>
   );

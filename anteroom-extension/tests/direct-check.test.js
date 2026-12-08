@@ -46,18 +46,18 @@ test('a direct check names the live category and a size or parcel List would ref
   assert.match(refused.gaps.depop[0].message, /Under 1lb/);
 });
 
-test('Vendoo\'s category alone names no category, and a stored id the catalog lost is refused', () => {
+test('legacy marketplace categories alone name no direct category, and a stored id the catalog lost is refused', () => {
   const c = loadWorker();
-  const vendooOnly = call(c, 'chromeDirectPreview', {
+  const legacyOnly = call(c, 'chromeDirectPreview', {
     size: 'M',
     marketplace_categories: { poshmark: 'Men > Shirts > Tees - Short Sleeve', depop: 'Men > Tops > T-Shirts' },
     marketplace_category_ids: { poshmark: 'stale', depop: 'menswear_tshirts' },
     depop_specifics: { categoryId: 'menswear_tshirts' },
     form: { overrides: { categoryV2: { id: 'menswear_tshirts', path: ['menswear', 'menswear_tops', 'menswear_tshirts'] } } },
   }, { catalog: CATALOG, attributes: ATTRIBUTES });
-  assert.deepEqual(JSON.parse(JSON.stringify(vendooOnly.categories)), {});
-  assert.deepEqual(vendooOnly.gaps.poshmark, []);
-  assert.deepEqual(vendooOnly.gaps.depop, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(legacyOnly.categories)), {});
+  assert.deepEqual(legacyOnly.gaps.poshmark, []);
+  assert.deepEqual(legacyOnly.gaps.depop, []);
   const lost = call(c, 'chromeDirectPreview', {
     direct_category_ids: { poshmark: `${DEPT}/${'c'.repeat(24)}`, depop: 'menswear_gone' },
   }, { catalog: CATALOG, attributes: ATTRIBUTES });

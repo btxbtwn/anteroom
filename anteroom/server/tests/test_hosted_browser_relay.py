@@ -3,26 +3,16 @@ import asyncio
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
-from anteroom.services import browser_bridge, hosted_browser_relay, listing_mode
+from anteroom.services import browser_bridge, hosted_browser_relay
 from anteroom.services.extension_connection import MARKETPLACE_ACTIONS, MARKETPLACE_REGIONS, current_extension, extension_manager
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.service_context import use
-
-
-@pytest.fixture
-def direct_mode(monkeypatch):
-    # Transport-only tests have no Postgres fixture. Mode persistence and
-    # ownership are exercised through the real hosted routes in test_hosted_vendoo_mode.
-    check = Mock()
-    monkeypatch.setattr(listing_mode, 'require', check)
-    return check
 
 
 @pytest.mark.parametrize(("command", "extra"), [
@@ -66,7 +56,7 @@ def test_regional_request_timeout_removes_command_skipped_by_old_bridge():
     asyncio.run(scenario())
 
 
-def test_relay_is_per_seller_and_refuses_other_commands(direct_mode):
+def test_relay_is_per_seller_and_refuses_other_commands():
     hosted_browser_relay._relays.clear()
 
     async def scenario():
@@ -96,7 +86,6 @@ def test_relay_is_per_seller_and_refuses_other_commands(direct_mode):
         assert await request == {'ok': True, 'state': 'draft'}
 
     asyncio.run(scenario())
-    direct_mode.assert_called_once_with('direct')
 
 
 @pytest.mark.parametrize('capability', sorted(hosted_browser_relay.NEEDS))
@@ -422,7 +411,7 @@ def _bridge_accepts(command: dict) -> bool:
     return json.loads(subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True).stdout)
 
 
-def test_relayed_commands_are_ones_the_bridge_accepts(direct_mode):
+def test_relayed_commands_are_ones_the_bridge_accepts():
     from anteroom.services import native_marketplaces
 
     hosted_browser_relay._relays.clear()
@@ -446,7 +435,6 @@ def test_relayed_commands_are_ones_the_bridge_accepts(direct_mode):
     assert _bridge_accepts(execute)
     assert cancel['type'] == 'job.cancel' and cancel['payload']['job_id'] == 'op-1'
     assert _bridge_accepts(cancel)
-    direct_mode.assert_called_once_with('direct')
 
 
 def test_sales_history_uses_only_the_connected_sellers_capable_bridge():

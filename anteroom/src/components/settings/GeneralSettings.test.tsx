@@ -26,19 +26,20 @@ it("opens appearance and web release controls without starting the desktop updat
   expect(client.getQueryCache().find({ queryKey: ["update-progress"] })).toBeUndefined();
 });
 
-it.each([false, true])("opens Experimental with the saved Vendoo choice (hosted: %s)", (hosted) => {
+it.each([false, true])("opens Experimental with saved settings and omits removed Vendoo mode (hosted: %s)", (hosted) => {
   const client = new QueryClient();
-  client.setQueryData(["settings-ui"], { listing_mode: "vendoo" });
+  client.setQueryData(["settings-ui"], { jev_field_review: true });
   const html = renderToStaticMarkup(
     <WorkspaceRuntimeProvider value={{ hosted, features: new Set(), views: new Set(["settings"]), marketplaceForms: new Set(), actionMarketplaces: new Set() }}>
       <QueryClientProvider client={client}><SettingsPage section="experimental" onOpenListing={() => {}} /></QueryClientProvider>
     </WorkspaceRuntimeProvider>,
   );
-  expect(html).toContain("Use Vendoo");
+  expect(html).not.toContain("Use Vendoo");
+  expect(html).toContain("Check draft fields with Jev");
   expect(html).toContain('aria-checked="true"');
   expect(html).not.toContain("Hosted marketplace browser");
   expect(html).not.toContain("Coming soon");
-  expect(client.getQueryData(["settings-ui"])).toEqual({ listing_mode: "vendoo" });
+  expect(client.getQueryData(["settings-ui"])).toEqual({ jev_field_review: true });
 });
 
 it("describes system appearance for the current device", () => {

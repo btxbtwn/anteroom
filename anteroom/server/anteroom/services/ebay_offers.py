@@ -73,7 +73,7 @@ def _local_check(db: Session, rule: EbayOfferRule) -> None:
         raise OfferConflict("The connected eBay account changed. Preview again.")
     conv = db.get(Conversation, rule.conversation_id)
     if not conv or conv.status == "sold" or _listing_id(db, conv) != rule.listing_id:
-        raise OfferConflict("This item sold or its eBay listing changed. Sync from Vendoo before making offers.")
+        raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
     if db.query(MarketplaceSale.id).filter(MarketplaceSale.conversation_id == conv.id, MarketplaceSale.order_status.in_((*PAID_STATUSES, "cancellation_pending"))).first():
         raise OfferConflict("A marketplace reported this item sold. Offers are blocked.")
     if db.query(EbayOfferAttempt.id).filter(
@@ -249,7 +249,7 @@ def _preview_target(db: Session, seller: str, selection: dict, discount_percent:
     try:
         minimum = ebay_api.money_cents(selection["minimum_price"])
         if not listing_id or listing_id in seen:
-            raise OfferConflict("Select a distinct listing with an eBay link imported from Vendoo.")
+            raise OfferConflict("Select a distinct listing with a linked eBay listing.")
         assert conv is not None  # A listing ID was read from this conversation.
         seen.add(listing_id)
         _offer_rule(db, seller, conv, listing_id, discount_percent, minimum)
@@ -271,7 +271,7 @@ def _save_preview(
 ) -> dict:
     conv = db.get(Conversation, row["conversationId"])
     if conv is None:
-        raise OfferConflict("This item sold or its eBay listing changed. Sync from Vendoo before making offers.")
+        raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
     rule = _offer_rule(db, seller, conv, row["listingId"], discount_percent, minimum)
     if waterfall_steps is not None:
         rule.waterfall_steps = waterfall_steps

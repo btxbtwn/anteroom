@@ -144,7 +144,6 @@ RAW_SQLITE_ALLOWLIST = frozenset(
         "test_native_field_fill.py",
         "test_native_marketplaces.py",
         "test_offer_analytics.py",
-        "test_optional_vendoo.py",
         "test_order_history.py",
         "test_photo_display_order.py",
         "test_photo_edits.py",

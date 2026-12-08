@@ -110,7 +110,7 @@ action (`act`), listing (`lid`), job and message ids, a SHA-256 of the whole
 command in sorted-key JSON (`sha`), the photos the page may relay with it
 (`pho`), a single-use id (`jti`) and a five-minute expiry.
 
-The page reads a List's or Vendoo draft's photos itself and hands their bytes to
+The page reads a List's photos itself and hands their bytes to
 the Bridge beside the command, outside the hashed command. So `pho` lists
 `{id, sha256}` for each photo approved for the job: the hex SHA-256 recorded
 when the photo was copied for that job (`approved_photos`), which is what the

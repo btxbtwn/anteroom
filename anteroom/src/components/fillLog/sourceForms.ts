@@ -111,8 +111,8 @@ const LISTING_GENERAL_FIELDS: { key: string; label: string }[] = [
   { key: "price", label: "Listing Price" },
   { key: "cost", label: "Cost of Goods" },
   { key: "tags", label: "Tags" },
-  { key: "labels", label: "Vendoo Labels" },
-  { key: "notes", label: "Vendoo Internal Notes" },
+  { key: "labels", label: "Labels" },
+  { key: "notes", label: "Internal Notes" },
 ];
 
 function nestedListingValue(listing: Record<string, unknown>, path: string): unknown {

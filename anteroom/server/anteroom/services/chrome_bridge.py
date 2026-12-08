@@ -10,12 +10,8 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
 
 from anteroom.config import PORT, extension_source_dir, user_data_root
-
-DEFAULT_VENDOO_URL = "https://web.vendoo.co/app"
-VENDOO_HOSTS = frozenset({"web.vendoo.co", "app.vendoo.co"})
 
 CHROME_APP_BINARIES = (
     Path("Google Chrome.app/Contents/MacOS/Google Chrome"),
@@ -362,43 +358,14 @@ def extension_build_status(
     }
 
 
-def is_vendoo_url(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-    return parsed.scheme == "https" and parsed.hostname in VENDOO_HOSTS
-
-
-def listing_url_for_job(item_id: str | None = None, url: str | None = None) -> str | None:
-    raw = str(url or "").strip()
-    if raw and is_vendoo_url(raw):
-        path_parts = [part.lower() for part in urlparse(raw).path.split("/") if part]
-        durable_path = any(
-            path_parts[index] == "item" and path_parts[index + 1] not in {"new", "edit", "create"}
-            for index in range(len(path_parts) - 1)
-        )
-        if durable_path:
-            return raw
-    item = str(item_id or "").strip()
-    if item and item.lower() not in {"new", "edit", "create"} and all(ch.isalnum() or ch in "-_" for ch in item):
-        return f"https://web.vendoo.co/app/item/{item}"
-    return None
-
-
 def chrome_app_bundle(executable: Path) -> Path:
     return executable.parent.parent.parent
 
 
-def launch_args(executable: Path, url: str | None = None) -> list[str]:
-    base = (
-        ["open", "-a", str(chrome_app_bundle(executable))]
-        if sys.platform == "darwin"
-        else [str(executable)]
-    )
-    if url and is_vendoo_url(url):
-        return [*base, url]
-    return base
+def launch_args(executable: Path) -> list[str]:
+    if sys.platform == "darwin":
+        return ["open", "-a", str(chrome_app_bundle(executable))]
+    return [str(executable)]
 
 
 def studio_chrome_profile_markers() -> tuple[str, ...]:
@@ -505,11 +472,8 @@ def quit_studio_chrome(timeout_sec: float = 5.0) -> None:
         clear_chrome_profile_locks()
 
 
-def launch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dict:
-    """Open everyday Chrome cleanly so Anteroom Bridge can connect (never navigates to a competitor site)."""
-    target = str(url or "").strip() or None
-    if target is not None and not is_vendoo_url(target):
-        raise ChromeBridgeError("That is not a supported listing URL.")
+def launch_studio_chrome(*, visible: bool = True) -> dict:
+    """Open the user's everyday Chrome, where the unpacked extension already runs."""
     executable = chrome_executable()
     if executable is None:
         raise ChromeBridgeError(
@@ -518,7 +482,7 @@ def launch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dic
     extension_dir = sync_bundled_extension()
     quit_studio_chrome()
     subprocess.Popen(
-        launch_args(executable, target),
+        launch_args(executable),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
@@ -532,5 +496,5 @@ def launch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dic
     }
 
 
-def relaunch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dict:
-    return launch_studio_chrome(url, visible=visible)
+def relaunch_studio_chrome(*, visible: bool = True) -> dict:
+    return launch_studio_chrome(visible=visible)

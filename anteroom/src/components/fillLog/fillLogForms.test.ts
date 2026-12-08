@@ -234,7 +234,7 @@ describe("ask-chat prompts", () => {
     expect(fieldsNeedingListingValues(forms, listing, true).map((row) => row.field.label))
       .toEqual(["Material"]);
     expect(askChatTargetCount(forms, listing, [], true)).toBe(1);
-    expect(askChatGapsPrompt(forms, true, listing, [])).toContain("empty on Vendoo and in listing JSON");
+    expect(askChatGapsPrompt(forms, true, listing, [])).toContain("empty in listing JSON");
     expect(askChatGapsPrompt(forms, true, listing, [])).toContain("Field: Material");
     expect(askChatGapsPrompt(forms, true, listing, [])).not.toContain("Field: Brand");
     expect(askChatGapsPrompt(forms, true, listing, [])).not.toContain("Field: Colour");

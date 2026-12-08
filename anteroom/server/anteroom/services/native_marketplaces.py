@@ -585,9 +585,6 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
 
 def _check_start(db: Session, conv_id: str, marketplace: str, body: ListRequest, kind: str,
                  check_plan_listing: bool = False) -> tuple[dict, list, bool]:
-    from anteroom.services import listing_mode
-
-    listing_mode.require("direct", db)
     name = NAMES[marketplace]
     if kind == "save_draft" and marketplace not in DRAFT_MARKETPLACES:
         raise NativeMarketplaceError(400, f"Saving a private {name} draft is not supported.")
@@ -643,13 +640,13 @@ def _after_preview(db: Session, marketplace: str, body: ListRequest, snapshot: d
 def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, kind: str, snapshot: dict,
               photos: list, deleted_here: bool, relist_rule_id: str | None = None,
               requested_by: str | None = None, record_plan_listing: bool = False) -> tuple[dict, str, list[str]]:
-    from anteroom.services import approved_photos, listing_mode
+    from anteroom.services import approved_photos
     from anteroom.services.pricing_rules import SNAPSHOT_RULES
 
     name = NAMES[marketplace]
     job = None
     try:
-        with listing_mode.guard(db, "direct"):
+        with start_gate(db):
             if relist_rule_id is not None:
                 from anteroom.models.automation import MarketplaceRelistRule
 

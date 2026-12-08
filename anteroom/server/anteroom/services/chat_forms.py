@@ -85,7 +85,7 @@ async def forms_prompt(conv_id: str, option_catalog=None) -> str:
         "Unavailable forms or choices require a connection or reload; never invent their fields or IDs, "
         "and do not substitute historical or reference options for an unavailable live picker. "
         "Preserve unrelated fields and seller decisions. Options are not evidence of product facts. "
-        "Saving updates Anteroom only. Never publish or send to Vendoo.\n"
+        "Saving updates Anteroom only. Never publish or send to marketplaces.\n"
         + json.dumps(forms, ensure_ascii=False)
     )
 

@@ -729,7 +729,7 @@ def test_hosted_enforcement_fails_closed_without_service_context(db, monkeypatch
 
 def test_native_marketplace_check_start_preserves_confirm_and_allows_past_free_threshold(db, monkeypatch):
     from anteroom.database import SessionLocal
-    from anteroom.services import listing_mode, native_marketplaces
+    from anteroom.services import native_marketplaces
 
     conv = Conversation(id="conv-11th", user_id=SELLER_A, title="11th item")
     db.add(conv)
@@ -746,7 +746,6 @@ def test_native_marketplace_check_start_preserves_confirm_and_allows_past_free_t
         )
     db.commit()
 
-    monkeypatch.setattr(listing_mode, "require", lambda _mode, _db: None)
     preflight_called = False
 
     def fake_preflight(_db, _conv_id, _marketplace, _body):

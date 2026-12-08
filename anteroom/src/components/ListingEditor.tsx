@@ -1,4 +1,3 @@
-import { VendooLayout, useListingMode } from "./VendooLayout";
 import { useWorkspaceRuntime } from "../app/runtime";
 import { editorTabs } from "./editorTabs";
 import { GENERAL_LISTING_FIELDS } from "../generalListingFields";
@@ -41,7 +40,6 @@ import { MarketplacesLayout, useReportFixTargets } from "./MarketplacesSection";
 import { confirmDialog } from "../ui/confirmDialog";
 import { queueChatGenerate, useChatBusy } from "./chat/liveChatStore";
 import { MenuItem } from "./ui/menu";
-import { ListingActionsMenu } from "./ListingReviewActions";
 import { FavoriteToggle } from "./favorites";
 import { type ListingReviewTab } from "./ListingReviewTabs";
 import type { BulkListingUploadResult } from "../bulkPhotoUpload";
@@ -173,8 +171,6 @@ export function ListingEditor({
   chat,
 }: Props) {
   const runtime = useWorkspaceRuntime();
-  const mode = useListingMode();
-  const vendoo = mode.data?.listing_mode === "vendoo";
   const queryClient = useQueryClient();
   const edits = React.useMemo(() => listingEdits(queryClient, convId), [queryClient, convId]);
   const editState = React.useSyncExternalStore(edits.subscribe, edits.getSnapshot, edits.getSnapshot);
@@ -225,7 +221,6 @@ export function ListingEditor({
     }
   };
 
-  const Layout = vendoo ? VendooLayout : MarketplacesLayout;
   // Held here, not in the menu item, so the confirm and reset outlive the closed menu.
   const clearing = useClearListing(convId, onCleared);
   const tabs = React.useMemo(() => editorTabs(marketplaceSettings?.selected, runtime), [marketplaceSettings?.selected, runtime]);
@@ -294,8 +289,7 @@ export function ListingEditor({
 
 
       <div className={cn("listing-form-area", chat && "has-chat")}>
-      {mode.isPending ? <p role="status" className="p-3 text-xs text-muted-foreground">Loading listing workflow…</p> : mode.error && !mode.data ?
-        <p role="alert" className="p-3 text-xs text-destructive-foreground">{mode.error.message}</p> : loadError ?
+      {loadError ?
         <Alert variant="error" className="m-3 self-start">
           <CircleAlertIcon />
           <AlertTitle>This listing didn't load</AlertTitle>
@@ -309,58 +303,52 @@ export function ListingEditor({
             </div>
           </AlertDescription>
         </Alert> :
-      <Layout key={convId} convId={convId} revisionId={data?.current_revision_id || null} title={listingTitle}
+      <MarketplacesLayout key={convId} convId={convId} revisionId={data?.current_revision_id || null} title={listingTitle}
         savedListing={data?.listing}
         disabled={writing || unsaved} etsyEligible={etsyEligible} onAskChat={askChat} onEditField={openBlocker}
         onOpenConnections={onOpenConnections} ids={tabs}
         onPrepare={(tab) => {
-          if (vendoo) return;
           if (!unsaved && data?.current_revision_id) void prefetchListingForm(queryClient, convId, tab, data.listing, data.current_revision_id);
         }}
         selected={reviewTab === "forms" && editTab !== "general" ? editTab : "general"}
-        {...(vendoo
-          ? vendooRail({ convId, conversation, title: String(listing.title || conversation?.title || "Listing"),
-            generation: runtime.features.has("generation"), saving: editState.saving, generating, onCleared })
-          : {
-            railInventory: <StructuredEditor
-              convId={convId}
-              listing={listing}
-              revisionId={data?.current_revision_id}
-              tab="general"
-              generating={generating}
-              target={reviewTab === "forms" && editTab !== "general" ? null : fieldTarget}
-              onAskChat={askChat}
-              saving={unsaved}
-              agentLocks={activity?.locked_fields}
-              onChange={edits.save}
-              inventoryLabels={<ItemDetails convId={convId} part="labels" garmentHint={garmentHint} manualCost={listing.cost} />}
-            />,
-            railActions: runtime.features.has("generation") ? (
-              !data?.current_revision_id ? (
-                <Button
-                  type="button"
-                  variant={hasPhotos ? "default" : "outline"}
-                  size="sm"
-                  disabled={!hasPhotos || generating}
-                  title={hasPhotos ? "Let Ant draft this listing from your photos" : "Add product photos first so Ant can draft your listing"}
-                  onClick={() => {
-                    queueChatGenerate(convId);
-                    onOpenChat?.();
-                  }}
-                >
-                  <SparklesIcon />
-                  {generating ? "Generating…" : "Generate with Ant"}
-                </Button>
-              ) : (
-                <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} />
-              )
-            ) : undefined,
-            railFavorite: conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined,
-            railMenuItems: <MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
-              {clearing.isPending ? "Clearing…" : "Clear listing"}
-            </MenuItem>,
-            railStatus: editState.saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? editorCopy(false).savingAfterAnt : "Saving…"}</span> : undefined,
-          })}
+        railInventory={<StructuredEditor
+          convId={convId}
+          listing={listing}
+          revisionId={data?.current_revision_id}
+          tab="general"
+          generating={generating}
+          target={reviewTab === "forms" && editTab !== "general" ? null : fieldTarget}
+          onAskChat={askChat}
+          saving={unsaved}
+          agentLocks={activity?.locked_fields}
+          onChange={edits.save}
+          inventoryLabels={<ItemDetails convId={convId} part="labels" garmentHint={garmentHint} manualCost={listing.cost} />}
+        />}
+        railActions={runtime.features.has("generation") ? (
+          !data?.current_revision_id ? (
+            <Button
+              type="button"
+              variant={hasPhotos ? "default" : "outline"}
+              size="sm"
+              disabled={!hasPhotos || generating}
+              title={hasPhotos ? "Let Ant draft this listing from your photos" : "Add product photos first so Ant can draft your listing"}
+              onClick={() => {
+                queueChatGenerate(convId);
+                onOpenChat?.();
+              }}
+            >
+              <SparklesIcon />
+              {generating ? "Generating…" : "Generate with Ant"}
+            </Button>
+          ) : (
+            <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} />
+          )
+        ) : undefined}
+        railFavorite={conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined}
+        railMenuItems={<MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
+          {clearing.isPending ? "Clearing…" : "Clear listing"}
+        </MenuItem>}
+        railStatus={editState.saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? EDITOR_COPY.savingAfterAnt : "Saving…"}</span> : undefined}
         onSelect={(id) => {
           setFieldTarget(null);
           setEditTab(id);
@@ -373,7 +361,7 @@ export function ListingEditor({
               if (await confirmDialog("Reload the saved listing and discard your unsaved edits?", { confirmLabel: "Discard and reload", variant: "destructive" })) edits.discard();
             }}>Discard and reload</InlineButton>
           </div>}
-          {!vendoo && (reviewTab !== "forms" || editTab === "general") && data ? (
+          {(reviewTab !== "forms" || editTab === "general") && data ? (
             <ListingGuardrails listing={listing} drift={conversation?.price_drift} inactive={conversation?.inactive_marketplaces}
               disabled={writing || unsaved} onChange={edits.applyTransform} />
           ) : null}
@@ -400,10 +388,10 @@ export function ListingEditor({
             saving={unsaved}
             agentLocks={activity?.locked_fields}
             onChange={edits.save}
-            inventoryInRail={!vendoo}
+            inventoryInRail
             generalSections={{
               measurements: <ItemDetails convId={convId} part="measurements" garmentHint={garmentHint} />,
-              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} manualCost={listing.cost} labelsInRail={!vendoo} />,
+              notes: <ItemDetails convId={convId} part="notes" garmentHint={garmentHint} manualCost={listing.cost} labelsInRail />,
             }}
           />
           {/* Past versions are a look-back, so they close the form instead of crowding its header. */}
@@ -414,7 +402,7 @@ export function ListingEditor({
             </Button>
           </div>
         </>
-      </Layout>}
+      </MarketplacesLayout>}
       {chat}
       </div>
 
@@ -429,65 +417,27 @@ function fieldName(label: string): string {
   return label.replace(/\s*\*$/, "").replace(/:\s*$/, "").trim() || "This field";
 }
 
-/**
- * Field and status wording. The direct-marketplace editor says it in the seller's
- * words; the Vendoo listing mode keeps main's wording, as the seller asked for
- * that mode to stay as it is. Pinned by ListingEditor.vendoo.test.tsx.
- */
-export function editorCopy(vendoo: boolean) {
-  return vendoo ? {
-    savingAfterAnt: "Edits kept. Waiting for chat to finish before saving…",
-    agentEditing: "Agent editing…",
-    noExactMatch: (name: string) => `Suggested: check it. No exact ${name} match.`,
-    categoryFormMissing: (_name: string) => "The full category form is unavailable. Reference choices are shown where available.",
-    choicesMissing: (_name: string) => "Choices unavailable. Reopen the listing to load this field.",
-  } : {
-    savingAfterAnt: "Saving once Ant finishes…",
-    agentEditing: "Ant is editing this field…",
-    noExactMatch: (name: string) => `${name} has no exact match. Check this category.`,
-    categoryFormMissing: (name: string) => `Some of ${name}'s fields for this category may be missing. Check the listing on ${name} before you publish.`,
-    choicesMissing: (name: string) => `${name}'s choices for this field didn't load.`,
-  };
-}
+/** Field and status wording in the seller's words. */
+const EDITOR_COPY = {
+  savingAfterAnt: "Saving once Ant finishes…",
+  agentEditing: "Ant is editing this field…",
+  noExactMatch: (name: string) => `${name} has no exact match. Check this category.`,
+  categoryFormMissing: (name: string) => `Some of ${name}'s fields for this category may be missing. Check the listing on ${name} before you publish.`,
+  choicesMissing: (name: string) => `${name}'s choices for this field didn't load.`,
+};
 
 /**
- * The Vendoo listing mode's rail, exactly as it was before the direct editor's
- * toolbar: Regenerate, then the favorite and the "More listing actions" menu.
- * The seller asked for that mode to stay as it is; pinned by VendooLayout.test.tsx.
- */
-export function vendooRail({ convId, conversation, title, generation, saving, generating, onCleared }: {
-  convId: string;
-  conversation?: { favorite?: boolean | null } | null;
-  title: string;
-  generation: boolean;
-  saving: boolean;
-  generating: boolean;
-  onCleared?: () => void;
-}) {
-  return {
-    railActions: generation ? <RegenerateListingButton convId={convId} variant="ghost-muted" onRegenerated={onCleared} /> : undefined,
-    railMenu: <span className="flex items-center gap-0.5">
-      {conversation ? <FavoriteToggle id={convId} title={title} favorite={Boolean(conversation.favorite)} /> : null}
-      <ListingActionsMenu convId={convId} onCleared={onCleared} />
-    </span>,
-    railStatus: saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? editorCopy(true).savingAfterAnt : "Saving…"}</span> : undefined,
-  };
-}
-
-/**
- * A field's secondary tools: an Ant fill, and in the Vendoo listing mode where its
- * choices come from. They stay
+ * A field's secondary tools (an Ant fill). They stay
  * out of sight until the pointer is over the field or focus is in it, so the
  * form reads as fields first. The button stays in the tab order and shows on
  * focus; on touch it shows once the seller taps into the field.
  */
-function FieldTools({ label, source = null, onAsk }: { label: string; source?: string | null; onAsk?: () => void }) {
+function FieldTools({ label, onAsk }: { label: string; onAsk?: () => void }) {
   const action = `Fill ${fieldName(label)} with Ant`;
   return (
     <span className={cn("ms-auto flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity",
       "pointer-events-none group-hover/field:pointer-events-auto group-hover/field:opacity-100",
       "group-focus-within/field:pointer-events-auto group-focus-within/field:opacity-100")}>
-      {source && <span className="text-2xs text-muted-foreground">{source}</span>}
       {onAsk && (
         <Tooltip>
           <TooltipTrigger
@@ -614,8 +564,7 @@ export function StructuredEditor({
   const emitChange = (updated: ListingData) => {
     if (!editingDisabled.current) onChange(updated);
   };
-  const vendoo = useListingMode().data?.listing_mode === "vendoo";
-  const nativeTab = !vendoo && DIRECT_FORM_MARKETS.has(tab);
+  const nativeTab = DIRECT_FORM_MARKETS.has(tab);
   const inventoryOnly = Boolean(inventoryLabels);
   // Native marketplace forms can use the same key, including a bare "quantity".
   const fieldIdPrefix = inventoryOnly ? "inventory-field" : "listing-field";
@@ -1155,7 +1104,7 @@ export function StructuredEditor({
                 : !nativeTab && (formsQuery.isError || dropdownQuery.isError)
                   ? "Some choices could not be refreshed. Check each field's choices before listing."
                   : categoryForm?.known === false
-                    ? editorCopy(vendoo).categoryFormMissing(marketplaceName(tab))
+                    ? EDITOR_COPY.categoryFormMissing(marketplaceName(tab))
                     : null;
   // Renders its own hint beside the selected count.
   const multiSelectControl = (f: EditorField) => Boolean(f.multi)
@@ -1410,11 +1359,7 @@ export function StructuredEditor({
                 const ask = onAskChat && !f.locked && !f.key.startsWith("ebay_specifics.promotion.") ? () => onAskChat(
                   `Fill or correct only ${marketplaceName(tab)} / ${f.label}${f.section ? ` (${f.section})` : ""} using the photos and seller evidence. Preserve all other fields.`,
                 ) : undefined;
-                // The Vendoo listing mode keeps naming where a field's choices came from, as it always has.
-                const source = vendoo && !nativeTab && f.optionsSource && f.optionsSource !== "saved"
-                  ? f.optionsSource === "marketplace" ? "Marketplace choices" : f.optionsSource === "vendoo" ? "Imported category choices" : "Reference choices"
-                  : null;
-                const tools = source || ask ? <FieldTools label={f.label} source={source} onAsk={ask} /> : null;
+                const tools = ask ? <FieldTools label={f.label} onAsk={ask} /> : null;
                 const labelRow = f.type !== "cascade" && f.presentation !== "button" && f.presentation !== "checkbox" && Boolean(f.label);
                 return (
                 <React.Fragment key={f.key}>
@@ -1430,7 +1375,7 @@ export function StructuredEditor({
                   : fullWidth(f) && "col-span-full")} tabIndex={-1}
                   onFocus={event => event.currentTarget.classList.add("ring-2", "ring-ring", "rounded-lg")}
                   onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.classList.remove("ring-2", "ring-ring", "rounded-lg"); }}>
-                  {agentFieldLocked(f.key, agentLocks) && <span role="status" className="text-xs text-muted-foreground">{editorCopy(vendoo).agentEditing}</span>}
+                  {agentFieldLocked(f.key, agentLocks) && <span role="status" className="text-xs text-muted-foreground">{EDITOR_COPY.agentEditing}</span>}
                   {labelRow && (f.hashtagMax != null ? (
                     <div className="mb-1.5 flex items-baseline justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">
@@ -1466,7 +1411,7 @@ export function StructuredEditor({
                   ))}
                   <div data-listing-control className={cn(f.controlWidth === "half" && "@xl:w-1/2")}>{control(f, tools)}</div>
                   {suggestedCategory(listing, tab, f.key) && <p role="status" className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
-                    <span>{editorCopy(vendoo).noExactMatch(marketplaceName(tab))}</span>
+                    <span>{EDITOR_COPY.noExactMatch(marketplaceName(tab))}</span>
                     {!disabled && !f.locked && <InlineButton type="button" className="text-xs" onClick={() => {
                       const updated = cloneListing(listing);
                       setListingEditorValue(updated, `direct_category_ids.${tab}_suggested`, undefined);
@@ -1493,14 +1438,14 @@ export function StructuredEditor({
                     <p key={message} role="alert" className="mt-1 text-xs text-warning-foreground">{message}</p>)}
                   {f.maxLength != null && (f.multi ? formFieldValues(local[f.key], f.options) : [formFieldText(local[f.key])]).some((value) => value.length > f.maxLength!) &&
                     <p role="alert" className="mt-1 text-xs text-warning-foreground">Each value allows at most {f.maxLength} characters. Shorten the saved value.</p>}
-                  {f.required && f.selectionOnly && !f.options?.length && (vendoo
-                    ? <p role="alert" className="mt-1 text-xs text-warning-foreground">{editorCopy(vendoo).choicesMissing(marketplaceName(tab))}</p>
-                    : <p role="alert" className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
-                    <span>{editorCopy(vendoo).choicesMissing(marketplaceName(tab))}</span>
-                    <InlineButton type="button" className="text-xs" aria-label={`Reload ${fieldName(f.label)} choices`}
-                      disabled={saving || hasDrafts || reloadFields.isPending || autoReloadingMarket !== null || (nativeTab && !revisionId)}
-                      onClick={reloadChoices}>{reloadingThisTab ? "Reloading…" : "Reload"}</InlineButton>
-                  </p>)}
+                  {f.required && f.selectionOnly && !f.options?.length && (
+                    <p role="alert" className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
+                      <span>{EDITOR_COPY.choicesMissing(marketplaceName(tab))}</span>
+                      <InlineButton type="button" className="text-xs" aria-label={`Reload ${fieldName(f.label)} choices`}
+                        disabled={saving || hasDrafts || reloadFields.isPending || autoReloadingMarket !== null || (nativeTab && !revisionId)}
+                        onClick={reloadChoices}>{reloadingThisTab ? "Reloading…" : "Reload"}</InlineButton>
+                    </p>
+                  )}
                 </fieldset>
                 {f.key === "sku" && inventoryLabels && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
                 </React.Fragment>

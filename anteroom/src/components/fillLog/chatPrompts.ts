@@ -75,9 +75,7 @@ export function emptyFieldsPrompt(
       options: optionsLine(dropdowns, form.id, field.key) || optionsLine(dropdowns, form.id, field.label),
       current: listingTextForField(listing, form.id, field) || EMPTY_CELL,
       status: leftover ? leftoverStatusLabel(leftover) : "missing in listing",
-      reason: leftover?.reason || (fromDraft
-        ? "empty on Vendoo and in listing JSON"
-        : "empty in listing JSON"),
+      reason: leftover?.reason || "empty in listing JSON",
     });
   }
   const limited = rows.slice(0, 50);
@@ -98,7 +96,7 @@ Reply with JSON in this exact shape:
 {"missing_fields":[{"marketplace":"general","field":"Color","value":"..."}]}
 \`\`\`
 
-Use the marketplace ids and field names exactly as listed. Anteroom updates the listing JSON and Forms/Fields UI when this reply finishes; filling the live Vendoo draft is a separate step.
+Use the marketplace ids and field names exactly as listed. Anteroom updates the listing JSON and Forms/Fields UI when this reply finishes; publishing or updating live marketplace listings is a separate step.
 
 ${OPTIONS_RULE}
 
@@ -152,9 +150,7 @@ export function askChatGapsPrompt(
   Field: ${field.label}${optionsLine(dropdowns, form.id, field.key) || optionsLine(dropdowns, form.id, field.label)}
   Current value: ${listingTextForField(listing, form.id, field) || EMPTY_CELL}
   Status: ${leftover ? leftoverStatusLabel(leftover) : "missing in listing"}
-  Reason: ${leftover?.reason || (fromDraft
-    ? "empty on Vendoo and in listing JSON"
-    : "empty in listing JSON")}`,
+  Reason: ${leftover?.reason || "empty in listing JSON"}`,
       key,
     );
   }
@@ -174,7 +170,7 @@ Reply with JSON in this exact shape:
 {"missing_fields":[{"marketplace":"ebay","field":"Brand","value":"..."}]}
 \`\`\`
 
-Use the marketplace ids and field names exactly as listed. Anteroom updates the listing JSON and Forms/Fields UI when this reply finishes; filling the live Vendoo draft is a separate step.
+Use the marketplace ids and field names exactly as listed. Anteroom updates the listing JSON and Forms/Fields UI when this reply finishes; publishing or updating live marketplace listings is a separate step.
 
 ${OPTIONS_RULE}
 

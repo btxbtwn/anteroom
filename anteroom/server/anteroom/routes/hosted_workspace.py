@@ -503,7 +503,6 @@ def activity_response(db, identity, count, last):
 class UiInput(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     theme: Literal['dark', 'light', 'system'] | None = None
-    listing_mode: Literal["direct", "vendoo"] | None = None
     jev_field_review: bool | None = None
     listing_names: Literal['title', 'sku'] | None = None
     settled_shelf_expanded: bool | None = None
@@ -524,7 +523,7 @@ def ui(db=Depends(get_seller_db, scope="function")):
 @router.put('/settings/ui')
 def save_ui(body: UiInput, db=Depends(get_seller_db, scope="function")):
     from anteroom.routes.settings import UiPrefsConfig, put_ui_prefs
-    put_ui_prefs(UiPrefsConfig(**body.model_dump(exclude_unset=True, exclude_none=True)), db)
+    put_ui_prefs(UiPrefsConfig(**body.model_dump(exclude_unset=True, exclude_none=True)))
     return ui(db)
 
 

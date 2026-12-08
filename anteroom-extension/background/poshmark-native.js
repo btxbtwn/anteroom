@@ -97,7 +97,7 @@ async function poshmarkBrand(listing, deadline, origin = POSHMARK) {
 
 // Up to three style tags: the seller's Poshmark tags, else the listing's tags
 // Poshmark already has, in its spelling, else the first three tags, which
-// Poshmark takes as free text (Vendoo sends them the same way).
+// Poshmark takes as free text.
 function poshmarkPostStyleTags(listing, known) {
   const valid = values => values.map(tag => String(tag).trim()).filter(tag => POSHMARK_STYLE_TAG.test(tag));
   const byKey = new Map(known.map(tag => [marketplaceNameKey(tag), tag]));
@@ -276,7 +276,7 @@ async function poshmarkWaitForVideo(client, postId, expected, deadline) {
   throw marketplaceError('Poshmark is still processing this video. Check its draft before listing.');
 }
 
-// Anteroom/Vendoo condition labels to Poshmark's own codes. The condition the
+// Anteroom condition labels to Poshmark's own codes. The condition the
 // seller chose on the Poshmark tab wins, then the code Studio's form carries,
 // then the listing's own condition.
 function poshmarkCondition(listing) {
@@ -310,7 +310,7 @@ function poshmarkColors(listing, catalog) {
   return [...new Set(picked.map(value => ({ Grey: 'Gray', Beige: 'Tan' })[value] || value).filter(value => names.has(value)))].slice(0, 2);
 }
 
-// Poshmark takes whole dollars only. Vendoo rounds to the nearest one.
+// Poshmark takes whole dollars only; round to the nearest one.
 function poshmarkPrice(listing) {
   return Math.round(Number(listing?.poshmark_specifics?.poshmarkPrice ?? listing?.price));
 }
@@ -325,7 +325,7 @@ function poshmarkKey(value) {
 }
 
 // A department, category, and optional feature that exist in Poshmark's catalog.
-// A "Global & Traditional Wear" id is a grouping in Vendoo's tree, not a catalog level.
+// A "Global & Traditional Wear" id is a grouping node, not a catalog level.
 function poshmarkFromIds(catalog, ids) {
   const clean = (Array.isArray(ids) ? ids : []).map(String).filter(id => id && !id.startsWith('group:'));
   if (clean.length < 2 || clean.length > 3) return null;
@@ -339,7 +339,7 @@ function poshmarkFromIds(catalog, ids) {
 }
 
 // Poshmark's own category for a direct list: the id Anteroom stored, checked
-// against the live catalog. Vendoo's category is never read here.
+// against the live catalog. Legacy marketplace categories are never read here.
 function poshmarkCategory(catalog, listing) {
   const direct = listing.direct_category_ids?.poshmark;
   const directIds = typeof direct === 'string' ? direct.split('/') : Array.isArray(direct) ? direct : [];

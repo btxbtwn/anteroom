@@ -1079,7 +1079,6 @@ class UiPrefsConfig(BaseModel):
     model_favorites: list[dict] | None = None
     stale_listing_days: int | None = None
     label_colors: dict[str, str] | None = None
-    listing_mode: Literal["direct", "vendoo"] | None = None
     jev_field_review: bool | None = None
 
 
@@ -1091,13 +1090,10 @@ def get_ui_prefs():
 
 
 @router.put("/ui")
-def put_ui_prefs(config: UiPrefsConfig, db: Session = Depends(get_db)):
+def put_ui_prefs(config: UiPrefsConfig):
     from anteroom.services import user_settings
 
     try:
-        if config.listing_mode is not None:
-            from anteroom.services.listing_mode import change
-            change(db, config.listing_mode)
         if config.remember_labels is not None or config.restore_labels:
             user_settings.remember_vendoo_labels(config.remember_labels, config.restore_labels)
         if config.forget_label is not None:

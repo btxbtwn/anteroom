@@ -1,0 +1,1 @@
+- Removed the experimental **Use Vendoo** workflow, Vendoo Chrome extension permissions and handlers, and remaining Vendoo references from Anteroom.

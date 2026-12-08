@@ -25,7 +25,6 @@ from typing import Any
 
 __all__ = [
     "FieldSpec",
-    "MERCARI_STATIC_URL",
     "mercari_specifics",
     "normalize_specifics",
     "specs_from_rows",
@@ -39,11 +38,6 @@ __all__ = [
 ]
 
 SELECTION_ONLY = "SelectionOnly"
-
-# Mercari is the one marketplace Vendoo does not serve category specifics for.
-# Its only category-dependent field is size, and it ships as a static file that
-# maps a category to a size group. Public, no session needed.
-MERCARI_STATIC_URL = "https://images.vendoo.co/statics/mercari/mercari.sizes.json"
 
 
 def _norm(text: Any) -> str:

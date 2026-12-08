@@ -40,7 +40,7 @@ function depopColour(value) {
   return DEPOP_COLOURS.has(name) ? name : '';
 }
 
-// Age, style, and source use the same codes Vendoo writes. Colour and condition
+// Age, style, and source use Anteroom's option codes. Colour and condition
 // are Depop's own slugs. Brand stays on the draft until Depop's brand id is known.
 const DEPOP_CURRENCIES = { US: 'USD', CA: 'CAD', GB: 'GBP', AU: 'AUD' };
 
@@ -445,8 +445,8 @@ function depopProduct(attributes, department, productType, leaf) {
 }
 
 // The leaf's department and product type: Depop's own id Anteroom stored,
-// such as menswear_tshirts, checked against Depop's live list. Vendoo's
-// category is never read here.
+// such as menswear_tshirts, checked against Depop's live list. Legacy
+// marketplace categories are never read here.
 function depopCategory(listing, attributes) {
   const match = /^(kidswear|menswear|womenswear|everything-else)_(.+)$/.exec(String(listing.direct_category_ids?.depop || ''));
   return match ? depopProduct(attributes, match[1], match[2], match[0]) : null;

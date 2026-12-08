@@ -309,7 +309,7 @@ test('Depop accepts only durable native edit links', () => {
   assert.equal(call(c, 'nativeDraftUrl', 'depop', DRAFT.replace('123456', 'draft-opaque-id')), DRAFT.replace('123456', 'draft-opaque-id'));
 });
 
-test('Depop draft writes the same colour, condition, and option codes Vendoo would', async () => {
+test('Depop draft writes expected colour, condition, and option codes', async () => {
   const { c, requests, payload } = page();
   payload.listing = { ...listing, primaryColor: 'Black', secondaryColor: 'Gray', condition: 'Pre-Owned - Good',
     form: { overrides: { condition: 'Pre-Owned - Good' }, specifics: { style: ['casual', 'retro'], age: ['modern'], source: [] } } };
@@ -322,7 +322,7 @@ test('Depop draft writes the same colour, condition, and option codes Vendoo wou
   assert.equal(body.source, undefined);
 });
 
-test('Depop keeps its own condition slugs and maps Studio labels the way Vendoo does', () => {
+test('Depop keeps its own condition slugs and maps Anteroom labels', () => {
   const c = loadWorker();
   for (const slug of ['brand_new', 'used_like_new', 'used_excellent', 'used_good', 'used_fair']) assert.equal(c.depopCondition(slug), slug);
   const labels = { 'New With Tags/Box': 'brand_new', 'New Without Tags/Box': 'used_like_new', 'New With Imperfections': 'used_good',
@@ -1365,7 +1365,7 @@ test('a boys jacket draft sends Depop\'s category, brand, location, and parcel',
   assert.equal(call(c, 'depopBrand', { brand: 'Not A Real Brand' }, { brand: split }), 'brand-other');
 });
 
-test('Depop reads only its own stored category, never Vendoo\'s', () => {
+test('Depop reads only its own stored direct category id', () => {
   const c = loadWorker();
   const direct = call(c, 'depopCategory', {
     direct_category_ids: { depop: 'womenswear_dresses' },

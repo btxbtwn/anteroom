@@ -548,9 +548,6 @@ async def etsy_api(method: str, path: str, *, expected_identity: tuple[str, str]
     A 401 from Etsy means the call was refused before it ran, so it is sent once
     more with a refreshed token.
     """
-    if method.upper() not in {"GET", "HEAD"}:
-        from anteroom.services.listing_mode import require
-        await asyncio.to_thread(require, "direct")
 
     async def _check_identity() -> None:
         if expected_identity is None:

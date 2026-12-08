@@ -220,7 +220,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
             "If you are not changing the listing, reply in plain English only. "
             "If asked whether the listing was updated, say yes only when a system message in this "
             "conversation confirms the listing JSON was saved; otherwise say no.\n\n"
-            "Never publish. Stop at saved drafts. Sending to Vendoo requires seller approval.\n"
+            "Never publish. Stop at saved drafts. Publishing or updating live marketplace listings requires seller approval.\n"
             "Follow the canonical rules and the native form paths and choices below. "
             "Saved seller decisions and newer seller requests take precedence over historical messages.\n"
             + (f"\n{photo_analysis_text}\n\n" if photo_analysis_text else "") +

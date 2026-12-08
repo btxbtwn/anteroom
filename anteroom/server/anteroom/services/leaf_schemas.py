@@ -1,8 +1,8 @@
-"""Marketplace leaf schemas Studio can answer without a browser.
+"""Marketplace leaf schemas Anteroom can answer without a browser.
 
-A leaf's field schema comes from the cache (``category_field_schemas``), from
-the seeded category trees, or, for Mercari, from the public sizes file. eBay
-and Etsy forms add their live API schema on top in ``direct_categories``.
+A leaf's field schema comes from the cache (``category_field_schemas``) or from
+the seeded category trees. eBay and Etsy forms add their live API schema on top
+in ``direct_categories``.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.config import DATA_DIR
 from anteroom.models.catalog import CategoryTreeNode
-from anteroom.services.vendoo_specifics import MERCARI_STATIC_URL, FieldSpec, mercari_specifics
+from anteroom.services.vendoo_specifics import FieldSpec
 
 log = logging.getLogger("anteroom.leaf_schemas")
 
@@ -122,35 +122,10 @@ def tree_leaves(db: Session, keys: set[tuple[str, str]]) -> dict[tuple[str, str]
     return hits
 
 
-async def mercari_fields(category_id: str) -> dict[str, FieldSpec]:
-    """Mercari's size options for one category, from Vendoo's static asset.
-
-    Needs no Vendoo session and no extension — the file is public — so this is
-    a plain server-side fetch rather than a browser round trip.
-    """
-    import httpx
-
-    try:
-        async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT_SEC) as client:
-            res = await client.get(MERCARI_STATIC_URL, headers={"Accept-Encoding": "gzip"})
-            res.raise_for_status()
-            master = res.json()
-    except Exception as exc:  # noqa: BLE001 - a missing schema is not fatal
-        log.info("No Mercari size data: %s", exc)
-        return {}
-    return mercari_specifics(master, category_id)
-
-
 async def leaf_specifics(marketplace: str, category_id: str) -> dict[str, FieldSpec]:
-    """One marketplace leaf's schema: cached, else Mercari's public file, else empty."""
-    from anteroom.services.category_fields import load_fields, save_fields
+    """One marketplace leaf's cached schema, or empty."""
+    from anteroom.services.category_fields import load_fields
 
     if not category_id:
         return {}
-    cached = load_fields(marketplace, category_id)
-    if cached is not None or marketplace != "mercari":
-        return cached or {}
-    specs = await mercari_fields(category_id)
-    if specs:
-        save_fields(marketplace, category_id, specs)
-    return specs
+    return load_fields(marketplace, category_id) or {}

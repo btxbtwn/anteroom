@@ -4,7 +4,7 @@
 
 - secrets live in an in-memory keyring, never the login Keychain;
 - every outbound connection that is not loopback is refused, whatever library
-  makes it, so no marketplace, Vendoo, relay or AI provider is ever reached;
+  makes it, so no marketplace, relay or AI provider is ever reached;
 - listing generation and chat use ``SandboxProvider``, which answers the same
   way every time;
 - background timers that crawl suppliers or act on marketplaces stay off;
@@ -29,7 +29,7 @@ LISTING_DETAIL = "Sandbox mode never publishes, delists, updates or deletes a ma
 OFFLINE_DETAIL = "Sandbox mode stays offline: no app updates, Chrome launch, Tailscale or provider sign-in."
 BLOCKED_DETAIL = "Sandbox mode blocks outbound connections"
 
-# POST routes that change a live listing on Vendoo or a marketplace.
+# POST routes that change a live listing on a marketplace.
 _LISTING_POSTS = tuple(
     re.compile(pattern)
     for pattern in (
@@ -68,8 +68,6 @@ def refusal(method: str, path: str) -> str | None:
     clean = path.split("?", 1)[0].rstrip("/")
     if method.upper() == "POST" and any(pattern.match(clean) for pattern in _LISTING_POSTS):
         return LISTING_DETAIL
-    if method.upper() == "POST" and re.fullmatch(r"/api/conversations/[^/]+/vendoo-draft(?:/check)?", clean):
-        return OFFLINE_DETAIL
     if any(pattern.match(clean) for pattern in _OFFLINE_ROUTES):
         return OFFLINE_DETAIL
     return None

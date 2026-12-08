@@ -18,9 +18,6 @@ async function photoData(jobId: string, photo: { id: string; mime_type: string }
 }
 
 function approvedPhotos(command: RelayedCommand): { id: string; mime_type: string }[] {
-  if (command.type === "job.vendoo_api" && Array.isArray(command.payload.ops)) {
-    return command.payload.ops.filter(op => op?.op === "upload_photo").map(op => op.photo);
-  }
   if (command.type !== "marketplace.execute" || !Array.isArray(command.payload.photos)) return [];
   return command.payload.photos.filter((photo): photo is { id: string; mime_type: string } =>
     typeof photo?.id === "string" && typeof photo?.mime_type === "string");

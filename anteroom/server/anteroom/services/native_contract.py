@@ -356,7 +356,7 @@ def prompt(contracts: dict) -> str:
     return (
         "\n\n--- Authoritative native marketplace forms ---\n"
         "For these marketplaces, only the paths below may be generated. These native forms override "
-        "generic templates, learned fields and Vendoo fields. Never invent a field or dropdown choice. "
+        "generic templates, learned fields and legacy marketplace fields. Never invent a field or dropdown choice. "
         "Use the exact stored ID for a listed choice. Respect types, lengths and selection limits. "
         "Use native dropdown lookup for fields marked options_lookup; leave unsupported choices empty. "
         "Category is already selected; do not change it. If a form is unavailable, omit its marketplace "

@@ -317,7 +317,7 @@ test('Mercari shows the seller’s brand and offers a category with subcategorie
   assert.ok(!call(c, 'mercariCategory', listing).parent);
   assert.ok(call(c, 'mercariCategory', { direct_category_ids: { mercari: '3' },
     form: { overrides: { categoryV2: { id: '3', displayPath: ['Kids'], hasChildren: true } } } }).parent);
-  // Vendoo's draft form alone names no Mercari category.
+  // A form override alone names no Mercari category.
   assert.equal(call(c, 'mercariCategory', { form: { overrides: { categoryV2: { id: '3', displayPath: ['Kids'], hasChildren: true } } } }), null);
 });
 
