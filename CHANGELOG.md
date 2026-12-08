@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1452 — 2026-12-08
+
+- Added daily **Relist cadence** and scheduled relist slots for Auto-Relist (Poshmark, Mercari, and Depop) so sellers can spread relists evenly across their chosen hours and active days, see upcoming scheduled relists, and skip individual slots with automatic reflow.
+
 ## 0.1.1451 — 2026-12-07
 
 - Scheduled drafts and Auto-Relist rules now wait cleanly while the Chrome extension is disconnected—without failing scheduled drafts or burning Auto-Relist daily caps and backoffs—and resume automatically once Chrome reconnects.
