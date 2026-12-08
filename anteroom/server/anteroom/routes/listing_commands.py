@@ -6,7 +6,7 @@ import copy
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db, in_worker_session
@@ -23,7 +23,7 @@ class SetPriceBody(BaseModel):
     marketplace: str | None = None
     marketplace_price: float | None = None
     push: bool = False
-    confirm: bool = False
+    confirm: StrictBool = False
 
 
 class FieldBody(BaseModel):

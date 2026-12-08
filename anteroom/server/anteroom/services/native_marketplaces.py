@@ -571,11 +571,31 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         raise NativeMarketplaceError(409, "Could not preserve the approved photos. Review them and try again.") from exc
 
     async def open_and_launch() -> dict:
+        from anteroom.services import draft_scheduling
+
+        scheduled_confirmed = draft_scheduling.scheduled_confirmed_at()
         record, job_id, steps = await in_worker_session(
             _open_job, conv_id, marketplace, body, kind, snapshot, photos, deleted_here,
             relist_rule_id, requested_by, enforced_plan_listing,
         )
-        _launch(run_job(job_id, conv_id, marketplace, steps, options))
+        try:
+            _launch(run_job(
+                job_id, conv_id, marketplace, steps, options,
+                confirm=body.confirm is True, relist_rule_id=relist_rule_id,
+                requested_by=requested_by, scheduled_confirmed_at=scheduled_confirmed,
+            ))
+        except BaseException:
+            release_api_job(job_id)
+            approved_photos.release(snapshot)
+
+            def _cleanup_unlaunched(db: Session) -> None:
+                _restore_unstarted_record(db, conv_id, marketplace, job_id, None)
+                JobRepo(db).update_status(
+                    job_id, "failed", error="Could not launch the marketplace worker.",
+                )
+
+            await asyncio.shield(in_worker_session(_cleanup_unlaunched))
+            raise
         record["running"] = True
         return record
 
@@ -645,6 +665,7 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
 
     name = NAMES[marketplace]
     job = None
+    prior_record: dict | None = None
     try:
         with start_gate(db):
             if relist_rule_id is not None:
@@ -744,26 +765,76 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                     subscriptions.require_and_record_listed_item(db, conv_id, marketplace=marketplace)
                 except subscriptions.PlanLimitError as exc:
                     raise NativeMarketplaceError(402, str(exc.detail), reason=exc.reason) from None
-            job = repo.create(conv_id, body.revision_id, snapshot, status="dispatched",
-                              current_step=f"native_{marketplace}_{steps[0]}", requested_by=requested_by)
-            claim_api_job(db, job.id)
+            prior_record = dict(record)
             executor: str | None = None
             if marketplace not in API_MARKETPLACES:
                 from anteroom.services import cloud_sessions
 
                 executor = "cloud" if cloud_sessions.has_active_write_session(marketplace, db) else "chrome"
+            job = repo.create(conv_id, body.revision_id, snapshot, status="dispatched",
+                              current_step=f"native_{marketplace}_{steps[0]}", requested_by=requested_by)
+            claim_api_job(db, job.id)
             record = _store(db, conv_id, marketplace, {
                 **extra, **_CLEARED_ERROR, "state": STEP_STATE[steps[0]], "action": steps[0], "job_id": job.id,
                 "operation_id": job.id, "executor": executor, "previous_revision_id": record.get("revision_id"),
                 "revision_id": body.revision_id,
             }, connection_id=active_conn_id, resolve_active=True)
+        _progress(db, job.id, marketplace, steps[0], 0, len(steps))
     except BaseException:
-        if job is None:
-            # Refused or failed before the job existed: nothing owns the copies.
-            approved_photos.release(snapshot)
+        # Refused or failed before run_job took ownership: release copies, lease, listing row, and job row.
+        approved_photos.release(snapshot)
+        if job is not None:
+            release_api_job(job.id)
+            try:
+                db.rollback()
+                _restore_unstarted_record(db, conv_id, marketplace, job.id, prior_record)
+                JobRepo(db).update_status(job.id, "failed", error="Could not start the marketplace action.")
+            except Exception:  # noqa: BLE001 - preserve the original startup error
+                log.warning("Could not fail aborted marketplace job %s during startup cleanup", job.id, exc_info=True)
         raise
-    _progress(db, job.id, marketplace, steps[0], 0, len(steps))
     return record, job.id, steps
+
+
+def _restore_unstarted_record(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    job_id: str,
+    prior_record: dict | None,
+) -> None:
+    """Reset a MarketplaceListing committed into BUSY_STATES when no external write was ever dispatched."""
+    current = _record(db, conv_id, marketplace, job_id=job_id)
+    if current.get("job_id") != job_id or current.get("state") not in BUSY_STATES:
+        return
+    if prior_record is not None:
+        restored_state = prior_record.get("state")
+        if not restored_state or restored_state in BUSY_STATES:
+            restored_state = _resting_state(marketplace, prior_record)
+        values = {
+            **_CLEARED_ERROR,
+            "state": restored_state,
+            "action": prior_record.get("action"),
+            "job_id": prior_record.get("job_id"),
+            "operation_id": prior_record.get("operation_id"),
+            "executor": prior_record.get("executor"),
+            "revision_id": prior_record.get("revision_id"),
+            "previous_revision_id": prior_record.get("previous_revision_id"),
+        }
+    else:
+        values = {
+            **_CLEARED_ERROR,
+            "state": _resting_state(marketplace, current),
+            "revision_id": current.get("previous_revision_id"),
+        }
+    _store(
+        db,
+        conv_id,
+        marketplace,
+        values,
+        connection_id=current.get("connection_id"),
+        job_id=job_id,
+        resolve_active=False,
+    )
 
 
 def _context(db: Session, conv_id: str, marketplace: str, body: ListRequest | None = None) -> direct_preflight.Context:
@@ -1242,10 +1313,39 @@ def _open_step(db: Session, job_id: str, conv_id: str, marketplace: str, index: 
     return snapshot, binding
 
 
-async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, options: dict,
-                        snapshot: dict, binding: dict) -> dict:
-    from anteroom.services import approved_photos
+def _mint_step_permit(
+    job_id: str,
+    conv_id: str,
+    marketplace: str,
+    step: str,
+    *,
+    confirm: bool,
+    relist_rule_id: str | None = None,
+    requested_by: str | None = None,
+    scheduled_confirmed_at: object | None = None,
+):
+    from anteroom.services import marketplace_write_permit as permits
 
+    if step == "save_draft":
+        return permits.for_save_draft(marketplace, conv_id, job_id=job_id, requested_by=requested_by)
+    if relist_rule_id is not None:
+        return permits.for_auto_relist(marketplace, step, conv_id, relist_rule_id=relist_rule_id, job_id=job_id)  # type: ignore[arg-type]
+    if scheduled_confirmed_at is not None:
+        return permits.for_scheduled_draft(
+            marketplace, step, conv_id, confirmed_at=scheduled_confirmed_at, job_id=job_id,  # type: ignore[arg-type]
+        )
+    if requested_by and requested_by.startswith("mcp:"):
+        return permits.for_mcp(
+            marketplace, step, conv_id, requested_by=requested_by, confirm=confirm, job_id=job_id,  # type: ignore[arg-type]
+        )
+    return permits.for_seller_confirm(marketplace, step, conv_id, confirm=confirm, job_id=job_id)  # type: ignore[arg-type]
+
+
+async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, options: dict,
+                        snapshot: dict, binding: dict, permit=None) -> dict:
+    from anteroom.services import approved_photos, marketplace_write_permit as permits
+
+    permits.require_permit(permit, marketplace=marketplace, action=step)  # type: ignore[arg-type]
     try:
         photos = await asyncio.to_thread(approved_photos.load, snapshot)
     except ValueError as exc:
@@ -1355,7 +1455,18 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
         repo.update_status(job_id, "failed", job.current_step, error=record.get("error") or UNKNOWN)
 
 
-async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str], options: dict) -> None:
+async def run_job(
+    job_id: str,
+    conv_id: str,
+    marketplace: str,
+    steps: list[str],
+    options: dict,
+    *,
+    confirm: bool = True,
+    relist_rule_id: str | None = None,
+    requested_by: str | None = None,
+    scheduled_confirmed_at: object | None = None,
+) -> None:
     """Run a List or Update job's steps in order, holding the automation slot until the last answer."""
     try:
         for index, step in enumerate(steps):
@@ -1364,7 +1475,12 @@ async def run_job(job_id: str, conv_id: str, marketplace: str, steps: list[str],
             if opened is None:
                 break
             snapshot, binding = opened
-            record = await _execute_step(job_id, conv_id, marketplace, step, options, snapshot, binding)
+            permit = _mint_step_permit(
+                job_id, conv_id, marketplace, step,
+                confirm=confirm, relist_rule_id=relist_rule_id,
+                requested_by=requested_by, scheduled_confirmed_at=scheduled_confirmed_at,
+            )
+            record = await _execute_step(job_id, conv_id, marketplace, step, options, snapshot, binding, permit)
             if step == "save_draft" and not (record.get("state") == "draft" and not record.get("error") and record.get("draft_url")):
                 break
             # Depop's drafts have no Boost; its live edit does. A List the seller set to boost
@@ -1506,8 +1622,17 @@ async def check_result(conv_id: str, marketplace: Marketplace, body: CheckReques
 
     The database steps run on worker threads; none holds a connection while the marketplace answers.
     """
-    record, snapshot, candidate, context, check_job_id, mark_before = await in_worker_session(
-        _open_check, conv_id, marketplace, body, expected_job)
+    from anteroom.database import claim_in_worker_session
+
+    async def undo_open_check(claimed) -> None:
+        rec, _snap, _cand, _ctx, check_id, _mark = claimed
+        try:
+            await in_worker_session(_fail_check, conv_id, marketplace, rec, check_id, [])
+        finally:
+            release_api_job(check_id)
+
+    record, snapshot, candidate, context, check_job_id, mark_before = await claim_in_worker_session(
+        _open_check, undo_open_check, conv_id, marketplace, body, expected_job)
     remembered: list[dict] = []
     try:
         result = await _read_result(marketplace, record, snapshot, candidate, _JobRef(check_job_id),
@@ -1552,8 +1677,8 @@ def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest 
     context = (None if marketplace in API_MARKETPLACES
                else _result_context(db, conv_id, marketplace, record, snapshot, candidate))
     repo = JobRepo(db)
-    with start_gate():
-        # Mark as listed and reset hold this gate. The record this Check settles against,
+    with start_gate(db):
+        # Mark as listed and reset hold this gate across processes. The record this Check settles against,
         # and the seller's last mark, are read together under it.
         if _record(db, conv_id, marketplace) != record:
             raise NativeMarketplaceError(409, f"The {NAMES[marketplace]} listing changed while the check was starting. Check again.")
@@ -1594,9 +1719,9 @@ def _keep_remembered(
 
 def _settle_check(db: Session, conv_id: str, marketplace: str, record: dict, check_job_id: str,
                   remembered: list[dict], result: dict | None, mark_before: dict | None = None) -> dict:
-    # Mark as listed and "I checked it myself" hold this gate for their read and write.
+    # Mark as listed and "I checked it myself" hold this gate across processes for their read and write.
     # Holding it here keeps a seller's mark from landing between this read and its writes.
-    with start_gate():
+    with start_gate(db):
         return _settle_check_locked(db, conv_id, marketplace, record, check_job_id, remembered, result, mark_before or {})
 
 
@@ -1679,7 +1804,7 @@ def _fail_check(db: Session, conv_id: str, marketplace: str, record: dict, check
 def reset(conv_id: str, marketplace: Marketplace, db: Session) -> dict:
     """The seller looked on the marketplace themselves. Clear an unconfirmed record; never touch the marketplace."""
     _conversation(db, conv_id)
-    with start_gate():
+    with start_gate(db):
         record = _record(db, conv_id, marketplace)
         if record.get("state") not in UNSETTLED_STATES:
             raise NativeMarketplaceError(409, f"Nothing on {NAMES[marketplace]} is waiting to be confirmed.")

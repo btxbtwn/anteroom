@@ -7,6 +7,7 @@ parameters, frame locals, request data, task names or connection URLs.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import threading
 import time
@@ -19,8 +20,12 @@ from sqlalchemy.util.queue import Queue
 
 from anteroom import app_module_path, request_phases
 
+log = logging.getLogger(__name__)
+
 _MAX_HOLDERS = 20
 _MAX_FRAMES = 6
+SLOW_HOLD_WARNING_SEC = 5.0
+_SLOW_HOLD_COOLDOWN_SEC = 60.0
 
 
 def _checkout_site() -> list[str]:
@@ -53,6 +58,7 @@ class DiagnosticQueuePool(QueuePool):
         super().__init__(*args, **kwargs)
         self._holders: dict[int, dict[str, Any]] = {}
         self._holders_lock = threading.Lock()
+        self._slow_warned: dict[tuple[str, ...], float] = {}
 
     def _remember_checkout(self, record) -> None:
         try:
@@ -68,10 +74,26 @@ class DiagnosticQueuePool(QueuePool):
                 self._holders[id(record)] = holder
 
     def _do_return_conn(self, record) -> None:
+        now = time.monotonic()
         with self._holders_lock:
             holder = self._holders.pop(id(record), None)
         if holder is not None:
             request_phases.finish(holder.get('request_timer'))
+            held_s = now - holder['started']
+            if held_s >= SLOW_HOLD_WARNING_SEC:
+                stack_key = tuple(holder.get('checkout_stack') or ())
+                with self._holders_lock:
+                    last = self._slow_warned.get(stack_key, -_SLOW_HOLD_COOLDOWN_SEC)
+                    should_warn = now - last >= _SLOW_HOLD_COOLDOWN_SEC
+                    if should_warn:
+                        self._slow_warned[stack_key] = now
+                if should_warn:
+                    log.warning(
+                        'Database connection held for %.2fs (%s) at %s',
+                        held_s,
+                        holder['execution'],
+                        ' < '.join(stack_key) or 'unknown',
+                    )
         super()._do_return_conn(record)
 
     def _timeout_snapshot(self) -> dict[str, Any]:

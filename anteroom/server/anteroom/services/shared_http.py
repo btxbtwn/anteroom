@@ -42,6 +42,9 @@ def current_client() -> httpx.AsyncClient | None:
 
 @asynccontextmanager
 async def http_client() -> AsyncIterator[httpx.AsyncClient]:
+    from anteroom.services.chrome_wait_connections import check_released
+
+    check_released("HTTP")
     shared = current_client()
     if shared is not None:
         yield shared

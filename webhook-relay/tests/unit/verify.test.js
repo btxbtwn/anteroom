@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { extractEbayEvent, extractEtsyEvent } from "../../src/extract.js";
 import {
+  derToRaw,
   ebayChallengeResponse,
   parseEbaySignatureHeader,
   verifyEbaySignature,
@@ -141,4 +142,28 @@ test("Etsy events keep IDs only and pull the receipt from resource_url", () => {
   );
   assert.equal(extractEtsyEvent({ event_type: "DROP TABLE" }, "msg_3"), null);
   assert.equal(extractEtsyEvent({ event_type: "order.paid" }, null), null);
+});
+
+test("derToRaw rejects truncated, overlong, indefinite-length, and trailing-byte DER signatures", () => {
+  // Valid minimal DER sequence: r = [1], s = [2]
+  const valid = new Uint8Array([0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02]);
+  const raw = derToRaw(valid, 32);
+  assert.equal(raw.length, 64);
+  assert.equal(raw[31], 1);
+  assert.equal(raw[63], 2);
+
+  // Too short / non-Uint8Array
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x00]), 32), /too short/);
+  // Trailing garbage after sequence
+  assert.throws(() => derToRaw(new Uint8Array([...valid, 0x00]), 32), /length mismatch/);
+  // Declared sequence length larger than buffer
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x08, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02]), 32), /length mismatch/);
+  // Indefinite DER sequence length (0x80)
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02]), 32), /invalid DER sequence length/);
+  // Integer length exceeds remaining bytes
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x06, 0x02, 0x10, 0x01, 0x02, 0x01, 0x02]), 32), /invalid DER integer length/);
+  // Zero-length integer
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x02]), 32), /invalid DER integer length/);
+  // Extra trailing byte inside declared sequence length
+  assert.throws(() => derToRaw(new Uint8Array([0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x99]), 32), /trailing DER bytes/);
 });

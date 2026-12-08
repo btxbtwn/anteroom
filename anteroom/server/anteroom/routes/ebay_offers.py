@@ -1,5 +1,5 @@
 """Explicit seller controls for eBay offers; no listing or delisting endpoints."""
-from typing import Annotated, Literal
+from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.services import ebay_api, ebay_offers
 from anteroom.services.marketplace_accounts import SignInRequired
+from anteroom.services.marketplace_write_permit import StrictTrue
 
 router = APIRouter(prefix="/api/ebay-offers", tags=["ebay-offers"])
 
@@ -31,11 +32,11 @@ class PreviewRequest(BaseModel):
 
 class Approval(BaseModel):
     attempt_ids: list[str] = Field(min_length=1, max_length=50)
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 class Confirm(BaseModel):
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 class AllListingsApproval(Confirm):

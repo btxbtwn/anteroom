@@ -837,6 +837,13 @@ def _run_handoff_idle(ctx: IdleContext) -> None:
             os.environ["FLY_APP_NAME"] = prev_app
 
 
+def _run_invariant_auditor_idle(ctx: IdleContext) -> None:
+    from anteroom.services import runtime_invariant_auditor
+
+    counts = runtime_invariant_auditor.audit_once(ctx.engine)
+    assert isinstance(counts, dict)
+
+
 def _run_database_watch_idle(ctx: IdleContext) -> None:
     from anteroom.services import database_watch, schema_migrations
 
@@ -872,6 +879,7 @@ COVERED_SCHEDULERS: dict[str, Callable[[IdleContext], None]] = {
     "anteroom-promotions": _run_chrome_promotions_idle,
     "anteroom-drafts": _run_drafts_idle,
     "anteroom-handoff": _run_handoff_idle,
+    "anteroom-invariant-auditor": _run_invariant_auditor_idle,
 }
 
 COVERED_LIFESPAN_THREADS: dict[str, Callable[[IdleContext], None]] = {

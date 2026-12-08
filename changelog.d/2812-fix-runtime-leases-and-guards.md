@@ -1,0 +1,3 @@
+- Fix marketplace action startup cleanup and request-cancellation handling so failed or interrupted listing, check, and delist starts cannot deadlock a marketplace slot.
+- Prevent duplicate hosted scheduler runs during temporary database delays and harden cross-machine locking for marketplace checks, resets, marks, and scheduled-draft edits.
+- Require strict boolean confirmations across scheduled-draft, auto-relist, and price-push inputs, enforce runtime write permits and AI streaming total deadlines, and report dead hosted schedulers or inconsistent job states in health checks and operator alerts.

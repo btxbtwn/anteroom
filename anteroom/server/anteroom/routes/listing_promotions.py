@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.services import listing_promotions
 from anteroom.services.listing_promotions import PromotionError
+from anteroom.services.marketplace_write_permit import StrictTrue
 
 router = APIRouter(prefix="/api/promotions", tags=["promotions"])
 Marketplace = Literal["poshmark", "mercari", "depop"]
@@ -32,13 +33,13 @@ class PreviewRequest(BaseModel):
 
 
 class PerformRequest(BaseModel):
-    confirm: Literal[True]
+    confirm: StrictTrue
     # Offers only: one of the reviewed shipping discount IDs, or "none".
     shipping_discount_id: Annotated[str, Field(max_length=40)] | None = None
 
 
 class Confirm(BaseModel):
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 def _error(exc: PromotionError) -> HTTPException:

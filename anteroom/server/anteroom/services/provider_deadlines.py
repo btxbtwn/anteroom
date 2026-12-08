@@ -21,10 +21,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import time
 from typing import Any
 
 # The same idle limit Cursor's own watchdog and the HTTP providers' read timeouts use.
 STREAM_IDLE_SEC = 300.0
+# Overall wall-clock cap on a single streaming response so slow trickle/keepalive
+# chunks can never hold a worker slot indefinitely.
+STREAM_TOTAL_DEADLINE_SEC = 900.0
 # A photo read or web search returns in one piece, so it gets an overall limit.
 # Generous: a twelve-step web search or a large photo set can take minutes.
 CALL_DEADLINE_SEC = 600.0
@@ -42,6 +46,8 @@ _CALL_STEPS = {
     "list_models": "listing its models",
     "list_model_entries": "listing its models",
 }
+COVERED_STREAM_METHODS: frozenset[str] = frozenset(_STREAM_STEPS)
+COVERED_CALL_METHODS: frozenset[str] = frozenset(_CALL_STEPS)
 _LABELS = {
     "chatgpt": "ChatGPT",
     "claude": "Claude",
@@ -102,11 +108,21 @@ class DeadlineProvider:
         provider = self.wrapped
 
         async def stream(*args, **kwargs):
+            from anteroom.services.chrome_wait_connections import check_released
+
+            check_released("AI provider")
             idle = STREAM_IDLE_SEC
+            total = STREAM_TOTAL_DEADLINE_SEC
+            overall_deadline = time.monotonic() + total
             async with contextlib.aclosing(operation(*args, **kwargs)) as source:
                 iterator = aiter(source)
                 while True:
-                    deadline = asyncio.timeout(idle)
+                    remaining = overall_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise _stalled(provider, step, total)
+                    wait_limit = min(idle, remaining)
+                    hit_total = remaining < idle
+                    deadline = asyncio.timeout(wait_limit)
                     try:
                         async with deadline:
                             item = await anext(iterator)
@@ -114,7 +130,7 @@ class DeadlineProvider:
                         return
                     except TimeoutError:
                         if deadline.expired():
-                            raise _stalled(provider, step, idle) from None
+                            raise _stalled(provider, step, total if hit_total else idle) from None
                         raise
                     yield item
 
@@ -125,6 +141,9 @@ class DeadlineProvider:
         provider = self.wrapped
 
         async def call(*args, **kwargs):
+            from anteroom.services.chrome_wait_connections import check_released
+
+            check_released("AI provider")
             limit = CALL_DEADLINE_SEC
             deadline = asyncio.timeout(limit)
             try:

@@ -13,6 +13,7 @@ from anteroom.models.ebay_action import EbayAction
 from anteroom.services import ebay_actions, ebay_import, ebay_listings, ebay_workspace, user_settings
 from anteroom.services.ebay_client import EbayClient, EbayFailure, identity
 from anteroom.services.marketplace_accounts import SignInRequired
+from anteroom.services.marketplace_write_permit import StrictTrue
 
 router = APIRouter(prefix="/api/ebay", tags=["ebay"])
 Section = Literal["traffic", "finances", "payouts", "inbox", "messages", "feedback", "orders", "order", "disputes", "dispute",
@@ -157,7 +158,7 @@ class ActionRequest(BaseModel):
 
 class ConfirmAction(ActionRequest):
     id: str = Field(max_length=50)
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 @router.post("/actions/preview")
@@ -177,7 +178,7 @@ async def confirm(body: ConfirmAction):
 
 
 class Checked(BaseModel):
-    confirm: Literal[True]
+    confirm: StrictTrue
 
 
 @router.post("/actions/{action_id}/checked")

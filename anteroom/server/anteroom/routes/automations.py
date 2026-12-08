@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import claim_in_worker_session, get_db, in_worker_session
@@ -196,7 +196,7 @@ class BulkScheduleBody(BaseModel):
     conversation_ids: list[str] = Field(min_length=1, max_length=200)
     publish_at: str | None = Field(default=None, min_length=1)
     marketplaces: list[str] = Field(min_length=1, max_length=7)
-    confirm: bool = False
+    confirm: StrictBool = False
     mode: Literal["specific", "cadence"] = "specific"
     timezone: str | None = Field(default=None, max_length=64)
 
@@ -240,7 +240,7 @@ class AutoRelistFiltersBody(BaseModel):
 class AutoRelistRuleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
-    confirm: bool = False
+    confirm: StrictBool = False
     min_age_days: int = Field(default=30, ge=1, le=365)
     ebay_recreate_before_gtc_minutes: int | None = Field(default=30, ge=5, le=1440)
     daily_cap: int = Field(default=25, ge=1, le=100)

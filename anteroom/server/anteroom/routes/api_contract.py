@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from anteroom.services.photo_edits import PhotoEdits
 from anteroom.services.photoroom import MAX_BATCH, StudioOptions
@@ -801,7 +801,7 @@ class DraftScheduleInput(ContractModel):
     """A future time, ISO 8601 with its offset. Required when mode is "specific"; omitted for "cadence"."""
     marketplaces: list[str] = Field(min_length=1, max_length=7)
     """Named marketplaces only; never "all"."""
-    confirm: bool = False
+    confirm: StrictBool = False
     """True only after the seller confirmed these marketplaces and this schedule."""
     confirmed_ebay_ad_rate: str | None = None
     """The saved eBay promotion percentage the seller confirmed, without a percent sign."""

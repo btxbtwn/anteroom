@@ -452,6 +452,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         starts: dict[str, Callable[[], Callable[[], None]]] = {}
         stopping = threading.Event()
         backgrounds = []
+        scheduler_status: dict[str, dict[str, object]] = {}
+        app.state.scheduler_status = scheduler_status
 
         def start_background(coroutine, name):
             background = BackgroundLoop(name)
@@ -468,8 +470,13 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
 
                 def watch_scheduler(done_future, name: str) -> None:
                     if stop_requested.is_set() or stopping.is_set() or process_handoff.draining():
+                        scheduler_status[name] = {"alive": False, "reason": "stopped"}
                         return
                     exc = None if done_future.cancelled() else done_future.exception()
+                    scheduler_status[name] = {
+                        "alive": False,
+                        "reason": type(exc).__name__ if exc is not None else "exited",
+                    }
                     logging.getLogger(__name__).critical(
                         'Background scheduler %s stopped unexpectedly', name, exc_info=exc,
                     )
@@ -477,6 +484,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 for serve, name in jobs:
                     if serve is None:
                         continue
+                    scheduler_status[name] = {"alive": True, "reason": None}
                     loop = BackgroundLoop(name)
                     loop.run(serve()).add_done_callback(lambda done, name=name: watch_scheduler(done, name))
                     loops.append(loop)
@@ -496,7 +504,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
                 hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
-                hosted_seller_email, plaid_expenses,
+                hosted_seller_email, plaid_expenses, runtime_invariant_auditor,
             )
             from anteroom.services import background_tasks as queue
             from anteroom.routes.assistant import answer_task
@@ -534,6 +542,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
+                (lambda: runtime_invariant_auditor.serve(engine), 'anteroom-invariant-auditor'),
                 (email_job, 'anteroom-seller-email'),
             ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
@@ -833,16 +842,27 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         from anteroom.services import task_signals
         worker = getattr(app.state, "background_worker", None)
         running = bool(app.state.background_worker_enabled and worker is not None and not worker.done())
+        schedulers = getattr(app.state, "scheduler_status", {}) or {}
+        failed_schedulers = sorted(
+            name for name, info in schedulers.items()
+            if not info.get("alive") and info.get("reason") != "stopped"
+        )
         body = {
             "status": "ok", "version": app_version(), "service": "anteroom-hosted",
             "role": app.state.process_role, "background_worker": running,
             # Whether this process hears about queued tasks and progress, or reads on a timer meanwhile.
             "progress_listener": task_signals.health(),
+            "schedulers": {name: bool(info.get("alive")) for name, info in sorted(schedulers.items())},
+            "scheduler_degraded": bool(failed_schedulers),
+            **({"failed_schedulers": failed_schedulers} if failed_schedulers else {}),
         }
         if app.state.background_worker_enabled and worker is not None and worker.done():
             # The draft loop died: fail the check while the process drains and exits
             # non-zero so Fly routes away immediately and restarts this Machine.
             return JSONResponse({**body, "status": "worker_stopped"}, status_code=503)
+        # Keep HTTP 200 for non-liveness scheduler degradation: Fly's HTTP check stops
+        # routing traffic on 503 without restarting the Machine, which would take the sole
+        # web Machine offline. watch_scheduler already logs CRITICAL for operator alerts.
         return body
 
     # Reading the revision scripts takes a while; they never change in a running build.
