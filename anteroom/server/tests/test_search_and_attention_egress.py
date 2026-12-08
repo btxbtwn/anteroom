@@ -285,9 +285,9 @@ def test_search_inventory_reads_compact_fields_on_1400_item_shop(migrated_engine
         assert no_rev_res["items"][0]["conversation_id"] == "inv-0002"
         assert no_rev_res["items"][0]["price"] is None
 
-        # Combined filters (favorites_only + box_id + marketplace) and vendooLabels precedence
+        # Combined filters (favorites_only + marketplace) and vendooLabels precedence
         fav_res = mcp_http._tool_search_inventory(session, {
-            "favorites_only": True, "box_id": "box-1", "marketplace": "ebay",
+            "favorites_only": True, "marketplace": "ebay",
         })
         assert fav_res["total"] == 1
         fav = fav_res["items"][0]
@@ -295,7 +295,6 @@ def test_search_inventory_reads_compact_fields_on_1400_item_shop(migrated_engine
         assert fav["sku"] == "NOTE-SKU-3"
         assert fav["labels"] == ["Bin-A", "Featured"]
         assert fav["favorite"] is True
-        assert fav["box_id"] == "box-1"
 
         # Verify Bob's item never leaks into Seller A's search on Postgres.
         secret_res = mcp_http._tool_search_inventory(session, {"query": "Bob Secret"})

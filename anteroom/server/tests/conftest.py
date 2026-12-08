@@ -114,6 +114,15 @@ def _no_cached_catalogs():
 
 
 @pytest.fixture(autouse=True)
+def _no_cached_analytics_inputs():
+    """The analytics inputs cache lives for a process; every test starts with its own DB."""
+    from anteroom.services import inventory_analytics
+
+    with inventory_analytics._inputs_lock:
+        inventory_analytics._inputs_cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _not_draining():
     """A hosted app's shutdown leaves the process draining; every test starts as a fresh process."""
     from anteroom.services import process_handoff

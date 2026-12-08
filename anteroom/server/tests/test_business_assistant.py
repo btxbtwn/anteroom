@@ -17,14 +17,14 @@ from anteroom.database import Base, get_db, load_models
 from anteroom.models.ad_spend import AdSpend
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.routes import assistant as assistant_route
-from anteroom.services import assistant_changes, assistant_memory, boxes, business_assistant
+from anteroom.services import assistant_changes, assistant_memory, business_assistant
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 FAILED = re.compile(r"Lookup \w+ failed: ")
 
 
-def add_listing(db, title, listing, notes=None, box_id=None):
-    conv = ConversationRepo(db).create(title=title, notes=json.dumps(notes) if notes else None, box_id=box_id)
+def add_listing(db, title, listing, notes=None):
+    conv = ConversationRepo(db).create(title=title, notes=json.dumps(notes) if notes else None)
     listing_persistence.save_revision(db, conv.id, {"title": title, **listing}, source="user")
     return conv
 
@@ -56,15 +56,13 @@ def workspace(monkeypatch):
 
 
 def seed(db):
-    box = boxes.create_box(db, store="Raghouse", title="Mixed denim", price=80, shipping=20, pieces=10)
     jeans = add_listing(
         db, "Levi's 501 Jeans",
-        {"price": 60, "brand": "Levi's", "category_path": "Men > Jeans", "size": "34", "sku": "A-12",
+        {"price": 60, "cost": 10, "brand": "Levi's", "category_path": "Men > Jeans", "size": "34", "sku": "A-12",
          "condition": "Pre-Owned - Good", "primaryColor": "Blue", "labels": ["Bin 4"],
          "description": "Classic straight leg denim.", "ebay_specifics": {"Rise": "Mid"}},
         {**sold(48, "ebay", "2026-08-01T00:00:00+00:00", "2026-09-10T00:00:00+00:00", fees=6),
          "vendooMarketplaces": ["ebay", "depop"]},
-        box_id=box.id,
     )
     coat = add_listing(
         db, "Carhartt | Chore Coat", {"price": 150, "cost": 25, "brand": "Carhartt", "category_path": "Men > Coats"},
@@ -75,12 +73,12 @@ def seed(db):
     add_listing(db, "Unfinished draft", {"price": 15})
     db.add(AdSpend(marketplace="etsy", start_date=date(2026, 9, 1), end_date=date(2026, 9, 30), spend=31.0))
     db.commit()
-    return box, jeans, coat
+    return jeans, coat
 
 
 def test_the_brief_summarizes_the_shop_and_points_to_the_rows(workspace):
     db, _client = workspace
-    box, jeans, coat = seed(db)
+    jeans, coat = seed(db)
     shop = business_assistant.read_shop(db, now=NOW)
     brief = shop.brief
 
@@ -93,18 +91,15 @@ def test_the_brief_summarizes_the_shop_and_points_to_the_rows(workspace):
     # Row-level detail is the lookup's: the draft is counted but not listed, and nothing a lookup reads is lost.
     assert "Unfinished draft" not in brief and "Classic straight leg denim." not in brief
     assert "Unfinished draft" in business_assistant.run_lookup(shop.lookups, "SELECT title FROM listings")
-    assert f"{box.id}" in business_assistant.run_lookup(shop.lookups, "SELECT box FROM listings WHERE status = 'sold'")
     # The coat's asking price was cut once; nothing else moved.
     assert "--- Asking-price changes (1) ---" in brief
     assert f"{coat.id} | " in brief.split("--- Asking-price changes")[1] and " | 150 | 120" in brief
     for heading in ("Inventory now", "Sales by range", "Sales over time", "Sales by marketplace",
-                    "Sales by category", "Brands", "Wholesale boxes bought", "Ad spend the seller recorded",
+                    "Sales by category", "Brands", "Ad spend the seller recorded",
                     "Sale events"):
         assert f"--- {heading}" in brief
     assert "\n30d | 1 | 48 | 32 | 1 | " in brief.split("--- Sales by range ---")[1]
     assert "\n30d Levi's | 1 | 48 | 32 | 1 | " in brief.split("--- Brands ---")[1]
-    assert '"store":"Raghouse"' in brief.split("--- Wholesale boxes by store ---")[1]
-    assert "| Raghouse | Mixed denim |" in brief.split("--- Wholesale boxes bought")[1]
     assert "etsy | 2026-09-01 | 2026-09-30 | 31" in brief.split("--- Ad spend the seller recorded ---")[1]
     assert "What the seller says" not in brief
     shop.lookups.close()
@@ -151,7 +146,7 @@ def test_the_snapshot_waits_and_calculates_outside_a_database_transaction(worksp
         return check
 
     for module, name in ((inventory_analytics, "rows_from_inputs"), (inventory_analytics, "summarize"),
-                         (sales_records, "records_from_lines"), (boxes, "_box_row")):
+                         (sales_records, "records_from_lines")):
         monkeypatch.setattr(module, name, outside_a_transaction(name, getattr(module, name)))
     real_lock = vendoo_sales_archive._archive_lock
 
@@ -166,7 +161,7 @@ def test_the_snapshot_waits_and_calculates_outside_a_database_transaction(worksp
     monkeypatch.setattr(vendoo_sales_archive, "_archive_lock", Watched())
     business_assistant.read_shop(db, now=NOW).lookups.close()
     assert checked == {"the archive lock wait": 2, "rows_from_inputs": 1, "summarize": len(ANALYTICS_RANGES),
-                       "records_from_lines": 1, "_box_row": 1}
+                       "records_from_lines": 1}
 
 
 def test_price_history_releases_the_database_before_calculating(workspace, monkeypatch):
@@ -271,7 +266,7 @@ def test_the_sellers_note_about_the_business_leads_the_brief(workspace, monkeypa
 
 def test_a_lookup_reads_the_copy_and_nothing_else(workspace, tmp_path):
     db, _client = workspace
-    _box, jeans, coat = seed(db)
+    jeans, coat = seed(db)
     lookups = business_assistant.read_shop(db, now=NOW).lookups
 
     assert business_assistant.run_lookup(
@@ -280,7 +275,6 @@ def test_a_lookup_reads_the_copy_and_nothing_else(workspace, tmp_path):
     ) == "Lookup result (1 rows):\nsize | sold_for | rise | description\n34 | 48.0 | Mid | Classic straight leg denim."
     assert f"{coat.id} | 150.0 | 120.0" in business_assistant.run_lookup(
         lookups, "SELECT listing_id, old_price, new_price FROM price_changes")
-    assert "Raghouse | 1" in business_assistant.run_lookup(lookups, "SELECT store, sold FROM boxes")
 
     # Nothing but reading the copy is allowed, and a mistake comes back as text the model can fix.
     for refused in (
@@ -656,10 +650,10 @@ def propose(client, monkeypatch, *pieces, question="Change them"):
 
 def test_a_reply_with_changes_becomes_a_proposal_and_changes_nothing(workspace, monkeypatch):
     db, client = workspace
-    box, jeans, coat = (row.id for row in seed(db))
+    jeans, coat = (row.id for row in seed(db))
     reply = changes_reply(
         {"listing": coat, "set": {"asking": 99.6, "labels": "Sale, Bin 2, Sale", "brand": "Carhartt", "condition": "New"}},
-        {"listing": jeans, "set": {"box": None, "cost": 4}},
+        {"listing": jeans, "set": {"cost": 4}},
         {"listing": "no-such-listing", "set": {"asking": 5}},
     )
     # The fence arrives split across pieces; none of the block reaches the seller.
@@ -680,25 +674,23 @@ def test_a_reply_with_changes_becomes_a_proposal_and_changes_nothing(workspace, 
          ]},
         # Saving the jeans also puts their size in the title and on the eBay form, so those are shown too.
         {"listing_id": jeans, "title": "Levi's 501 Jeans", "revision_id": reviewed[jeans],
-         "set": {"cost": 4.0, "box": None}, "fields": [
-            {"field": "cost", "old": None, "new": 4.0},
+         "set": {"cost": 4.0}, "fields": [
+            {"field": "cost", "old": 10.0, "new": 4.0},
             {"field": "title", "old": "Levi's 501 Jeans", "new": "Levi's 34 501 Jeans"},
             {"field": "ebay_size", "old": None, "new": "34"},
             {"field": "poshmark_size", "old": None, "new": "Waist 34"},
             {"field": "mercari_size", "old": None, "new": "34"},
             {"field": "depop_size", "old": None, "new": "34"},
             {"field": "etsy_size", "old": None, "new": "34"},
-            {"field": "box", "old": "Raghouse · Mixed denim", "new": None},
         ]},
     ]}
     db.expire_all()
     assert ListingRepo(db).get_revisions(coat)[0].listing_json["price"] == 120
-    assert ConversationRepo(db).get(jeans).box_id == box
 
 
 def test_a_sku_the_seller_did_not_type_is_never_proposed(workspace, monkeypatch):
     db, client = workspace
-    _box, jeans, _coat = (row.id for row in seed(db))
+    jeans, _coat = (row.id for row in seed(db))
     _response, saved = propose(client, monkeypatch, changes_reply({"listing": jeans, "set": {"sku": "LEVIS-34"}}),
                                question="Give the jeans a SKU")
     assert not saved.get("changes")
@@ -706,11 +698,11 @@ def test_a_sku_the_seller_did_not_type_is_never_proposed(workspace, monkeypatch)
 
 def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_change(workspace, monkeypatch):
     db, client = workspace
-    _box, jeans, coat = (row.id for row in seed(db))
+    jeans, coat = (row.id for row in seed(db))
     gone = add_listing(db, "Sold elsewhere", {"price": 30}).id
     _response, saved = propose(client, monkeypatch, changes_reply(
         {"listing": coat, "set": {"asking": 100, "title": "Carhartt Chore Coat Brown"}},
-        {"listing": jeans, "set": {"box": None, "sku": "A-13"}},
+        {"listing": jeans, "set": {"sku": "A-13"}},
         {"listing": gone, "set": {"asking": 20}},
     ), question="Set the jeans SKU to A-13")
     db.delete(ConversationRepo(db).get(gone))
@@ -726,7 +718,6 @@ def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_chan
     assert (newest.listing_json["price"], newest.listing_json["title"]) == (100, "Carhartt Chore Coat Brown")
     assert newest.listing_json["poshmark_specifics"]["originalPrice"] == 0
     assert ListingRepo(db).get_revisions(jeans)[0].listing_json["sku"] == "A-13"
-    assert ConversationRepo(db).get(jeans).box_id is None
 
     # A proposal is settled once; the model is told what became of it.
     assert client.post(f"/api/assistant/messages/{saved['id']}/changes/apply").status_code == 409
@@ -738,7 +729,7 @@ def test_applying_saves_each_listing_as_a_revision_and_skips_what_it_cannot_chan
 
 def test_a_busy_listing_is_skipped(workspace, monkeypatch):
     db, client = workspace
-    _box, _jeans, coat = (row.id for row in seed(db))
+    _jeans, coat = (row.id for row in seed(db))
     _response, saved = propose(client, monkeypatch, changes_reply({"listing": coat, "set": {"asking": 100}}))
     monkeypatch.setattr("anteroom.services.price_markdown.listing_busy", lambda conv_id, db: True)
     applied = client.post(f"/api/assistant/messages/{saved['id']}/changes/apply").json()
@@ -749,7 +740,7 @@ def test_a_busy_listing_is_skipped(workspace, monkeypatch):
 
 def test_dismissing_changes_nothing(workspace, monkeypatch):
     db, client = workspace
-    _box, _jeans, coat = (row.id for row in seed(db))
+    _jeans, coat = (row.id for row in seed(db))
     _response, saved = propose(client, monkeypatch, changes_reply({"listing": coat, "set": {"asking": 100}}))
     dismissed = client.post(f"/api/assistant/messages/{saved['id']}/changes/dismiss").json()
     assert dismissed["changes"]["status"] == "dismissed"
@@ -761,7 +752,7 @@ def test_dismissing_changes_nothing(workspace, monkeypatch):
 
 def test_changes_studio_cannot_read_say_so_and_propose_nothing(workspace, monkeypatch):
     db, client = workspace
-    _box, _jeans, coat = (row.id for row in seed(db))
+    _jeans, coat = (row.id for row in seed(db))
     for block in ("not json", json.dumps([{"listing": coat, "set": {"asking": -5, "title": ""}}])):
         response, saved = propose(client, monkeypatch, f"Here you go.\n```changes\n{block}\n```")
         assert saved["changes"] is None
@@ -1036,7 +1027,7 @@ def test_every_range_the_assistant_reads_matches_analytics(workspace):
     from anteroom.services.inventory_analytics import ANALYTICS_RANGES, analytics_ranges, inventory_analytics, load_rows
 
     db, _client = workspace
-    _box, jeans, _coat = seed(db)
+    jeans, _coat = seed(db)
     add_listing(db, "Undated sale", {"price": 30}, {"vendooStatus": "sold", "vendooSale": {"marketplace": "ebay"}})
     db.add(AdSpend(marketplace="ebay", start_date=date(2026, 9, 20), end_date=date(2026, 9, 29), spend=12.5))
     db.commit()
@@ -1658,7 +1649,7 @@ def test_select_star_on_listings_fits_a_large_shop(workspace):
 
 def test_listing_details_has_one_row_per_listing_including_drafts(workspace):
     db, _client = workspace
-    _box, jeans, coat = seed(db)
+    jeans, coat = seed(db)
     shop = business_assistant.read_shop(db, now=NOW)
     try:
         assert business_assistant.run_lookup(
@@ -1678,7 +1669,7 @@ def test_listing_details_has_one_row_per_listing_including_drafts(workspace):
         shop.close()
 
 
-def test_boxes_ads_and_events_stay_capped_in_the_brief(workspace):
+def test_ads_and_events_stay_capped_in_the_brief(workspace):
     from datetime import timedelta
 
     from anteroom.models.sale_event import SaleEvent
@@ -1690,16 +1681,6 @@ def test_boxes_ads_and_events_stay_capped_in_the_brief(workspace):
     finally:
         small.close()
 
-    for n in range(80):
-        boxes.create_box(
-            db,
-            store=f"Supplier {n % 4}",
-            title=f"Wholesale Lot Number {n}",
-            price=100 + n,
-            shipping=15,
-            pieces=20,
-            bought_at=NOW - timedelta(days=80 - n),
-        )
     for n in range(40):
         start = date(2026, 1, 1) + timedelta(days=n * 5)
         db.add(AdSpend(
@@ -1727,17 +1708,10 @@ def test_boxes_ads_and_events_stay_capped_in_the_brief(workspace):
     big = business_assistant.read_shop(db, now=NOW)
     try:
         assert len(big.brief) < small_len + 10_000
-        assert "Only the latest 15 of 80 boxes are shown" in big.brief
-        assert "Wholesale Lot Number 79" in big.brief
-        assert "Wholesale Lot Number 0" not in big.brief
         assert "Only the latest 10 of 40 entries are shown" in big.brief
         assert "Only the latest 10 of 30 events are shown" in big.brief
-        assert business_assistant.run_lookup(big.lookups, "SELECT count(*) FROM boxes").endswith("\n80")
         assert business_assistant.run_lookup(big.lookups, "SELECT count(*) FROM ad_spend").endswith("\n40")
         assert business_assistant.run_lookup(big.lookups, "SELECT count(*) FROM sale_events").endswith("\n30")
-        assert "sell_through_by_age" in business_assistant.run_lookup(
-            big.lookups, "SELECT sell_through_by_age FROM boxes LIMIT 1",
-        )
     finally:
         big.close()
 

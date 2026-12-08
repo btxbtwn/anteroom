@@ -103,12 +103,6 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertNil(withNotes.json?["title"])
     }
 
-    func testCreateListingCarriesTheBox() async throws {
-        StubProtocol.answer(.init(status: 200, body: #"{"id":"n","title":"New Listing","status":"draft","created_at":"2026-11-01T10:00:00","updated_at":"2026-11-01T10:00:00","notes":""}"#))
-        _ = try await api.createListing(boxID: "box-1")
-        XCTAssertEqual(StubProtocol.requests.last?.json?["box_id"] as? String, "box-1")
-    }
-
     func testStockLocationsDecodeAndAnItemIsPlacedOrCleared() async throws {
         StubProtocol.answer(.init(status: 200, body: #"{"locations":[{"id":"a","name":"City A","postal_code":"71101","items":2}]}"#))
         let locations = try await api.stockLocations()

@@ -245,7 +245,7 @@ describe("InventoryAnalyticsView", () => {
 });
 
 describe("AnalyticsPage", () => {
-  it("includes the Boxes tab alongside the other analytics views", () => {
+  it("renders the four analytics views without the retired Boxes tab", () => {
     useMutation.mockReturnValue({ mutate: vi.fn(), isPending: false });
     useQuery.mockImplementation(() => ({ data: undefined, isLoading: false, isError: false, isFetching: false }));
     const html = renderToStaticMarkup(<AnalyticsPage onOpenListing={vi.fn()} />);
@@ -253,6 +253,6 @@ describe("AnalyticsPage", () => {
     expect(html).toContain("Inventory analytics");
     expect(html).toContain("Expenses");
     expect(html).toContain("Profit &amp; loss");
-    expect(html).toContain("Boxes");
+    expect(html).not.toContain("Boxes");
   });
 });

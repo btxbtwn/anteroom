@@ -8,7 +8,6 @@ const { api } = vi.hoisted(() => {
     settings: { ui: read("settings-ui") },
     salesLedger: { list: read("sales-ledger") },
     analytics: { overview: read("overview") },
-    boxes: { list: read("boxes") },
     automations: {
       list: read("automations"),
       approvals: read("approvals"),
@@ -28,7 +27,7 @@ vi.mock("./client", () => ({ api }));
 
 import {
   automationsQuery, autoRelistCadenceQuery, autoRelistRulesQuery, autoRelistScheduledQuery,
-  boxesQuery, directConnectionsQuery, homeQuery,
+  directConnectionsQuery, homeQuery,
   localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
   scheduledDraftCadenceQuery, scheduledDraftsQuery, settingsUiQuery, shiftIsoDay,
 } from "./pageQueries";
@@ -49,7 +48,7 @@ describe("page prefetch", () => {
     await prefetchPageReads(client, allViews, NOW);
     const localSales = localLastThirtyDays(NOW);
     for (const key of [
-      settingsUiQuery.queryKey, homeQuery().queryKey, boxesQuery.queryKey, automationsQuery.queryKey,
+      settingsUiQuery.queryKey, homeQuery().queryKey, automationsQuery.queryKey,
       scheduledDraftsQuery.queryKey, scheduledDraftCadenceQuery().queryKey, autoRelistRulesQuery.queryKey,
       autoRelistCadenceQuery().queryKey, autoRelistScheduledQuery.queryKey,
       directConnectionsQuery.queryKey,
@@ -62,8 +61,8 @@ describe("page prefetch", () => {
   it("skips pages and features this app does not show", async () => {
     const client = new QueryClient();
     await prefetchPageReads(client, { views: new Set(["analytics"]), features: new Set() }, NOW);
-    expect(api.boxes.list).toHaveBeenCalledTimes(1);
     expect(api.salesLedger.list).toHaveBeenCalledTimes(1);
+    expect(api.analytics.overview).toHaveBeenCalledTimes(1);
     expect(api.settings.ui).toHaveBeenCalledTimes(1);
     for (const read of [
       api.home.summary, api.automations.list, api.automations.scheduledDrafts, api.automations.scheduledDraftCadence,
@@ -79,7 +78,7 @@ describe("page prefetch", () => {
     const client = new QueryClient();
     await prefetchPageReads(client, allViews, NOW);
     vi.advanceTimersByTime(10 * 60_000);
-    expect(client.getQueryData(boxesQuery.queryKey)).toBeDefined();
+    expect(client.getQueryData(automationsQuery.queryKey)).toBeDefined();
     vi.useRealTimers();
   });
 
@@ -99,7 +98,6 @@ describe("page prefetch", () => {
     track(api.settings.ui, { read: "settings-ui" });
     track(api.salesLedger.list, { read: "sales-ledger" });
     track(api.analytics.overview, { read: "overview" });
-    track(api.boxes.list, { read: "boxes" });
     track(api.automations.list, { read: "automations" });
     track(api.automations.approvals, { read: "approvals" });
     track(api.automations.scheduledDrafts, { read: "scheduled-drafts" });
@@ -116,10 +114,10 @@ describe("page prefetch", () => {
     const now = Date.now();
     await prefetchPageReads(client, allViews, now);
     expect(peak).toBeLessThanOrEqual(2);
-    expect(api.boxes.list).toHaveBeenCalledTimes(1);
+    expect(api.analytics.overview).toHaveBeenCalledTimes(1);
 
     // A second immediate pass skips already-warm queries.
     await prefetchPageReads(client, allViews, now + 1000);
-    expect(api.boxes.list).toHaveBeenCalledTimes(1);
+    expect(api.analytics.overview).toHaveBeenCalledTimes(1);
   });
 });

@@ -269,13 +269,10 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
         assert resp.status_code == 201, resp.text
 
     with Session(engine) as db:
-        box = SourceBox(id="box-1", store="Wholesale", title="Box A", price=100, shipping=0, pieces=2, bought_at=datetime(2026, 3, 15, 12, 0))
-        db.add(box)
-        db.flush()
         # 1) Draft item wearing the label (no manual cost) -> pooled (1 unit)
         _seed_item(db, "draft-1", "Draft Tee", labels="InPersonThrifting", status="draft")
-        # 2) Active item wearing the label AND assigned to a $50/piece box -> label pool beats box! (1 unit)
-        _seed_item(db, "active-1", "Active Jacket", labels="InPersonThrifting", live_market="ebay", box_id="box-1")
+        # 2) Active item wearing the label (no manual cost) -> pooled (1 unit)
+        _seed_item(db, "active-1", "Active Jacket", labels="InPersonThrifting", live_market="ebay")
         # 3) Multi-quantity item: quantity 3, 1 unit sold without manual cost -> 3 units total (pooled)
         _seed_item(db, "multi-1", "3-Pack Hats", labels="inpersonthrifting", quantity=3, live_market="ebay")
         _seed_sale(db, "multi-1", "ord-multi-1", quantity=1, revenue="30.00", fees="3.00", shipping_cost="2.00", item_cost=None)
@@ -284,8 +281,8 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
         # 5) Sold item with sale-line manual item_cost override $15.00 -> deducted from pool!
         _seed_item(db, "sale-override-1", "Vintage Bag", labels="InPersonThrifting")
         _seed_sale(db, "sale-override-1", "ord-override-1", quantity=1, revenue="80.00", fees="8.00", shipping_cost="6.00", item_cost="15.00")
-        # 6) Box-only item (no expense-linked label) -> falls back to SourceBox ($50.00)
-        _seed_item(db, "box-only", "Box Sweater", labels="PlainLabel", box_id="box-1", live_market="ebay")
+        # 6) Unlinked label item -> no derived cost
+        _seed_item(db, "plain-only", "Plain Sweater", labels="PlainLabel", live_market="ebay")
         db.commit()
         rev_count_before = db.query(ListingRevision).count()
 
@@ -295,24 +292,24 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
         by_id = {(r.conversation_id, r.status): r for r in rows}
 
         assert by_id[("draft-1", "draft")].cost == 12.0
-        assert by_id[("active-1", "active")].cost == 12.0  # Label beats $50 box
+        assert by_id[("active-1", "active")].cost == 12.0
         assert by_id[("multi-1", "active")].cost == 12.0
         assert by_id[("multi-1", "sold")].cost == 12.0  # 1 sold unit * $12
         assert by_id[("manual-1", "active")].cost == 25.0  # Manual beats label
         assert by_id[("sale-override-1", "sold")].cost == 15.0  # Sale-line override kept
-        assert by_id[("box-only", "active")].cost == 50.0  # Box fallback preserved
+        assert by_id[("plain-only", "active")].cost is None
 
         # Scoped read for a single item matches whole-shop calculation!
         scoped_rows = inventory_analytics.load_rows(db, conversation_id="draft-1")
         assert len(scoped_rows) == 1 and scoped_rows[0].cost == 12.0
 
-        # job_snapshot obeys manual > label > box without mutating revisions or notes.
+        # job_snapshot obeys manual > label without mutating revisions or notes.
         conv_active = db.get(Conversation, "active-1")
         snap = job_snapshot.prepare_listing_snapshot(db, conv_active, {"title": "Active Jacket", "price": 40.0})
         assert snap["cost"] == 12.0
-        conv_box = db.get(Conversation, "box-only")
-        snap_box = job_snapshot.prepare_listing_snapshot(db, conv_box, {"title": "Box Sweater", "price": 40.0})
-        assert snap_box["cost"] == 50.0
+        conv_plain = db.get(Conversation, "plain-only")
+        snap_plain = job_snapshot.prepare_listing_snapshot(db, conv_plain, {"title": "Plain Sweater", "price": 40.0})
+        assert snap_plain.get("cost") is None
         # A listing's own cost is a manual override: the label pool must not replace it.
         conv_manual = db.get(Conversation, "manual-1")
         manual_doc = {"title": "Leather Boots", "price": 40.0, "cost": 25.0}
@@ -341,8 +338,8 @@ def test_dynamic_rolling_average_residual_split_multiquantity_and_precedence(iso
         }
         # Accrual COGS = $12 (ord-multi-1) + $15 (ord-override-1) = $27.00 (2700 cents).
         assert accrual["COGS"] == 2700
-        # Cash Inventory Purchases = $100 (2 label expenses) + $100 (SourceBox) = $200.00 (20000 cents).
-        assert cash["Inventory Purchases"] == 20000
+        # Cash Inventory Purchases = $100 (2 label expenses) = 10000 cents.
+        assert cash["Inventory Purchases"] == 10000
         assert profit_and_loss.report(db, date(2026, 1, 1), pnl_end, "accrual")[0].incomplete_sales == 0
 
         # Analytics payload exposes label_pools with spent, returned, profit, ROI, and live $/item.

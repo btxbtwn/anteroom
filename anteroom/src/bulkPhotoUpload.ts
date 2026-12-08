@@ -7,8 +7,6 @@ import { notesWithMeasurements, typedMeasurements, type Garment } from "./compon
 export interface BulkUploadDefaults {
   cog: string;
   labels: string;
-  /** The wholesale box these items came out of. */
-  boxId?: string;
 }
 
 /** Clockwise, as the rotate route takes it; -90 turns the photo left. */
@@ -38,7 +36,7 @@ export interface BulkUploadItem extends PhotoFolderGroup {
 }
 
 interface BulkUploadApi {
-  create: (body: { title: string; notes?: string; box_id?: string }) => Promise<{ id: string }>;
+  create: (body: { title: string; notes?: string }) => Promise<{ id: string }>;
   uploadPhotos: (convId: string, files: File[]) => Promise<PhotoUploadResult>;
   rotatePhoto: (convId: string, photoId: string, degrees: PhotoRotation) => Promise<ListingPhoto>;
   photos: (convId: string) => Promise<ListingPhoto[]>;
@@ -85,7 +83,6 @@ export async function createBulkPhotoListings(
       conv = await conversations.create({
         title: listingTitleForFolder(item.folder),
         ...(notes ? { notes } : {}),
-        ...(defaults.boxId ? { box_id: defaults.boxId } : {}),
       });
     } catch (err) {
       // Like a refused upload below, one failed create must not abandon the

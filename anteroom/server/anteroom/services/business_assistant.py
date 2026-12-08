@@ -61,7 +61,6 @@ HISTORY_STEP = 10
 # How many rows of each kind the summary shows; a lookup reads every one.
 LONGEST_LISTED = 15
 LATEST_SALES = 10
-TOP_BOXES = 15
 SIZING_ROWS = 10
 PRICE_CHANGE_ROWS = 10
 AD_ROWS = 10
@@ -88,7 +87,7 @@ INSTRUCTIONS = (
     "Below is a summary of the business, taken now: the totals Analytics shows and the few rows most often "
     "wanted. Every row behind it is in the lookup tables described below.\n"
     "- Answer from the summary only when it holds everything the question needs. When the question needs rows "
-    "it leaves out, look them up first and then answer: comparing bought boxes, a specific listing's "
+    "it leaves out, look them up first and then answer: a specific listing's "
     "details, every stale listing, sales of one brand, category, size, marketplace or month, a breakdown the "
     "summary does not show. The summary's short tables are the top rows only; never present one as the whole "
     "list or rank from it alone. Never tell the seller a figure is unavailable until a lookup has failed to "
@@ -106,7 +105,6 @@ INSTRUCTIONS = (
     "automation, propose it as described below; it runs only after they confirm it.\n"
     "- When you name a specific listing, link it so the seller can open it: [its title](#listing-ID), "
     "with the id from its row. Use only ids that appear in the summary or in a lookup result.\n"
-    "- Other ids only tie rows together. Name a box by its store and title, never by its id.\n"
     "- Web links: never build, guess or complete a URL. Give only a `url` "
     "Anteroom returned, exactly as it came, from the summary or a lookup this turn. Anteroom removes any other "
     "link from the answer.\n"
@@ -124,15 +122,13 @@ LOOKUP_INSTRUCTIONS = (
     "Dates are YYYY-MM-DD text. Amounts are numbers; NULL means not recorded. `margin` is profit as a percent of "
     "revenue over the sales with a cost recorded (`profit_known`); `median_days` is days from listing to sale.\n"
     "`listings` is every listing. `days` is days to sell for a sold listing and days listed so far for an active "
-    "one; `listed_on` is where it is cross-listed, `sold_on` where it sold, and `box` the id of the bought box it "
-    "came from (`boxes.id`). `form_sizes` is the size each marketplace form holds, `photo_size` the size read "
+    "one; `listed_on` is where it is cross-listed, and `sold_on` where it sold. `form_sizes` is the size each marketplace form holds, `photo_size` the size read "
     "from the photos and where it was read, and `size_issue` why the sizing needs a look (NULL when nothing "
     "stands out, and for sold listings). `listing_details(listing_id, description, details)` holds each listing's "
     "description and full JSON (including each marketplace's fields; read with json_extract(details, '$.ebay_specifics')), "
     "one row per listing; join `listing_details.listing_id = listings.id` and select it only for the listings you need. "
     "`category` is the Analytics category; a kind of piece is best matched on the title too, like title LIKE '%jacket%'.\n"
-    "`boxes` is the wholesale boxes the seller bought and what each returned; `price_changes` each asking-price "
-    "change made in Anteroom.\n"
+    "`price_changes` is each asking-price change made in Anteroom.\n"
     "`sales_by_category`, `sales_by_brand` and `sales_by_marketplace` are the Analytics breakdowns for each "
     "`period` (30d, 90d, 12m, all). `sales_over_time` is each range's sales per `bucket`, as the Analytics chart "
     "draws them, `position` 1 the oldest; range all reaches back to the first sale and range 12m is one row per "
@@ -151,9 +147,8 @@ CHANGES_INSTRUCTIONS = (
     '[{{"listing": "LISTING-ID", "set": {{"asking": 24, "labels": ["Bin 4", "Sale"]}}}}]\n'
     "```\n"
     "- `set` may hold: asking (whole dollars), cost (dollars), title, description, brand, size, sku (only one the "
-    "seller typed in this message), labels (every "
-    "label the listing should have afterwards, not only the new ones), and box (a box id from the boxes table, or "
-    "null to take the listing out of its box).\n"
+    "seller typed in this message), and labels (every "
+    "label the listing should have afterwards, not only the new ones).\n"
     "- Sizes: a listing has one general size, and the title carries that size. Men's bottoms keep the waist as "
     "the general size (34). Each marketplace form then uses the size that marketplace accepts: eBay waist plus "
     "inseam, Poshmark Waist 32, women's 0-24, and Petite, Plus, or Tall. To fix the general size, set `size`. "
@@ -209,21 +204,13 @@ ACTIVE_GROUP_COLUMNS = ("category", "active", "asking_value", "median_days_liste
 # One listing, as a lookup reads it.
 LISTING_COLUMNS = (
     "id", "title", "status", "brand", "category", "size", "condition", "color", "labels", "sku", "listed_on",
-    "asking", "cost", "sold_for", "fees", "profit", "sold_on", "listed", "sold", "days", "box",
+    "asking", "cost", "sold_for", "fees", "profit", "sold_on", "listed", "sold", "days",
     "shipping_cost", "shipping_credit", "form_sizes", "photo_size", "size_issue",
 )
 LISTING_DETAIL_COLUMNS = ("listing_id", "description", "details")
 # A listing whose sizing needs a look, as the summary shows it.
 SIZING_COLUMNS = ("id", "title", "status", "category", "size", "form_sizes", "photo_size", "size_issue")
 CHANGE_COLUMNS = ("listing_id", "changed_on", "old_price", "new_price")
-BOX_COLUMNS = (
-    "id", "store", "title", "price", "shipping", "pieces", "unsellable", "sellable", "unsellable_rate",
-    "cost_per_piece", "bought_at", "spent", "listings", "listed", "sold", "returned", "profit", "roi",
-    "sell_through", "sell_through_by_age", "unsold_asking", "median_days", "asp", "sold_premium",
-)
-BOXES_SHOWN_COLUMNS = (
-    "id", "store", "title", "bought_at", "spent", "pieces", "listed", "sold", "profit", "roi", "sell_through",
-)
 AD_COLUMNS = (
     "marketplace", "start_date", "end_date", "spend", "clicks", "orders", "revenue", "roas", "cost_per_click", "notes",
 )
@@ -234,7 +221,6 @@ TABLES = {
     "listings": LISTING_COLUMNS,
     "listing_details": LISTING_DETAIL_COLUMNS,
     "price_changes": CHANGE_COLUMNS,
-    "boxes": BOX_COLUMNS,
     "ad_spend": AD_COLUMNS,
     "sale_events": EVENT_COLUMNS,
     "sales_by_category": CATEGORY_COLUMNS,
@@ -503,7 +489,7 @@ def read_shop(db: Session, *, now: datetime | None = None) -> Shop:
 
 def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[str, Any]]]]:
     """The summary as text, and the tables a lookup reads."""
-    from anteroom.services import ad_spend, boxes
+    from anteroom.services import ad_spend
     from anteroom.database import end_read
     from anteroom.services.business_expenses import entries
     from anteroom.services.inventory_analytics import analytics_ranges, read_analytics_inputs, rows_from_inputs
@@ -518,10 +504,9 @@ def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[s
     ranges = analytics_ranges(db, ANALYTICS_RANGES, now=clock, rows=rows,
                               out_ad_entries=ad_entries, out_sale_records=sale_lines)
     everything = ranges["all"]
-    parsed_notes = {conv_id: note for conv_id, _title, _status, note, _box in inputs.conversations}
+    parsed_notes = {conv_id: note for conv_id, _title, _status, note in inputs.conversations}
     records, detail_rows = _records(db, rows, clock, parsed_notes=parsed_notes)
     changes = _price_changes(db)
-    box_results = boxes.results(db, rows=rows, release=True)
     ads = [ad_spend.entry_view(row) for row in ad_entries]
     events = _sale_events(db)
     expense_rows = [
@@ -574,7 +559,6 @@ def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[s
         _listing_summary(records),
         _sizing_rows(records),
         _price_change_rows(changes),
-        _box_rows(box_results),
         _ad_rows(ads),
         _event_rows(events),
         automation_lines,
@@ -585,7 +569,6 @@ def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[s
             "listings": records,
             "listing_details": detail_rows,
             "price_changes": changes,
-            "boxes": box_results["boxes"],
             "ad_spend": ads,
             "sale_events": events,
             "business_expenses": expense_rows,
@@ -1212,7 +1195,6 @@ def _records(
                 "listed": item.listed_at.date().isoformat() if item.listed_at else None,
                 "sold": item.sold_at.date().isoformat() if item.sold_at else None,
                 "days": days,
-                "box": item.box_id,
                 "shipping_cost": item.shipping_cost if sold else None,
                 "shipping_credit": item.shipping_credit if sold else None,
                 "form_sizes": ", ".join(f"{name}: {size}" for name, size in size_audit.form_sizes(listing).items()) or None,
@@ -1395,27 +1377,6 @@ def _price_change_rows(changes: list[dict[str, Any]]) -> str:
         title, note, " | ".join(CHANGE_COLUMNS),
         *(_line(change, CHANGE_COLUMNS) for change in changes[:PRICE_CHANGE_ROWS]),
     ])
-
-
-def _box_rows(box_results: dict[str, Any]) -> str:
-    """Bought wholesale boxes: per-store totals in full, and the latest boxes as a table."""
-    bought = list(box_results.get("boxes") or [])
-    stores = box_results.get("stores") or []
-    if not bought and not stores:
-        return "--- Wholesale boxes bought, and what each has returned ---\nNothing recorded."
-    ordered = sorted(bought, key=lambda box: (box.get("bought_at") or "", str(box.get("id") or "")), reverse=True)
-    shown = ordered[:TOP_BOXES]
-    note = "Newest first; the `boxes` lookup table has every box and every column."
-    if len(ordered) > TOP_BOXES:
-        note = (
-            f"Only the latest {TOP_BOXES} of {len(ordered)} boxes are shown; "
-            "the `boxes` lookup table has every box and every column."
-        )
-    parts = []
-    if stores:
-        parts.append(_section("Wholesale boxes by store", stores))
-    parts.append(_table("Wholesale boxes bought, and what each has returned", note, BOXES_SHOWN_COLUMNS, shown))
-    return "\n\n".join(parts)
 
 
 def _ad_rows(ads: list[dict[str, Any]]) -> str:

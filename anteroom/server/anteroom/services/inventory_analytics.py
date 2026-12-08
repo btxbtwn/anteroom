@@ -81,7 +81,6 @@ class AnalyticsItem:
     fees: float | None = None
     shipping_cost: float | None = 0.0
     shipping_credit: float = 0.0
-    box_id: str | None = None
     refunds: float = 0.0
     # The sales-ledger line this sale row came from, if any.
     sale_id: str | None = None
@@ -268,8 +267,7 @@ def _range_payload(
 @dataclass
 class AnalyticsInputs:
     facets: dict[str, tuple[Any, Any, Any, Any]]
-    box_share: dict[str, float]
-    conversations: list[tuple[str, Any, Any, dict, Any]]
+    conversations: list[tuple[str, Any, Any, dict]]
     statuses: dict[str, Any]
     sales: dict[str, list[Any]]
     listed_at: dict[str, datetime] = field(default_factory=dict)
@@ -281,9 +279,6 @@ class AnalyticsInputs:
 def load_rows(
     db,
     conversation_id: str | None = None,
-    *,
-    boxed_only: bool = False,
-    box_id: str | None = None,
 ) -> list[AnalyticsItem]:
     """Every listing as analytics rows. Current revision only.
 
@@ -293,15 +288,13 @@ def load_rows(
     ledger once (``vendoo_sales_archive``) and are not read from the notes. An
     item with some units sold and some left is an active row plus a row per sale.
     """
-    return rows_from_inputs(read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id))
+    return rows_from_inputs(read_analytics_inputs(db, conversation_id))
 
 
 def read_analytics_inputs(
     db,
     conversation_id: str | None = None,
     *,
-    boxed_only: bool = False,
-    box_id: str | None = None,
     load_paid: Callable[[], list] | None = None,
 ) -> AnalyticsInputs:
     """Materialize the inputs so read-only callers can close before calculations.
@@ -316,14 +309,14 @@ def read_analytics_inputs(
     from anteroom.services.vendoo_sales_archive import ensure_archived
 
     ensure_archived(db)
-    scoped = bool(conversation_id or boxed_only or box_id)
+    scoped = bool(conversation_id)
     version = None if scoped else _inputs_version(db)
     if version is None:
-        return _read_analytics_inputs(db, conversation_id, boxed_only=boxed_only, box_id=box_id, load_paid=load_paid)
+        return _read_analytics_inputs(db, conversation_id, load_paid=load_paid)
     shared, version = version
     if not shared or _holds_loaded_inputs(db):
         # This session wrote rows it has not committed, which may roll back, or
-        # holds sales or boxes loaded earlier, which its read returns unrefreshed.
+        # holds sales loaded earlier, which its read returns unrefreshed.
         return _read_analytics_inputs(db, None, load_paid=load_paid)
     key = db.user_id
     with _inputs_lock:
@@ -348,7 +341,7 @@ def read_analytics_inputs(
 # list to the statements it runs, so a new read cannot go stale unnoticed.
 ANALYTICS_INPUT_TABLES = (
     "business_expenses", "conversations", "listings", "listing_revisions",
-    "marketplace_listings", "marketplace_sales", "source_boxes",
+    "marketplace_listings", "marketplace_sales",
 )
 # The change-feed topics a write to any of those tables announces.
 ANALYTICS_INPUT_TOPICS = tuple(sorted({topic for table in ANALYTICS_INPUT_TABLES if (topic := TOPIC_BY_TABLE[table])}))
@@ -384,9 +377,8 @@ def _holds_loaded_inputs(db) -> bool:
     """Whether the read would return entities this session loaded before, with their old values."""
     from anteroom.models.business_expense import BusinessExpense
     from anteroom.models.marketplace_sale import MarketplaceSale
-    from anteroom.models.sourcing import SourceBox
 
-    return any(isinstance(row, (BusinessExpense, MarketplaceSale, SourceBox)) for row in db.identity_map.values())
+    return any(isinstance(row, (BusinessExpense, MarketplaceSale)) for row in db.identity_map.values())
 
 
 def _unbound(row):
@@ -406,39 +398,31 @@ def _read_analytics_inputs(
     db,
     conversation_id: str | None = None,
     *,
-    boxed_only: bool = False,
-    box_id: str | None = None,
     load_paid: Callable[[], list] | None = None,
 ) -> AnalyticsInputs:
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.models.marketplace_listing import MarketplaceListing
-    from anteroom.models.sourcing import SourceBox
     from anteroom.repositories.note_fields import note_fields
     from anteroom.services.item_status import group_paid_lines, read_paid_lines, statuses
     from anteroom.services.vendoo_import import parse_notes
 
-    scoped = bool(conversation_id or boxed_only or box_id)
+    scoped = bool(conversation_id)
     conv_query = db.query(
         Conversation.id,
         Conversation.title,
         Conversation.status,
         # Only the keys these inputs' readers use; whole notes average over a kilobyte.
         note_fields(Conversation.notes, db.get_bind()),
-        Conversation.box_id,
     )
     if conversation_id:
         conv_query = conv_query.filter(Conversation.id == conversation_id)
-    if box_id:
-        conv_query = conv_query.filter(Conversation.box_id == box_id)
-    elif boxed_only:
-        conv_query = conv_query.filter(Conversation.box_id.is_not(None))
     conversations = [
-        (conv_id, title, status, parse_notes(notes_raw), conv_box_id)
-        for conv_id, title, status, notes_raw, conv_box_id in conv_query.all()
+        (conv_id, title, status, parse_notes(notes_raw))
+        for conv_id, title, status, notes_raw in conv_query.all()
     ]
     if scoped and not conversations:
-        return AnalyticsInputs({}, {}, [], {}, {}, {}, [])
+        return AnalyticsInputs({}, [], {}, {}, {}, [])
 
     conv_ids = sorted({conv_id for conv_id, *_ in conversations}) if scoped else None
     facets: dict[str, tuple[Any, Any, Any, Any]] = {}
@@ -463,19 +447,6 @@ def _read_analytics_inputs(
             ):
                 facets[conv_id] = (price, cost, brand, category_path)
 
-    # An item with no cost of its own carries its share of the box it came from.
-    # Pieces that were not worth listing add their cost to the ones that were.
-    if conv_ids is None:
-        box_rows = db.query(SourceBox).all()
-    else:
-        box_ids = sorted({conv_box_id for *_, conv_box_id in conversations if conv_box_id})
-        box_rows = [
-            box
-            for batch in _id_batches(box_ids)
-            for box in db.query(SourceBox).filter(SourceBox.id.in_(batch)).all()
-        ]
-    box_share = {box.id: _money(box.landed / box.sellable) for box in box_rows if box.sellable}
-
     if load_paid is not None:
         paid = load_paid()
     elif conv_ids is None:
@@ -483,7 +454,7 @@ def _read_analytics_inputs(
     else:
         paid = [line for batch in _id_batches(conv_ids) for line in read_paid_lines(db, set(batch))]
     lines = group_paid_lines(paid)
-    own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes, _box in conversations],
+    own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes in conversations],
                    preloaded_lines=lines)
     listed_at_base = (
         db.query(MarketplaceListing.conversation_id, func.min(MarketplaceListing.listed_at))
@@ -517,7 +488,7 @@ def _read_analytics_inputs(
         expense_keys = {row.label.casefold() for row in label_expenses}
         matched_keys = {
             lbl.casefold()
-            for _cid, _t, _st, notes, _box in conversations
+            for _cid, _t, _st, notes in conversations
             for lbl in split_vendoo_labels(notes.get("vendooLabels"))
             if lbl.casefold() in expense_keys
         }
@@ -525,7 +496,7 @@ def _read_analytics_inputs(
             compute_label_pools_for_keys(db, matched_keys, preloaded_expenses=label_expenses)
             if matched_keys else LabelCostSnapshot.empty()
         )
-    return AnalyticsInputs(facets, box_share, conversations, own, lines, listed_at, paid, label_pools)
+    return AnalyticsInputs(facets, conversations, own, lines, listed_at, paid, label_pools)
 
 
 def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
@@ -534,11 +505,10 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
     from anteroom.services.sell_through import _parse_moment
     from anteroom.services.vendoo_import import VENDOO_MARKETPLACE_ALIASES, split_vendoo_labels
 
-    facets, box_share, conversations, own, lines = (inputs.facets, inputs.box_share, inputs.conversations,
-                                                  inputs.statuses, inputs.sales)
+    facets, conversations, own, lines = (inputs.facets, inputs.conversations, inputs.statuses, inputs.sales)
     label_pools = inputs.label_pools
     rows: list[AnalyticsItem] = []
-    for conv_id, title, status, notes, box_id in conversations:
+    for conv_id, title, status, notes in conversations:
         price, cost, brand, category = facets.get(conv_id, (None, None, None, None))
         dates = notes.get("vendooDates")
         if not isinstance(dates, dict):
@@ -562,13 +532,8 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
         else:
             own_cost = note_cost
         label_cost = label_pools.unit_cost_for_item(conv_id, "USD") if label_pools is not None else None
-        # Precedence: manual item COG -> label expense pool -> SourceBox.
-        if own_cost is not None:
-            unit_cost = own_cost
-        elif label_cost is not None:
-            unit_cost = label_cost
-        else:
-            unit_cost = box_share.get(box_id)
+        # Precedence: manual item COG -> label expense pool.
+        unit_cost = own_cost if own_cost is not None else label_cost
         base = AnalyticsItem(
             conversation_id=conv_id,
             title=(str(title or "").strip() or "Untitled listing"),
@@ -582,7 +547,6 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
             listed_at=_parse_moment(listed_text),
             marketplace=_marketplace(sale, dates, notes, VENDOO_MARKETPLACE_ALIASES),
             days_listed=None,
-            box_id=box_id,
             labels=tuple(split_vendoo_labels(notes.get("vendooLabels"))),
             listing_quantity=derived.quantity,
         )

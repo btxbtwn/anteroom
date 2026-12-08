@@ -826,7 +826,6 @@ def _apply_to_listing(item: dict, db: Session) -> str | None:
     from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
     from anteroom.services.listing_editor import save_listing_edit
     from anteroom.services.price_markdown import listing_busy
-    from anteroom.services import boxes
 
     conv_id = item["listing_id"]
     conv = ConversationRepo(db).get(conv_id)
@@ -844,31 +843,28 @@ def _apply_to_listing(item: dict, db: Session) -> str | None:
             require_idle(db, conv_id)
         except HTTPException as refused:
             return str(refused.detail)
-    to_set = item["set"]
-    if to_set.get("box") and boxes.get_box(db, to_set["box"]) is None:
-        return "That box is no longer in Anteroom."
-    if any(field != "box" for field in to_set):
-        revisions = ListingRepo(db).get_revisions(conv_id)
-        if not revisions or not isinstance(revisions[0].listing_json, dict):
-            return "It has no listing to change yet."
-        # The seller reviewed the listing as it was when the change was proposed; never overwrite a later edit.
-        reviewed = item.get("revision_id")
-        if revisions[0].id != reviewed:
-            return STALE_PROPOSAL
-        updated = assistant_changes.apply_fields(revisions[0].listing_json, to_set)
-        try:
-            saved = save_listing_edit(conv_id, updated, db, expected_revision_id=reviewed, commit=False)
-        except RevisionConflict as refused:
-            return str(refused)
-        except HTTPException as refused:
-            return str(refused.detail)
-        saved_revision = ListingRepo(db).get_revision(saved["revision_id"])
-        assert saved_revision is not None
-        saved_revision.source = REVISION_SOURCE
-        # A change the assistant wrote is not an example of how the seller edits.
-        db.query(ListingCorrection).filter_by(revision_id=saved["revision_id"]).update({"source": REVISION_SOURCE})
-    if "box" in to_set:
-        boxes.assign_box(db, conv, to_set["box"])
+    to_set = {field: value for field, value in item["set"].items() if field != "box"}
+    if not to_set:
+        return "That field is no longer supported."
+    revisions = ListingRepo(db).get_revisions(conv_id)
+    if not revisions or not isinstance(revisions[0].listing_json, dict):
+        return "It has no listing to change yet."
+    # The seller reviewed the listing as it was when the change was proposed; never overwrite a later edit.
+    reviewed = item.get("revision_id")
+    if revisions[0].id != reviewed:
+        return STALE_PROPOSAL
+    updated = assistant_changes.apply_fields(revisions[0].listing_json, to_set)
+    try:
+        saved = save_listing_edit(conv_id, updated, db, expected_revision_id=reviewed, commit=False)
+    except RevisionConflict as refused:
+        return str(refused)
+    except HTTPException as refused:
+        return str(refused.detail)
+    saved_revision = ListingRepo(db).get_revision(saved["revision_id"])
+    assert saved_revision is not None
+    saved_revision.source = REVISION_SOURCE
+    # A change the assistant wrote is not an example of how the seller edits.
+    db.query(ListingCorrection).filter_by(revision_id=saved["revision_id"]).update({"source": REVISION_SOURCE})
     db.flush()
     return None
 

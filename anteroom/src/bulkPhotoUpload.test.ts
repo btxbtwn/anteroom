@@ -242,19 +242,6 @@ describe("createBulkPhotoListings", () => {
     expect(create).toHaveBeenNthCalledWith(2, { title: "Item B" });
   });
 
-  it("puts every draft in the chosen box", async () => {
-    const create = vi.fn().mockResolvedValue({ id: "listing-a" });
-    const uploadPhotos = vi.fn().mockResolvedValue({ ok: true, count: 1, photos: [] });
-
-    await createBulkPhotoListings(
-      [{ folder: "upload/Item A", files: [photo("a.jpg")] }],
-      { cog: "", labels: "", boxId: "box-1" },
-      { create, uploadPhotos, rotatePhoto: vi.fn(), photos: noPhotos },
-    );
-
-    expect(create).toHaveBeenCalledWith({ title: "Item A", box_id: "box-1" });
-  });
-
   it("turns the photos rotated in the window once they are saved", async () => {
     const upright = photo("front.jpg");
     const sideways = photo("tag.jpg");

@@ -8,7 +8,7 @@ weighted by total unit quantity (remaining + sold).
 Residual split: any explicit manual COG override on an item or on a sales-ledger
 line keeps its override and is deducted from that label's expense pool before
 dividing the remaining pool (clamped at $0.00) across the non-overridden units.
-Precedence across Anteroom is: manual item COG -> label expense pool -> SourceBox.
+Precedence across Anteroom is: manual item COG -> label expense pool.
 """
 from __future__ import annotations
 
@@ -222,14 +222,14 @@ def read_label_expenses(db: Session) -> list[LabelExpenseRow]:
 
 
 def build_item_inputs(
-    conversations: list[tuple[str, Any, Any, dict[str, Any], Any]],
+    conversations: list[tuple[str, Any, Any, dict[str, Any]]],
     facets: dict[str, tuple[Any, Any, Any, Any]],
     own: dict[str, Any],
     lines: dict[str, list[Any]],
 ) -> list[LabelItemInput]:
     """Extract per-item label, quantity, manual override and net-return figures from preloaded rows."""
     result: list[LabelItemInput] = []
-    for conv_id, _title, status, notes, _box_id in conversations:
+    for conv_id, _title, status, notes in conversations:
         labels = tuple(split_vendoo_labels(notes.get("vendooLabels")))
         if not labels:
             continue
@@ -492,7 +492,7 @@ def _load_labelled_conversations(
     db: Session,
     target_keys: set[str] | None,
 ) -> tuple[
-    list[tuple[str, Any, Any, dict[str, Any], Any]],
+    list[tuple[str, Any, Any, dict[str, Any]]],
     dict[str, tuple[Any, Any, Any, Any]],
     dict[str, Any],
     dict[str, list[Any]],
@@ -503,18 +503,17 @@ def _load_labelled_conversations(
         Conversation.title,
         Conversation.status,
         note_fields(Conversation.notes, db.get_bind()),
-        Conversation.box_id,
     ).filter(Conversation.notes.contains("vendooLabels")).all()
 
-    conversations: list[tuple[str, Any, Any, dict[str, Any], Any]] = []
-    for conv_id, title, status, notes_raw, box_id in conv_rows:
+    conversations: list[tuple[str, Any, Any, dict[str, Any]]] = []
+    for conv_id, title, status, notes_raw in conv_rows:
         parsed = parse_notes(notes_raw)
         labels = split_vendoo_labels(parsed.get("vendooLabels"))
         if not labels:
             continue
         if target_keys is not None and not any(lbl.casefold() in target_keys for lbl in labels):
             continue
-        conversations.append((conv_id, title, status, parsed, box_id))
+        conversations.append((conv_id, title, status, parsed))
 
     if not conversations:
         return [], {}, {}, {}
@@ -629,8 +628,6 @@ def describe_item_cost(
     notes: dict[str, Any],
 ) -> dict[str, Any]:
     """Describe an item's effective Cost of Goods and its source for MCP get_listing."""
-    from anteroom.services.boxes import cost_share, get_box
-
     raw_vendoo_sale = notes.get("vendooSale")
     vendoo_sale: dict[str, Any] = raw_vendoo_sale if isinstance(raw_vendoo_sale, dict) else {}
     manual_cents = _dollars_to_cents(vendoo_sale.get("cost"))
@@ -665,15 +662,6 @@ def describe_item_cost(
             "currency": label_info.currency,
             "warnings": warnings,
         }
-    if conv.box_id:
-        box_cost = cost_share(get_box(db, conv.box_id))
-        if box_cost is not None:
-            return {
-                "amount": box_cost,
-                "source": "box",
-                "label": label_info.primary_label if label_info else None,
-                "warnings": warnings,
-            }
     return {
         "amount": None,
         "source": None,

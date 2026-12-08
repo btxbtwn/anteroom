@@ -84,8 +84,6 @@ import type {
   InventoryAnalytics,
   MeasurementReadResult,
   SizeTagReadResult,
-  SourceBoxInput,
-  SourceBoxes,
   StockLocations,
 } from "./types";
 import { readSse } from "./sse";
@@ -955,14 +953,6 @@ export const api = {
     remove: (id: string) => request<StockLocations>(`/stock-locations/${seg(id)}`, { method: "DELETE" }),
   },
 
-  boxes: {
-    list: () => request<SourceBoxes>("/boxes"),
-    create: (body: SourceBoxInput) =>
-      request<SourceBoxes>("/boxes", { method: "POST", body: JSON.stringify(body) }),
-    update: (id: string, body: Partial<SourceBoxInput>) =>
-      request<SourceBoxes>(`/boxes/${seg(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
-    remove: (id: string) => request<SourceBoxes>(`/boxes/${seg(id)}`, { method: "DELETE" }),
-  },
   ebay: {
     importCandidates: (page: number) => request<MarketplaceImportPage>(`/ebay/import/active?page=${page}`),
     importListing: (listingId: string, linkConversationId?: string) => request<MarketplaceImportResult>("/ebay/import", {

@@ -195,7 +195,6 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
         "get_listing_photos",
         "get_sales_analytics",
         "get_offer_activity",
-        "get_sourcing_roi",
         "run_etsy_audit",
         "get_needs_attention",
         "create_draft_listing",
@@ -211,13 +210,9 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     for forbidden in ("publish", "delist", "push_live", "send_to_marketplace"):
         assert all(forbidden not in name for name in tool_names)
 
-    # Seed box + live listing + sale for read tools
+    # Seed live listing + sale for read tools
     with SessionLocal() as db:
-        box = SourceBox(store="Local Estate", title="Estate Lot A", price=100.0, pieces=2)
-        db.add(box)
-        db.flush()
-
-        live_conv = Conversation(id="conv-live", title="Vintage Brass Teapot", status="active", box_id=box.id)
+        live_conv = Conversation(id="conv-live", title="Vintage Brass Teapot", status="active")
         db.add(live_conv)
         db.flush()
         live_rev = ListingRevision(
@@ -284,10 +279,6 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     offers, err = _call_tool(client, "get_offer_activity", {"limit": 10})
     assert not err
     assert "summary" in offers and "recent_offers" in offers
-
-    sourcing, err = _call_tool(client, "get_sourcing_roi", {})
-    assert not err
-    assert sourcing["box_count"] == 1
 
     etsy, err = _call_tool(client, "run_etsy_audit", {})
     assert not err
@@ -730,7 +721,7 @@ def test_hosted_today_concurrent_mutations_stay_seller_scoped(cloud, signing_key
 READ_TOOLS = {
     "review_draft_photos",
     "search_inventory", "get_listing", "get_listing_photos", "get_sales_analytics", "get_offer_activity",
-    "get_sourcing_roi", "run_etsy_audit", "get_needs_attention", "get_import_matches", "get_action_status",
+    "run_etsy_audit", "get_needs_attention", "get_import_matches", "get_action_status",
     "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary",
 }
 READ_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "read"}
@@ -880,7 +871,7 @@ def test_mcp_token_created_with_chosen_permissions():
     assert created.status_code == 201
     bearer = {"Authorization": f"Bearer {created.json()['token']}"}
     assert _tool_names(client, bearer) == {
-        "get_sales_analytics", "get_offer_activity", "get_sourcing_roi", "run_etsy_audit",
+        "get_sales_analytics", "get_offer_activity", "run_etsy_audit",
         "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary", "send_feedback",
     }
     listed = client.get("/api/settings/mcp-tokens").json()["tokens"][0]

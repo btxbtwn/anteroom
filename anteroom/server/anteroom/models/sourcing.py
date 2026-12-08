@@ -11,9 +11,12 @@ from anteroom.models.ownership import SellerOwned
 
 
 class SourceBox(SellerOwned, Base):
-    """A wholesale box the seller bought. Listings point at it through
-    ``Conversation.box_id``, so what the box sold for can be set against what
-    it cost."""
+    """Retired wholesale box table (#2681).
+
+    Data was migrated into label-linked ``business_expenses`` rows in revision
+    ``c9d4e2a8f1b0``. Kept in SQLAlchemy metadata solely until the follow-up
+    ``CONTRACT_AFTER`` release drops ``conversations.box_id`` and ``source_boxes``.
+    """
 
     __tablename__ = "source_boxes"
     __table_args__ = (
@@ -38,15 +41,3 @@ class SourceBox(SellerOwned, Base):
     estimate_per_piece: Mapped[float | None] = mapped_column(Float, nullable=True)
     bought_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, nullable=True)
-
-    @property
-    def landed(self) -> float:
-        """What the box cost, delivered."""
-        return (self.price or 0.0) + (self.shipping or 0.0)
-
-    @property
-    def sellable(self) -> int | None:
-        """Pieces worth listing, once the piece count is known."""
-        if not self.pieces:
-            return None
-        return max(0, self.pieces - (self.unsellable or 0))

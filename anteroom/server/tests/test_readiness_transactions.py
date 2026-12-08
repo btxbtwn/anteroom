@@ -19,7 +19,7 @@ def test_partial_history_identifies_completed_prefix(status):
 @pytest.mark.parametrize('commit', [False, True])
 def test_deferred_fill_only_after_outer_commit(workspace, monkeypatch, commit):  # noqa: F811
     db, _client = workspace
-    _, _, coat = seed(db)
+    _, coat = seed(db)
     calls = []
     monkeypatch.setattr('anteroom.services.native_field_fill.category_saved', lambda *args: calls.append(args))
     listing_persistence.save_revision(db, coat.id, {'title': 'Changed'}, 'user_form', commit=False)
@@ -35,7 +35,7 @@ def test_deferred_fill_only_after_outer_commit(workspace, monkeypatch, commit): 
 
 def test_rolled_back_savepoint_does_not_queue_fill(workspace, monkeypatch):  # noqa: F811
     db, _client = workspace
-    _, _, coat = seed(db)
+    _, coat = seed(db)
     calls = []
     monkeypatch.setattr('anteroom.services.native_field_fill.category_saved', lambda *args: calls.append(args))
     nested = db.begin_nested()

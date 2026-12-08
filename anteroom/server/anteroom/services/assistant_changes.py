@@ -7,13 +7,12 @@ the reply as a proposal showing each value before and after, and written only
 when the seller presses Apply.
 
 A proposal can set a listing's asking price, cost, title, description, brand,
-size, SKU, labels and box. What the seller reviews is what saving would really
+size, SKU and labels. What the seller reviews is what saving would really
 do: a new size reaches every marketplace form and the title, so each of those
 is shown. It cannot send, list, delist or publish anything.
 """
 
 from __future__ import annotations
-from typing import cast
 
 import copy
 import json
@@ -23,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
-from anteroom.models.sourcing import SourceBox
 from anteroom.services.sku_guard import typed_verbatim
 
 CHANGES_FENCE = "```changes"
@@ -31,7 +29,7 @@ CHANGES_FENCE = "```changes"
 MAX_CHANGES = 300
 # What a proposal may set, by the names the brief's listing rows use.
 TEXT_FIELDS = {"title": 200, "description": 10_000, "brand": 120, "size": 40, "sku": 120}
-FIELDS = ("asking", "cost", *TEXT_FIELDS, "labels", "box")
+FIELDS = ("asking", "cost", *TEXT_FIELDS, "labels")
 # What of a listing the seller reviews, in the order shown. Each marketplace's size follows `size`.
 SHOWN = ("asking", "cost", "title", "description", "brand", "size", "sku", "labels")
 MAX_LABELS = 30
@@ -99,7 +97,6 @@ def propose(db: Session, block: str, question: str) -> dict[str, Any] | None:
         .filter(Listing.conversation_id.in_(wanted))
         .all()
     }
-    boxes = {box.id: box for box in db.query(SourceBox).all()}
     items = []
     for listing_id, values in wanted.items():
         conv = conversations.get(listing_id)
@@ -111,7 +108,7 @@ def propose(db: Session, block: str, question: str) -> dict[str, Any] | None:
         if isinstance(listing, dict):
             to_set = {
                 field: value
-                for field in FIELDS if field in values and field != "box"
+                for field in FIELDS if field in values
                 for value in [_wanted(field, values[field])] if value is not None
             }
             # A SKU is the seller's: only one they typed can be proposed.
@@ -120,17 +117,8 @@ def propose(db: Session, block: str, question: str) -> dict[str, Any] | None:
             fields = _differences(listing, saved_as(listing, to_set)) if to_set else []
             if not fields:
                 to_set = {}
-        box_id = str(values.get("box")).strip() if values.get("box") else None
-        if "box" in values and box_id != conv.box_id and (box_id is None or box_id in boxes):
-            to_set["box"] = box_id
-            # The seller reads a box by its name; the id is what gets assigned.
-            fields.append({
-                "field": "box", "old": _box_name(boxes.get(cast(str, conv.box_id))), "new": _box_name(boxes.get(cast(str, box_id))),
-            })
         if fields:
-            item = {"listing_id": listing_id, "title": conv.title or "Untitled", "set": to_set, "fields": fields}
-            if any(field != "box" for field in to_set):
-                item["revision_id"] = revision_id
+            item = {"listing_id": listing_id, "title": conv.title or "Untitled", "set": to_set, "fields": fields, "revision_id": revision_id}
             items.append(item)
         if len(items) == MAX_CHANGES:
             break
@@ -157,14 +145,14 @@ def saved_as(listing: dict, to_set: dict[str, Any]) -> dict:
 
 
 def apply_fields(listing: dict, to_set: dict[str, Any]) -> dict:
-    """A copy of ``listing`` with a proposal's listing values set. The box is not part of a listing."""
+    """A copy of ``listing`` with a proposal's listing values set."""
     from anteroom.services.price_drop import apply_price_to_listing
 
     updated = copy.deepcopy(listing)
     for field, value in to_set.items():
         if field == "asking":
             updated = apply_price_to_listing(updated, value)
-        elif field != "box":
+        else:
             updated[field] = value
     return updated
 
@@ -253,9 +241,3 @@ def _current(field: str, listing: dict) -> Any:
         labels = listing.get("labels")
         return [str(label) for label in labels] if isinstance(labels, list) else []
     return str(listing.get(field) or "").strip()
-
-
-def _box_name(box: SourceBox | None) -> str | None:
-    if box is None:
-        return None
-    return " · ".join(part for part in (box.store, box.title) if part) or "Untitled box"

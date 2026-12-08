@@ -638,18 +638,6 @@
       "Conversation": {
         "description": "One listing with the seller's notes.",
         "properties": {
-          "box_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The wholesale box this item came out of.",
-            "title": "Box Id"
-          },
           "cover_photo_url": {
             "anyOf": [
               {
@@ -1009,7 +997,7 @@
       },
       "ConversationInput": {
         "additionalProperties": false,
-        "description": "A new listing, or the fields of one to change. A field left out stays as it is;\na null ``box_id`` takes the listing out of its box, and a null ``stock_location_id``\nleaves the item with no stock location.",
+        "description": "A new listing, or the fields of one to change. A field left out stays as it is;\na null ``stock_location_id`` leaves the item with no stock location.",
         "properties": {
           "box_id": {
             "anyOf": [
@@ -1079,18 +1067,6 @@
       "ConversationSummary": {
         "description": "One inventory row. The sidebar polls the whole inventory, so the seller's\nnotes stay out: they are most of the payload and only the open listing reads them.",
         "properties": {
-          "box_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The wholesale box this item came out of.",
-            "title": "Box Id"
-          },
           "cover_photo_url": {
             "anyOf": [
               {

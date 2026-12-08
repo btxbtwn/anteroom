@@ -90,16 +90,9 @@ final class AnteroomAPI: Sendable {
     }
 
     /// An untitled draft, like the web's New listing; generation names it.
-    /// Bulk listing passes each item's Item Details notes and its box.
-    func createListing(notes: String? = nil, boxID: String? = nil) async throws -> ConversationSummary {
-        try await decode(request("POST", "api/conversations", json: ConversationInput(notes: notes, boxID: boxID)))
-    }
-
-    /// The boxes the seller bought stock in, newest first as the server orders them.
-    func boxes() async throws -> [SourceBox] {
-        struct Page: Decodable { let boxes: [SourceBox] }
-        let page: Page = try await decode(request("GET", "api/boxes"))
-        return page.boxes
+    /// Bulk listing passes each item's Item Details notes.
+    func createListing(notes: String? = nil) async throws -> ConversationSummary {
+        try await decode(request("POST", "api/conversations", json: ConversationInput(notes: notes)))
     }
 
     /// The places the seller keeps stock (GET /api/stock-locations).

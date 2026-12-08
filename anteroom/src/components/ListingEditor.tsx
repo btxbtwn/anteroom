@@ -19,7 +19,6 @@ import { EbayVariationsEditor, normalizeVariations, variationTotal } from "./Eba
 import { MarketplaceMedia } from "./MarketplaceMedia";
 import { MEDIA_MARKETPLACES } from "../marketplaceMedia";
 import { ItemDetails } from "./ItemDetails";
-import { BOXES_QUERY_KEY } from "./boxPurchases";
 import { parseNotes as parseItemNotes } from "./itemDetailsData";
 import { splitLabels } from "./itemLabels";
 import { formatPoolAmount, LABEL_COSTS_QUERY_KEY, resolveItemLabelCost } from "./labelCosts";
@@ -702,11 +701,6 @@ export function StructuredEditor({
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
     enabled: showsCost,
   });
-  const { data: boxData } = useQuery({
-    queryKey: BOXES_QUERY_KEY,
-    queryFn: api.boxes.list,
-    enabled: showsCost,
-  });
   const { data: savedDefaults } = useQuery({
     queryKey: ["settings-listing-defaults"],
     queryFn: api.settings.listingDefaults,
@@ -838,9 +832,8 @@ export function StructuredEditor({
   const itemCostInfo = React.useMemo(() => {
     if (!showsCost) return null;
     const noteLabels = splitLabels(parseItemNotes(itemConv?.notes ?? null).vendooLabels);
-    const box = (boxData?.boxes ?? []).find((row) => row.id === itemConv?.box_id);
-    return resolveItemLabelCost(noteLabels, formFieldText(local["cost"]), box?.cost_per_piece, labelCostData?.pools ?? []);
-  }, [showsCost, itemConv?.notes, itemConv?.box_id, boxData?.boxes, labelCostData?.pools, local]);
+    return resolveItemLabelCost(noteLabels, formFieldText(local["cost"]), labelCostData?.pools ?? []);
+  }, [showsCost, itemConv?.notes, labelCostData?.pools, local]);
 
   const fieldDefault = (field: EditorField) => {
     if (!field.saveAsDefault || field.locked) return null;

@@ -25,7 +25,7 @@ _CACHE_SIZE = 16
 # What the snapshot is built from. Writes to anything else (jobs, logs,
 # assistant threads) leave the copy alone.
 WATCHED_TABLES = frozenset({
-    "conversations", "messages", "listings", "listing_revisions", "source_boxes", "ad_spend",
+    "conversations", "messages", "listings", "listing_revisions", "ad_spend",
     "sale_events", "sale_snapshots", "business_expenses", "marketplace_sales",
 })
 

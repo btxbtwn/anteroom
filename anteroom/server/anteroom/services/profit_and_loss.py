@@ -5,10 +5,8 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from anteroom.models.sourcing import SourceBox
 from anteroom.services import sales_ledger
 from anteroom.services.business_expenses import entries, round_cents
 
@@ -80,13 +78,6 @@ def report(db: Session, start: date, end: date, mode: AccountingMode,
         else:
             totals[expense.currency]
             operating[expense.currency][expense.category] += expense.amount_cents
-    if mode == "cash":
-        boxes = db.scalars(select(SourceBox).where(
-            SourceBox.bought_at >= lower.replace(tzinfo=None),
-            SourceBox.bought_at < upper.replace(tzinfo=None),
-        ))
-        for box in boxes:
-            totals["USD"][inventory_label] += round_cents((Decimal(str(box.price)) + Decimal(str(box.shipping))) * 100)
     result: list[CurrencyReport] = []
     for currency, amounts in sorted(totals.items()):
         net = amounts["Gross Sales"] + amounts["Collected Shipping"] - amounts["Refunds"]

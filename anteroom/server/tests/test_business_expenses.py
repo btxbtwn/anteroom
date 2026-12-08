@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.marketplace_sale import MarketplaceSale
-from anteroom.models.sourcing import SourceBox
 from anteroom.routes.business_expenses import router
 from anteroom.services.account_deletion import seller_tables
 from anteroom.services.account_import import imported_tables
@@ -180,14 +179,11 @@ def test_import_recognizes_legacy_mileage_key(expenses, edited):
     assert len(client.get(ROOT, params=PERIOD).json()) == 1
 
 
-def test_cash_expenses_and_landed_box_costs(expenses):
-    client, engine = expenses
+def test_cash_expenses_and_inventory_purchases(expenses):
+    client, _engine = expenses
     assert client.post(ROOT, json=EXPENSE).status_code == 201
     assert client.post(ROOT, json={**EXPENSE, "amount_cents": 700, "category": "inventory_purchases"}).status_code == 201
     assert client.post(ROOT, json={**EXPENSE, "amount_cents": 900, "currency": "CAD"}).status_code == 201
-    with Session(engine) as db:
-        db.add(SourceBox(store="Store", title="Box", price=16, shipping=4, bought_at=datetime(2026, 1, 12)))
-        db.commit()
 
     def profit(mode):
         response = client.get(f"{ROOT}/profit-and-loss", params={**PERIOD, "mode": mode})
@@ -195,8 +191,8 @@ def test_cash_expenses_and_landed_box_costs(expenses):
         return {row["currency"]: row["lines"][-1]["amount_cents"] for row in response.json()}
 
     assert profit("accrual") == {"CAD": -900, "USD": -1200}
-    assert profit("cash") == {"CAD": -900, "USD": -3900}
-    assert "cash,USD,Net Profit,-39.00" in client.get(f"{ROOT}/profit-and-loss.csv", params={**PERIOD, "mode": "cash"}).text
+    assert profit("cash") == {"CAD": -900, "USD": -1900}
+    assert "cash,USD,Net Profit,-19.00" in client.get(f"{ROOT}/profit-and-loss.csv", params={**PERIOD, "mode": "cash"}).text
 
 
 def test_report_uses_sale_proceeds_refunds_and_accrual_cogs(expenses):

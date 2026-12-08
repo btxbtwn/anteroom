@@ -1,0 +1,2 @@
+- Bulk listing now opens a full label history dropdown when you click the **Labels** field (showing recent, item, expense-linked, and colored labels) and notes when a chosen label automatically calculates Cost of goods.
+- Retired the legacy **Box** field and **Analytics → Boxes** tab in favor of label-linked inventory purchase expenses, automatically migrating any existing bought boxes into inventory purchase expenses and item labels without double-counting Cash P&L.

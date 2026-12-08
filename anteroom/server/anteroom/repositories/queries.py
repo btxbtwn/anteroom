@@ -102,9 +102,9 @@ class ConversationRepo:
         self.db = db
 
     def create(
-        self, title: str | None = None, notes: str | None = None, box_id: str | None = None,
+        self, title: str | None = None, notes: str | None = None,
     ) -> Conversation:
-        conv = Conversation(title=title, notes=notes, box_id=box_id or None)
+        conv = Conversation(title=title, notes=notes)
         self.db.add(conv)
         self.db.commit()
         self.db.refresh(conv)
