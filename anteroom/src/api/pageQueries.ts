@@ -2,6 +2,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { api } from "./client";
 import { browserTimeZone } from "./home";
 import { MAX_BACKGROUND_CONCURRENT, runInBackgroundContext } from "./requestScheduler";
+import type { AnalyticsRange } from "./types";
 
 /**
  * The first reads of each sidebar page. Pages read through these definitions
@@ -95,6 +96,19 @@ export function salesOverviewQuery(start: string | null, end: string, marketplac
   };
 }
 
+export function inventoryAnalyticsQuery(
+  range: AnalyticsRange = "12m",
+  custom?: { start: string; end: string },
+  timezone = browserTimeZone(),
+) {
+  const isCustom = range === "custom";
+  return {
+    queryKey: ["analytics", range, isCustom ? (custom?.start ?? null) : null, isCustom ? (custom?.end ?? null) : null, timezone] as const,
+    queryFn: () => api.analytics.get(range, isCustom && custom ? custom : undefined, timezone),
+    gcTime: KEEP_MS,
+  };
+}
+
 export const settingsUiQuery = { queryKey: ["settings-ui"] as const, queryFn: api.settings.ui, gcTime: KEEP_MS };
 
 type Runtime = { views: ReadonlySet<string>; features: ReadonlySet<string> };
@@ -123,6 +137,7 @@ export async function prefetchPageReads(client: QueryClient, runtime: Runtime, n
   if (runtime.views.has("analytics")) {
     tasks.push(() => prefetch(salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest", timezone }, 1)));
     tasks.push(() => prefetch(salesOverviewQuery(localSales.start, localSales.end, "all", timezone)));
+    tasks.push(() => prefetch(inventoryAnalyticsQuery("12m", undefined, timezone)));
   }
   if (runtime.views.has("automations")) {
     tasks.push(

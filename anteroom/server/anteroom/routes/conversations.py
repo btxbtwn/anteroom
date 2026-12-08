@@ -70,16 +70,19 @@ def list_conversations(db: Session = Depends(get_db)):
     facets = inventory_facets.listing_facets(repo.db)
     revisions = repo.current_revision_ids()
     conversations = repo.list_all()
-    unsent = unsent_edits(db, conversations, revisions, commit_backfill=True)
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
-    direct = MarketplaceListingRepo(db).summaries()
-    from anteroom.services.item_status import sold_units
+    direct, live_revs = MarketplaceListingRepo(db).summaries_and_live_revisions()
+    unsent = unsent_edits(db, conversations, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
+    from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
+    from anteroom.services.sales_records import missing_from_paid_lines
 
-    sold = sold_units(db, conversations)
-    from anteroom.services.sales_records import missing_by_conversation
-
-    missing = missing_by_conversation(db)
+    analytics = read_analytics_inputs(db)
+    with_sales = set(analytics.sales)
+    sold = {conv_id: st for conv_id, st in analytics.statuses.items() if conv_id in with_sales}
+    financials_cache: dict[str, tuple[dict | None, bool]] = {}
+    analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
+    missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
     from anteroom.services.price_consistency import DriftReader
 
     drift = DriftReader(db)

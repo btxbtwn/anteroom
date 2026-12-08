@@ -39,14 +39,27 @@ def missing_from_records(records: list[dict]) -> dict[str, list[str]]:
     return result
 
 
-def missing_from_paid_lines(paid: list, analytics_rows: list[AnalyticsItem]) -> dict[str, list[str]]:
+def missing_from_paid_lines(
+    paid: list,
+    analytics_rows: list[AnalyticsItem],
+    *,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
+) -> dict[str, list[str]]:
     """``missing_from_records`` from the paid lines the analytics inputs already hold (``AnalyticsInputs.paid``).
 
     It reads only paid lines linked to an item, so the rest of the ledger and
     the item titles need not be read again. In ledger order, as ``records``.
     """
     lines = [(line, None) for line in sorted(paid, key=lambda line: (line.received_at, line.id))]
-    return missing_from_records(records_from_lines(lines, analytics_rows))
+    return missing_from_records(
+        records_from_lines(
+            lines,
+            analytics_rows,
+            financials_cache=financials_cache,
+            include_edit_basis=False,
+            include_totals=False,
+        )
+    )
 
 
 def _amount(value) -> str | None:
@@ -80,7 +93,8 @@ def incomplete_from(ledger: list[dict]) -> list[dict]:
 
 
 def records(db: Session, conversation_id: str | None = None, analytics_rows: list[AnalyticsItem] | None = None,
-            *, release: bool = False) -> list[dict]:
+            *, release: bool = False, include_edit_basis: bool = True,
+            out_sales_by_id: dict[str, MarketplaceSale] | None = None) -> list[dict]:
     """Every line on the sales ledger. Vendoo's sales are read from the ledger too, where they were kept once."""
     from anteroom.services.vendoo_sales_archive import ensure_archived
 
@@ -95,10 +109,17 @@ def records(db: Session, conversation_id: str | None = None, analytics_rows: lis
         from anteroom.database import end_read
 
         end_read(db, keep=[*(inputs.paid if inputs is not None else ()), *(line for line, _title in lines)])
+    financials_cache: dict[str, tuple[dict | None, bool]] = {}
     if inputs is not None:
-        analytics_rows = rows_from_inputs(inputs)
+        analytics_rows = rows_from_inputs(inputs, financials_cache=financials_cache)
     assert analytics_rows is not None
-    return records_from_lines(lines, analytics_rows)
+    return records_from_lines(
+        lines,
+        analytics_rows,
+        financials_cache=financials_cache,
+        include_edit_basis=include_edit_basis,
+        out_sales_by_id=out_sales_by_id,
+    )
 
 
 def read_report_inputs(db: Session, conversation_id: str | None = None) -> tuple[AnalyticsInputs, list]:
@@ -126,7 +147,15 @@ def read_sale_lines(db: Session, conversation_id: str | None = None) -> list:
     return query.order_by(MarketplaceSale.received_at, MarketplaceSale.id).all()
 
 
-def records_from_lines(lines: list, analytics_rows: list[AnalyticsItem]) -> list[dict]:
+def records_from_lines(
+    lines: list,
+    analytics_rows: list[AnalyticsItem],
+    *,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
+    include_edit_basis: bool = True,
+    include_totals: bool = True,
+    out_sales_by_id: dict[str, MarketplaceSale] | None = None,
+) -> list[dict]:
     """Build the ledger view from materialized rows, without holding its session."""
     sold = [row for row in analytics_rows if row.status == "sold" and row.sale_id]
     costs = {row.sale_id: _amount(row.cost) for row in sold}
@@ -145,7 +174,15 @@ def records_from_lines(lines: list, analytics_rows: list[AnalyticsItem]) -> list
         if line.id in repeated or (line.conversation_id in sold_items and line.order_status in PAID_STATUSES
                                    and not line.is_order_backed and line.id not in counted):
             continue
-        record = sales_ledger.sale_out(line, title)
+        if out_sales_by_id is not None and line.id is not None:
+            out_sales_by_id[line.id] = line
+        record = sales_ledger.sale_out(
+            line,
+            title,
+            financials_cache=financials_cache,
+            include_edit_basis=include_edit_basis,
+            include_totals=include_totals,
+        )
         data = record["financials"]
         raw = line.financials if isinstance(line.financials, dict) else {}
         # A sale without its own item cost uses the item's Cost of Goods, as Analytics counts it.
@@ -155,7 +192,8 @@ def records_from_lines(lines: list, analytics_rows: list[AnalyticsItem]) -> list
                 and (data["item_cost"] is None
                      or raw.get("source") == "vendoo" and Decimal(effective_cost) != Decimal(data["item_cost"])):
             data["item_cost"] = effective_cost
-            record["net_revenue"], record["profit"] = sales_ledger.totals(data, record["financials_stale"])
+            if include_totals:
+                record["net_revenue"], record["profit"] = sales_ledger.totals(data, record["financials_stale"])
         record["financials_source"] = raw.get("source")
         record["missing_sale_data"] = missing_fields(record, effective_cost if not record["financials_stale"] else None)
         rows.append(record)

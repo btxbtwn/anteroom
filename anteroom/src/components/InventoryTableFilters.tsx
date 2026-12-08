@@ -1,4 +1,5 @@
 /** The inventory table's filter menu: marketplaces, Needs action, labels and guardrail flags. */
+import { memo, useMemo, useState } from "react";
 import { ListFilterIcon, XIcon } from "lucide-react";
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 import { cn } from "../lib/utils";
@@ -56,7 +57,7 @@ export function tableFilterCount(filters: TableFilters): number {
     + Number(filters.missingSku);
 }
 
-export function InventoryTableFilters({
+export const InventoryTableFilters = memo(function InventoryTableFilters({
   listings,
   allListings = listings,
   preferredMarketplaces = [],
@@ -78,82 +79,99 @@ export function InventoryTableFilters({
   warnMissingSku: boolean;
   onChange: (next: TableFilters) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const chosen = tableFilterCount(filters);
-  const labels = labelOptions(listings);
-  const counts = labelCounts(listings);
-  const listedMarkets = marketplaceOptions(allListings, preferredMarketplaces, false);
-  const notListedMarkets = marketplaceOptions(allListings, preferredMarketplaces, true);
-  const listedMarketCounts = marketplaceCounts(listings);
-  const notListedMarketCounts = notListedOnCounts(listings, notListedMarkets);
+  const menuData = useMemo(() => {
+    if (!open) return null;
+    const notListedMarkets = marketplaceOptions(allListings, preferredMarketplaces, true);
+    return {
+      labels: labelOptions(listings),
+      counts: labelCounts(listings),
+      listedMarkets: marketplaceOptions(allListings, preferredMarketplaces, false),
+      notListedMarkets,
+      listedMarketCounts: marketplaceCounts(listings),
+      notListedMarketCounts: notListedOnCounts(listings, notListedMarkets),
+      favorites: favoriteCount(listings),
+      notListed: notListedCount(listings),
+      needsAction: needsActionCount(listings),
+      inactive: inactiveCount(listings),
+      priceDrift: priceDriftCount(listings),
+      missingSku: missingSkuCount(listings),
+    };
+  }, [open, listings, allListings, preferredMarketplaces]);
   // The label helpers take whole sidebar filters; the table keeps only its part.
   const asFilters = { ...filters } as ListingFilters;
   return (
-    <Menu>
+    <Menu open={open} onOpenChange={setOpen}>
       <MenuTrigger render={<Button variant="outline" size="sm" />} aria-label={chosen ? `Filters, ${chosen} on` : "Filters"}>
         <ListFilterIcon />
         Filters
         {chosen ? <span className="text-xs text-muted-foreground tabular-nums">{chosen}</span> : null}
       </MenuTrigger>
       <MenuPopup align="start" className="max-h-[min(70vh,32rem)] min-w-60" aria-label="Filter inventory">
-        <FilterRow checked={filters.favorites} count={favoriteCount(listings)} label="Favorites" title="Listings you starred"
-          glyph={<FavoriteStar on className="size-3.5 shrink-0 text-muted-foreground" />}
-          onSelect={() => onChange({ ...filters, favorites: !filters.favorites })} />
-        <MenuSeparator />
-        <MarketplaceFilterGroups
-          filters={filters}
-          marketplaces={listedMarkets}
-          marketplaceCounts={listedMarketCounts}
-          notListedMarketplaces={notListedMarkets}
-          notListedMarketplaceCounts={notListedMarketCounts}
-          notListedCount={notListedCount(listings)}
-          onChange={onChange}
-        />
-        <MenuSeparator />
-        <MenuGroup>
-          <MenuGroupLabel>Warnings</MenuGroupLabel>
-          <FilterRow checked={filters.needsAction} count={needsActionCount(listings)} glyph={<Dot tone="destructive" />} label="Needs action"
-            title="Listings that failed to list or update on a marketplace"
-            onSelect={() => onChange({ ...filters, needsAction: !filters.needsAction })} />
-          <FilterRow checked={filters.inactive} count={inactiveCount(listings)} glyph={<Dot />} label="Inactive"
-            title="Still on a marketplace but not for sale there"
-            onSelect={() => onChange({ ...filters, inactive: !filters.inactive })} />
-          {pricingRulesOn || filters.priceDrift ? (
-            <FilterRow checked={filters.priceDrift} count={priceDriftCount(listings)} glyph={<Dot tone="warning" />} label="Price inconsistency"
-              title="Marketplace prices that differ from your pricing rules"
-              onSelect={() => onChange({ ...filters, priceDrift: !filters.priceDrift })} />
-          ) : null}
-          {warnMissingSku || filters.missingSku ? (
-            <FilterRow checked={filters.missingSku} count={missingSkuCount(listings)} glyph={<Dot tone="warning" />} label="Missing SKU"
-              onSelect={() => onChange({ ...filters, missingSku: !filters.missingSku })} />
-          ) : null}
-        </MenuGroup>
-        {labels.length ? (
+        {menuData ? (
           <>
+            <FilterRow checked={filters.favorites} count={menuData.favorites} label="Favorites" title="Listings you starred"
+              glyph={<FavoriteStar on className="size-3.5 shrink-0 text-muted-foreground" />}
+              onSelect={() => onChange({ ...filters, favorites: !filters.favorites })} />
+            <MenuSeparator />
+            <MarketplaceFilterGroups
+              filters={filters}
+              marketplaces={menuData.listedMarkets}
+              marketplaceCounts={menuData.listedMarketCounts}
+              notListedMarketplaces={menuData.notListedMarkets}
+              notListedMarketplaceCounts={menuData.notListedMarketCounts}
+              notListedCount={menuData.notListed}
+              onChange={onChange}
+            />
             <MenuSeparator />
             <MenuGroup>
-              <MenuGroupLabel>Labels · include ✓ or exclude ✗</MenuGroupLabel>
-              {labels.map((label) => {
-                const color = labelColor(labelColors, label);
-                return (
-                  <LabelRow key={label} label={label} count={counts[label.toLowerCase()] || 0}
-                    state={labelFilterState(asFilters, label)}
-                    glyph={color ? <span aria-hidden="true" className={cn("mx-[3px] size-2 shrink-0 rounded-full", labelDotClass(color))} /> : <Dot />}
-                    onSelect={() => {
-                      const next = cycleLabelFilter(asFilters, label);
-                      onChange({ ...filters, labels: next.labels, excludeLabels: next.excludeLabels });
-                    }} />
-                );
-              })}
+              <MenuGroupLabel>Warnings</MenuGroupLabel>
+              <FilterRow checked={filters.needsAction} count={menuData.needsAction} glyph={<Dot tone="destructive" />} label="Needs action"
+                title="Listings that failed to list or update on a marketplace"
+                onSelect={() => onChange({ ...filters, needsAction: !filters.needsAction })} />
+              <FilterRow checked={filters.inactive} count={menuData.inactive} glyph={<Dot />} label="Inactive"
+                title="Still on a marketplace but not for sale there"
+                onSelect={() => onChange({ ...filters, inactive: !filters.inactive })} />
+              {pricingRulesOn || filters.priceDrift ? (
+                <FilterRow checked={filters.priceDrift} count={menuData.priceDrift} glyph={<Dot tone="warning" />} label="Price inconsistency"
+                  title="Marketplace prices that differ from your pricing rules"
+                  onSelect={() => onChange({ ...filters, priceDrift: !filters.priceDrift })} />
+              ) : null}
+              {warnMissingSku || filters.missingSku ? (
+                <FilterRow checked={filters.missingSku} count={menuData.missingSku} glyph={<Dot tone="warning" />} label="Missing SKU"
+                  onSelect={() => onChange({ ...filters, missingSku: !filters.missingSku })} />
+              ) : null}
             </MenuGroup>
-          </>
-        ) : null}
-        {chosen ? (
-          <>
-            <MenuSeparator />
-            <MenuItem onClick={() => onChange(NO_TABLE_FILTERS)}><XIcon />Clear filters</MenuItem>
+            {menuData.labels.length ? (
+              <>
+                <MenuSeparator />
+                <MenuGroup>
+                  <MenuGroupLabel>Labels · include ✓ or exclude ✗</MenuGroupLabel>
+                  {menuData.labels.map((label) => {
+                    const color = labelColor(labelColors, label);
+                    return (
+                      <LabelRow key={label} label={label} count={menuData.counts[label.toLowerCase()] || 0}
+                        state={labelFilterState(asFilters, label)}
+                        glyph={color ? <span aria-hidden="true" className={cn("mx-[3px] size-2 shrink-0 rounded-full", labelDotClass(color))} /> : <Dot />}
+                        onSelect={() => {
+                          const next = cycleLabelFilter(asFilters, label);
+                          onChange({ ...filters, labels: next.labels, excludeLabels: next.excludeLabels });
+                        }} />
+                    );
+                  })}
+                </MenuGroup>
+              </>
+            ) : null}
+            {chosen ? (
+              <>
+                <MenuSeparator />
+                <MenuItem onClick={() => onChange(NO_TABLE_FILTERS)}><XIcon />Clear filters</MenuItem>
+              </>
+            ) : null}
           </>
         ) : null}
       </MenuPopup>
     </Menu>
   );
-}
+});

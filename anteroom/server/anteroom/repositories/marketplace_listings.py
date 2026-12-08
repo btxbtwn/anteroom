@@ -266,12 +266,20 @@ class MarketplaceListingRepo:
         marketplace sent back, the live listing's price when it is known, and
         when Anteroom listed it.
         """
+        grouped, _live_revs = self.summaries_and_live_revisions(conv_ids)
+        return grouped
+
+    def summaries_and_live_revisions(
+        self, conv_ids: str | Collection[str] | None = None,
+    ) -> tuple[dict[str, dict[str, dict]], dict[str, set[str]]]:
+        """``summaries`` plus ``live_revisions`` in one query over ``marketplace_listings``."""
         query = select(MarketplaceListing.conversation_id, MarketplaceListing.marketplace,
                        MarketplaceListing.state, MarketplaceListing.listing_url,
                        MarketplaceListing.error, MarketplaceListing.error_code,
                        MarketplaceListing.error_fields, MarketplaceListing.listed_price,
                        MarketplaceListing.listed_at, MarketplaceListing.listing_id,
-                       MarketplaceListing.inventory_observation).order_by(
+                       MarketplaceListing.inventory_observation,
+                       MarketplaceListing.revision_id).order_by(
                            _active_rank().asc(), MarketplaceListing.updated_at.asc(),
                        )
         if isinstance(conv_ids, str):
@@ -279,8 +287,9 @@ class MarketplaceListingRepo:
         elif conv_ids is not None:
             query = query.where(MarketplaceListing.conversation_id.in_(list(conv_ids)))
         grouped: dict[str, dict[str, dict]] = {}
+        live_revs: dict[str, set[str]] = {}
         for (conversation_id, marketplace, state, url, error, error_code, fields, price, listed_at, listing_id,
-             observation) in self.db.execute(query):
+             observation, revision_id) in self.db.execute(query):
             effective_state = _read_state(marketplace, state, url)
             warning_only = state in LIVE_STATES and error_code in NON_FAILURE_WARNING_CODES
             record = grouped.setdefault(conversation_id, {})[marketplace] = {
@@ -295,7 +304,11 @@ class MarketplaceListingRepo:
             if state in LIVE_STATES and observed_inactive(observation, listing_id):
                 # Only set when true: the contract's default is False.
                 record["inactive"] = True
-        return grouped
+            if state in LIVE_STATES and (marketplace != "depop" or state != "published" or (url is not None and url != "")):
+                revisions = live_revs.setdefault(conversation_id, set())
+                if revision_id:
+                    revisions.add(revision_id)
+        return grouped, live_revs
 
     def live_revisions(self, conv_id: str | None = None) -> dict[str, set[str]]:
         """The revisions each item's live direct listings were last written from.
