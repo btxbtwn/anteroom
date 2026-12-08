@@ -416,4 +416,26 @@ describe("listing photo uploads from chat", () => {
     expect(assistantMarkdown()[0]).toContain("Already streamed words for the second listing");
   });
 
+  it("offers an inline Open AI Settings action when generation fails due to a missing AI provider", async () => {
+    const onOpenProviders = vi.fn();
+    patchLive("listing-a", {
+      streaming: false,
+      streamText: "Error: No listing AI provider is configured. Add an API key in Settings.",
+      streamDisplayText: "Error: No listing AI provider is configured. Add an API key in Settings.",
+    });
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        <ChatPanel convId="listing-a" onOpenProviders={onOpenProviders} />
+      </QueryClientProvider>,
+    ));
+    const btn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.includes("Open AI Settings"),
+    );
+    expect(btn).toBeDefined();
+    expect(container.textContent).not.toContain("stuck probe");
+    expect(container.textContent).not.toContain("model refusal");
+    await act(async () => { btn?.click(); });
+    expect(onOpenProviders).toHaveBeenCalledOnce();
+  });
+
 });

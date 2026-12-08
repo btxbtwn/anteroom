@@ -1,98 +1,116 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { HostedSetupChecklistView, SetupChecklist } from "./SetupChecklist";
+import { ChromeBridgeContextProvider, type ChromeBridge } from "../app/chromeBridge";
+import { GettingStartedCardView, HostedSetupChecklist } from "./SetupChecklist";
 
-vi.mock("./ConnectChromeButton", () => ({ ConnectChromeButton: () => <button>Connect Chrome</button> }));
-vi.mock("./ExtensionLoadPath", () => ({ ExtensionLoadPath: () => null }));
+const noop = vi.fn();
 
-describe("setup without Chrome", () => {
-  it("explains the optional extension while allowing a configured seller to create", () => {
-    const html = renderToStaticMarkup(<SetupChecklist providerConfigured chromeAvailable={false}
-      extensionConnected={false} onOpenSettings={() => {}} onCreate={() => {}} />);
-    expect(html).toContain("Create and generate listings without Chrome");
-    expect(html).toContain("Optional: connect desktop Chrome");
-    expect(html).toContain("eBay and Etsy use connected accounts");
-    expect(html).not.toContain("Vinted");
-    expect(html).not.toContain("Sellwild");
-    expect(html).not.toMatch(/<button[^>]* disabled=""[^>]*>Create a listing/);
+describe("GettingStartedCardView", () => {
+  it("auto-checks AI ready with a Smart Credits note when managed AI is active", () => {
+    const html = renderToStaticMarkup(
+      <GettingStartedCardView
+        hosted={true}
+        managedAI={true}
+        providerConfigured={false}
+        ebayConnected={false}
+        etsyConnected={false}
+        bridgeConnected={false}
+        chromeMarketplaceConnected={false}
+        inventoryCount={0}
+        onOpenProviders={noop}
+        onOpenConnections={noop}
+        onCreateListing={noop}
+        onImportListings={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(html).toContain("Getting started");
+    expect(html).toContain("1 of 3");
+    expect(html).toContain("Included with your plan (uses Smart Credits).");
+    expect(html).not.toContain("Set up AI");
+    expect(html).toContain("Connect eBay or Etsy");
+    expect(html).toContain("Create a listing");
+    expect(html).toContain("Import existing listings");
+    expect(html).toContain("Dismiss");
+  });
+
+  it("offers Set up AI when neither managed AI nor a local provider is configured", () => {
+    const html = renderToStaticMarkup(
+      <GettingStartedCardView
+        hosted={false}
+        managedAI={false}
+        providerConfigured={false}
+        ebayConnected={false}
+        etsyConnected={false}
+        bridgeConnected={false}
+        chromeMarketplaceConnected={false}
+        inventoryCount={0}
+        onOpenProviders={noop}
+        onOpenConnections={noop}
+        onCreateListing={noop}
+        onImportListings={noop}
+        onStartGuide={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(html).toContain("0 of 3");
+    expect(html).toContain("Set up AI");
+    expect(html).toContain("Setup guide");
+  });
+
+  it("reports 3 of 3 when AI, a marketplace, and inventory are all ready", () => {
+    const html = renderToStaticMarkup(
+      <GettingStartedCardView
+        hosted={true}
+        managedAI={true}
+        providerConfigured={true}
+        ebayConnected={true}
+        etsyConnected={false}
+        bridgeConnected={true}
+        chromeMarketplaceConnected={true}
+        inventoryCount={4}
+        onOpenProviders={noop}
+        onOpenConnections={noop}
+        onCreateListing={noop}
+        onImportListings={noop}
+        onDismiss={noop}
+      />,
+    );
+    expect(html).toContain("3 of 3");
+    expect(html).toContain("eBay and Chrome marketplaces connected.");
+    expect(html).toContain("4 listings in your inventory.");
   });
 });
 
-describe("hosted first-run checklist", () => {
-  it("omits the AI key step when managed AI is enabled and shows Connections + Chrome Bridge guidance", () => {
+describe("HostedSetupChecklist", () => {
+  it("reflects live Chrome Bridge connection state instead of hardcoding false", () => {
+    const client = new QueryClient();
+    client.setQueryData(["direct-connections"], { accounts: { ebay: { connected: false }, etsy: { connected: false } } });
+    const bridge: ChromeBridge = {
+      connection: { ok: true, state: "connected", extensionVersion: "0.3.1" },
+      notice: { button: "Chrome connected", message: ["Connected to desktop Chrome."] },
+      connected: true,
+      pending: false,
+      outdated: false,
+      busy: false,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
     const html = renderToStaticMarkup(
-      <HostedSetupChecklistView
-        managedAI
-        providerConfigured
-        ebayConnected={false}
-        etsyConnected={false}
-        onOpenProviders={() => {}}
-        onOpenConnections={() => {}}
-        onCreate={() => {}}
-      />,
+      <QueryClientProvider client={client}>
+        <ChromeBridgeContextProvider value={bridge}>
+          <HostedSetupChecklist
+            managedAI={true}
+            providerConfigured={true}
+            onOpenProviders={noop}
+            onOpenConnections={noop}
+            onCreate={noop}
+          />
+        </ChromeBridgeContextProvider>
+      </QueryClientProvider>,
     );
-    expect(html).not.toContain("Open AI settings");
-    expect(html).toContain("Connect eBay or Etsy in Settings.");
-    expect(html).toContain("Open Connections");
-    expect(html).toContain("Optional: connect Chrome with Anteroom Bridge");
-    expect(html).toContain("Create a listing");
-    expect(html).not.toContain("ChatGPT");
-    expect(html).not.toContain("MiMo");
-  });
-
-  it("includes the AI provider step when managed AI is off and hides Open Connections once both eBay and Etsy are connected", () => {
-    const html = renderToStaticMarkup(
-      <HostedSetupChecklistView
-        managedAI={false}
-        providerConfigured={false}
-        ebayConnected
-        etsyConnected
-        onOpenProviders={() => {}}
-        onOpenConnections={() => {}}
-        onCreate={() => {}}
-      />,
-    );
-    expect(html).toContain("Add an AI provider key to generate listings.");
-    expect(html).toContain("Open AI settings");
-    expect(html).toContain("eBay and Etsy connected.");
-    expect(html).not.toContain("Open Connections");
-    expect(html).toContain("configure an AI provider key before generating");
-  });
-
-  it("shows loading and retryable error states instead of assuming marketplaces are disconnected", () => {
-    const loadingHtml = renderToStaticMarkup(
-      <HostedSetupChecklistView
-        managedAI
-        providerConfigured
-        connectionsStatus="loading"
-        ebayConnected={false}
-        etsyConnected={false}
-        onOpenProviders={() => {}}
-        onOpenConnections={() => {}}
-        onCreate={() => {}}
-      />,
-    );
-    expect(loadingHtml).toContain("Checking eBay and Etsy connections");
-    expect(loadingHtml).not.toContain("Sign in directly from your browser");
-    expect(loadingHtml).not.toContain("Connect eBay or Etsy in Settings.");
-    expect(loadingHtml).not.toContain("Open Connections");
-
-    const errorHtml = renderToStaticMarkup(
-      <HostedSetupChecklistView
-        managedAI
-        providerConfigured
-        connectionsStatus="error"
-        ebayConnected={false}
-        etsyConnected={false}
-        onOpenProviders={() => {}}
-        onOpenConnections={() => {}}
-        onRetryConnections={() => {}}
-        onCreate={() => {}}
-      />,
-    );
-    expect(errorHtml).toContain("Could not check eBay and Etsy connections.");
-    expect(errorHtml).toContain("Retry");
-    expect(errorHtml).not.toContain("Connect eBay or Etsy in Settings.");
-    expect(errorHtml).not.toContain("Open Connections");
+    expect(html).toContain("Anteroom Bridge connected in Chrome.");
+    expect(html).toContain("Import existing listings");
   });
 });

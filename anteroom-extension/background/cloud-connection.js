@@ -133,6 +133,22 @@
         try { await api.windows.remove(windowId); } catch { /* Already closed. */ }
       }
     }
+    async function notifyCloudSessionSettled(entry, outcome) {
+      if (!entry || !Number.isInteger(entry.tabId) || !api.tabs?.sendMessage) return;
+      try {
+        await api.tabs.sendMessage(
+          Number(entry.tabId),
+          {
+            type: 'cloud.session.settled',
+            marketplace: entry.marketplace,
+            ok: outcome?.ok === true,
+            ...(outcome?.cancelled ? { cancelled: true } : {}),
+            ...(typeof outcome?.error === 'string' ? { error: outcome.error } : {}),
+          },
+          entry.documentId ? { documentId: entry.documentId } : undefined,
+        );
+      } catch { /* Tab may have closed or navigated away. */ }
+    }
     async function clearCloudSessionsForTab(tabId) {
       const pending = await readCloudSessions();
       let changed = false;
@@ -243,7 +259,10 @@
       }
       delete pending[message.requestId];
       await writeCloudSessions(pending);
-      if (message.action === 'cloud_session_deny') return { ok: true };
+      if (message.action === 'cloud_session_deny') {
+        await notifyCloudSessionSettled(entry, { ok: false, cancelled: true });
+        return { ok: true };
+      }
       try {
         const tab = await api.tabs.get(Number(entry.tabId));
         if (!site(tab.url)) throw new Error('Tab moved');
@@ -254,9 +273,15 @@
         );
         if (reply?.current !== true) throw new Error('Account changed');
       } catch {
-        return { ok: false, error: 'The page or account changed. Return to Anteroom Settings and try again.' };
+        const error = 'The page or account changed. Return to Anteroom Settings and try again.';
+        await notifyCloudSessionSettled(entry, { ok: false, error });
+        return { ok: false, error };
       }
-      return () => performCloudUpload({ marketplace: entry.marketplace, uploadToken: entry.uploadToken, ...(entry.sellerRegion ? { sellerRegion: entry.sellerRegion } : {}) });
+      return async () => {
+        const result = await performCloudUpload({ marketplace: entry.marketplace, uploadToken: entry.uploadToken, ...(entry.sellerRegion ? { sellerRegion: entry.sellerRegion } : {}) });
+        await notifyCloudSessionSettled(entry, result);
+        return result;
+      };
     }
     async function handle(message, sender) {
       if (!message || typeof message !== 'object' || message.type !== 'cloud.connection') return undefined;
@@ -305,7 +330,34 @@
           record = null;
           await write(records);
         }
-        if (record?.pending) return status('pending');
+        if (record?.pending) {
+          if (message.action === 'connect') {
+            if (record.pending.documentId === sender.documentId) {
+              if (Number.isInteger(record.pending.windowId) && api.windows?.update) {
+                try {
+                  await api.windows.update(record.pending.windowId, { focused: true });
+                  return status('pending');
+                } catch {
+                  // Window was closed or missing; replace it with a fresh approval popup below.
+                  await closeApproval(record);
+                  delete records[id];
+                  record = null;
+                  await write(records);
+                }
+              } else {
+                return status('pending');
+              }
+            } else {
+              // Different document (page reloaded): close the stale popup and recreate bound to sender.documentId.
+              await closeApproval(record);
+              delete records[id];
+              record = null;
+              await write(records);
+            }
+          } else {
+            return status('pending');
+          }
+        }
         if (message.action === 'status') return status('disconnected');
         const requestId = randomId();
         const pending = { requestId, documentId: sender.documentId, createdAt: now(), email: message.email };
@@ -420,10 +472,16 @@
         if (changed) await write(records);
         const pending = await readCloudSessions();
         let sessionChanged = false;
+        const closedEntries = [];
         for (const [reqId, item] of Object.entries(pending)) {
-          if (item.windowId === windowId) { delete pending[reqId]; sessionChanged = true; }
+          if (item.windowId === windowId) { delete pending[reqId]; closedEntries.push(item); sessionChanged = true; }
         }
-        if (sessionChanged) await writeCloudSessions(pending);
+        if (sessionChanged) {
+          await writeCloudSessions(pending);
+          for (const item of closedEntries) {
+            await notifyCloudSessionSettled(item, { ok: false, cancelled: true });
+          }
+        }
       }),
     };
   }

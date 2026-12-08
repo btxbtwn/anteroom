@@ -39,12 +39,26 @@ describe("chromeNotice", () => {
     expect(chromeNotice(bridge("disconnected"), true).message.join(" ")).toContain("didn’t approve");
   });
 
-  it("points sellers to Chrome Web Store when the Bridge is missing", () => {
-    const notice = chromeNotice(bridge("unavailable", [], false), true);
-    expect(notice.button).toBe("Connect Anteroom Extension");
+  it("points sellers to Chrome Web Store when the Bridge is missing and mentions Chrome profiles", () => {
+    const notice = chromeNotice(bridge("unavailable", [], false), true, "Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36");
+    expect(notice.button).toBe("Connect Anteroom Bridge");
     expect(notice.message.join(" ")).toContain("isn’t answering");
+    expect(notice.message.join(" ")).toContain("Chrome profile");
     expect(notice.message.join(" ")).toContain("Chrome Web Store");
     expect(notice.message.join(" ")).not.toMatch(/ZIP|chrome:\/\/extensions|managed|Open Anteroom on your computer/);
     expect(notice.action).toEqual({ label: "Install from Chrome Web Store", href: CHROME_WEB_STORE_URL });
+  });
+
+  it("guides Safari, Firefox, and mobile browsers to open desktop Google Chrome instead of saying Bridge isn't answering", () => {
+    for (const ua of [
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:131.0) Gecko/20100101 Firefox/131.0",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1",
+    ]) {
+      const notice = chromeNotice(bridge("unavailable", [], false), false, ua);
+      expect(notice.message.join(" ")).toContain("Open myanteroom.com in desktop Google Chrome to connect Poshmark, Mercari, and Depop.");
+      expect(notice.message.join(" ")).not.toContain("isn’t answering");
+      expect(notice.action).toBeUndefined();
+    }
   });
 });

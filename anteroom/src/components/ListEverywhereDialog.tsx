@@ -16,6 +16,8 @@ export interface ListChoice {
   selectable: boolean;
   /** The fields still needed, when the badge counts some. */
   missing?: readonly MissingField[];
+  /** Direct connection action when the marketplace or Anteroom Bridge is not connected yet. */
+  connectAction?: { label: string; targetId: string };
 }
 
 const BADGE: Record<ListChoice["tone"], "success" | "warning" | "secondary" | "info" | "outline"> = {
@@ -33,7 +35,7 @@ export function readyMarketplaces(choices: readonly ListChoice[]): NativeMarketp
  * is named in full and opens that field on its marketplace's form, as an error
  * summary links to the field it is about.
  */
-export function ListEverywhereDialog({ title, choices, onConfirm, onClose, onEditField, ebayPromotion }: {
+export function ListEverywhereDialog({ title, choices, onConfirm, onClose, onEditField, onConnect, ebayPromotion }: {
   title: string;
   choices: readonly ListChoice[];
   ebayPromotion?: string;
@@ -41,6 +43,8 @@ export function ListEverywhereDialog({ title, choices, onConfirm, onClose, onEdi
   onClose: () => void;
   /** Open the editor at a field on a marketplace's form. */
   onEditField?: (field: string, marketplace: NativeMarketplace) => void;
+  /** Open Settings → Connections to connect an unconnected marketplace or Anteroom Bridge. */
+  onConnect?: (targetId: string) => void;
 }) {
   const [picked, setPicked] = useState<ReadonlySet<NativeMarketplace>>(new Set());
   const selectable = choices.filter((choice) => choice.selectable);
@@ -88,6 +92,18 @@ export function ListEverywhereDialog({ title, choices, onConfirm, onClose, onEdi
                     <Checkbox aria-label={`List on ${name}`} checked={checked} disabled={!choice.selectable}
                       onCheckedChange={(value) => toggle(choice.marketplace, value === true)} />
                   </label>
+                  {choice.connectAction && onConnect ? (
+                    <div className="ps-11">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => { onClose(); onConnect(choice.connectAction!.targetId); }}
+                      >
+                        {choice.connectAction.label}
+                      </Button>
+                    </div>
+                  ) : null}
                   {choice.missing?.length ? (
                     <ul aria-label={`${name} needs`} className="flex flex-col gap-1 ps-11 text-xs pointer-coarse:gap-0">
                       {choice.missing.map((item) => (

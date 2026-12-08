@@ -803,4 +803,43 @@ describe("HomePage", () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("renders the Getting started checklist on Today when onboarding is provided and dismisses cleanly", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["direct-connections"], { accounts: {} });
+    client.setQueryData(["marketplace-sessions"], { sessions: {} });
+    const onCreateListing = vi.fn();
+    const onImportListings = vi.fn();
+    const onOpenConnections = vi.fn();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <HomePage
+            onNavigateAttention={vi.fn()}
+            onboarding={{
+              providerConfigured: false,
+              extensionConnected: false,
+              inventoryCount: 0,
+              onOpenProviders: vi.fn(),
+              onOpenConnections,
+              onCreateListing,
+              onImportListings,
+            }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await settle();
+
+    expect(container.textContent).toContain("Getting started");
+    expect(container.textContent).toContain("Create a listing");
+    expect(container.textContent).toContain("Import existing listings");
+    const dismissBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss getting started checklist"]');
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn!.click();
+    });
+    await settle();
+    expect(container.textContent).not.toContain("Getting started");
+  });
+
 });

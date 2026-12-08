@@ -34,7 +34,7 @@ import { WorkspaceTopbar, stopTitlebarDrag } from "../components/WorkspaceTopbar
 import { MarketplaceActivity } from "../components/MarketplaceActivity";
 import { workspaceCrumbs, type WorkspaceView } from "../components/workspaceCrumbs";
 import { isConfirmDialogOpen } from "../ui/confirmDialog";
-import { dismissSetupGuide, isSetupGuideDismissed } from "../onboarding";
+import { isSetupGuideDismissed, reopenGettingStarted } from "../onboarding";
 import { toastManager } from "../components/ui/toast";
 import { clearComposerDraft } from "../components/chat/composerDrafts";
 import { takeMarketplaceSignIn } from "../lib/marketplaceSignIn";
@@ -271,13 +271,21 @@ export function App() {
     const signIn = takeMarketplaceSignIn();
     if (!signIn) return;
     const name = signIn.marketplace === "ebay" ? "eBay" : "Etsy";
+    if (runtime.views.has("settings")) {
+      setSettingsSection("connections");
+      setSettingsImport(null);
+      setSettingsTargetId(`direct-${signIn.marketplace}`);
+      setActiveView("settings");
+      setMobilePane(runtime.hosted ? "editor" : "workspace");
+      setMobileSidebarOpen(false);
+    }
     void api.directConnections.finish(signIn.marketplace, signIn.state, signIn.claim)
       .then((done) => toastManager.add({ type: "success", title: `${name} is connected`, description: done.label ?? undefined }))
       .catch((error: unknown) => toastManager.add({
         type: "error", title: `${name} was not connected`, description: error instanceof Error ? error.message : undefined,
       }))
       .finally(() => void queryClient.invalidateQueries({ queryKey: ["direct-connections"] }));
-  }, [queryClient]);
+  }, [queryClient, runtime.hosted, runtime.views]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -292,21 +300,18 @@ export function App() {
 
   useEffect(() => {
     if (setupGuideAutoOpen !== null) return;
-    if (isSetupGuideDismissed()) {
+    if (runtime.hosted || isSetupGuideDismissed()) {
       setupGuideAutoOpen = false;
-      dismissSetupGuide();
       return;
     }
     if (!status) return;
     if (status.setup_guide_dismissed || status.provider_configured || (status.conversations ?? 0) > 0) {
       setupGuideAutoOpen = false;
-      dismissSetupGuide();
       return;
     }
     setupGuideAutoOpen = true;
     setSetupGuideOpen(true);
-    dismissSetupGuide();
-  }, [status]);
+  }, [status, runtime.hosted]);
 
   const selectedListing = conversations?.find((listing: { id: string }) => listing.id === selectedConvId);
   const openListingId = activeView === "listings" ? selectedConvId : null;
@@ -788,6 +793,7 @@ export function App() {
       cleared: clearListingWorkspace,
       editInventoryLocation: openShipsFromZip,
       openConnections: (targetId) => openConnections(targetId),
+      openProviders,
       bulkCreated: (listings, generate) => {
         if (generate) void generateBatch(listings);
         const first = listings.find((listing) => listing.convId)?.convId;
@@ -805,6 +811,7 @@ export function App() {
     cleared: (id) => paneHandlers.current?.cleared(id),
     editInventoryLocation: () => paneHandlers.current?.editInventoryLocation(),
     openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
+    openProviders: () => paneHandlers.current?.openProviders?.(),
     bulkCreated: (listings, generate) => paneHandlers.current?.bulkCreated(listings, generate),
   }), []);
   const generation = runtime.features.has("generation");
@@ -1001,7 +1008,20 @@ export function App() {
               <ErrorBoundary label="This page" resetKey={activeView === "settings" ? `settings:${settingsSection}` : activeView}>
                 {activeView === "home" ? (
                   <Suspense fallback={pageLoading}>
-                    <HomePage onNavigateAttention={navigateAttention} />
+                    <HomePage
+                      onNavigateAttention={navigateAttention}
+                      onboarding={{
+                        providerConfigured,
+                        extensionConnected: Boolean(status?.extension_connected),
+                        inventoryCount: conversations?.length ?? status?.conversations,
+                        creating: createConv.isPending,
+                        onOpenProviders: openProviders,
+                        onOpenConnections: openConnections,
+                        onCreateListing: createListing,
+                        onImportListings: () => openConnections("accounts"),
+                        onStartGuide: !runtime.hosted ? () => setSetupGuideOpen(true) : undefined,
+                      }}
+                    />
                   </Suspense>
                 ) : activeView === "settings" ? (
                   <Suspense fallback={pageLoading}>
@@ -1014,6 +1034,10 @@ export function App() {
                       targetId={settingsTargetId}
                       onTargetHandled={() => setSettingsTargetId(null)}
                       onOpenSetupGuide={() => setSetupGuideOpen(true)}
+                      onShowGettingStarted={() => {
+                        reopenGettingStarted();
+                        openHome();
+                      }}
                     />
                   </Suspense>
                 ) : activeView === "analytics" ? (
@@ -1029,6 +1053,7 @@ export function App() {
                     <AssistantPage
                       onOpenProviders={openProviders}
                       onOpenListing={openListing}
+                      hasInventory={conversations === undefined ? true : conversations.length > 0}
                       threadId={assistantThreadId}
                       onThreadReady={setPickedThreadId}
                       onShowHistory={showHistory}
@@ -1043,6 +1068,9 @@ export function App() {
                       retrying={inventory.isFetching}
                       onRetry={() => { void inventory.refetch(); }}
                       onOpenListing={openListing}
+                      onCreateListing={createListing}
+                      creating={createConv.isPending}
+                      onImportListings={() => openConnections("accounts")}
                       sidebarSearch={!isMobile && !sidebarHidden}
                     />
                   </Suspense>
@@ -1053,6 +1081,7 @@ export function App() {
                     extensionConnected={Boolean(status?.extension_connected)}
                     creating={createConv.isPending}
                     onOpenSettings={openSettings}
+                    onOpenConnections={() => openConnections("accounts")}
                     onStartGuide={() => setSetupGuideOpen(true)}
                     onCreate={createListing}
                   />
@@ -1262,6 +1291,7 @@ export function App() {
             creating={createConv.isPending}
             onClose={() => setSetupGuideOpen(false)}
             onCreateListing={createListing}
+            onOpenConnections={() => openConnections("accounts")}
           />
         </Suspense>
       ) : null}

@@ -83,7 +83,7 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false, chrom
   if (!hosted) return items.filter((item) => !HOSTED_ONLY_SEARCH_IDS.has(item.id) && item.section !== "usage");
   return items.filter(
     (item) =>
-      (item.section === "general" && item.id !== "setup-guide") ||
+      item.section === "general" ||
       item.section === "usage" ||
       item.section === "listings" ||
       item.section === "notifications" ||
@@ -206,10 +206,10 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   },
   {
     id: "setup-guide",
-    title: "Setup guide",
+    title: "Getting started",
     section: "general",
     targetId: "setup-guide",
-    searchTerms: ["tutorial", "onboarding", "first run", "chatgpt", "claude", "mimo", "cursor", "brave"],
+    searchTerms: ["setup guide", "getting started", "checklist", "tutorial", "onboarding", "first run"],
   },
   {
     id: "backups",

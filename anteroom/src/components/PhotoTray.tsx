@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { refreshInventory } from "../api/inventoryRefresh";
-import { groupImageFilesByFolder, moveItem, type PhotoFolderGroup } from "../photoDrop";
+import { groupImageFilesByFolder, imageFilesFromTransfer, moveItem, type PhotoFolderGroup } from "../photoDrop";
 import type { ListingPhoto } from "../api/types";
 import { toastManager } from "./ui/toast";
 import { BulkUploadDialog } from "./BulkUploadDialog";
@@ -37,6 +37,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; tab: "crop" | "studio" } | null>(null);
@@ -244,6 +245,47 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     >
       {!canAdd && <p className="text-xs text-muted-foreground">{DRAFT_ONLY_PHOTOS}</p>}
       {uploadError && <div className="text-destructive-foreground text-xs">{uploadError}</div>}
+      {photos && photos.length === 0 && canAdd && (
+        <div
+          data-photo-dropzone=""
+          onDragOver={(event) => {
+            if (!event.dataTransfer?.types?.includes("Files")) return;
+            event.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragActive(false);
+            const transfer = event.dataTransfer;
+            void imageFilesFromTransfer(transfer).then((files) => {
+              if (files.length) void doUpload(files);
+            });
+          }}
+          className={`flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-4 py-6 text-center transition-colors ${
+            dragActive ? "border-foreground/50 bg-accent/60" : "border-border bg-card/40 hover:bg-accent/30"
+          }`}
+        >
+          <ImagePlusIcon aria-hidden="true" className="size-5 text-muted-foreground" />
+          <p className="text-sm text-foreground">
+            {touchScreen
+              ? "Add product photos — Ant will draft your listing"
+              : "Drop product photos here, or choose files — Ant will draft your listing"}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" size="xs" variant="default" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+              <ImagePlusIcon />
+              {uploading ? "Uploading…" : "Choose photos"}
+            </Button>
+            {!touchScreen ? (
+              <Button type="button" size="xs" variant="outline" disabled={uploading} onClick={() => folderInputRef.current?.click()}>
+                <FolderPlusIcon />
+                Choose folder
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
       {photos && photos.length > 0 && (
         <PhotoStrip className="gap-2">
           <SortablePhotos ids={photos.map((p) => p.id)} onMove={movePhoto}>

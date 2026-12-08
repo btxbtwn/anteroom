@@ -49,6 +49,7 @@ export function SettingsPage({
   targetId = null,
   onTargetHandled,
   onOpenSetupGuide,
+  onShowGettingStarted,
   onOpenListing,
   importMarketplace = null,
   onOpenImport,
@@ -59,6 +60,7 @@ export function SettingsPage({
   targetId?: string | null;
   onTargetHandled?: () => void;
   onOpenSetupGuide?: () => void;
+  onShowGettingStarted?: () => void;
   /** Connections → Import from this marketplace, shown full width in place of Connections. */
   importMarketplace?: ImportMarketplace | null;
   onOpenImport?: (marketplace: ImportMarketplace) => void;
@@ -95,7 +97,7 @@ export function SettingsPage({
 
   return (
     <SettingsPageContainer className={section === "providers" ? "@container/providers" : undefined}>
-      {section === "general" ? <GeneralSettings onOpenSetupGuide={onOpenSetupGuide} /> : null}
+      {section === "general" ? <GeneralSettings onOpenSetupGuide={onOpenSetupGuide} onShowGettingStarted={onShowGettingStarted} /> : null}
       {section === "usage" ? (
         <>
           <PlanSettings />

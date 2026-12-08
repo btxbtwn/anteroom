@@ -437,7 +437,15 @@ export function ListingSidebar({
               <p role="alert" className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">Could not load listings. Retrying…</p>
             ) : <ListingRowsSkeleton />)}
             {conversations?.length === 0 && (
-              emptyState ?? <p className="px-2.5 py-6 text-center text-xs text-sidebar-muted-foreground">No listings yet</p>
+              emptyState ?? (
+                <div className="flex flex-col items-center gap-2.5 px-2.5 py-6 text-center">
+                  <p className="text-xs text-sidebar-muted-foreground">No listings yet</p>
+                  <Button type="button" size="xs" disabled={creating} onClick={onCreate}>
+                    <PlusIcon />
+                    Create a listing
+                  </Button>
+                </div>
+              )
             )}
             {conversations && conversations.length > 0 && shownListings.length === 0 && (
               isFiltered ? (

@@ -91,6 +91,16 @@
     if (tornDown || !chrome.runtime?.id) { teardown(); return; }
     if (sender.id === chrome.runtime.id && message?.type === 'cloud.connection.probe') {
       respond({ current: accountId !== null && message.accountId === accountId });
+    } else if (sender.id === chrome.runtime.id && message?.type === 'cloud.session.settled') {
+      window.postMessage({
+        source: 'anteroom-extension',
+        version: 1,
+        event: 'cloud_session_settled',
+        marketplace: typeof message.marketplace === 'string' ? message.marketplace : '',
+        ok: message.ok === true,
+        ...(message.cancelled ? { cancelled: true } : {}),
+        ...(typeof message.error === 'string' ? { error: message.error.slice(0, 200) } : {}),
+      }, ORIGIN);
     }
   }
   window.addEventListener('message', onWindowMessage);

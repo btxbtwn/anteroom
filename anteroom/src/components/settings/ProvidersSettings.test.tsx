@@ -110,3 +110,26 @@ it("hides the Photoroom key field when managed Photoroom is on", () => {
   expect(html).not.toContain("photoroom.com/api");
   expect(html).not.toContain('placeholder="sk_pr_..."');
 });
+
+it("defaults a brand-new hosted workspace with no saved primary to an API-key provider instead of ChatGPT", () => {
+  const client = new QueryClient();
+  client.setQueryData(["settings-provider"], { primary: "", fallback: "", photo_provider: "same", chatgpt: { signed_in: false } });
+  client.setQueryData(["ai-keys"], { providers: [] });
+  const html = renderToStaticMarkup(
+    <WorkspaceRuntimeProvider
+      value={{
+        hosted: true,
+        features: new Set(),
+        views: new Set(["settings"]),
+        marketplaceForms: new Set(),
+        actionMarketplaces: new Set(),
+      }}
+    >
+      <QueryClientProvider client={client}>
+        <ProvidersSettings />
+      </QueryClientProvider>
+    </WorkspaceRuntimeProvider>,
+  );
+  expect(html).not.toContain("does not currently see ChatGPT ready");
+  expect(html).toContain("OpenAI");
+});

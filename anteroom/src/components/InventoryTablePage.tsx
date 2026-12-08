@@ -10,7 +10,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSPropert
 import { Tabs } from "@base-ui/react/tabs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { CircleAlertIcon, ExternalLinkIcon, SearchIcon } from "lucide-react";
+import { CircleAlertIcon, DownloadIcon, ExternalLinkIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { api } from "../api/client";
 import type { MissingField, NativeMarketplace } from "../api/nativeMarketplaces";
 import { useWorkspaceRuntime } from "../app/runtime";
@@ -84,6 +84,9 @@ export function InventoryTablePage({
   retrying = false,
   onRetry,
   onOpenListing,
+  onCreateListing,
+  creating = false,
+  onImportListings,
   sidebarSearch = false,
   initialTab = "overview",
 }: {
@@ -100,6 +103,12 @@ export function InventoryTablePage({
   onRetry?: () => void;
   /** Opens the listing's editor, on a marketplace's tab when one is named. */
   onOpenListing: (id: string, tab?: string) => void;
+  /** Starts a new blank draft when inventory is empty. */
+  onCreateListing?: () => void;
+  /** True while creating a new listing. */
+  creating?: boolean;
+  /** Opens Settings → Connections to import existing listings. */
+  onImportListings?: () => void;
   /** Optional initial tab (defaults to Overview). */
   initialTab?: InventoryTab;
 }) {
@@ -160,11 +169,26 @@ export function InventoryTablePage({
     if (query) setListingSearch("");
   };
   const emptyListMessage = !all.length
-    ? "No listings yet"
+    ? "No listings yet. Create a listing from photos or import your existing listings."
     : isFiltered
       ? noMatchingListingsMessage(tableChips, deferredQuery)
       : emptyTabLabel(status);
-  const emptyAction = all.length > 0 && isFiltered ? (
+  const emptyAction = !all.length && (onCreateListing || onImportListings) ? (
+    <div className="flex flex-wrap items-center justify-center gap-2">
+      {onCreateListing ? (
+        <Button size="sm" disabled={creating} onClick={onCreateListing}>
+          <PlusIcon />
+          Create a listing
+        </Button>
+      ) : null}
+      {onImportListings ? (
+        <Button variant="outline" size="sm" onClick={onImportListings}>
+          <DownloadIcon />
+          Import existing listings
+        </Button>
+      ) : null}
+    </div>
+  ) : all.length > 0 && isFiltered ? (
     <Button variant="outline" size="sm" onClick={clearFiltersAndSearch}>
       Clear filters
     </Button>

@@ -8,7 +8,7 @@ type ExtensionStatusData = {
   runs_marketplace_actions?: boolean;
 };
 
-/** What Settings → Connections says about the listing extension. */
+/** What Settings → Connections says about Anteroom Bridge. */
 export function extensionConnection(data: ExtensionStatusData | undefined): {
   label: string;
   detail: string;
@@ -23,8 +23,8 @@ export function extensionConnection(data: ExtensionStatusData | undefined): {
       label: "Two copies loaded",
       tone: "warning",
       detail: [
-        "Chrome has more than one copy of the Anteroom Bridge, and they take turns on the connection, so form reads and listing checks can come back empty.",
-        data?.load_path ? `Keep the copy at ${data.load_path} and remove the others.` : "Keep one copy and remove the others.",
+        "Chrome has more than one copy of Anteroom Bridge, and they take turns on the connection, so form reads and listing checks can come back empty.",
+        data?.load_path ? `Keep one copy (or the folder at ${data.load_path}) and remove the others.` : "Keep one copy and remove the others.",
         "Open chrome://extensions, remove the extra copy, then press Connect Chrome.",
       ].join(" "),
     };
@@ -32,15 +32,13 @@ export function extensionConnection(data: ExtensionStatusData | undefined): {
   if (outdated) {
     const expected = data?.expected_version || null;
     const running = data?.version || null;
-    const loadPath = data?.load_path || null;
     return {
       label: "Outdated",
       tone: "warning",
       detail: [
-        expected ? `This Anteroom build expects extension ${expected}.` : "This Anteroom build has a newer extension.",
-        running ? `Chrome is running ${running}.` : "Chrome is not on Anteroom's copy yet.",
-        loadPath ? `Load unpacked from ${loadPath}.` : "Load the unpacked folder below.",
-        "Connect Chrome reloads that folder.",
+        expected ? `This Anteroom build expects Anteroom Bridge ${expected}.` : "This Anteroom build expects a newer Anteroom Bridge.",
+        running ? `Chrome is running ${running}.` : "Chrome is running an older copy.",
+        "Update Anteroom Bridge from the Chrome Web Store, then press Connect Chrome.",
       ].join(" "),
     };
   }
@@ -49,8 +47,8 @@ export function extensionConnection(data: ExtensionStatusData | undefined): {
       label: "Connected",
       tone: "success",
       detail: [
-        data?.version ? `Chrome is running extension ${data.version}, which still works.` : "Chrome is running an earlier extension, which still works.",
-        "Connect Chrome loads the newer copy when you want it.",
+        data?.version ? `Chrome is running Anteroom Bridge ${data.version}, which still works.` : "Chrome is running an earlier Anteroom Bridge, which still works.",
+        "Update from the Chrome Web Store when you want the newest copy.",
       ].join(" "),
     };
   }
@@ -58,12 +56,12 @@ export function extensionConnection(data: ExtensionStatusData | undefined): {
     return {
       label: "Connected",
       tone: "success",
-      detail: "Chrome is running this build's listing extension.",
+      detail: "Chrome is running Anteroom Bridge.",
     };
   }
   return {
     label: "Offline",
     tone: "muted",
-    detail: "Chrome is not connected. Press Connect Chrome.",
+    detail: "Anteroom Bridge is not connected. Install it in Chrome and press Connect Chrome.",
   };
 }

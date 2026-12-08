@@ -388,11 +388,15 @@ def chrome_app_bundle(executable: Path) -> Path:
     return executable.parent.parent.parent
 
 
-def launch_args(executable: Path, url: str = DEFAULT_VENDOO_URL) -> list[str]:
-    target = url if is_vendoo_url(url) else DEFAULT_VENDOO_URL
-    if sys.platform == "darwin":
-        return ["open", "-a", str(chrome_app_bundle(executable)), target]
-    return [str(executable), target]
+def launch_args(executable: Path, url: str | None = None) -> list[str]:
+    base = (
+        ["open", "-a", str(chrome_app_bundle(executable))]
+        if sys.platform == "darwin"
+        else [str(executable)]
+    )
+    if url and is_vendoo_url(url):
+        return [*base, url]
+    return base
 
 
 def studio_chrome_profile_markers() -> tuple[str, ...]:
@@ -495,11 +499,11 @@ def quit_studio_chrome(timeout_sec: float = 5.0) -> None:
         clear_chrome_profile_locks()
 
 
-def launch_studio_chrome(url: str = DEFAULT_VENDOO_URL, *, visible: bool = True) -> dict:
-    """Open Vendoo in the user's everyday Chrome, where the unpacked extension already runs."""
-    target = str(url or "").strip() or DEFAULT_VENDOO_URL
-    if not is_vendoo_url(target):
-        raise ChromeBridgeError("That is not a Vendoo listing URL.")
+def launch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dict:
+    """Open everyday Chrome cleanly so Anteroom Bridge can connect (never navigates to a competitor site)."""
+    target = str(url or "").strip() or None
+    if target is not None and not is_vendoo_url(target):
+        raise ChromeBridgeError("That is not a supported listing URL.")
     executable = chrome_executable()
     if executable is None:
         raise ChromeBridgeError(
@@ -522,5 +526,5 @@ def launch_studio_chrome(url: str = DEFAULT_VENDOO_URL, *, visible: bool = True)
     }
 
 
-def relaunch_studio_chrome(url: str = DEFAULT_VENDOO_URL, *, visible: bool = True) -> dict:
+def relaunch_studio_chrome(url: str | None = None, *, visible: bool = True) -> dict:
     return launch_studio_chrome(url, visible=visible)

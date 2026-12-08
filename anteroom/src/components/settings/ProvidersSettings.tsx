@@ -728,7 +728,9 @@ function KeyProviderEditor({
 
 export function ProvidersSettings() {
   const { hosted } = useWorkspaceRuntime();
-  const providerIds = hosted ? PROVIDER_IDS.filter((id) => isKeyProviderId(id) || id === "mimo" || id === "chatgpt" || id === "claude") : PROVIDER_IDS;
+  const providerIds = hosted
+    ? [...KEY_PROVIDER_IDS, "mimo" as const, "chatgpt" as const, "claude" as const]
+    : PROVIDER_IDS;
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<ListingProviderId | null>(null);
   const [claudeTerminalOpen, setClaudeTerminalOpen] = useState(false);
@@ -853,13 +855,19 @@ export function ProvidersSettings() {
   const chatgptPending = chatgpt?.pending;
   const pendingSignIn = chatgptPending?.authorize_url;
   const claude = provider?.claude;
-  const primary: ListingProviderId = isListingProviderId(provider?.primary) ? provider.primary : "chatgpt";
+  const primary: ListingProviderId = isListingProviderId(provider?.primary)
+    ? provider.primary
+    : hosted
+      ? KEY_PROVIDER_IDS[0]
+      : "chatgpt";
   const fallback: ListingFallbackId =
     provider?.fallback === "none" || isListingProviderId(provider?.fallback)
       ? provider.fallback
-      : primary === "chatgpt"
-        ? "mimo"
-        : "chatgpt";
+      : hosted
+        ? "none"
+        : primary === "chatgpt"
+          ? "mimo"
+          : "chatgpt";
   const activeChoice = resolveProviderId(provider?.provider);
   const choiceReady = (choice: ListingFallbackId) =>
     isKeyProviderId(choice)

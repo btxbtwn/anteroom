@@ -444,4 +444,31 @@ describe("InventoryTablePage", () => {
       }
     },
   );
+
+  it("shows Create a listing and Import existing listings actions when inventory is empty", async () => {
+    const onCreateListing = vi.fn();
+    const onImportListings = vi.fn();
+    const view = await mountPage({
+      conversations: [],
+      onOpenListing: () => {},
+      onCreateListing,
+      onImportListings,
+    });
+    try {
+      const createBtn = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.includes("Create a listing"),
+      );
+      const importBtn = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.includes("Import existing listings"),
+      );
+      expect(createBtn).toBeDefined();
+      expect(importBtn).toBeDefined();
+      await act(async () => { createBtn?.click(); });
+      await act(async () => { importBtn?.click(); });
+      expect(onCreateListing).toHaveBeenCalledOnce();
+      expect(onImportListings).toHaveBeenCalledOnce();
+    } finally {
+      await view.unmount();
+    }
+  });
 });
