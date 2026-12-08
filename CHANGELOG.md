@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1463 — 2026-12-08
+
+- Added end-to-end request correlation IDs across Anteroom and the webhook relay for faster troubleshooting, centralized default-safe feature flags for safer hosted rollouts, and expanded automated static, differential, mutation, formal, and instruction-eval checks.
+
 ## 0.1.1462 — 2026-12-08
 
 - Replaced the remaining "Vendoo import" order label in the Sales Ledger with "Imported sale".
