@@ -126,13 +126,23 @@ def test_generation_applies_the_picked_preset():
         seed = {**listing, "weight_lb": 3, "weight_oz": 0, "seller_fields": ["weight_lb", "weight_oz"],
                 "_native_forms": {"depop": {"fields": [{"path": "depop_specifics.parcelSize", "label": "Parcel size"}]}}}
         listing_persistence.save_revision(db, "tee", seed, "test")
-        for block, expected in [({}, "Extra large"), ({"parcelSize": "Large"}, "Large")]:
+        for block in ({}, {"parcelSize": "Large"}):
             refreshed = persist_generated_listing(
                 db, "tee", "", parsed={"title": "Blue tee", "price": 20, "shipping_preset": "Light tops",
                                        "depop_specifics": block}, announce=False)
             assert refreshed is not None
             assert (refreshed["weight_lb"], refreshed["weight_oz"]) == (3, 0)
-            assert refreshed["depop_specifics"]["parcelSize"] == expected
+            assert refreshed["depop_specifics"]["parcelSize"] == "Extra large"
+        db.add(Conversation(id="tee-locked", title="Tee Locked", status="draft", notes="{}"))
+        db.commit()
+        locked_seed = {**seed, "depop_specifics": {"parcelSize": "Large"},
+                       "seller_fields": ["weight_lb", "weight_oz", "depop_specifics.parcelSize"]}
+        listing_persistence.save_revision(db, "tee-locked", locked_seed, "test")
+        kept = persist_generated_listing(
+            db, "tee-locked", "", parsed={"title": "Blue tee", "price": 20, "shipping_preset": "Light tops",
+                                          "depop_specifics": {"parcelSize": "Small"}}, announce=False)
+        assert kept is not None
+        assert kept["depop_specifics"]["parcelSize"] == "Large"
     finally:
         db.close()
         engine.dispose()

@@ -43,6 +43,8 @@ def resolve_brand(listing: dict) -> tuple[str, bool]:
     if is_no_brand(raw):
         return "", specifics.get("noBrand") is not False
     known = _brands_by_fold().get(raw.casefold())
+    if known is None and " by " in raw.casefold():
+        known = _brands_by_fold().get(re.sub(r"\s+by\s+", " ", raw.casefold()).strip())
     if known is not None:
         return known, False
     return "", specifics.get("noBrand") is not False
@@ -252,8 +254,23 @@ def match_size_id(listing: dict, category_or_sizes: str | dict | list[dict] | No
                 return regular
         return candidates
 
+    from anteroom.models.sizes import parse_size, size_choice
+
+    wanted_spec = parse_size(wanted)
+
+    def _compatible_numeric(label: str) -> bool:
+        if not (wanted_spec and wanted_spec.numbers):
+            return True
+        cand_spec = parse_size(label)
+        if not (cand_spec and cand_spec.numbers):
+            return True
+        return any(a <= d and c <= b for a, b in wanted_spec.numbers for c, d in cand_spec.numbers)
+
     exact = [row for row in sizes if folded in (row["label"].casefold(), row["name"].casefold())]
-    keyed = [row for row in sizes if wanted_key and _size_token(row["name"]) == wanted_key] if wanted_key else []
+    keyed = [
+        row for row in sizes
+        if wanted_key and _size_token(row["name"]) == wanted_key and _compatible_numeric(row["name"])
+    ] if wanted_key else []
     for candidates in (exact, keyed):
         if not candidates:
             continue
@@ -265,6 +282,12 @@ def match_size_id(listing: dict, category_or_sizes: str | dict | list[dict] | No
             if not exact_regular and keyed_regular:
                 continue
         picked = narrow(candidates)
+        if len(picked) == 1:
+            return picked[0]["id"]
+    chosen = size_choice(wanted, [row["label"] for row in sizes])
+    if chosen:
+        matched = [row for row in sizes if row["label"] == chosen]
+        picked = narrow(matched)
         if len(picked) == 1:
             return picked[0]["id"]
     return ""

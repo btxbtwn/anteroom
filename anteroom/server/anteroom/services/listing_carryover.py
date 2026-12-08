@@ -72,11 +72,16 @@ def flaw_items(text: Any) -> list[str]:
     """One entry per flaw, whether they arrived as bullets, lines, or ``a; b``."""
     raw = _FLAWS_LABEL_RE.sub("", without_see_photos(text))
     items: list[str] = []
+    seen: set[str] = set()
     for chunk in re.split(r"\s*;\s*|\n+", raw):
         part = _BULLET_RE.sub("", chunk).strip().rstrip(".")
         part = without_see_photos(part).strip().rstrip(".")
         if not part or says_no_flaws(part):
             continue
+        key = re.sub(r"[^a-z0-9]+", " ", part.casefold()).strip()
+        if key in seen:
+            continue
+        seen.add(key)
         items.append(part)
     return items
 
