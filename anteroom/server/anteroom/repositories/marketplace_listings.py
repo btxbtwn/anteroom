@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from collections.abc import Collection
-from typing import cast
+from collections.abc import Collection, Mapping
+from typing import Any, cast
 
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
+from anteroom.domain.marketplaces import ListingState, MarketplaceListingRecord
 from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.models.marketplace_listing import (
     FIELDS,
@@ -41,11 +42,11 @@ def observed_inactive(observation, listing_id: str | None) -> bool:
             and bool(listing_id) and str(observation.get("listing_id") or "") == str(listing_id))
 
 
-def as_dict(row: MarketplaceListing | None) -> dict:
+def as_dict(row: MarketplaceListing | None) -> dict[str, Any]:
     """The record as services and the API see it: set fields only, times in ISO form."""
     if row is None:
         return {}
-    out = {}
+    out: dict[str, Any] = {}
     for name in FIELDS:
         value = getattr(row, name)
         if value is None:
@@ -55,7 +56,7 @@ def as_dict(row: MarketplaceListing | None) -> dict:
         out[name] = value
     state = _read_state(row.marketplace, row.state, row.listing_url)
     if state != row.state:
-        out.update(state=state, error_code="uncertain",
+        out.update(state=cast(ListingState, state), error_code="uncertain",
                    error="Anteroom has no product link for this action. Check result before trying again.")
     return out
 
@@ -108,10 +109,10 @@ class MarketplaceListingRepo:
         *,
         connection_id: str | None = None,
         job_id: str | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         return as_dict(self.row(conv_id, marketplace, connection_id=connection_id, job_id=job_id))
 
-    def for_conversation(self, conv_id: str) -> dict[str, dict]:
+    def for_conversation(self, conv_id: str) -> dict[str, dict[str, Any]]:
         rows = (self.db.query(MarketplaceListing).filter(MarketplaceListing.conversation_id == conv_id)
                 .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
                 .populate_existing().all())
@@ -173,7 +174,7 @@ class MarketplaceListingRepo:
             grouped.setdefault(conv_id, {})[marketplace] = record
         return grouped
 
-    def for_conversations(self, conv_ids) -> dict[str, dict[str, dict]]:
+    def for_conversations(self, conv_ids) -> dict[str, dict[str, dict[str, Any]]]:
         ids = set(conv_ids)
         if not ids:
             return {}
@@ -181,7 +182,7 @@ class MarketplaceListingRepo:
                 .filter(MarketplaceListing.conversation_id.in_(ids))
                 .order_by(_active_rank().asc(), MarketplaceListing.updated_at.asc())
                 .populate_existing().all())
-        grouped: dict[str, dict[str, dict]] = {}
+        grouped: dict[str, dict[str, dict[str, Any]]] = {}
         for row in rows:
             grouped.setdefault(row.conversation_id, {})[row.marketplace] = as_dict(row)
         return grouped
@@ -190,13 +191,13 @@ class MarketplaceListingRepo:
         self,
         conv_id: str,
         marketplace: str,
-        values: dict,
+        values: MarketplaceListingRecord | Mapping[str, Any],
         *,
         replace: bool = False,
         connection_id: str | None = None,
         job_id: str | None = None,
         resolve_active_connection: bool = True,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Write ``values`` onto the record, creating it. ``replace`` clears every field not named."""
         unknown = set(values) - set(FIELDS)
         if unknown:

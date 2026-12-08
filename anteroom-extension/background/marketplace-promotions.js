@@ -385,7 +385,15 @@ async function offerMercari(payload, deadline) {
 }
 
 // All bulk-offer replies are JSON, including the job ID and status.
-async function depopOfferCall(method, path, deadline, step, { body } = {}) {
+/**
+ * @param {string} method
+ * @param {string} path
+ * @param {number} deadline
+ * @param {string} step
+ * @param {Record<string, any>} [options]
+ */
+async function depopOfferCall(method, path, deadline, step, options = {}) {
+  const { body } = options;
   return await marketplaceFetch(`${DEPOP_WEBAPI}${path}`, { marketplace: 'depop', step, method, credentials: 'omit', deadline,
     headers: { Accept: 'application/json', Authorization: await depopBearer(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

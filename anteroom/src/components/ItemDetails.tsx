@@ -164,12 +164,17 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
   const detailsRef = useRef<ItemDetailsData>(details);
   useEffect(() => { detailsRef.current = details; }, [details]);
 
-  useEffect(() => {
+  const [prevConvId, setPrevConvId] = useState(convId);
+  if (prevConvId !== convId) {
+    setPrevConvId(convId);
     setTagSizeShown(false);
     setLabelMenuOpen(false);
     setActiveSuggestion(0);
-    labelDraftRef.current = "";
     setLabelDraft("");
+  }
+
+  useEffect(() => {
+    labelDraftRef.current = "";
   }, [convId]);
 
   const save = useCallback((updated: ItemDetailsData) => {

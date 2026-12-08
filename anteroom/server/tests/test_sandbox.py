@@ -501,3 +501,64 @@ def test_sandbox_guards_live_listing_service_entry_points(sandbox_db, monkeypatc
     assert asyncio.run(
         automation_actions.perform({"conversation_id": "c1"}, {"type": "regenerate"}, ["ebay"], None)
     ) == {"ok": True}
+
+
+def _flatten_app_routes(routes, prefix: str = "") -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for route in routes:
+        if hasattr(route, "original_router"):
+            include_ctx = getattr(route, "include_context", None)
+            sub_prefix = prefix + (getattr(include_ctx, "prefix", "") or "")
+            found.extend(_flatten_app_routes(route.original_router.routes, sub_prefix))
+        elif hasattr(route, "path"):
+            methods = sorted((getattr(route, "methods", set()) or set()) - {"HEAD", "OPTIONS"})
+            for method in methods:
+                found.append((method, prefix + route.path))
+    return found
+
+
+def test_sandbox_route_table_sweep_refuses_mutating_marketplace_price_and_automation_routes(monkeypatch):
+    """Route-table sweep over main.app under ANTEROOM_SANDBOX=1 asserting 403 refusal."""
+    import re
+
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    client = TestClient(app, base_url="http://127.0.0.1:4318", raise_server_exceptions=False)
+    headers = {"Origin": "http://127.0.0.1:4318"}
+
+    all_routes = _flatten_app_routes(app.routes)
+    assert len(all_routes) > 200, f"Expected full route table, saw {len(all_routes)}"
+
+    def _sample(template: str) -> str:
+        return re.sub(r"\{[^}]+\}", "sandbox-sweep-id", template)
+
+    # 1. Every route matched by sandbox.refusal() must return HTTP 403 through middleware.
+    refused_routes = [
+        (method, template)
+        for method, template in all_routes
+        if sandbox.refusal(method, _sample(template)) is not None
+    ]
+    assert len(refused_routes) >= 20, f"Expected >=20 sandbox-refused routes, found {len(refused_routes)}"
+    failures: list[str] = []
+    for method, template in refused_routes:
+        resp = client.request(method, _sample(template), json={}, headers=headers)
+        if resp.status_code != 403:
+            failures.append(f"{method} {template} -> {resp.status_code}: {resp.text[:120]}")
+    assert not failures, "Sandbox-refused routes did not return 403:\n" + "\n".join(failures)
+
+    # 2. Mutating push/run endpoints that allow local-only mode must refuse live execution with 403.
+    live_push_cases = [
+        (
+            "POST",
+            "/api/conversations/sandbox-sweep-id/set-price",
+            {"price": 25.0, "marketplace": "ebay", "push": True, "confirm": True},
+        ),
+        (
+            "POST",
+            "/api/automations/auto-relist/run",
+            {"dry_run": False},
+        ),
+    ]
+    for method, path, payload in live_push_cases:
+        resp = client.request(method, path, json=payload, headers=headers)
+        assert resp.status_code == 403, f"{method} {path} with live payload returned {resp.status_code}: {resp.text}"
+        assert resp.json().get("detail") == sandbox.LISTING_DETAIL

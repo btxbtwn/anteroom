@@ -11,7 +11,9 @@ function shipped(path) {
   return path.startsWith('anteroom-extension/')
     && !/^anteroom-extension\/(tests|tools)\//.test(path)
     && !path.startsWith('anteroom-extension/.')
-    && !path.endsWith('.md');
+    && !path.endsWith('.md')
+    && !path.endsWith('.d.ts')
+    && path !== 'anteroom-extension/tsconfig.json';
 }
 
 function newer(version, than) {

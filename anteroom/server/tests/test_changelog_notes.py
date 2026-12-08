@@ -106,5 +106,35 @@ class InsertSectionTest(unittest.TestCase):
         self.assertEqual(result, "# Changelog\n\n## 0.1.0 — 2026-01-01\n\n- First.\n\n")
 
 
+class JargonWarningTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "changelog.d").mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_flags_internal_ci_jargon_and_allows_seller_facing_notes(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("check_changelog", SCRIPTS / "check-changelog.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        jargon_file = self.root / "changelog.d" / "jargon.md"
+        jargon_file.write_text("- Added ruff and basedpyright checks with pytest coverage.\n", encoding="utf-8")
+        plain_file = self.root / "changelog.d" / "plain.md"
+        plain_file.write_text("- Keep listing generation concise and prevent network calls from hanging.\n", encoding="utf-8")
+
+        warnings = mod.jargon_warnings(read_notes(self.root))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("jargon.md", warnings[0])
+        self.assertIn("basedpyright", warnings[0].lower())
+        self.assertIn("pytest", warnings[0].lower())
+        self.assertIn("ruff", warnings[0].lower())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -373,7 +373,7 @@ class EbayClient:
                 # The Media API's video upload takes the file itself as the body.
                 headers["Content-Type"] = "application/octet-stream"
                 if isinstance(binary, Path):
-                    headers["Content-Length"] = str(binary.stat().st_size)
+                    headers["Content-Length"] = str((await asyncio.to_thread(binary.stat)).st_size)
                     content = _stream_file(binary)
                 else:
                     content = binary

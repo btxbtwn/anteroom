@@ -438,7 +438,7 @@ async def serve(port: int):
 
                     async def seed_when_ready():
                         from anteroom.sandbox_seed import seed_hosted
-                        while not server.started:
+                        while not server.started:  # noqa: ASYNC110 - uvicorn.Server exposes a bool flag, not an Event
                             await asyncio.sleep(.05)
                         await asyncio.to_thread(seed_hosted, f'http://127.0.0.1:{port}')
                         print(f'Hosted sandbox ready: http://127.0.0.1:{port}', flush=True)

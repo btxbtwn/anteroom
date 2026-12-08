@@ -8,7 +8,7 @@ import { PaperclipIcon, XIcon } from "lucide-react";
 import type { ChatAttachmentUpload } from "../../api/types";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { getComposerDraft, useComposerDraftImages } from "./composerDrafts";
+import { getComposerDraft, useComposerDraftImages, type ComposerImage } from "./composerDrafts";
 import {
   MAX_COMPOSER_IMAGES,
   createComposerImageThumbnail,
@@ -16,10 +16,7 @@ import {
   prepareComposerImage,
 } from "./composerImages";
 
-export interface ComposerImage {
-  id: string;
-  file: File;
-}
+export type { ComposerImage };
 
 let imageSeq = 0;
 

@@ -178,7 +178,8 @@ def set_depop_measurements(conv_id: str, body: DepopMeasurementsBody, db: Sessio
         listing["seller_fields"] = sorted(locks)
         listing["depop_specifics"] = depop
         depop.pop("measurements", None)
-        sync_depop_measurements(listing, parse_notes(ConversationRepo(db).get(conv_id).notes), force=True)
+        conv = ConversationRepo(db).get(conv_id)
+        sync_depop_measurements(listing, parse_notes(conv.notes if conv is not None else None), force=True)
     else:
         depop["measurements"] = {
             "unit": body.unit or "in",

@@ -27,7 +27,7 @@ async function salePause(betweenPages) {
   const ms = betweenPages
     ? 800 + Math.floor(Math.random() * 1700)
     : 300 + Math.floor(Math.random() * 600);
-  await new Promise(resolve => {
+  await new Promise(/** @param {(value?: void) => void} resolve */ resolve => {
     const timer = setTimeout(resolve, ms);
     if (timer === 0) resolve();
   });

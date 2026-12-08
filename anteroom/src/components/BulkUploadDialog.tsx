@@ -130,9 +130,15 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
 
   // Created and revoked in the same effect so StrictMode's remount gets fresh URLs.
   useEffect(() => {
+    let active = true;
     const urls = new Map(initialGroups.flatMap((group) => group.files).map((file) => [file, URL.createObjectURL(file)]));
-    setPreviewUrls(urls);
-    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+    queueMicrotask(() => {
+      if (active) setPreviewUrls(urls);
+    });
+    return () => {
+      active = false;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
   }, [initialGroups]);
 
   // Abort in-flight bulk photo reads (and any Retry-After waits) when the dialog closes.

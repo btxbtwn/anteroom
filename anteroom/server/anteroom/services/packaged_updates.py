@@ -285,11 +285,15 @@ def _verify_app_signature(app_path: Path) -> None:
     """
     if os.environ.get("ANTEROOM_SKIP_CODESIGN") == "1":
         return
-    display = subprocess.run(
-        ["/usr/bin/codesign", "-dv", str(app_path)],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        display = subprocess.run(
+            ["/usr/bin/codesign", "-dv", str(app_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PackagedUpdateError("Timed out checking the update's code signature.") from exc
     detail = (display.stderr or display.stdout or "").strip()
     if display.returncode != 0 or "code object is not signed at all" in detail:
         raise PackagedUpdateError("The update is not signed by a trusted identity.")
@@ -299,12 +303,16 @@ def _verify_app_signature(app_path: Path) -> None:
     # take a separate value here: "-R <requirement> <app>" is read as a
     # requirement naming a file, so it fails with "No such file or directory /
     # invalid requirement specification" and every update is refused.
-    verify = subprocess.run(
-        ["/usr/bin/codesign", "--verify", "--deep", "--strict",
-         f"-R={UPDATE_REQUIREMENT}", str(app_path)],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        verify = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+             f"-R={UPDATE_REQUIREMENT}", str(app_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PackagedUpdateError("Timed out verifying the update's code signature.") from exc
     if verify.returncode != 0:
         reason = (verify.stderr or verify.stdout or "").strip().splitlines()
         raise PackagedUpdateError(
@@ -508,8 +516,9 @@ def _prepare_app_bundle(app_path: Path, *, clear_quarantine: bool = False) -> No
             ["/usr/bin/xattr", "-cr", str(app_path)],
             check=False,
             capture_output=True,
+            timeout=30,
         )
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
 
 
@@ -523,9 +532,10 @@ def _extract_app(archive: Path, destination: Path) -> Path:
             ["/usr/bin/ditto", "-xk", str(archive), str(destination)],
             capture_output=True,
             text=True,
+            timeout=120,
         )
         ditto_ok = extracted.returncode == 0
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.TimeoutExpired):
         ditto_ok = False
     if not ditto_ok:
         _safe_extract_zip(archive, destination)

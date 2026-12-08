@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
+DEFAULT_TIMEOUT = 30.0
 _clients: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 
 
@@ -22,7 +23,7 @@ def keep_connection_on_this_loop() -> None:
     loop = asyncio.get_running_loop()
     existing = _clients.get(loop)
     if existing is None or existing.is_closed:
-        _clients[loop] = httpx.AsyncClient()
+        _clients[loop] = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT)
 
 
 async def close_connection() -> None:
@@ -45,5 +46,5 @@ async def http_client() -> AsyncIterator[httpx.AsyncClient]:
     if shared is not None:
         yield shared
         return
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
         yield client

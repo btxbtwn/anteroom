@@ -8,7 +8,7 @@ until the seller fills those in and confirms.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 
 from anteroom.services.automation_schedule import WEEKDAYS, ScheduleError, normalize_schedule
 
@@ -240,7 +240,7 @@ def _once_at(lowered: str, clock: str, now: datetime | None) -> str | None:
     )
     if not named:
         return None
-    year = int(named.group(3) or (now.year if now else datetime.now().year))
+    year = int(named.group(3) or (now.year if now else datetime.now(UTC).year))
     month = _MONTHS[named.group(1)]
     day = int(named.group(2))
     return f"{year:04d}-{month:02d}-{day:02d}T{clock}"

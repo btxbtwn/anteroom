@@ -205,7 +205,11 @@ export function SearchableSelect({
   clearable?: boolean;
 }) {
   const [query, setQuery] = React.useState(value);
-  React.useEffect(() => setQuery(value), [value]);
+  const [prevValue, setPrevValue] = React.useState(value);
+  if (prevValue !== value) {
+    setPrevValue(value);
+    setQuery(value);
+  }
   const custom = !selectionOnly && query.trim() && !options.includes(query.trim()) ? query.trim() : "";
   const matches = options.length > 200 ? options.filter((item) => item.toLowerCase().includes(query.toLowerCase())).slice(0, 100) : options;
   const items = custom ? [custom, ...matches] : matches;

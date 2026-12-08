@@ -128,7 +128,7 @@
         await api.storage.local.set({ [USED_KEY]: used, [BUCKETS_KEY]: buckets });
         return null;
       });
-      tail = result.catch(() => {});
+      tail = result.then(() => undefined, () => undefined);
       return result;
     }
     async function check(command, accountId, photos) {

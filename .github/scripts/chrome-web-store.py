@@ -44,7 +44,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/chromewebstore"
 # Top-level names Chrome never loads; kept equal to chrome_bridge.EXTENSION_SKIP by a test.
 SKIP = frozenset({"AGENTS.md", ".git", ".gitignore", ".oxlintrc.json", ".playwright-mcp", "README.md", "__pycache__",
-                  "node_modules", "sample-listing.json", "studio-build.js", "tests", "tools"})
+                  "globals.d.ts", "node_modules", "sample-listing.json", "studio-build.js", "tests", "tools", "tsconfig.json"})
 # Written by the Mac app beside its own copy; background.js loads it only if present.
 OPTIONAL = frozenset({"studio-build.js"})
 TIMEOUT_S = 120

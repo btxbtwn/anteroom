@@ -302,6 +302,7 @@ async function depopShippingFields(listing, category, deadline) {
   const rows = await depopParcelQuote(listing, category, deadline);
   const parcel = depopParcelSize(rows, listing);
   if (!from || !parcel?.id) return { from, parcel, fields: {}, problem: depopShippingProblem(from, parcel, listing, rows) };
+  /** @type {Record<string, any>} */
   const fields = {
     shipping_methods: [{ payer: 'buyer', parcel_size: String(parcel.id),
       shipping_provider_id: region === 'US' ? 'USPS' : String(parcel.providerId), ship_from_address_id: from.id }],
@@ -1058,6 +1059,7 @@ function depopReadDigest(body) {
 // size set. Only the photo ids are taken from the live product.
 function depopLiveWriteBody(product, listing, fields) {
   const stored = Array.isArray(product?.picture_ids) ? product.picture_ids : product;
+  /** @type {Record<string, any>} */
   const body = {
     age: fields.age,
     address: fields.address,
@@ -1247,6 +1249,7 @@ async function depopPhotoBlob(photo) {
   return canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
 }
 
+/** @returns {Promise<Record<string, any>>} */
 async function depopApiAction(action, payload) {
   let wrote = false;
   // Narrowed to the publish-evidence budget once Depop's status read answers 404.

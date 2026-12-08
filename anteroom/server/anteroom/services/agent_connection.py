@@ -290,7 +290,7 @@ def _clients(command: str, base_url: str) -> list[dict[str, Any]]:
 
 
 def _remote_clients(mcp_url: str, *, require_token: bool, hosted: bool = False) -> list[dict[str, Any]]:
-    token_placeholder = "arm_your_access_token"
+    token_placeholder = "arm_your_access_token"  # noqa: S105 - UI placeholder example, not a credential
     headers_block = {"Authorization": f"Bearer {token_placeholder}"} if require_token else {}
 
     claude_entry: dict[str, Any] = {"type": "http", "url": mcp_url}

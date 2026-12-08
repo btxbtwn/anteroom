@@ -1,5 +1,5 @@
 import { useWorkspaceRuntime } from "../app/runtime";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { refreshInventory } from "../api/inventoryRefresh";
@@ -39,8 +39,12 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [previewId, setPreviewId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; tab: "crop" | "studio" } | null>(null);
+  const [previewState, setPreviewState] = useState<{ convId: string; id: string | null }>({ convId, id: null });
+  const previewId = previewState.convId === convId ? previewState.id : null;
+  const setPreviewId = (id: string | null) => setPreviewState({ convId, id });
+  const [editingState, setEditingState] = useState<{ convId: string; value: { id: string; tab: "crop" | "studio" } | null }>({ convId, value: null });
+  const editing = editingState.convId === convId ? editingState.value : null;
+  const setEditing = (value: { id: string; tab: "crop" | "studio" } | null) => setEditingState({ convId, value });
   const editingId = editing?.id ?? null;
   const [pendingBulkGroups, setPendingBulkGroups] = useState<PhotoFolderGroup[] | null>(null);
 
@@ -111,17 +115,6 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
   const editingIndex = photos?.findIndex((p) => p.id === editingId) ?? -1;
   const editingPhoto = photos && editingIndex >= 0 ? photos[editingIndex] : null;
   const previewPhoto = photos && previewIndex >= 0 ? photos[previewIndex] : null;
-
-  useEffect(() => {
-    setPreviewId(null);
-    setEditing(null);
-  }, [convId]);
-
-  useEffect(() => {
-    if (previewId && photos && !photos.some((p) => p.id === previewId)) {
-      setPreviewId(null);
-    }
-  }, [photos, previewId]);
 
   // A hidden listing tab stays mounted. Its photo tiles must not: each one
   // would keep a full-size decoded bitmap.

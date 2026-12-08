@@ -110,7 +110,7 @@ export function PhotoEditorDialog({ convId, photo, index, photos, onSaved, onClo
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [frameAspect, setFrameAspect] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   // A preview that arrived but cannot be shown; Retry asks for a new one.
   const [unreadablePreview, setUnreadablePreview] = useState<string | null>(null);
@@ -129,29 +129,36 @@ export function PhotoEditorDialog({ convId, photo, index, photos, onSaved, onClo
     [edits, renderedEdits, tab],
   );
   const previewKey = JSON.stringify([previewEdits, !cropping]);
+  const previewRequestKey = `${convId}:${photo.id}:${previewKey}:${previewAttempt}`;
+  const loading = loadedRequestKey !== previewRequestKey;
 
   // Keep the displayed URL valid while the next preview is rendering.
   useLayoutEffect(() => {
+    let active = true;
     const url = previewBlob ? URL.createObjectURL(previewBlob) : null;
-    setPreviewUrl(url);
-    return () => { if (url) URL.revokeObjectURL(url); };
+    queueMicrotask(() => {
+      if (active) setPreviewUrl(url);
+    });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [previewBlob]);
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
     const timer = setTimeout(() => {
       api.conversations.previewPhotoEdits(convId, photo.id, previewEdits, !cropping, controller.signal)
         .then((blob) => {
           if (controller.signal.aborted) return;
           setPreviewBlob(blob);
           setPreviewError(null);
-          setLoading(false);
+          setLoadedRequestKey(previewRequestKey);
         })
         .catch((err: Error) => {
           if (controller.signal.aborted) return;
           setPreviewError(err.message || "Preview failed");
-          setLoading(false);
+          setLoadedRequestKey(previewRequestKey);
         });
     }, PREVIEW_DELAY_MS);
     return () => {
@@ -160,7 +167,7 @@ export function PhotoEditorDialog({ convId, photo, index, photos, onSaved, onClo
     };
     // previewKey stands for previewEdits and cropping.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convId, photo.id, previewKey, previewAttempt]);
+  }, [convId, photo.id, previewKey, previewAttempt, previewRequestKey]);
 
   const retry = () => {
     setPreviewError(null);

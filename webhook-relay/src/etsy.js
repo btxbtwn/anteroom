@@ -44,8 +44,10 @@ async function tokenRequest(env, params) {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(`Etsy token request failed: ${response.status} ${body.error ?? ""}`.trim());
-    error.status = response.status;
+    const error = Object.assign(
+      new Error(`Etsy token request failed: ${response.status} ${body.error ?? ""}`.trim()),
+      { status: response.status },
+    );
     throw error;
   }
   return body;

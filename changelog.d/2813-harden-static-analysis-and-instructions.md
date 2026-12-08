@@ -1,0 +1,2 @@
+- Tighten automated safety, authentication, and network-timeout checks across the app, browser bridge, and webhook relay to prevent hung requests and regressions before release.
+- Trim and sync the listing-generation instructions with current marketplace options so generated drafts stay within prompt limits and use valid Depop, Poshmark, and eBay values.

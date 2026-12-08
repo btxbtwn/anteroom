@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.mcp_token import McpAccessToken
 
-TOKEN_PREFIX = "arm_"
+TOKEN_PREFIX = "arm_"  # noqa: S105 - public format prefix, not a secret
 MAX_ACTIVE_TOKENS = 25
 MAX_NAME_LENGTH = 80
 MAX_EXPIRY_DAYS = 365

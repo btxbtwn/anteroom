@@ -75,9 +75,10 @@ async function tokenRequest(env, params, signal) {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(`eBay token request failed: ${response.status} ${body.error ?? ""}`.trim());
-    error.status = response.status;
-    error.ebay = body.error;
+    const error = Object.assign(
+      new Error(`eBay token request failed: ${response.status} ${body.error ?? ""}`.trim()),
+      { status: response.status, ebay: body.error },
+    );
     throw error;
   }
   return body;
@@ -220,7 +221,7 @@ export async function ebayUser(env, accessToken) {
 async function notificationApi(env, token, path, init = {}) {
   const response = await fetchWithDeadline(`eBay ${init.method ?? "GET"} ${path}`, `${hosts(env).api}/commerce/notification/v1${path}`, {
     ...init,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init.headers ?? {}) },
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers },
   });
   const text = await response.text();
   const body = text ? JSON.parse(text) : {};

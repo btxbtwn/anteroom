@@ -539,3 +539,51 @@ def test_brand_fallback_regressions():
     form = depop_form.form({"brand": "Unbranded", "price": 20})
     row = next(row for row in form["fields"] if row["path"] == "depop_specifics.brand")
     assert row["value"] == "Other" and "Other" in row["options"]
+
+
+def test_skill_md_choice_lists_stay_synced_with_dropdown_json():
+    """SKILL.md fits within the 20,000-char prompt budget and its marketplace choice lists match dropdown JSON."""
+    skill_text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
+    assert len(skill_text) < 20_000, f"skills/list-this/SKILL.md exceeds 20,000-char budget ({len(skill_text)} chars)"
+    assert "coderabbit-ai-generated" not in skill_text
+
+    def _extract_depop_bullet(prefix: str) -> list[str]:
+        match = re.search(rf"^- \*\*{re.escape(prefix)}:\*\*\s*(.+)$", skill_text, re.M)
+        assert match, f"Missing Depop bullet {prefix!r} in SKILL.md"
+        return [item.strip().strip("`") for item in match.group(1).split(",") if item.strip()]
+
+    depop = DROPDOWNS["depop"]
+    for label, json_key in (
+        ("Style (choose exactly 3)", "style"),
+        ("Occasion (choose exactly 3)", "occasion"),
+        ("Material (tag evidence only)", "material"),
+        ("Source", "source"),
+        ("Age", "age"),
+    ):
+        listed = _extract_depop_bullet(label)
+        assert set(listed) == set(depop[json_key]), (
+            f"SKILL.md Depop {label} drifted from anteroom-dropdown-options.json ({json_key}): "
+            f"extra={sorted(set(listed) - set(depop[json_key]))}, "
+            f"missing={sorted(set(depop[json_key]) - set(listed))}"
+        )
+
+    # Depop Size grouping (bodyFit) and Parcel size.
+    body_fit_line = re.search(r"^- \*\*Size grouping \(`bodyFit`\):\*\*\s*(.+)$", skill_text, re.M)
+    assert body_fit_line, "Missing Depop Size grouping bullet in SKILL.md"
+    for option in depop["bodyFit"]:
+        assert f"`{option}`" in body_fit_line.group(1), f"Missing Depop bodyFit option {option!r} in SKILL.md"
+
+    parcel_line = re.search(r"^- \*\*Parcel size:\*\*\s*(.+)$", skill_text, re.M)
+    assert parcel_line, "Missing Depop Parcel size bullet in SKILL.md"
+    for option in depop["parcelSize"]:
+        assert f"`{option}`" in parcel_line.group(1), f"Missing Depop parcelSize option {option!r} in SKILL.md"
+
+    # Poshmark 15 colors.
+    posh_colors_match = re.search(r"Poshmark's exact 15:\s*`([^`]+)`", skill_text)
+    assert posh_colors_match, "Missing Poshmark exact 15 color list in SKILL.md"
+    posh_colors = [c.strip() for c in posh_colors_match.group(1).split(",")]
+    assert set(posh_colors) == set(DROPDOWNS["poshmark"]["primaryColor"])
+
+    # eBay Season values.
+    for season in DROPDOWNS["ebay"]["Season"]:
+        assert f"`{season}`" in skill_text, f"Missing eBay Season option {season!r} in SKILL.md"

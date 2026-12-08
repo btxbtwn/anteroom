@@ -11,7 +11,13 @@ function nativeEditorChoice(path, label, value, choices, extra = {}) {
     options: rows.map(row => row.label), option_values: Object.fromEntries(rows.map(row => [row.label, String(row.value)])), ...extra });
 }
 
-function nativeEditorBase(listing, { marketplace, title = true, maxTitle, maxDescription, minPrice, maxPrice, priceStep = 0.01 } = {}) {
+/**
+ * @param {Record<string, any>} listing
+ * @param {Record<string, any>} [options]
+ * @returns {Record<string, any>[]}
+ */
+function nativeEditorBase(listing, options = {}) {
+  const { marketplace, title = true, maxTitle, maxDescription, minPrice, maxPrice, priceStep = 0.01 } = options;
   const copy = field => marketplace ? marketplaceCopy(listing, marketplace, field) : listing?.[field];
   const path = field => marketplace ? `${marketplace}_specifics.${field}` : field;
   return [
@@ -179,6 +185,7 @@ function poshmarkEditorForm(listing, catalog, display, styleTags = [], shippingD
   const discountRows = shippingDiscounts.map(row => ({ label: row.label, value: row.id, amount: Number(row.discount_amount?.val) || 0 }));
   const discountId = specifics.shippingDiscountId || discountRows.find(row => row.amount === 0)?.value || '';
   const discountAmount = discountRows.find(row => row.value === discountId)?.amount || 0;
+  /** @type {Record<string, any>[]} */
   const fields = [
     nativePhotosRow('poshmark'),
     at('Title', 'Share key details like Brand, Size, and Color.')(title),
@@ -215,7 +222,7 @@ function poshmarkEditorForm(listing, catalog, display, styleTags = [], shippingD
     ...[
       half({ ...price, label: 'Listing Price' }),
       nativeEditorField('poshmark_specifics.smartSell.enabled', 'Smart Sell',
-        typeof specifics.smartSell?.enabled === 'boolean' ? specifics.smartSell.enabled : poshmarkSmartMinimum(listing, poshmarkPrice(listing)) > 0,
+        typeof specifics.smartSell?.enabled === 'boolean' ? specifics.smartSell.enabled : poshmarkSmartMinimum(listing) > 0,
         { input_type: 'badge', help: 'Sell 50% faster by setting your lowest price.' }),
       nativeEditorField('poshmark_specifics.smartSell.minimumPrice', 'Lowest Price',
         specifics.smartSell?.minimumPrice ?? specifics.smartSellMinimumPrice ?? specifics.minimumPrice ?? listing.form?.specifics?.smartSell?.minPrice ?? '',
@@ -271,6 +278,7 @@ function depopEditorForm(listing, attributes, parcels = [], shipFrom = '') {
     .map(row => ({ label: depopPageName(row), value: row.id }));
   // Depop's sell page, top to bottom. The page names its field labels in plain
   // English ("Body fit") and does not mark them with an asterisk.
+  /** @type {Record<string, any>[]} */
   const fields = [
     nativePhotosRow('depop'),
     { ...nativeEditorBase(listing, { marketplace: 'depop', title: false, maxDescription: DEPOP_MAX_DESCRIPTION })[0],
@@ -338,6 +346,7 @@ function depopEditorForm(listing, attributes, parcels = [], shipFrom = '') {
       { required: true, ...(Object.keys(parcelGroups).length ? { option_groups: parcelGroups } : {}),
         ...(suggested ? { help: "Your selection sets your shipping label and the buyer's shipping cost. We've suggested a size based on your item — you can change it if needed." } : {}) }),
   ];
+  /** @type {Record<string, any>[]} */
   fields.push({ ...price, label: 'Item price', prefix: currency },
   nativeEditorField('depop.note.fees', 'No selling fees.', '', { input_type: 'note' }),
   nativeEditorField('depop.note.boost', 'Learn more about boosting', '', { input_type: 'note' }),
@@ -453,6 +462,7 @@ function mercariEditorForm(listing, master) {
   const classes = listing.form?.shipping_classes || [];
   const labelId = listing.form?.specifics?.shipping?.carrierId;
   const payer = ownShipping ? 2 : specifics.shippingPayerId ?? 1;
+  /** @type {Record<string, any>[]} */
   const fields = [
     { ...title, placeholder: 'What are you selling?', counter: true },
     { ...description, placeholder: 'Describe your item (5+ words)', counter: true },
@@ -541,7 +551,7 @@ async function readPoshmarkEditorForm(listing, deadline, refresh = false) {
     poshmarkStyleTags(deadline, origin, refresh), poshmarkShippingDiscounts(deadline, origin)]);
   const failed = results.find(result => result.status === 'rejected');
   if (failed) throw failed.reason;
-  return poshmarkEditorForm(listing, ...results.map(result => result.value));
+  return poshmarkEditorForm(listing, ...results.map(result => /** @type {PromiseFulfilledResult<any>} */ (result).value));
 }
 
 async function handleNativeMarketplaceForm(msg, respond = result => sendBrowserResult(msg, result)) {

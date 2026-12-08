@@ -15,8 +15,7 @@ export async function fetchWithDeadline(label, url, init = {}, ms = CALL_TIMEOUT
     return await fetch(url, { ...init, signal });
   } catch (error) {
     if (!isTimeout(error)) throw error;
-    const timedOut = new Error(`${label} timed out after ${ms / 1000}s`);
-    timedOut.timeout = true;
+    const timedOut = Object.assign(new Error(`${label} timed out after ${ms / 1000}s`), { timeout: true });
     throw timedOut;
   }
 }

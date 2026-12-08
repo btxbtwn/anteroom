@@ -588,7 +588,7 @@ const MERCARI_REFUSAL_FIELD_RULES = [
 
 function mercariRefusalFields(text) {
   const out = [];
-  for (const [pattern, field, message] of MERCARI_REFUSAL_FIELD_RULES) {
+  for (const [pattern, field, message] of /** @type {[RegExp, string, string][]} */ (MERCARI_REFUSAL_FIELD_RULES)) {
     if (pattern.test(text || '')) out.push({ field, message });
   }
   return out.length ? out : null;

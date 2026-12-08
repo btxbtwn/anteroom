@@ -69,7 +69,7 @@ anteroom-category-trees = "anteroom.category_trees_cli:main"
 anteroom = "anteroom.cli.main:main"
 
 # uv.lock pins every package with its hashes. CI, the hosted image and the Mac
-# app install from it (scripts/locked-requirements.sh); `uv lock` refreshes it.
+# app install from it (scripts/install-locked.sh); `uv lock` refreshes it.
 [tool.uv]
 environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
 
@@ -95,15 +95,29 @@ target-version = "py312"
 src = ["server"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "B", "UP"]
-# (str, Enum) and StrEnum format differently; keep the explicit mixins.
-ignore = ["UP042"]
+select = [
+    "E4", "E7", "E9", "F", "B", "UP",
+    "DTZ", "RUF006", "ASYNC", "TID251",
+    "S105", "S106", "S113", "S301", "S324", "S602", "S608",
+]
+# UP042: (str, Enum) and StrEnum format differently; keep the explicit mixins.
+# ASYNC109: async helpers accept explicit timeout parameters for external deadlines.
+# DTZ901: SQLite DateTime columns return naive UTC timestamps; datetime.min/max are sort sentinels.
+ignore = ["UP042", "ASYNC109", "DTZ901"]
+
+[tool.ruff.lint.per-file-ignores]
+"server/anteroom/migrations/**/*.py" = ["S105", "S608", "TID251"]
+"server/tests/**/*.py" = ["DTZ", "ASYNC", "S105", "S106", "S113", "S301", "S324", "S602", "S608"]
+"server/tests/fixtures/**/*.py" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"datetime.datetime.utcnow".msg = "Use datetime.now(UTC) instead of naive datetime.utcnow()."
+"sqlalchemy.Column".msg = "Use SQLAlchemy 2.0 Mapped[...] = mapped_column(...) instead of legacy sqlalchemy.Column."
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query", "fastapi.Body", "fastapi.Header"]
 
-# Type checking. .basedpyright/baseline.json holds the errors that existed when
-# the check was added; only new ones fail. The baseline may only shrink.
+# Type checking. Must pass with zero errors (no baseline file).
 [tool.basedpyright]
 include = ["server/anteroom"]
 extraPaths = ["server"]
@@ -143,4 +157,176 @@ ignore_imports = [
   "anteroom.services.automation_actions -> anteroom.routes.chat",
   "anteroom.services.background_worker -> anteroom.routes.chat",
   "anteroom.services.marketplace_accounts -> anteroom.desktop",
+]
+
+[[tool.importlinter.contracts]]
+name = "Routes do not import models directly"
+type = "forbidden"
+source_modules = ["anteroom.routes"]
+forbidden_modules = ["anteroom.models"]
+allow_indirect_imports = true
+ignore_imports = [
+  "anteroom.routes.ad_spend -> anteroom.models.ad_spend",
+  "anteroom.routes.assistant -> anteroom.models.assistant",
+  "anteroom.routes.assistant -> anteroom.models.listing_evidence",
+  "anteroom.routes.automations -> anteroom.models.automation",
+  "anteroom.routes.business_expenses -> anteroom.models.business_expense",
+  "anteroom.routes.catalog -> anteroom.models.catalog",
+  "anteroom.routes.catalog -> anteroom.models.listing_values",
+  "anteroom.routes.conversations -> anteroom.models.conversation",
+  "anteroom.routes.conversations -> anteroom.models.job",
+  "anteroom.routes.conversations -> anteroom.models.listing_evidence",
+  "anteroom.routes.conversations -> anteroom.models.marketplace_listing",
+  "anteroom.routes.ebay -> anteroom.models.ebay_action",
+  "anteroom.routes.health -> anteroom.models.conversation",
+  "anteroom.routes.health -> anteroom.models.job",
+  "anteroom.routes.hosted_account_import -> anteroom.models.conversation",
+  "anteroom.routes.hosted_attachments -> anteroom.models.assistant",
+  "anteroom.routes.hosted_browser_relay -> anteroom.models.job",
+  "anteroom.routes.hosted_direct_listing -> anteroom.models.listing_values",
+  "anteroom.routes.hosted_listing_videos -> anteroom.models.conversation",
+  "anteroom.routes.hosted_listing_videos -> anteroom.models.listing_video",
+  "anteroom.routes.hosted_photos -> anteroom.models.conversation",
+  "anteroom.routes.hosted_prices -> anteroom.models.conversation",
+  "anteroom.routes.hosted_tasks -> anteroom.models.background_task",
+  "anteroom.routes.hosted_tasks -> anteroom.models.conversation",
+  "anteroom.routes.hosted_workspace -> anteroom.models.background_task",
+  "anteroom.routes.hosted_workspace -> anteroom.models.conversation",
+  "anteroom.routes.hosted_workspace -> anteroom.models.job",
+  "anteroom.routes.hosted_workspace -> anteroom.models.listing",
+  "anteroom.routes.hosted_workspace -> anteroom.models.marketplace_listing",
+  "anteroom.routes.hosted_workspace -> anteroom.models.sourcing",
+  "anteroom.routes.jobs -> anteroom.models.conversation",
+  "anteroom.routes.listing_videos -> anteroom.models.conversation",
+  "anteroom.routes.listing_videos -> anteroom.models.job",
+  "anteroom.routes.listing_videos -> anteroom.models.listing_video",
+  "anteroom.routes.listings -> anteroom.models.listing_evidence",
+  "anteroom.routes.marketplace_accounts -> anteroom.models.conversation",
+  "anteroom.routes.marketplace_accounts -> anteroom.models.marketplace_sale",
+  "anteroom.routes.measurements -> anteroom.models.conversation",
+  "anteroom.routes.photos -> anteroom.models.conversation",
+  "anteroom.routes.sale_calendar -> anteroom.models.sale_event",
+  "anteroom.routes.seller_email_alerts -> anteroom.models.conversation",
+  "anteroom.routes.updates -> anteroom.models.job",
+  "anteroom.routes.vendoo_api -> anteroom.models.listing_values",
+]
+
+[[tool.importlinter.contracts]]
+name = "Hosted modules do not import desktop-only modules"
+type = "forbidden"
+source_modules = [
+  "anteroom.hosted",
+  "anteroom.hosted_sandbox",
+  "anteroom.hosted_server",
+  "anteroom.repositories.hosted_drafts",
+  "anteroom.repositories.hosted_preferences",
+  "anteroom.routes.hosted_account",
+  "anteroom.routes.hosted_account_import",
+  "anteroom.routes.hosted_attachments",
+  "anteroom.routes.hosted_automations",
+  "anteroom.routes.hosted_browser_relay",
+  "anteroom.routes.hosted_bulk_delete",
+  "anteroom.routes.hosted_bulk_edit",
+  "anteroom.routes.hosted_direct_listing",
+  "anteroom.routes.hosted_drafts",
+  "anteroom.routes.hosted_listing_quality",
+  "anteroom.routes.hosted_listing_videos",
+  "anteroom.routes.hosted_marketplace_accounts",
+  "anteroom.routes.hosted_marketplaces",
+  "anteroom.routes.hosted_photos",
+  "anteroom.routes.hosted_prices",
+  "anteroom.routes.hosted_settings",
+  "anteroom.routes.hosted_tasks",
+  "anteroom.routes.hosted_workspace",
+  "anteroom.services.hosted_automation_scheduler",
+  "anteroom.services.hosted_browser_relay",
+  "anteroom.services.hosted_context",
+  "anteroom.services.hosted_database",
+  "anteroom.services.hosted_fields",
+  "anteroom.services.hosted_job_watchdog",
+  "anteroom.services.hosted_limits",
+  "anteroom.services.hosted_listing_contract",
+  "anteroom.services.hosted_listing_delete",
+  "anteroom.services.hosted_logging",
+  "anteroom.services.hosted_offer_scheduler",
+  "anteroom.services.hosted_photo_cache",
+  "anteroom.services.hosted_photos",
+  "anteroom.services.hosted_promotion_scheduler",
+  "anteroom.services.hosted_provider",
+  "anteroom.services.hosted_read_snapshots",
+  "anteroom.services.hosted_revision_retention",
+  "anteroom.services.hosted_sale_checks",
+  "anteroom.services.hosted_sales_scheduler",
+  "anteroom.services.hosted_seller_email",
+  "anteroom.services.hosted_storage",
+  "anteroom.services.hosted_videos",
+]
+forbidden_modules = [
+  "anteroom.desktop",
+  "anteroom.routes.desktop",
+  "anteroom.services.chrome_bridge",
+  "anteroom.services.keychain",
+]
+allow_indirect_imports = true
+ignore_imports = [
+  "anteroom.services.hosted_provider -> anteroom.services.keychain",
+  "anteroom.services.hosted_sales_scheduler -> anteroom.services.keychain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Lower layers do not import app entrypoints"
+type = "forbidden"
+source_modules = [
+  "anteroom.services",
+  "anteroom.repositories",
+  "anteroom.models",
+]
+forbidden_modules = [
+  "anteroom.main",
+  "anteroom.hosted",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Routes do not import sibling routes"
+type = "independence"
+modules = [
+  "anteroom.routes.*",
+]
+ignore_imports = [
+  "anteroom.routes.* -> anteroom.routes.api_contract",
+  "anteroom.services.automation_actions -> anteroom.routes.chat",
+  "anteroom.services.background_worker -> anteroom.routes.chat",
+  "anteroom.services.marketplace_accounts -> anteroom.desktop",
+  "anteroom.routes.assistant -> anteroom.routes.attachments",
+  "anteroom.routes.assistant -> anteroom.routes.hosted_tasks",
+  "anteroom.routes.chat -> anteroom.routes.attachments",
+  "anteroom.routes.chat -> anteroom.routes.conversations",
+  "anteroom.routes.hosted_automations -> anteroom.routes.automations",
+  "anteroom.routes.hosted_automations -> anteroom.routes.errors",
+  "anteroom.routes.hosted_browser_relay -> anteroom.routes.jobs",
+  "anteroom.routes.hosted_direct_listing -> anteroom.routes.marketplace_listings",
+  "anteroom.routes.hosted_direct_listing -> anteroom.routes.native_marketplaces",
+  "anteroom.routes.hosted_direct_listing -> anteroom.routes.vendoo_api",
+  "anteroom.routes.hosted_marketplace_accounts -> anteroom.routes.ebay",
+  "anteroom.routes.hosted_marketplace_accounts -> anteroom.routes.etsy",
+  "anteroom.routes.hosted_marketplace_accounts -> anteroom.routes.marketplace_accounts",
+  "anteroom.routes.hosted_marketplaces -> anteroom.routes.ebay",
+  "anteroom.routes.hosted_marketplaces -> anteroom.routes.ebay_offers",
+  "anteroom.routes.hosted_marketplaces -> anteroom.routes.etsy",
+  "anteroom.routes.hosted_marketplaces -> anteroom.routes.marketplace_accounts",
+  "anteroom.routes.hosted_photos -> anteroom.routes.hosted_workspace",
+  "anteroom.routes.hosted_settings -> anteroom.routes.ai_keys",
+  "anteroom.routes.hosted_settings -> anteroom.routes.mac_inference",
+  "anteroom.routes.hosted_settings -> anteroom.routes.settings",
+  "anteroom.routes.hosted_tasks -> anteroom.routes.attachments",
+  "anteroom.routes.hosted_workspace -> anteroom.routes.hosted_direct_listing",
+  "anteroom.routes.hosted_workspace -> anteroom.routes.hosted_tasks",
+  "anteroom.routes.hosted_workspace -> anteroom.routes.marketplace_accounts",
+  "anteroom.routes.hosted_workspace -> anteroom.routes.settings",
+  "anteroom.routes.mcp -> anteroom.routes.chat",
+  "anteroom.routes.mcp -> anteroom.routes.mcp_photo_uploads",
+  "anteroom.routes.photos -> anteroom.routes.conversations",
+  "anteroom.routes.settings -> anteroom.routes.mac_inference",
+  "anteroom.routes.subscriptions -> anteroom.routes.operator_usage",
 ]

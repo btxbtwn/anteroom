@@ -609,7 +609,9 @@ export function StructuredEditor({
   const runtime = useWorkspaceRuntime();
   const formRef = React.useRef<HTMLFieldSetElement>(null);
   const editingDisabled = React.useRef(Boolean(disabled));
-  editingDisabled.current = Boolean(disabled);
+  React.useEffect(() => {
+    editingDisabled.current = Boolean(disabled);
+  });
   const emitChange = (updated: ListingData) => {
     if (!editingDisabled.current) onChange(updated);
   };
@@ -920,6 +922,9 @@ export function StructuredEditor({
   const commitDraftsRef = React.useRef(commitDrafts);
   const hasDrafts = Object.keys(drafts).length > 0;
   const autoReloadAttemptedRef = React.useRef<{ convId: string; keys: Set<string> }>({ convId: "", keys: new Set() });
+  const [autoReloadTriedState, setAutoReloadTriedState] = React.useState<{ convId: string; keys: Set<string> }>(
+    () => ({ convId: "", keys: new Set() }),
+  );
   const reloadFields = useMutation({
     mutationFn: ({ market, revision }: { market: string; revision: string }) =>
       api.nativeMarketplaces.refreshForm(convId, market, revision),
@@ -995,6 +1000,11 @@ export function StructuredEditor({
         onMarketStart: (market) => {
           if (!controller.signal.aborted) {
             setAutoReloadingMarket(market);
+            setAutoReloadTriedState((current) => {
+              const keys = current.convId === convId ? new Set(current.keys) : new Set<string>();
+              keys.add(`${revisionId}:${market}`);
+              return { convId, keys };
+            });
           }
         },
         onMarketError: (market, error) => {
@@ -1128,7 +1138,9 @@ export function StructuredEditor({
   // reload ran (a conflict, or a stale result), also keeps the retry.
   const staleHere = nativeTab && !preflight.isPlaceholderData && !preflight.isError
     && preflight.data?.revision_id === revisionId && staleFormMarketplaces(preflight.data, [tab]).length > 0;
-  const autoReloadTried = Boolean(revisionId) && autoReloadAttemptedRef.current.keys.has(`${revisionId}:${tab}`);
+  const autoReloadTried = Boolean(revisionId)
+    && autoReloadTriedState.convId === convId
+    && autoReloadTriedState.keys.has(`${revisionId}:${tab}`);
   const showReload = nativeTab && (retryingThisTab || activeReloadError !== undefined
     || (!nativeQuery.isPlaceholderData && nativeQuery.data?.reload_recommended === true)
     || (nativeQuery.isError && !nativeQuery.data)

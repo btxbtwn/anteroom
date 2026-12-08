@@ -33,7 +33,7 @@ REV_ENV = "ANTEROOM_BRIDGE_CONFIG_REV"
 MIN_BRIDGE_ENV = "ANTEROOM_BRIDGE_CONFIG_MIN_BRIDGE"
 MAX_BRIDGE_ENV = "ANTEROOM_BRIDGE_CONFIG_MAX_BRIDGE"
 
-TOKEN_TYPE = "anteroom-bridge-config+jwt"
+TOKEN_TYPE = "anteroom-bridge-config+jwt"  # noqa: S105 - JWT typ header identifier, not a secret
 ISSUER = "anteroom"
 AUDIENCE = "anteroom-bridge-config"
 SCHEMA_VERSION = 1

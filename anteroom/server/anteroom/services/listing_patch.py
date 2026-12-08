@@ -137,7 +137,7 @@ def _display_value(value: Any) -> str:
 
 def _resolve_key(container: Any, token: str) -> Any:
     if isinstance(container, list):
-        if token == "-":
+        if token == "-":  # noqa: S105 - JSON Pointer append token
             return "-"
         if token.isdigit():
             return int(token)
@@ -162,7 +162,7 @@ def _child_container(want_list: bool) -> list | dict:
 
 
 def _wants_list(token: str) -> bool:
-    return token == "-" or token.isdigit()
+    return token == "-" or token.isdigit()  # noqa: S105 - JSON Pointer path segment
 
 
 def _set_path(root: dict, tokens: list[str], value: Any) -> None:

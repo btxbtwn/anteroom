@@ -59,6 +59,7 @@ function sizeSpellings(key) {
   return [key];
 }
 
+/** @type {[RegExp, string][]} */
 const SIZE_WORDS = [[/^(?:xxx|3x)[- ]?large$/i, 'XXXL'], [/^(?:xx|2x)[- ]?large$/i, 'XXL'], [/^(?:x|extra)[- ]?large$/i, 'XL'],
   [/^large$/i, 'L'], [/^medium$/i, 'M'], [/^small$/i, 'S'], [/^(?:x|extra)[- ]?small$/i, 'XS'], [/^(?:xx|2x)[- ]?small$/i, 'XXS'],
   [/^one[- ]size(?: fits (?:all|most))?$/i, 'ONE SIZE']];

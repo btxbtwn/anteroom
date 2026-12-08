@@ -80,10 +80,6 @@ core and the worker takes the shared one.
 | `app` | `web` | performance-1x, 4 GB | Seller requests, Mac and Chrome connections, direct marketplace jobs, Chrome sale checks and promotion rounds (`chrome` lease) |
 | `worker` | `worker` | shared-cpu-2x, 4 GB (temporary, [#2377](https://github.com/btxbtwn/anteroom/issues/2377)) | Drafts, assistant answers, automations, eBay offers, the job watchdog, sales sync, Plaid expense sync, and cloud marketplace sale checks and promotions (`schedulers` lease) |
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:dad82965bc88235bfa5426087fbb13f386f1b4aeb56c3abc43cd5138bf81776c -->
-
 **Incident mitigation (2026-11-22, [#1816](https://github.com/btxbtwn/anteroom/issues/1816)):** the web
 Machine's Python process was OOM-killed twice the same evening at about 1.9 GB
 RSS on the approved 2 GB shape, so Fly had no healthy candidate and
@@ -113,8 +109,6 @@ Remaining gaps for [#1816](https://github.com/btxbtwn/anteroom/issues/1816):
   whether health stays passing throughout. Record sustained CPU, database
   time, query count, and p95 latency under concurrent load. The reported health
   check after the resize does not establish those results.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 Chrome sale checks and promotion rounds stay on the web Machine because they
 list sellers from the Chrome tabs connected to their own process

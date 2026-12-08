@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { ArrowUpRightIcon, CameraIcon, CircleAlertIcon, DownloadIcon, HourglassIcon, PercentIcon, PlugIcon, ShieldCheckIcon, TagIcon, TrendingUpIcon, type LucideIcon } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -263,9 +263,11 @@ export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = t
 
   const turns = messages.data ?? [];
   const turnsRef = useRef(turns);
-  turnsRef.current = turns;
   const threadIdRef = useRef(threadId);
-  threadIdRef.current = threadId;
+  useLayoutEffect(() => {
+    turnsRef.current = turns;
+    threadIdRef.current = threadId;
+  });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -614,10 +616,13 @@ export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = t
 
   // Pick an answer back up after opening a conversation, leaving the page, or locking the phone.
   useEffect(() => {
-    if (!threadId) {
+    const clearThreadState = (nextError: string, nextFolds: ReturnType<typeof foldsFor>) => {
       setLive(null);
-      setError("");
-      setFolds([]);
+      setError(nextError);
+      setFolds(nextFolds);
+    };
+    if (!threadId) {
+      clearThreadState("", []);
       return;
     }
     const reattach = () => {
@@ -627,9 +632,7 @@ export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = t
     };
     // A question that just created this thread is already being followed.
     if (!(followThread.current === threadId && controller.current)) {
-      setLive(null);
-      setError(sessionErrors.get(threadId) ?? "");
-      setFolds(foldsFor(threadId));
+      clearThreadState(sessionErrors.get(threadId) ?? "", foldsFor(threadId));
       reattach();
     }
     document.addEventListener("visibilitychange", reattach);

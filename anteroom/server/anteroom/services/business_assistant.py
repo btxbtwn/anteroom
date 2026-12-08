@@ -988,7 +988,7 @@ def _closest_values(lookups: sqlite3.Connection, sql: str) -> str:
         seen.add(key)
         try:
             distinct = lookups.execute(
-                f"SELECT {safe_col}, count(*) FROM {safe_table} "
+                f"SELECT {safe_col}, count(*) FROM {safe_table} "  # noqa: S608 - table and column from _HINT_COLUMNS allowlist
                 f"WHERE {safe_col} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 500",
             ).fetchall()
         except sqlite3.Error:
@@ -1096,7 +1096,7 @@ def _lookup_database(tables: dict[str, list[dict[str, Any]]]) -> sqlite3.Connect
     for name, columns in TABLES.items():
         lookups.execute(f"CREATE TABLE {name} ({', '.join(columns)})")
         lookups.executemany(
-            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",
+            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",  # noqa: S608 - table and columns from TABLES constant
             [[_cell(row.get(column)) for column in columns] for row in tables[name]],
         )
     lookups.commit()
@@ -1114,7 +1114,7 @@ def _populate_lookup_table(lookups: sqlite3.Connection, name: str, rows: list[di
     lookups.set_authorizer(None)
     try:
         lookups.executemany(
-            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",
+            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",  # noqa: S608 - table and columns from TABLES constant
             [[_cell(row.get(column)) for column in columns] for row in rows],
         )
         lookups.commit()

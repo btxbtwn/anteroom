@@ -229,6 +229,10 @@ async function freshVendooSession(rejectedToken = null) {
 
 // Vendoo HTTP bodies and credentials are never copied to application logs.
 
+/**
+ * @param {string} url
+ * @param {Record<string, any>} [options]
+ */
 async function vendooFetch(url, options = {}) {
   const safe = options.retrySafe === true || ['GET', 'HEAD'].includes(options.method || 'GET');
   const deadline = Date.now() + (options.timeoutMs || VENDOO_REQUEST_TIMEOUT_MS);
@@ -257,7 +261,12 @@ async function vendooFetch(url, options = {}) {
   }
 }
 
-async function vendooFetchOnce(url, { method = 'GET', token, json, body, headers = {}, responseType = 'json', timeoutMs, credentials = 'include' } = {}) {
+/**
+ * @param {string} url
+ * @param {Record<string, any>} [options]
+ */
+async function vendooFetchOnce(url, options = {}) {
+  const { method = 'GET', token, json, body, headers = {}, responseType = 'json', timeoutMs, credentials = 'include' } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs || VENDOO_REQUEST_TIMEOUT_MS);
   const requestHeaders = {
@@ -268,7 +277,8 @@ async function vendooFetchOnce(url, { method = 'GET', token, json, body, headers
   };
   const requestBody = json !== undefined ? JSON.stringify(json) : body;
   try {
-    const init = { method, credentials, signal: controller.signal, headers: requestHeaders };
+    /** @type {RequestInit} */
+    const init = { method, credentials: /** @type {RequestCredentials} */ (credentials), signal: controller.signal, headers: requestHeaders };
     if (requestBody !== undefined) init.body = requestBody;
     const res = await fetch(url, init);
     let data = null;
@@ -619,6 +629,10 @@ async function runVendooRead(session, op) {
 // needs (probe, upload, create, verify). Independent photo uploads run in small
 // batches, in result order; every batch settles before any dependent write.
 // A failed upload stops the sequence before the draft can be created.
+/**
+ * @param {any[]} ops
+ * @param {(progress: { completed: number, total: number }) => void} [onProgress]
+ */
 async function runVendooApiOps(ops, onProgress = () => {}) {
   if (!Array.isArray(ops) || !ops.length || ops.some(op => !VENDOO_DRAFT_OPS.has(op?.op))) {
     return { ok: false, error: 'Only private Vendoo draft operations are supported.', results: [] };

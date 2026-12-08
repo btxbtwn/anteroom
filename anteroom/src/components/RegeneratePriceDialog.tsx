@@ -136,21 +136,24 @@ export function RegeneratePriceDialog({
     setPicked(true);
   };
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(false);
+  const [prevPreview, setPrevPreview] = useState<PriceDropPreview | undefined>(undefined);
+  if (open !== prevOpen || preview !== prevPreview) {
+    setPrevOpen(open);
+    setPrevPreview(preview);
     if (!open) {
       setCompsRequested(false);
       setSelection(null);
       setSelectionPreview(null);
       setCustomText("");
       setPicked(false);
-      return;
+    } else if (preview && !picked) {
+      const next = defaultSelection(preview);
+      setSelection(next);
+      setSelectionPreview(preview);
+      setCustomText(String(next.price));
     }
-    if (!preview || picked) return;
-    const next = defaultSelection(preview);
-    setSelection(next);
-    setSelectionPreview(preview);
-    setCustomText(String(next.price));
-  }, [open, preview, picked]);
+  }
 
   const otherCuts = useMemo(
     () =>

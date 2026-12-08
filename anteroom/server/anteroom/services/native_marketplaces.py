@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
+from anteroom.domain.marketplaces import DIRECT_MARKETPLACES, DirectMarketplace, MARKETPLACE_DISPLAY_NAMES
 from anteroom.models.marketplace_listing import BUSY_STATES, LIVE_STATES, UNSETTLED_STATES
 from anteroom.repositories.marketplace_listings import ActiveListingConflictError, MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
@@ -60,10 +61,10 @@ class NativeMarketplaceError(RuntimeError):
         self.reason = reason
 
 
-Marketplace = Literal["ebay", "poshmark", "mercari", "depop", "etsy"]
+Marketplace = DirectMarketplace
 API_MARKETPLACES = frozenset({"ebay", "etsy"})
-DRAFT_MARKETPLACES = frozenset({"ebay", "mercari", "depop", "etsy", "poshmark"})
-NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
+DRAFT_MARKETPLACES = frozenset(DIRECT_MARKETPLACES)
+NAMES: dict[str, str] = {str(key): label for key, label in MARKETPLACE_DISPLAY_NAMES.items()}
 UNKNOWN = "Anteroom could not confirm what happened. Check the result before trying again."
 # How long Chrome has to answer one step, and how long a job then keeps the
 # slot waiting for Chrome to report what it did before giving up as unknown.

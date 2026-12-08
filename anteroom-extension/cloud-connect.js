@@ -1,7 +1,7 @@
 (async function () {
   const requestId = location.hash.slice(1);
-  const approve = document.getElementById('approve');
-  const deny = document.getElementById('deny');
+  const approve = /** @type {HTMLButtonElement} */ (document.getElementById('approve'));
+  const deny = /** @type {HTMLButtonElement} */ (document.getElementById('deny'));
   const message = document.getElementById('message');
   const send = action => chrome.runtime.sendMessage({ type: 'cloud.connection', action, requestId });
   try {

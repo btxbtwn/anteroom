@@ -160,7 +160,7 @@ def reset_catalog_index_cache() -> None:
 
 
 def _safe_stem(value: str) -> str:
-    return hashlib.sha1(str(value or "").encode("utf-8")).hexdigest()[:20]
+    return hashlib.sha1(str(value or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:20]
 
 
 def _file_stamp(path: Path) -> str:
