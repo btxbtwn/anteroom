@@ -1,25 +1,39 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDownIcon, RefreshCwIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronDownIcon, RefreshCwIcon } from "lucide-react";
 
 import { api } from "../api/client";
-import { autoRelistRulesQuery } from "../api/pageQueries";
-import type { AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody } from "../api/automations";
+import {
+  autoRelistCadenceQuery,
+  autoRelistRulesQuery,
+  autoRelistScheduledQuery,
+} from "../api/pageQueries";
+import type {
+  AutoRelistMarketplace,
+  AutoRelistRule,
+  AutoRelistRuleBody,
+  RelistScheduleCadence,
+  RelistScheduleCadenceBody,
+} from "../api/automations";
 import { optionsForField } from "../dropdownOptions";
 import { SearchableMultiSelect } from "./ListingFormControls";
+import { browserTimezone, WEEKDAY_LABELS } from "./automationsFormat";
+import { formatRelistCadenceSummary, formatSlotWhen } from "./draftCadenceFormat";
 import { Skeleton } from "./ui/skeleton";
 import { confirmDialog } from "../ui/confirmDialog";
 import { marketplaceName } from "./marketplaceNames";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
-import { FormField, PageError, PageSection, Panel } from "./WorkspacePage";
+import { EmptyRow, FormField, PageError, PageSection, Panel, RowList } from "./WorkspacePage";
 
 const KEY = autoRelistRulesQuery.queryKey;
+const SCHEDULED_KEY = autoRelistScheduledQuery.queryKey;
 const LOGS_KEY = ["auto-relist-logs"] as const;
 
 const STATUS_LABELS = new Map([
@@ -46,6 +60,22 @@ interface RuleFormState {
   conditions: string[];
   keywords: string;
   labels: string[];
+}
+
+interface RelistCadenceFormState {
+  windowStart: string;
+  windowEnd: string;
+  weekdays: number[];
+  startNextDay: boolean;
+}
+
+function formFromCadence(cadence: RelistScheduleCadence | undefined): RelistCadenceFormState {
+  return {
+    windowStart: cadence?.window_start ?? "09:00",
+    windowEnd: cadence?.window_end ?? "17:00",
+    weekdays: cadence?.weekdays?.length ? [...cadence.weekdays] : [0, 1, 2, 3, 4, 5, 6],
+    startNextDay: cadence?.start_next_day ?? false,
+  };
 }
 
 function formFromRule(rule: AutoRelistRule): RuleFormState {
@@ -100,24 +130,32 @@ function bodyFromRuleForm(
   };
 }
 
-function ruleSummary(rule: AutoRelistRule): string {
+function ruleSummary(rule: AutoRelistRule, cadenceEnabled: boolean): string {
   const cadence = rule.marketplace === "ebay"
     ? `Recreates about ${rule.ebay_recreate_before_gtc_minutes ?? 30} min before eBay renews the listing`
     : `Listings at least ${rule.min_age_days} days old`;
+  const scheduled = cadenceEnabled && rule.marketplace !== "ebay" && (rule.scheduled_count ?? 0) > 0
+    ? ` · ${rule.scheduled_count} scheduled`
+    : "";
   const price = rule.price_adjust_mode && rule.price_adjust_value
     ? ` · Drop ${rule.price_adjust_mode === "percent" ? `${rule.price_adjust_value}%` : `$${rule.price_adjust_value}`}${rule.price_floor != null ? ` (floor $${rule.price_floor})` : ""}`
     : "";
-  return `${cadence} · ${rule.relisted_today} of ${rule.daily_cap} relisted today${price}`;
+  return `${cadence} · ${rule.relisted_today} of ${rule.daily_cap} relisted today${scheduled}${price}`;
 }
 
-export function AutoRelistSection() {
+export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: string) => void } = {}) {
   const queryClient = useQueryClient();
+  const timezone = browserTimezone();
   const rulesQuery = useQuery(autoRelistRulesQuery);
+  const cadenceQuery = useQuery(autoRelistCadenceQuery(timezone));
+  const scheduledQuery = useQuery(autoRelistScheduledQuery);
   const logsQuery = useQuery({
     queryKey: LOGS_KEY,
     queryFn: () => api.automations.autoRelistLogs(undefined, 30),
   });
   const [editing, setEditing] = useState<AutoRelistMarketplace | null>(null);
+  const [editingCadence, setEditingCadence] = useState(false);
+  const [cadenceForm, setCadenceForm] = useState<RelistCadenceFormState>(() => formFromCadence(undefined));
   const { data: dropdowns } = useQuery({
     queryKey: ["catalog-dropdown-options"], queryFn: api.catalog.dropdownOptions,
     staleTime: Infinity, enabled: editing !== null,
@@ -135,10 +173,52 @@ export function AutoRelistSection() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const cadence = cadenceQuery.data && typeof cadenceQuery.data.enabled === "boolean" ? cadenceQuery.data : undefined;
+  const cadenceEnabled = Boolean(cadence?.enabled);
+  const cadenceUnavailable = cadenceQuery.isPending || cadenceQuery.isError || !cadence;
+  const scheduled = Array.isArray(scheduledQuery.data) ? scheduledQuery.data : [];
+
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: KEY });
+    void queryClient.invalidateQueries({ queryKey: SCHEDULED_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["auto-relist-cadence"] });
     void queryClient.invalidateQueries({ queryKey: LOGS_KEY });
   };
+
+  const saveCadence = useMutation({
+    mutationFn: (body: RelistScheduleCadenceBody) => api.automations.saveAutoRelistCadence(body),
+    onSuccess: (res) => {
+      const moved = res.reflowed_count ?? 0;
+      if (!res.enabled) {
+        setNotice("Relist cadence turned off.");
+      } else if (moved > 0) {
+        setNotice(`Relist cadence saved · adjusted ${moved} scheduled ${moved === 1 ? "relist" : "relists"}.`);
+      } else if (res.scheduled_count > 0) {
+        setNotice(`Relist cadence saved · ${res.scheduled_count} ${res.scheduled_count === 1 ? "relist" : "relists"} scheduled.`);
+      } else {
+        setNotice("Relist cadence saved.");
+      }
+      setError("");
+      setEditingCadence(false);
+      refresh();
+    },
+    onError: (err: Error) => setError(err.message),
+  });
+
+  const skipScheduled = useMutation({
+    mutationFn: (scheduleId: string) => api.automations.skipAutoRelistScheduled(scheduleId),
+    onSuccess: (res) => {
+      const moved = res.reflowed_count ?? 0;
+      setNotice(
+        moved > 0
+          ? `Relist skipped for 24 hours · adjusted ${moved} queued ${moved === 1 ? "relist" : "relists"}.`
+          : "Relist skipped for 24 hours.",
+      );
+      setError("");
+      refresh();
+    },
+    onError: (err: Error) => setError(err.message),
+  });
 
   const saveRule = useMutation({
     mutationFn: ({ marketplace, body }: { marketplace: AutoRelistMarketplace; body: AutoRelistRuleBody }) =>
@@ -173,7 +253,47 @@ export function AutoRelistSection() {
   const rules = rulesQuery.data ?? [];
   const logs = logsQuery.data ?? [];
   const anyEnabled = rules.some((r) => r.enabled);
-  const busy = saveRule.isPending || runNow.isPending;
+  const anyCadenceRuleEnabled = rules.some((r) => r.enabled && r.marketplace !== "ebay");
+  const busy = saveRule.isPending || runNow.isPending || saveCadence.isPending || skipScheduled.isPending;
+
+  const openCadenceEditor = () => {
+    setCadenceForm(formFromCadence(cadence));
+    setError("");
+    setEditingCadence(true);
+  };
+
+  const toggleCadence = (nextEnabled: boolean) => {
+    if (!cadence) return;
+    setError("");
+    saveCadence.mutate({
+      enabled: nextEnabled,
+      window_start: cadence.window_start,
+      window_end: cadence.window_end,
+      weekdays: cadence.weekdays.length ? cadence.weekdays : [0, 1, 2, 3, 4, 5, 6],
+      timezone,
+      start_next_day: cadence.start_next_day,
+    });
+  };
+
+  const handleSaveCadence = () => {
+    if (!cadenceForm.windowStart || !cadenceForm.windowEnd || cadenceForm.windowEnd < cadenceForm.windowStart) {
+      setError("Window end time must be at or after the start time.");
+      return;
+    }
+    if (!cadenceForm.weekdays.length) {
+      setError("Choose at least one active day for the relist cadence.");
+      return;
+    }
+    setError("");
+    saveCadence.mutate({
+      enabled: true,
+      window_start: cadenceForm.windowStart,
+      window_end: cadenceForm.windowEnd,
+      weekdays: cadenceForm.weekdays,
+      timezone,
+      start_next_day: cadenceForm.startNextDay,
+    });
+  };
 
   const toggleRule = async (rule: AutoRelistRule, nextEnabled: boolean) => {
     setError("");
@@ -228,6 +348,127 @@ export function AutoRelistSection() {
       {error ? <PageError message={error} /> : null}
       {notice ? <p role="status" className="text-xs text-muted-foreground">{notice}</p> : null}
 
+      {cadenceQuery.isError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <PageError message="Could not load Relist cadence settings." />
+          <Button size="xs" variant="outline" disabled={cadenceQuery.isFetching} onClick={() => void cadenceQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      <Panel divided={false}>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1 basis-48 space-y-0.5">
+            <p className="text-sm font-medium text-foreground">Relist cadence</p>
+            <p className="text-xs text-muted-foreground">
+              {cadence ? formatRelistCadenceSummary(cadence) : "Off · 9:00 AM–5:00 PM · Every day"}
+              {cadenceEnabled
+                ? cadence?.next_scheduled_at
+                  ? ` · Next relist: ${formatSlotWhen(cadence.next_scheduled_at)}`
+                  : " · Spreads each marketplace's daily cap across this window"
+                : " · Spread Poshmark, Mercari, and Depop relists across the day"}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {editingCadence ? (
+              <Button size="xs" variant="ghost" disabled={busy} onClick={() => setEditingCadence(false)}>
+                Cancel
+              </Button>
+            ) : (
+              <Button size="xs" variant="outline" disabled={busy || cadenceUnavailable} onClick={openCadenceEditor}>
+                Edit cadence
+              </Button>
+            )}
+            <Switch
+              size="sm"
+              checked={cadenceEnabled}
+              disabled={busy || cadenceUnavailable}
+              aria-label="Spread auto-relists across cadence"
+              onCheckedChange={toggleCadence}
+            />
+          </div>
+        </div>
+
+        {editingCadence ? (
+          <div className="space-y-4 border-t border-border/50 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-end gap-3">
+              <FormField label="Window start">
+                <Input
+                  type="time"
+                  className="w-32 tabular-nums"
+                  aria-label="Relist cadence window start"
+                  value={cadenceForm.windowStart}
+                  disabled={busy}
+                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowStart: e.target.value }))}
+                />
+              </FormField>
+              <FormField label="Window end">
+                <Input
+                  type="time"
+                  className="w-32 tabular-nums"
+                  aria-label="Relist cadence window end"
+                  value={cadenceForm.windowEnd}
+                  disabled={busy}
+                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowEnd: e.target.value }))}
+                />
+              </FormField>
+            </div>
+
+            <fieldset className="flex flex-col gap-1.5">
+              <legend className="mb-1 text-xs font-medium text-muted-foreground">Active days</legend>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {WEEKDAY_LABELS.map((label, dayIndex) => (
+                  <label key={label} className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-foreground">
+                    <Checkbox
+                      checked={cadenceForm.weekdays.includes(dayIndex)}
+                      disabled={busy}
+                      onCheckedChange={(checked) =>
+                        setCadenceForm((prev) => ({
+                          ...prev,
+                          weekdays: checked === true
+                            ? [...new Set([...prev.weekdays, dayIndex])].sort((a, b) => a - b)
+                            : prev.weekdays.filter((d) => d !== dayIndex),
+                        }))
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            <label className="flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-foreground">Start on next active day</span>
+                <span className="block text-xs text-muted-foreground">
+                  Fill tomorrow&apos;s slots first instead of remaining slots today. Saving adjusts scheduled relists automatically.
+                </span>
+              </span>
+              <Switch
+                size="sm"
+                checked={cadenceForm.startNextDay}
+                disabled={busy}
+                aria-label="Start relist cadence on next active day"
+                onCheckedChange={(checked) => setCadenceForm((prev) => ({ ...prev, startNextDay: checked }))}
+              />
+            </label>
+
+            <p className="text-xs text-muted-foreground">
+              Each enabled marketplace (Poshmark, Mercari, Depop) spreads its daily cap evenly across this window. eBay Auto-recreate still runs before each listing&apos;s 30-day renewal.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="xs" disabled={busy} onClick={handleSaveCadence}>
+                {saveCadence.isPending ? <Spinner size="sm" /> : null}
+                Save cadence
+              </Button>
+              <span className="text-xs text-muted-foreground">Timezone: {timezone}</span>
+            </div>
+          </div>
+        ) : null}
+      </Panel>
+
       {rulesQuery.isError ? (
         <div className="flex flex-wrap items-center gap-2">
           <PageError message="Could not load Auto-Relist settings." />
@@ -261,7 +502,7 @@ export function AutoRelistSection() {
                     {rule.marketplace === "ebay" ? " · Auto-recreate" : " · Auto-relist"}
                     {rule.paused_reason ? <Badge variant="warning">Paused</Badge> : null}
                   </p>
-                  <p className="text-xs text-muted-foreground">{ruleSummary(rule)}</p>
+                  <p className="text-xs text-muted-foreground">{ruleSummary(rule, cadenceEnabled)}</p>
                   {rule.paused_reason ? (
                     <p id={`relist-${rule.marketplace}-pause`} className="mt-1 text-xs text-muted-foreground">{rule.paused_reason}</p>
                   ) : null}
@@ -424,6 +665,50 @@ export function AutoRelistSection() {
           );
         })}
       </Panel>
+
+      {scheduled.length ? (
+        <Panel divided={false}>
+          <div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-2.5 text-xs font-medium text-muted-foreground">
+            <span>Scheduled relists ({scheduled.length})</span>
+          </div>
+          <RowList>
+            {scheduled.map((item) => (
+              <li key={item.id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate font-medium text-foreground">{item.title || item.conversation_id}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums sm:truncate">
+                    Cadence · Scheduled for {formatSlotWhen(item.scheduled_for)} on {marketplaceName(item.marketplace)}
+                    {item.price != null && item.proposed_price != null && item.price !== item.proposed_price
+                      ? ` · $${item.price} → $${item.proposed_price}`
+                      : ""}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onOpenListing ? (
+                    <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(item.conversation_id)}>
+                      Open listing
+                      <ArrowRightIcon />
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => skipScheduled.mutate(item.id)}
+                  >
+                    Skip
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </RowList>
+        </Panel>
+      ) : cadenceEnabled && anyCadenceRuleEnabled ? (
+        <EmptyRow>
+          No eligible listings queued for relist yet. Older listings will be scheduled into the next open cadence slots automatically.
+        </EmptyRow>
+      ) : null}
 
       {logs.length ? (
         <Collapsible>

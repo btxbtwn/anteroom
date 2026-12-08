@@ -412,7 +412,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
 
       <ScheduledDraftsSection onOpenListing={onOpenListing} />
 
-      <AutoRelistSection />
+      <AutoRelistSection onOpenListing={onOpenListing} />
 
       <OfferAnalytics />
 

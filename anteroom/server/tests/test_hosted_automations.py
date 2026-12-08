@@ -211,3 +211,34 @@ def test_web_draft_schedule_cadence_is_seller_scoped(cloud, signing_keys):  # no
     assert bob_view.status_code == 200, bob_view.text
     assert bob_view.json()['configured'] is False
     assert bob_view.json()['daily_limit'] == 5
+
+
+def test_web_auto_relist_cadence_and_scheduled_are_seller_scoped(cloud, signing_keys):  # noqa: F811
+    client, _engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    cadence_path = '/api/automations/auto-relist/cadence'
+    scheduled_path = '/api/automations/auto-relist/scheduled'
+    assert client.get(cadence_path).status_code == 401
+    assert client.get(scheduled_path).status_code == 401
+
+    saved = client.put(cadence_path, headers=alice, json={
+        'enabled': True,
+        'window_start': '10:00',
+        'window_end': '16:00',
+        'weekdays': [0, 1, 2, 3, 4],
+        'timezone': 'America/Chicago',
+        'start_next_day': False,
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['configured'] is True
+    assert saved.json()['enabled'] is True
+    assert saved.json()['window_start'] == '10:00'
+
+    bob_view = client.get(cadence_path, headers=bob)
+    assert bob_view.status_code == 200, bob_view.text
+    assert bob_view.json()['configured'] is False
+    assert bob_view.json()['enabled'] is False
+
+    bob_sched = client.get(scheduled_path, headers=bob)
+    assert bob_sched.status_code == 200, bob_sched.text
+    assert bob_sched.json()['scheduled'] == []

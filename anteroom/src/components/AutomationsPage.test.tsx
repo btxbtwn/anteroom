@@ -22,7 +22,8 @@ vi.mock("@tanstack/react-query", () => ({
       : queryKey[0] === "automations" ? data.automations
         : queryKey[0] === "automation-approvals" ? data.approvals
           : queryKey[0] === "scheduled-draft-cadence" ? undefined
-            : [],
+            : queryKey[0] === "auto-relist-cadence" ? undefined
+              : [],
     isLoading: false,
     error: null,
   }),

@@ -86,15 +86,32 @@ def remove_unsent_draft(db, identity) -> set[str]:
         )
         is not None
     )
+    from anteroom.models.automation import MarketplaceRelistSchedule
+    from anteroom.services import auto_relist
+
+    was_relist_scheduled = (
+        db.scalar(
+            select(MarketplaceRelistSchedule.id).where(
+                MarketplaceRelistSchedule.conversation_id == identity,
+                MarketplaceRelistSchedule.status == "scheduled",
+            )
+        )
+        is not None
+    )
     keys = _photo_keys(db, identity) | _attachment_keys(db, identity) | _video_keys(db, identity)
     delete_history(db, identity)
     # Evidence rows reference the item without a cascade, as on the Mac (listing_delete.py).
     for model in (Listing, ListingRevision, Photo, Message, ListingCorrection, SaleSnapshot):
         db.execute(delete(model).where(model.conversation_id == identity))
+    if was_relist_scheduled:
+        auto_relist._lock_relist_cadence(db)
     db.execute(delete(Conversation).where(Conversation.id == identity))
-    if was_scheduled:
+    if was_scheduled or was_relist_scheduled:
         db.flush()
+    if was_scheduled:
         draft_scheduling.reflow_cadence(db, commit=False)
+    if was_relist_scheduled:
+        auto_relist.reflow_relist_cadence(db, commit=False)
     return keys
 
 

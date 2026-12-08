@@ -15,6 +15,8 @@ const { api } = vi.hoisted(() => {
       scheduledDrafts: read("scheduled-drafts"),
       scheduledDraftCadence: read("scheduled-draft-cadence"),
       autoRelistRules: read("auto-relist-rules"),
+      autoRelistCadence: read("auto-relist-cadence"),
+      autoRelistScheduled: read("auto-relist-scheduled"),
     },
     errors: { list: read("gaps") },
     ebayOffers: { status: read("ebay-offers") },
@@ -25,7 +27,8 @@ const { api } = vi.hoisted(() => {
 vi.mock("./client", () => ({ api }));
 
 import {
-  automationsQuery, autoRelistRulesQuery, boxesQuery, directConnectionsQuery, homeQuery,
+  automationsQuery, autoRelistCadenceQuery, autoRelistRulesQuery, autoRelistScheduledQuery,
+  boxesQuery, directConnectionsQuery, homeQuery,
   localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
   scheduledDraftCadenceQuery, scheduledDraftsQuery, settingsUiQuery, shiftIsoDay,
 } from "./pageQueries";
@@ -48,6 +51,7 @@ describe("page prefetch", () => {
     for (const key of [
       settingsUiQuery.queryKey, homeQuery().queryKey, boxesQuery.queryKey, automationsQuery.queryKey,
       scheduledDraftsQuery.queryKey, scheduledDraftCadenceQuery().queryKey, autoRelistRulesQuery.queryKey,
+      autoRelistCadenceQuery().queryKey, autoRelistScheduledQuery.queryKey,
       directConnectionsQuery.queryKey,
       salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest" }, 1).queryKey,
       salesOverviewQuery(localSales.start, localSales.end, "all").queryKey,
@@ -62,7 +66,8 @@ describe("page prefetch", () => {
     expect(api.salesLedger.list).toHaveBeenCalledTimes(1);
     expect(api.settings.ui).toHaveBeenCalledTimes(1);
     for (const read of [
-      api.home.summary, api.automations.list, api.automations.scheduledDrafts, api.automations.scheduledDraftCadence, api.automations.autoRelistRules,
+      api.home.summary, api.automations.list, api.automations.scheduledDrafts, api.automations.scheduledDraftCadence,
+      api.automations.autoRelistRules, api.automations.autoRelistCadence, api.automations.autoRelistScheduled,
       api.ebayOffers.status, api.promotionAutomations.list, api.directConnections.status,
     ]) {
       expect(read).not.toHaveBeenCalled();
@@ -100,6 +105,8 @@ describe("page prefetch", () => {
     track(api.automations.scheduledDrafts, { read: "scheduled-drafts" });
     track(api.automations.scheduledDraftCadence, { read: "scheduled-draft-cadence" });
     track(api.automations.autoRelistRules, { read: "auto-relist-rules" });
+    track(api.automations.autoRelistCadence, { read: "auto-relist-cadence" });
+    track(api.automations.autoRelistScheduled, { read: "auto-relist-scheduled" });
     track(api.errors.list, { read: "gaps" });
     track(api.ebayOffers.status, { read: "ebay-offers" });
     track(api.promotionAutomations.list, { read: "promotions" });

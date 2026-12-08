@@ -1,4 +1,4 @@
-import type { DraftScheduleCadence } from "../api/automations";
+import type { DraftScheduleCadence, RelistScheduleCadence } from "../api/automations";
 import { WEEKDAY_LABELS } from "./automationsFormat";
 
 export function formatTimeOfDay(hhmm: string): string {
@@ -27,6 +27,17 @@ export function formatCadenceSummary(cadence: DraftScheduleCadence): string {
     : `${formatTimeOfDay(cadence.window_start)}–${formatTimeOfDay(cadence.window_end)}`;
   const startLabel = cadence.start_next_day ? "Starts next day" : "Includes today";
   return `${cadence.daily_limit}/day · ${windowLabel} · ${formatCadenceWeekdays(cadence.weekdays)} · ${startLabel}`;
+}
+
+export function formatRelistCadenceSummary(cadence: RelistScheduleCadence): string {
+  const windowLabel = cadence.window_start === cadence.window_end
+    ? formatTimeOfDay(cadence.window_start)
+    : `${formatTimeOfDay(cadence.window_start)}–${formatTimeOfDay(cadence.window_end)}`;
+  if (!cadence.enabled) {
+    return `Off · ${windowLabel} · ${formatCadenceWeekdays(cadence.weekdays)}`;
+  }
+  const startLabel = cadence.start_next_day ? "Starts next day" : "Includes today";
+  return `${windowLabel} · ${formatCadenceWeekdays(cadence.weekdays)} · ${startLabel}`;
 }
 
 export function formatSlotWhen(iso: string): string {

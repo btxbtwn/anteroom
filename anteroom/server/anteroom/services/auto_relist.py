@@ -17,14 +17,23 @@ import copy
 import logging
 import math
 import time
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import case, or_, select
+from sqlalchemy import case, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
 from anteroom.database import in_worker_session
-from anteroom.models.automation import MarketplaceRelistLog, MarketplaceRelistRule
+from anteroom.models.automation import (
+    DraftScheduleCadence,
+    MarketplaceRelistLog,
+    MarketplaceRelistRule,
+    MarketplaceRelistSchedule,
+    RelistScheduleCadence,
+)
 from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.ebay_offer import EbayOfferRule
 from anteroom.models.listing import Listing, ListingRevision
@@ -55,10 +64,18 @@ from anteroom.services.vendoo_import import merge_notes, parse_notes
 log = logging.getLogger("anteroom.auto_relist")
 
 RELIST_MARKETPLACES = ("poshmark", "ebay", "mercari", "depop")
+CADENCE_RELIST_MARKETPLACES = ("poshmark", "mercari", "depop")
 MIN_AGE_DAYS_STANDARD = 30
 MAX_DAILY_CAP = 100
 DEFAULT_DAILY_CAP = 25
 DEFAULT_EBAY_GTC_MINUTES = 30
+DEFAULT_RELIST_CADENCE_WINDOW_START = "09:00"
+DEFAULT_RELIST_CADENCE_WINDOW_END = "17:00"
+DEFAULT_RELIST_CADENCE_WEEKDAYS = (0, 1, 2, 3, 4, 5, 6)
+MAX_CADENCE_SEARCH_DAYS = 3650
+MAX_SCHEDULED_PER_MARKETPLACE = 100
+CADENCE_MISSED_SLOT_GRACE = timedelta(minutes=60)
+RELIST_SKIP_DURATION = timedelta(hours=24)
 EBAY_GTC_CYCLE = timedelta(days=30)
 EBAY_CYCLE_DEDUPE_WINDOW = timedelta(hours=25)
 RELIST_RETRY_BACKOFF = timedelta(hours=6)
@@ -128,13 +145,232 @@ def _rule_is_due(
     return last_run <= now - tick_interval_for_rule(marketplace, ebay_recreate_before_gtc_minutes)
 
 
+@dataclass(frozen=True)
+class _RelistCadenceConfig:
+    enabled: bool
+    window_start: str
+    window_end: str
+    weekdays: tuple[int, ...]
+    timezone: str
+    start_next_day: bool
+    configured: bool
+
+
+def _validate_hhmm(value: str, label: str) -> tuple[str, int]:
+    raw = str(value or "").strip()
+    parts = raw.split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        raise AutoRelistError(f"{label} must be a 24-hour time like 09:00.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise AutoRelistError(f"{label} must be between 00:00 and 23:59.")
+    return f"{hour:02d}:{minute:02d}", hour * 60 + minute
+
+
+def _validate_weekdays(weekdays: list[int] | tuple[int, ...]) -> tuple[int, ...]:
+    cleaned: set[int] = set()
+    for day in weekdays or []:
+        if isinstance(day, bool) or not isinstance(day, int) or not (0 <= day <= 6):
+            raise AutoRelistError("Active days must be weekdays from Monday (0) through Sunday (6).")
+        cleaned.add(day)
+    if not cleaned:
+        raise AutoRelistError("Choose at least one active day for the relist cadence.")
+    return tuple(sorted(cleaned))
+
+
+def _validate_timezone(tz_name: str | None) -> tuple[str, ZoneInfo]:
+    name = str(tz_name or "UTC").strip() or "UTC"
+    try:
+        return name, ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise AutoRelistError(f"Unsupported timezone: {name}") from exc
+
+
+def _validate_cadence_fields(
+    *,
+    enabled: bool,
+    window_start: str,
+    window_end: str,
+    weekdays: list[int] | tuple[int, ...],
+    timezone: str,
+    start_next_day: bool,
+) -> _RelistCadenceConfig:
+    start_str, start_min = _validate_hhmm(window_start, "Window start")
+    end_str, end_min = _validate_hhmm(window_end, "Window end")
+    if end_min < start_min:
+        raise AutoRelistError("Window end time must be at or after the window start time.")
+    days = _validate_weekdays(weekdays)
+    tz_name, _tz = _validate_timezone(timezone)
+    return _RelistCadenceConfig(
+        enabled=bool(enabled),
+        window_start=start_str,
+        window_end=end_str,
+        weekdays=days,
+        timezone=tz_name,
+        start_next_day=bool(start_next_day),
+        configured=True,
+    )
+
+
+def _effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
+    row = db.query(RelistScheduleCadence).first()
+    if row is None:
+        tz_name = "UTC"
+        candidate_tz = fallback_timezone
+        if not candidate_tz:
+            draft_tz = db.scalar(select(DraftScheduleCadence.timezone).limit(1))
+            if isinstance(draft_tz, str) and draft_tz.strip():
+                candidate_tz = draft_tz.strip()
+        if candidate_tz:
+            try:
+                tz_name, _ = _validate_timezone(candidate_tz)
+            except AutoRelistError:
+                tz_name = "UTC"
+        return _RelistCadenceConfig(
+            enabled=False,
+            window_start=DEFAULT_RELIST_CADENCE_WINDOW_START,
+            window_end=DEFAULT_RELIST_CADENCE_WINDOW_END,
+            weekdays=DEFAULT_RELIST_CADENCE_WEEKDAYS,
+            timezone=tz_name,
+            start_next_day=False,
+            configured=False,
+        )
+    days = tuple(sorted({d for d in (row.weekdays or []) if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6}))
+    if not days:
+        days = DEFAULT_RELIST_CADENCE_WEEKDAYS
+    try:
+        tz_name, _ = _validate_timezone(row.timezone)
+    except AutoRelistError:
+        tz_name = "UTC"
+    return _RelistCadenceConfig(
+        enabled=bool(row.enabled),
+        window_start=row.window_start or DEFAULT_RELIST_CADENCE_WINDOW_START,
+        window_end=row.window_end or DEFAULT_RELIST_CADENCE_WINDOW_END,
+        weekdays=days,
+        timezone=tz_name,
+        start_next_day=bool(row.start_next_day),
+        configured=True,
+    )
+
+
+def _local_date(naive_utc: datetime, tz: ZoneInfo) -> date:
+    return naive_utc.replace(tzinfo=UTC).astimezone(tz).date()
+
+
+def _day_slots(day: date, daily_limit: int, window_start: str, window_end: str, tz: ZoneInfo) -> list[datetime]:
+    """Return ``daily_limit`` naive-UTC datetimes evenly spaced across ``window_start..window_end`` on ``day``."""
+    _, start_min = _validate_hhmm(window_start, "Window start")
+    _, end_min = _validate_hhmm(window_end, "Window end")
+    span = max(0, end_min - start_min)
+    if daily_limit <= 1:
+        offsets = [0]
+    else:
+        offsets = [round(i * span / (daily_limit - 1)) for i in range(daily_limit)]
+    slots: list[datetime] = []
+    for offset in offsets:
+        hour, minute = divmod(start_min + offset, 60)
+        local_dt = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+        slots.append(local_dt.astimezone(UTC).replace(tzinfo=None))
+    return slots
+
+
+def _open_slots_for_day(
+    day: date,
+    daily_limit: int,
+    cfg: _RelistCadenceConfig,
+    tz: ZoneInfo,
+    moment: datetime,
+    occupied_times: list[datetime],
+    extra_used: int = 0,
+) -> list[datetime]:
+    capacity = max(0, daily_limit - (len(occupied_times) + extra_used))
+    if capacity <= 0:
+        return []
+    future_slots = [slot for slot in _day_slots(day, daily_limit, cfg.window_start, cfg.window_end, tz) if slot > moment]
+    if not future_slots:
+        return []
+    occupied_minutes = {(t.year, t.month, t.day, t.hour, t.minute) for t in occupied_times}
+    non_colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) not in occupied_minutes]
+    colliding = [slot for slot in future_slots if (slot.year, slot.month, slot.day, slot.hour, slot.minute) in occupied_minutes]
+    return sorted((non_colliding + colliding)[:capacity])
+
+
+def _allocate_relist_slots(
+    cfg: _RelistCadenceConfig,
+    *,
+    daily_limit: int,
+    count: int,
+    moment: datetime,
+    occupied_by_day: dict[date, list[datetime]],
+    done_today: int,
+) -> list[datetime]:
+    if count <= 0:
+        return []
+    _, tz = _validate_timezone(cfg.timezone)
+    today_local = _local_date(moment, tz)
+    cursor = today_local + timedelta(days=1) if cfg.start_next_day else today_local
+    allocated: list[datetime] = []
+    for _ in range(MAX_CADENCE_SEARCH_DAYS):
+        if cursor.weekday() in cfg.weekdays:
+            extra_used = done_today if cursor == today_local else 0
+            day_open = _open_slots_for_day(
+                cursor, daily_limit, cfg, tz, moment, occupied_by_day.get(cursor, []), extra_used=extra_used,
+            )
+            for slot in day_open:
+                allocated.append(slot)
+                if len(allocated) >= count:
+                    return allocated
+        cursor += timedelta(days=1)
+    raise AutoRelistError("Could not find open relist cadence slots within the scheduling horizon.")
+
+
+def _lock_relist_cadence(db: Session) -> None:
+    """Serialize relist cadence reflows per seller until the transaction ends (Postgres only)."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    owner = getattr(db, "user_id", None) or "local"
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
+        {"identity": f"anteroom-relist-cadence:{owner}"},
+    )
+
+
+def _has_due_cadence_schedules(
+    db: Session,
+    last_run_by_market: dict[str, datetime | None],
+    now: datetime,
+) -> bool:
+    enabled_markets = set(last_run_by_market) & set(CADENCE_RELIST_MARKETPLACES)
+    if not enabled_markets:
+        return False
+    cadence = db.query(RelistScheduleCadence).first()
+    if cadence is None or not cadence.enabled:
+        return False
+    due_rows = (
+        db.query(MarketplaceRelistSchedule.marketplace, MarketplaceRelistSchedule.scheduled_for)
+        .filter(
+            MarketplaceRelistSchedule.status == "scheduled",
+            MarketplaceRelistSchedule.marketplace.in_(enabled_markets),
+            MarketplaceRelistSchedule.scheduled_for <= now,
+        )
+        .all()
+    )
+    for market, scheduled_for in due_rows:
+        last_run = last_run_by_market.get(market)
+        due_at = _as_naive_utc(scheduled_for)
+        if last_run is None or (due_at is not None and last_run < due_at):
+            return True
+    return False
+
+
 def has_due_relist_rules(
     db: Session,
     moment: datetime | None = None,
     *,
     ignore_throttle: bool = False,
 ) -> bool:
-    """Return True when any enabled rule is due for a scheduled sweep."""
+    """Return True when any enabled rule or scheduled relist cadence slot is due."""
     now = _as_naive_utc(moment) or _now()
     rows = (
         db.query(
@@ -147,10 +383,13 @@ def has_due_relist_rules(
     )
     if ignore_throttle:
         return bool(rows)
-    return any(
+    if any(
         _rule_is_due(marketplace, last_run_at, gtc_minutes, now)
         for marketplace, last_run_at, gtc_minutes in rows
-    )
+    ):
+        return True
+    last_run_by_market = {market: _as_naive_utc(last_run) for market, last_run, _ in rows}
+    return _has_due_cadence_schedules(db, last_run_by_market, now)
 
 
 def _relisted_last_24h(db: Session, marketplace: str, moment: datetime) -> int:
@@ -166,7 +405,58 @@ def _relisted_last_24h(db: Session, marketplace: str, moment: datetime) -> int:
     )
 
 
-def _default_rule_view(marketplace: str, relisted_today: int = 0) -> dict[str, Any]:
+def _relisted_on_local_day(db: Session, marketplace: str, day_local: date, tz: ZoneInfo) -> int:
+    day_start_utc = datetime(day_local.year, day_local.month, day_local.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+    next_day = day_local + timedelta(days=1)
+    day_end_utc = datetime(next_day.year, next_day.month, next_day.day, 0, 0, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+    return (
+        db.query(MarketplaceRelistLog.id)
+        .filter(
+            MarketplaceRelistLog.marketplace == marketplace,
+            MarketplaceRelistLog.status.in_(CAP_COUNTED_STATUSES),
+            MarketplaceRelistLog.created_at >= day_start_utc,
+            MarketplaceRelistLog.created_at < day_end_utc,
+        )
+        .count()
+    )
+
+
+def _relisted_today(
+    db: Session,
+    marketplace: str,
+    moment: datetime,
+    *,
+    cadence: _RelistCadenceConfig | None = None,
+) -> int:
+    """Count today's cap usage: local calendar day when cadence spreads slots, rolling 24h otherwise."""
+    cfg = cadence if cadence is not None else _effective_cadence(db)
+    if cfg.enabled and marketplace in CADENCE_RELIST_MARKETPLACES:
+        _, tz = _validate_timezone(cfg.timezone)
+        return _relisted_on_local_day(db, marketplace, _local_date(moment, tz), tz)
+    return _relisted_last_24h(db, marketplace, moment)
+
+
+def _schedule_summary_by_market(db: Session) -> dict[str, tuple[int, datetime | None]]:
+    rows = (
+        db.query(
+            MarketplaceRelistSchedule.marketplace,
+            func.count(MarketplaceRelistSchedule.id),
+            func.min(MarketplaceRelistSchedule.scheduled_for),
+        )
+        .filter(MarketplaceRelistSchedule.status == "scheduled")
+        .group_by(MarketplaceRelistSchedule.marketplace)
+        .all()
+    )
+    return {market: (int(count), next_at) for market, count, next_at in rows}
+
+
+def _default_rule_view(
+    marketplace: str,
+    relisted_today: int = 0,
+    *,
+    scheduled_count: int = 0,
+    next_scheduled_at: datetime | None = None,
+) -> dict[str, Any]:
     return {
         "marketplace": marketplace,
         "enabled": False,
@@ -179,14 +469,25 @@ def _default_rule_view(marketplace: str, relisted_today: int = 0) -> dict[str, A
         "filters": {},
         "relisted_today": relisted_today,
         "remaining_today": max(DEFAULT_DAILY_CAP - relisted_today, 0),
+        "scheduled_count": scheduled_count,
+        "next_scheduled_at": _iso(next_scheduled_at),
         "last_run_at": None,
         "paused_reason": None,
     }
 
 
-def rule_view(db: Session, row: MarketplaceRelistRule, moment: datetime | None = None) -> dict[str, Any]:
+def rule_view(
+    db: Session,
+    row: MarketplaceRelistRule,
+    moment: datetime | None = None,
+    *,
+    cadence: _RelistCadenceConfig | None = None,
+    schedule_summary: dict[str, tuple[int, datetime | None]] | None = None,
+) -> dict[str, Any]:
     now = _as_naive_utc(moment) or _now()
-    done = _relisted_last_24h(db, row.marketplace, now)
+    done = _relisted_today(db, row.marketplace, now, cadence=cadence)
+    summary = schedule_summary if schedule_summary is not None else _schedule_summary_by_market(db)
+    scheduled_count, next_scheduled_at = summary.get(row.marketplace, (0, None))
     return {
         "id": row.id,
         "marketplace": row.marketplace,
@@ -200,6 +501,8 @@ def rule_view(db: Session, row: MarketplaceRelistRule, moment: datetime | None =
         "filters": dict(row.filters or {}),
         "relisted_today": done,
         "remaining_today": max(int(row.daily_cap) - done, 0),
+        "scheduled_count": scheduled_count,
+        "next_scheduled_at": _iso(next_scheduled_at),
         "last_run_at": _iso(row.last_run_at),
         "paused_reason": None,
     }
@@ -207,13 +510,21 @@ def rule_view(db: Session, row: MarketplaceRelistRule, moment: datetime | None =
 
 def list_rules(db: Session, *, now: datetime | None = None) -> list[dict[str, Any]]:
     moment = _as_naive_utc(now) or _now()
+    cadence = _effective_cadence(db)
+    summary = _schedule_summary_by_market(db)
     existing = {row.marketplace: row for row in db.query(MarketplaceRelistRule).all()}
     result = []
     for market in RELIST_MARKETPLACES:
         if market in existing:
-            result.append(rule_view(db, existing[market], moment))
+            result.append(rule_view(db, existing[market], moment, cadence=cadence, schedule_summary=summary))
         else:
-            result.append(_default_rule_view(market, _relisted_last_24h(db, market, moment)))
+            count, next_at = summary.get(market, (0, None))
+            result.append(_default_rule_view(
+                market,
+                _relisted_today(db, market, moment, cadence=cadence),
+                scheduled_count=count,
+                next_scheduled_at=next_at,
+            ))
     return result
 
 
@@ -332,6 +643,7 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
 
     filters = _clean_filters(body.get("filters"))
 
+    moment = _now()
     with listing_mode.guard(db):
         row = db.query(MarketplaceRelistRule).filter_by(marketplace=market).first()
         if row is None:
@@ -345,10 +657,466 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
         row.price_adjust_value = price_value
         row.price_floor = price_floor
         row.filters = filters
-        row.updated_at = _now()
+        row.updated_at = moment
+        db.flush()
+        if market in CADENCE_RELIST_MARKETPLACES:
+            if enabled and _effective_cadence(db).enabled:
+                sync_relist_schedules(db, marketplace=market, now=moment, commit=False)
+            elif not enabled:
+                _lock_relist_cadence(db)
+                db.query(MarketplaceRelistSchedule).filter(
+                    MarketplaceRelistSchedule.marketplace == market,
+                ).delete(synchronize_session=False)
         db.commit()
     db.refresh(row)
-    return rule_view(db, row)
+    return rule_view(db, row, moment)
+
+
+def _cadence_view(
+    db: Session,
+    cfg: _RelistCadenceConfig,
+    *,
+    moment: datetime,
+    preview_count: int = 5,
+    reflowed_count: int | None = None,
+) -> dict[str, Any]:
+    _, tz = _validate_timezone(cfg.timezone)
+    rules = {
+        row.marketplace: row
+        for row in db.query(MarketplaceRelistRule)
+        .filter(MarketplaceRelistRule.marketplace.in_(CADENCE_RELIST_MARKETPLACES))
+        .all()
+    }
+    enabled_caps = [
+        min(int(rule.daily_cap), MAX_DAILY_CAP)
+        for rule in rules.values()
+        if rule.enabled
+    ]
+    preview_daily_limit = min(enabled_caps) if enabled_caps else DEFAULT_DAILY_CAP
+    next_slots = _allocate_relist_slots(
+        cfg,
+        daily_limit=preview_daily_limit,
+        count=max(1, min(preview_count, preview_daily_limit, 20)),
+        moment=moment,
+        occupied_by_day={},
+        done_today=0,
+    )
+    scheduled_count = (
+        db.query(MarketplaceRelistSchedule.id)
+        .filter(MarketplaceRelistSchedule.status == "scheduled")
+        .count()
+    )
+    next_scheduled = (
+        db.query(func.min(MarketplaceRelistSchedule.scheduled_for))
+        .filter(MarketplaceRelistSchedule.status == "scheduled")
+        .scalar()
+    )
+    payload: dict[str, Any] = {
+        "configured": cfg.configured,
+        "enabled": cfg.enabled,
+        "window_start": cfg.window_start,
+        "window_end": cfg.window_end,
+        "weekdays": list(cfg.weekdays),
+        "timezone": cfg.timezone,
+        "start_next_day": cfg.start_next_day,
+        "next_slots": [_iso(slot) for slot in next_slots],
+        "scheduled_count": scheduled_count,
+        "next_scheduled_at": _iso(next_scheduled),
+    }
+    if reflowed_count is not None:
+        payload["reflowed_count"] = reflowed_count
+    return payload
+
+
+def get_cadence(
+    db: Session,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+    preview_count: int = 5,
+) -> dict[str, Any]:
+    moment = _as_naive_utc(now) or _now()
+    cfg = _effective_cadence(db, fallback_timezone=timezone)
+    return _cadence_view(db, cfg, moment=moment, preview_count=preview_count)
+
+
+def _upsert_cadence_row(db: Session, cfg: _RelistCadenceConfig, moment: datetime) -> RelistScheduleCadence:
+    row = db.query(RelistScheduleCadence).with_for_update().first()
+    if row is None:
+        try:
+            with db.begin_nested():
+                row = RelistScheduleCadence(
+                    id=new_id(),
+                    enabled=cfg.enabled,
+                    window_start=cfg.window_start,
+                    window_end=cfg.window_end,
+                    weekdays=list(cfg.weekdays),
+                    timezone=cfg.timezone,
+                    start_next_day=cfg.start_next_day,
+                    created_at=moment,
+                    updated_at=moment,
+                )
+                db.add(row)
+                db.flush()
+            return row
+        except IntegrityError:
+            row = db.query(RelistScheduleCadence).with_for_update().first()
+            if row is None:
+                raise
+    row.enabled = cfg.enabled
+    row.window_start = cfg.window_start
+    row.window_end = cfg.window_end
+    row.weekdays = list(cfg.weekdays)
+    row.timezone = cfg.timezone
+    row.start_next_day = cfg.start_next_day
+    row.updated_at = moment
+    db.flush()
+    return row
+
+
+def save_cadence(
+    db: Session,
+    *,
+    enabled: bool,
+    window_start: str,
+    window_end: str,
+    weekdays: list[int],
+    timezone: str,
+    start_next_day: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    moment = _as_naive_utc(now) or _now()
+    cfg = _validate_cadence_fields(
+        enabled=enabled,
+        window_start=window_start,
+        window_end=window_end,
+        weekdays=weekdays,
+        timezone=timezone,
+        start_next_day=start_next_day,
+    )
+    _upsert_cadence_row(db, cfg, moment)
+    moved = sync_relist_schedules(db, now=moment, commit=False, reflow_all=True)
+    db.commit()
+    return _cadence_view(db, cfg, moment=moment, reflowed_count=moved)
+
+
+def sync_relist_schedules(
+    db: Session,
+    *,
+    marketplace: str | None = None,
+    now: datetime | None = None,
+    commit: bool = False,
+    listed_index: ListedIndex | None = None,
+    still_pending: set[tuple[str, str]] | None = None,
+    reflow_all: bool = False,
+) -> int:
+    """Sync and reflow persisted cadence relist slots for enabled non-eBay Auto-Relist rules.
+
+    Eligible listings (oldest first) are assigned evenly spaced slots across the
+    seller's cadence window using each marketplace's ``daily_cap``. Already-due
+    slots within ``CADENCE_MISSED_SLOT_GRACE`` stay pinned so the scheduler runs
+    them immediately; older missed slots reflow forward so reconnecting Chrome
+    never triggers a burst.
+    """
+    _lock_relist_cadence(db)
+    moment = _as_naive_utc(now) or _now()
+    if marketplace is not None:
+        market_norm = str(marketplace).strip().lower()
+        if market_norm not in CADENCE_RELIST_MARKETPLACES:
+            return 0
+        target_markets: tuple[str, ...] = (market_norm,)
+    else:
+        target_markets = CADENCE_RELIST_MARKETPLACES
+
+    cfg = _effective_cadence(db)
+    if not cfg.enabled:
+        db.query(MarketplaceRelistSchedule).filter(
+            MarketplaceRelistSchedule.marketplace.in_(target_markets),
+            MarketplaceRelistSchedule.status == "scheduled",
+        ).delete(synchronize_session=False)
+        db.flush()
+        if commit:
+            db.commit()
+        return 0
+
+    _, tz = _validate_timezone(cfg.timezone)
+    today_local = _local_date(moment, tz)
+    _, start_min = _validate_hhmm(cfg.window_start, "Window start")
+    _, end_min = _validate_hhmm(cfg.window_end, "Window end")
+
+    def _within_cadence_window(naive_utc: datetime) -> bool:
+        local_dt = naive_utc.replace(tzinfo=UTC).astimezone(tz)
+        if local_dt.weekday() not in cfg.weekdays:
+            return False
+        minute_of_day = local_dt.hour * 60 + local_dt.minute
+        return start_min <= minute_of_day <= end_min
+
+    pending_pairs = still_pending if still_pending is not None else {
+        (conv_id, mkt)
+        for mkt, conv_id in db.query(
+            MarketplaceRelistLog.marketplace, MarketplaceRelistLog.conversation_id
+        ).filter(
+            MarketplaceRelistLog.marketplace.in_(target_markets),
+            MarketplaceRelistLog.status == "relist_pending",
+        ).all()
+    }
+    rules = {
+        rule.marketplace: rule
+        for rule in db.query(MarketplaceRelistRule)
+        .filter(MarketplaceRelistRule.marketplace.in_(target_markets))
+        .all()
+    }
+    index = listed_index or ListedIndex()
+    moved = 0
+    skip_cutoff = moment - RELIST_SKIP_DURATION
+
+    for market in target_markets:
+        rule = rules.get(market)
+        if rule is None or not rule.enabled:
+            db.query(MarketplaceRelistSchedule).filter(
+                MarketplaceRelistSchedule.marketplace == market,
+            ).delete(synchronize_session=False)
+            continue
+
+        # Expire old 24h skips before loading active schedule rows.
+        db.query(MarketplaceRelistSchedule).filter(
+            MarketplaceRelistSchedule.marketplace == market,
+            MarketplaceRelistSchedule.status == "skipped",
+            MarketplaceRelistSchedule.updated_at <= skip_cutoff,
+        ).delete(synchronize_session=False)
+
+        existing_rows = (
+            db.query(MarketplaceRelistSchedule)
+            .filter(MarketplaceRelistSchedule.marketplace == market)
+            .with_for_update()
+            .all()
+        )
+        skipped_convs = {row.conversation_id for row in existing_rows if row.status == "skipped"}
+        existing_scheduled = [row for row in existing_rows if row.status == "scheduled"]
+
+        candidates = _eligible_candidates(
+            db,
+            rule,
+            moment,
+            respect_backoff=True,
+            preview=False,
+            listed_index=index,
+            ignore_cap=True,
+            max_candidates=MAX_SCHEDULED_PER_MARKETPLACE,
+            cadence=cfg,
+        )
+        eligible_list = [
+            item for item in candidates
+            if (item["conversation_id"], market) not in pending_pairs
+            and item["conversation_id"] not in skipped_convs
+        ]
+        eligible_by_conv = {item["conversation_id"]: item for item in eligible_list}
+
+        surviving: list[MarketplaceRelistSchedule] = []
+        for row in existing_scheduled:
+            candidate = eligible_by_conv.get(row.conversation_id)
+            if candidate is None or row.listing_id != candidate["listing_id"]:
+                db.delete(row)
+            else:
+                surviving.append(row)
+
+        daily_limit = min(int(rule.daily_cap), MAX_DAILY_CAP)
+        done_today = _relisted_on_local_day(db, market, today_local, tz)
+        remaining_today = max(daily_limit - done_today, 0)
+        grace_cutoff = moment - CADENCE_MISSED_SLOT_GRACE
+
+        pinned_due: list[MarketplaceRelistSchedule] = []
+        pinned_today: list[MarketplaceRelistSchedule] = []
+        pinned_ids: set[str] = set()
+        if not reflow_all:
+            due_candidates = sorted(
+                [
+                    row for row in surviving
+                    if row.scheduled_for <= moment
+                    and row.scheduled_for >= grace_cutoff
+                    and _local_date(row.scheduled_for, tz).weekday() in cfg.weekdays
+                ],
+                key=lambda r: (r.scheduled_for, r.queue_position or 0, r.conversation_id),
+            )
+            pinned_due = due_candidates[:remaining_today]
+            pinned_ids = {row.conversation_id for row in pinned_due}
+
+            if cfg.start_next_day:
+                today_future = sorted(
+                    [
+                        row for row in surviving
+                        if row.conversation_id not in pinned_ids
+                        and row.scheduled_for > moment
+                        and _local_date(row.scheduled_for, tz) <= today_local
+                        and _within_cadence_window(row.scheduled_for)
+                    ],
+                    key=lambda r: (r.scheduled_for, r.queue_position or 0, r.conversation_id),
+                )
+                today_budget = max(remaining_today - len(pinned_due), 0)
+                pinned_today = today_future[:today_budget]
+                pinned_ids.update(row.conversation_id for row in pinned_today)
+
+        pinned = pinned_due + pinned_today
+        reflowable_existing = sorted(
+            [row for row in surviving if row.conversation_id not in pinned_ids],
+            key=lambda r: (
+                r.queue_position is None,
+                r.queue_position or 0,
+                r.scheduled_for,
+                r.conversation_id,
+            ),
+        )
+        surviving_ids = {row.conversation_id for row in surviving}
+        new_items = [item for item in eligible_list if item["conversation_id"] not in surviving_ids]
+
+        max_to_schedule = max(MAX_SCHEDULED_PER_MARKETPLACE - len(pinned), 0)
+        keep_existing = reflowable_existing[:max_to_schedule]
+        for dropped in reflowable_existing[max_to_schedule:]:
+            db.delete(dropped)
+        add_new = new_items[: max(max_to_schedule - len(keep_existing), 0)]
+        total_reflow = len(keep_existing) + len(add_new)
+
+        occupied_by_day: dict[date, list[datetime]] = {}
+        for row in pinned:
+            day = _local_date(row.scheduled_for, tz)
+            occupied_by_day.setdefault(day, []).append(row.scheduled_for)
+
+        slots = _allocate_relist_slots(
+            cfg,
+            daily_limit=daily_limit,
+            count=total_reflow,
+            moment=moment,
+            occupied_by_day=occupied_by_day,
+            done_today=done_today,
+        )
+
+        active_rows: list[MarketplaceRelistSchedule] = list(pinned)
+        for row, slot in zip(keep_existing, slots[: len(keep_existing)], strict=True):
+            if row.scheduled_for != slot:
+                moved += 1
+                row.scheduled_for = slot
+                row.updated_at = moment
+            active_rows.append(row)
+
+        for item, slot in zip(add_new, slots[len(keep_existing) :], strict=True):
+            new_row = MarketplaceRelistSchedule(
+                id=new_id(),
+                conversation_id=item["conversation_id"],
+                marketplace=market,
+                listing_id=item["listing_id"],
+                scheduled_for=slot,
+                status="scheduled",
+                created_at=moment,
+                updated_at=moment,
+            )
+            db.add(new_row)
+            active_rows.append(new_row)
+
+        active_rows.sort(key=lambda r: (r.scheduled_for, r.conversation_id))
+        for idx, row in enumerate(active_rows, start=1):
+            if row.queue_position != idx:
+                row.queue_position = idx
+
+    db.flush()
+    if commit:
+        db.commit()
+    return moved
+
+
+def reflow_relist_cadence(db: Session, *, now: datetime | None = None, commit: bool = False) -> int:
+    """Reflow active scheduled relists if cadence is enabled (called on listing delete, etc.)."""
+    if not _effective_cadence(db).enabled:
+        return 0
+    return sync_relist_schedules(db, now=now, commit=commit)
+
+
+def list_scheduled_relists(
+    db: Session,
+    *,
+    marketplace: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Read upcoming cadence-scheduled relists ordered chronologically (pure read)."""
+    query = (
+        db.query(MarketplaceRelistSchedule, Conversation.title)
+        .outerjoin(Conversation, Conversation.id == MarketplaceRelistSchedule.conversation_id)
+        .filter(MarketplaceRelistSchedule.status == "scheduled")
+    )
+    if marketplace:
+        market = str(marketplace).strip().lower()
+        if market not in RELIST_MARKETPLACES:
+            raise AutoRelistError("Auto-relist supports Poshmark, eBay, Mercari, and Depop.")
+        query = query.filter(MarketplaceRelistSchedule.marketplace == market)
+    rows = (
+        query.order_by(
+            MarketplaceRelistSchedule.scheduled_for.asc(),
+            MarketplaceRelistSchedule.queue_position.asc(),
+            MarketplaceRelistSchedule.conversation_id.asc(),
+        )
+        .limit(min(max(limit, 1), 200))
+        .all()
+    )
+    if not rows:
+        return []
+    markets = {sched.marketplace for sched, _ in rows}
+    conv_ids = {sched.conversation_id for sched, _ in rows}
+    rules = {
+        rule.marketplace: rule
+        for rule in db.query(MarketplaceRelistRule)
+        .filter(MarketplaceRelistRule.marketplace.in_(markets))
+        .all()
+    }
+    prices: dict[tuple[str, str], float | None] = {}
+    for ml_conv_id, ml_market, ml_price in (
+        db.query(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.listed_price,
+        )
+        .filter(
+            MarketplaceListing.conversation_id.in_(conv_ids),
+            MarketplaceListing.marketplace.in_(markets),
+            MarketplaceListing.state.in_(LIVE_STATES),
+        )
+        .all()
+    ):
+        if ml_price is not None:
+            prices[(ml_conv_id, ml_market)] = float(ml_price)
+
+    result: list[dict[str, Any]] = []
+    for sched, title in rows:
+        price = prices.get((sched.conversation_id, sched.marketplace))
+        rule = rules.get(sched.marketplace)
+        proposed_price = compute_relist_price(price, rule) if (rule is not None and price is not None) else price
+        result.append({
+            "id": sched.id,
+            "conversation_id": sched.conversation_id,
+            "title": title,
+            "marketplace": sched.marketplace,
+            "listing_id": sched.listing_id,
+            "scheduled_for": _iso(sched.scheduled_for),
+            "queue_position": sched.queue_position,
+            "price": price,
+            "proposed_price": proposed_price,
+        })
+    return result
+
+
+def skip_scheduled_relist(db: Session, schedule_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+    """Skip one scheduled relist for 24 hours and reflow the remaining queue for that marketplace."""
+    _lock_relist_cadence(db)
+    moment = _as_naive_utc(now) or _now()
+    row = db.get(MarketplaceRelistSchedule, schedule_id)
+    if row is None or row.status != "scheduled":
+        raise AutoRelistError("Scheduled relist not found.", status_code=404)
+    market = row.marketplace
+    row.status = "skipped"
+    row.queue_position = None
+    row.updated_at = moment
+    db.flush()
+    moved = sync_relist_schedules(db, marketplace=market, now=moment, commit=False)
+    db.commit()
+    return {"ok": True, "id": row.id, "marketplace": market, "reflowed_count": moved}
 
 
 # Poshmark and Mercari take whole-dollar prices only.
@@ -546,12 +1314,20 @@ def _eligible_candidates(
     respect_backoff: bool = True,
     preview: bool = False,
     listed_index: ListedIndex | None = None,
+    ignore_cap: bool = False,
+    max_candidates: int | None = None,
+    cadence: _RelistCadenceConfig | None = None,
 ) -> list[dict[str, Any]]:
-    remaining = 0
+    limit_count = 0
     if not preview:
-        done_today = _relisted_last_24h(db, rule.marketplace, moment)
-        remaining = max(min(int(rule.daily_cap), MAX_DAILY_CAP) - done_today, 0)
-        if remaining <= 0:
+        if ignore_cap:
+            limit_count = max_candidates if max_candidates is not None else MAX_SCHEDULED_PER_MARKETPLACE
+        else:
+            done_today = _relisted_today(db, rule.marketplace, moment, cadence=cadence)
+            limit_count = max(min(int(rule.daily_cap), MAX_DAILY_CAP) - done_today, 0)
+            if max_candidates is not None:
+                limit_count = min(limit_count, max_candidates)
+        if limit_count <= 0:
             return []
 
     age_cutoff = _sql_age_cutoff(rule, moment)
@@ -709,12 +1485,12 @@ def _eligible_candidates(
     candidates: list[dict[str, Any]] = []
     bodies: dict[str, dict] = {}
     for position, (conv, selected_id, matched_ml, listed_at) in enumerate(due):
-        if not preview and len(candidates) >= remaining:
+        if not preview and len(candidates) >= limit_count:
             break
         rev_id = revision_ids.get(conv.id)
         if rev_id is not None and rev_id not in bodies and (preview or _needs_listing_fields(conv, matched_ml, filters)):
             # Read this and the next listings' fields together, as many as the cap still needs.
-            batch = due[position:] if preview else due[position:position + remaining - len(candidates)]
+            batch = due[position:] if preview else due[position:position + limit_count - len(candidates)]
             wanted = {revision_ids[item.id] for item, _id, ml, _at in batch if item.id in revision_ids
                       and (preview or _needs_listing_fields(item, ml, filters))} - bodies.keys()
             bodies.update({revision: {} for revision in wanted} | ListingRepo(db).revision_bodies(wanted))
@@ -786,6 +1562,21 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
 
     moment = _now()
     markets = (marketplace,) if marketplace else RELIST_MARKETPLACES
+    cadence = _effective_cadence(db)
+    schedule_summary = _schedule_summary_by_market(db)
+    scheduled_times = {
+        (conv_id, market): scheduled_for
+        for conv_id, market, scheduled_for in db.query(
+            MarketplaceRelistSchedule.conversation_id,
+            MarketplaceRelistSchedule.marketplace,
+            MarketplaceRelistSchedule.scheduled_for,
+        )
+        .filter(
+            MarketplaceRelistSchedule.marketplace.in_(markets),
+            MarketplaceRelistSchedule.status == "scheduled",
+        )
+        .all()
+    }
     rules = {rule.marketplace: rule for rule in db.query(MarketplaceRelistRule)
              .filter(MarketplaceRelistRule.marketplace.in_(markets)).all()}
     pending_rows = (db.query(MarketplaceRelistLog.marketplace, MarketplaceRelistLog.conversation_id)
@@ -796,10 +1587,22 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
     listed_index = ListedIndex()
     for market in markets:
         rule = rules.get(market)
-        view = rule_view(db, rule, moment) if rule else _default_rule_view(market, _relisted_last_24h(db, market, moment))
+        if rule:
+            view = rule_view(db, rule, moment, cadence=cadence, schedule_summary=schedule_summary)
+        else:
+            count, next_at = schedule_summary.get(market, (0, None))
+            view = _default_rule_view(
+                market,
+                _relisted_today(db, market, moment, cadence=cadence),
+                scheduled_count=count,
+                next_scheduled_at=next_at,
+            )
         if rule and rule.enabled:
-            candidates = _eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index)
+            candidates = _eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index, cadence=cadence)
             details, counts = _preview_candidates(db, rule, view["remaining_today"], candidates, pending[market], limit)
+            for detail in details:
+                if (when := scheduled_times.get((detail["conversation_id"], market))) is not None:
+                    detail["scheduled_for"] = _iso(when)
         else:
             details, counts = [], {"within_cap": 0, "over_cap": 0, "retry_backoff": 0, "pending": 0}
         connection = "Signed-in Chrome with Anteroom Bridge"
@@ -811,7 +1614,8 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
             **view, "candidate_counts": counts, "pending_items": len(pending[market]), "candidates": details,
             "connection_requirement": connection,
         })
-    return {"as_of": _iso(moment), "rules": previews, "connection_verified": False, "listing_mode": listing_mode.read(db),
+    return {"as_of": _iso(moment), "cadence": _cadence_view(db, cadence, moment=moment),
+            "rules": previews, "connection_verified": False, "listing_mode": listing_mode.read(db),
             "note": "Eligibility and listing checks use saved records. The next pass rechecks the rule, listing and connection."}
 
 
@@ -1215,10 +2019,30 @@ def _load_enabled_rules_and_candidates(
         query = query.filter(MarketplaceRelistRule.marketplace == market)
     still_pending = _reconcile_pending_relists(db, moment, market)
     rules = query.all()
+    cadence = _effective_cadence(db)
     if scheduled and not ignore_throttle:
+        due_cadence_markets: set[str] = set()
+        if cadence.enabled:
+            last_run_by_market = {rule.marketplace: _as_naive_utc(rule.last_run_at) for rule in rules}
+            candidate_markets = set(last_run_by_market) & set(CADENCE_RELIST_MARKETPLACES)
+            if candidate_markets:
+                for sched_market, scheduled_for in (
+                    db.query(MarketplaceRelistSchedule.marketplace, MarketplaceRelistSchedule.scheduled_for)
+                    .filter(
+                        MarketplaceRelistSchedule.status == "scheduled",
+                        MarketplaceRelistSchedule.marketplace.in_(candidate_markets),
+                        MarketplaceRelistSchedule.scheduled_for <= moment,
+                    )
+                    .all()
+                ):
+                    last_run = last_run_by_market.get(sched_market)
+                    due_at = _as_naive_utc(scheduled_for)
+                    if last_run is None or (due_at is not None and last_run < due_at):
+                        due_cadence_markets.add(sched_market)
         rules = [
             rule for rule in rules
             if _rule_is_due(rule.marketplace, rule.last_run_at, rule.ebay_recreate_before_gtc_minutes, moment)
+            or rule.marketplace in due_cadence_markets
         ]
     if not rules:
         return []
@@ -1235,7 +2059,64 @@ def _load_enabled_rules_and_candidates(
                 # Nothing could be relisted there now, so its listings are not read.
                 log.info("Auto-relist skips %s this pass: %s", rule.marketplace, refusal)
                 continue
-        candidates = _eligible_candidates(db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index)
+        if scheduled and not dry_run and cadence.enabled and rule.marketplace in CADENCE_RELIST_MARKETPLACES:
+            sync_relist_schedules(
+                db,
+                marketplace=rule.marketplace,
+                now=moment,
+                commit=False,
+                listed_index=listed_index,
+                still_pending=still_pending,
+            )
+            due_schedules = (
+                db.query(MarketplaceRelistSchedule)
+                .filter(
+                    MarketplaceRelistSchedule.marketplace == rule.marketplace,
+                    MarketplaceRelistSchedule.status == "scheduled",
+                    MarketplaceRelistSchedule.scheduled_for <= moment,
+                )
+                .order_by(
+                    MarketplaceRelistSchedule.scheduled_for.asc(),
+                    MarketplaceRelistSchedule.queue_position.asc(),
+                    MarketplaceRelistSchedule.conversation_id.asc(),
+                )
+                .all()
+            )
+            if not due_schedules:
+                continue
+            done_today = _relisted_today(db, rule.marketplace, moment, cadence=cadence)
+            remaining_today = max(min(int(rule.daily_cap), MAX_DAILY_CAP) - done_today, 0)
+            added_for_market = 0
+            for sched in due_schedules:
+                if added_for_market >= remaining_today:
+                    break
+                if (sched.conversation_id, rule.marketplace) in still_pending:
+                    continue
+                matched = _eligible_candidates(
+                    db,
+                    rule,
+                    moment,
+                    conv_id=sched.conversation_id,
+                    respect_backoff=respect_backoff,
+                    listed_index=listed_index,
+                    cadence=cadence,
+                )
+                item = matched[0] if matched else None
+                if item is None or (sched.listing_id and item["listing_id"] != sched.listing_id):
+                    continue
+                new_price = compute_relist_price(item["price"], rule)
+                plan.append({
+                    "rule_id": rule.id,
+                    "marketplace": rule.marketplace,
+                    "new_price": new_price,
+                    "scheduled_for": sched.scheduled_for,
+                    **item,
+                })
+                added_for_market += 1
+            continue
+        candidates = _eligible_candidates(
+            db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index, cadence=cadence,
+        )
         for item in candidates:
             if (item["conversation_id"], rule.marketplace) in still_pending:
                 continue
@@ -1250,7 +2131,7 @@ def _load_enabled_rules_and_candidates(
         db.commit()
     # Oldest first across marketplaces, so one marketplace's backlog cannot use
     # every pass's time budget while another's listings wait.
-    plan.sort(key=lambda entry: entry["listed_at"] or datetime.min)
+    plan.sort(key=lambda entry: (entry.get("scheduled_for") or datetime.max, entry["listed_at"] or datetime.min))
     return plan
 
 
@@ -1349,12 +2230,17 @@ def _record_log_payload(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _relist_skip(
-    db: Session, rule: MarketplaceRelistRule | None, conv_id: str, moment: datetime,
+    db: Session,
+    rule: MarketplaceRelistRule | None,
+    conv_id: str,
+    moment: datetime,
+    *,
+    cadence: _RelistCadenceConfig | None = None,
 ) -> Literal["marketplace", "listing"] | None:
     """A disabled or capped rule stops this marketplace. A pending attempt skips one listing."""
     if rule is None or not rule.enabled:
         return "marketplace"
-    if _relisted_last_24h(db, rule.marketplace, moment) >= min(int(rule.daily_cap), MAX_DAILY_CAP):
+    if _relisted_today(db, rule.marketplace, moment, cadence=cadence) >= min(int(rule.daily_cap), MAX_DAILY_CAP):
         return "marketplace"
     pending = (
         db.query(MarketplaceRelistLog.id)
@@ -1374,6 +2260,64 @@ def _shipping_check_skip(
     return _relist_skip(db, db.get(MarketplaceRelistRule, rule_id), conv_id, moment)
 
 
+def _clear_scheduled_slot(db: Session, conv_id: str, marketplace: str) -> None:
+    _lock_relist_cadence(db)
+    db.query(MarketplaceRelistSchedule).filter(
+        MarketplaceRelistSchedule.conversation_id == conv_id,
+        MarketplaceRelistSchedule.marketplace == marketplace,
+        MarketplaceRelistSchedule.status == "scheduled",
+    ).delete(synchronize_session=False)
+
+
+def _scheduled_slot_is_due(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    old_listing_id: str,
+    moment: datetime,
+) -> bool:
+    _lock_relist_cadence(db)
+    sched = (
+        db.query(MarketplaceRelistSchedule)
+        .filter(
+            MarketplaceRelistSchedule.conversation_id == conv_id,
+            MarketplaceRelistSchedule.marketplace == marketplace,
+        )
+        .with_for_update()
+        .first()
+    )
+    if sched is None or sched.status != "scheduled":
+        return False
+    due_at = _as_naive_utc(sched.scheduled_for)
+    if due_at is None or due_at > moment:
+        return False
+    if sched.listing_id and sched.listing_id != old_listing_id:
+        return False
+    return True
+
+
+def _consume_due_scheduled_slot(
+    db: Session,
+    conv_id: str,
+    marketplace: str,
+    old_listing_id: str,
+    moment: datetime,
+) -> bool:
+    """Atomically verify and delete a due cadence schedule row; returns False if skipped or moved."""
+    if not _scheduled_slot_is_due(db, conv_id, marketplace, old_listing_id, moment):
+        return False
+    deleted = (
+        db.query(MarketplaceRelistSchedule)
+        .filter(
+            MarketplaceRelistSchedule.conversation_id == conv_id,
+            MarketplaceRelistSchedule.marketplace == marketplace,
+            MarketplaceRelistSchedule.status == "scheduled",
+        )
+        .delete(synchronize_session=False)
+    )
+    return deleted == 1
+
+
 def _reserve_relist_attempt(
     db: Session,
     entry: dict[str, Any],
@@ -1388,6 +2332,7 @@ def _reserve_relist_attempt(
     old_price = entry["price"]
     new_price = entry["new_price"]
     current_revision_id = entry["revision_id"]
+    cadence_planned = entry.get("scheduled_for") is not None
     with listing_mode.guard(db, "direct"):
         rule = (
             db.query(MarketplaceRelistRule)
@@ -1395,7 +2340,9 @@ def _reserve_relist_attempt(
             .with_for_update()
             .first()
         )
+        cadence = _effective_cadence(db)
         if rule is None or not rule.enabled:
+            _clear_scheduled_slot(db, conv_id, marketplace)
             outcome = _record_log(
                 db,
                 conv_id=conv_id,
@@ -1410,11 +2357,14 @@ def _reserve_relist_attempt(
             )
             return {"reserved": False, "outcome": outcome}
 
-        if _relist_skip(db, rule, conv_id, moment) is not None:
+        if cadence_planned and not _scheduled_slot_is_due(db, conv_id, marketplace, old_listing_id, moment):
+            return {"reserved": False, "outcome": None}
+
+        if _relist_skip(db, rule, conv_id, moment, cadence=cadence) is not None:
             return {"reserved": False, "outcome": None}
 
         # Re-check only this single item under the rule lock instead of scanning the catalog.
-        candidates = _eligible_candidates(db, rule, moment, conv_id=conv_id, respect_backoff=False)
+        candidates = _eligible_candidates(db, rule, moment, conv_id=conv_id, respect_backoff=False, cadence=cadence)
         candidate = candidates[0] if candidates else None
         if (
             candidate is None
@@ -1422,6 +2372,8 @@ def _reserve_relist_attempt(
             or candidate["revision_id"] != current_revision_id
             or compute_relist_price(candidate["price"], rule) != new_price
         ):
+            _clear_scheduled_slot(db, conv_id, marketplace)
+            db.commit()
             return {"reserved": False, "outcome": None}
 
         price_error = poshmark_fractional_price_error(new_price) if marketplace == "poshmark" else None
@@ -1440,6 +2392,7 @@ def _reserve_relist_attempt(
             db, conv_id, marketplace, new_price, current_revision_id,
         )
         if not revision_id:
+            _clear_scheduled_slot(db, conv_id, marketplace)
             outcome = _record_log(
                 db,
                 conv_id=conv_id,
@@ -1454,6 +2407,13 @@ def _reserve_relist_attempt(
             )
             return {"reserved": False, "outcome": outcome}
 
+        if cadence_planned:
+            if not _consume_due_scheduled_slot(db, conv_id, marketplace, old_listing_id, moment):
+                if current_revision_id is not None and revision_id != current_revision_id:
+                    _restore_price_revision(db, conv_id, revision_id, current_revision_id)
+                return {"reserved": False, "outcome": None}
+        else:
+            _clear_scheduled_slot(db, conv_id, marketplace)
         attempt_id = new_id()
         _record_log(
             db,
@@ -1669,6 +2629,7 @@ async def run_auto_relist(
 
     outcomes: list[dict[str, Any]] = []
     blocked_markets: set[str] = set()
+    discarded_pre_dispatch = False
     started = time.monotonic()
     for index, entry in enumerate(plan):
         if process_handoff.draining():
@@ -1756,6 +2717,7 @@ async def run_auto_relist(
                 # Chrome disconnected before any delete was dispatched: discard the pending attempt
                 # so neither daily cap nor 6-hour backoff blocks retrying once Chrome reconnects.
                 await in_worker_session(_discard_pre_dispatch_attempt, attempt_id)
+                discarded_pre_dispatch = True
                 continue
             delist_status = "skipped_rule_disabled" if delist_res.get("skipped") else "failed"
             if delist_res.get("already_gone"):
@@ -1826,5 +2788,12 @@ async def run_auto_relist(
             "moment": moment if now is not None else _now(),
             "new_listing_url": list_res.get("listing_url"),
         }))
+
+    if outcomes or discarded_pre_dispatch:
+        reflow_moment = moment if now is not None else _now()
+        try:
+            await in_worker_session(lambda db: reflow_relist_cadence(db, now=reflow_moment, commit=True))
+        except Exception:  # noqa: BLE001 - completed relists are already committed
+            log.warning("Auto-relist could not reflow cadence schedules after pass", exc_info=True)
 
     return outcomes

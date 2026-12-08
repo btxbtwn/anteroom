@@ -147,10 +147,100 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
 
     const html = renderToStaticMarkup(<AutoRelistSection />);
     expect(html).toContain("Auto-relist and eBay auto-recreate");
+    expect(html).toContain("Relist cadence");
     expect(html).toContain("Listings at least 30 days old");
     expect(html).toContain("Recreates about 30 min before eBay renews the listing");
     expect(html).toContain("Drop 10% (floor $20)");
     expect(html).toContain("2 of 50 relisted today");
+  });
+
+  it("renders AutoRelistSection relist cadence summary and scheduled relist queue", () => {
+    useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => {
+      if (queryKey[0] === "auto-relist-rules") {
+        return {
+          isLoading: false,
+          data: [
+            {
+              marketplace: "poshmark",
+              enabled: true,
+              min_age_days: 30,
+              ebay_recreate_before_gtc_minutes: null,
+              daily_cap: 10,
+              price_adjust_mode: "amount",
+              price_adjust_value: 5,
+              price_floor: 20,
+              filters: {},
+              relisted_today: 1,
+              remaining_today: 9,
+              scheduled_count: 2,
+              next_scheduled_at: "2026-12-08T15:00:00Z",
+              last_run_at: null,
+              paused_reason: null,
+            },
+          ],
+        };
+      }
+      if (queryKey[0] === "auto-relist-cadence") {
+        return {
+          isLoading: false,
+          data: {
+            configured: true,
+            enabled: true,
+            window_start: "09:00",
+            window_end: "17:00",
+            weekdays: [0, 1, 2, 3, 4],
+            timezone: "America/Chicago",
+            start_next_day: false,
+            next_slots: ["2026-12-08T15:00:00Z"],
+            scheduled_count: 2,
+            next_scheduled_at: "2026-12-08T15:00:00Z",
+          },
+        };
+      }
+      if (queryKey[0] === "auto-relist-scheduled") {
+        return {
+          isLoading: false,
+          data: [
+            {
+              id: "sched-1",
+              conversation_id: "conv-1",
+              title: "Vintage Levi's Jacket",
+              marketplace: "poshmark",
+              listing_id: "posh-1",
+              scheduled_for: "2026-12-08T15:00:00Z",
+              queue_position: 1,
+              price: 55,
+              proposed_price: 50,
+            },
+          ],
+        };
+      }
+      return { isLoading: false, data: [] };
+    });
+
+    const html = renderToStaticMarkup(<AutoRelistSection onOpenListing={() => undefined} />);
+    expect(html).toContain("Relist cadence");
+    expect(html).toContain("9:00 AM–5:00 PM · Mon–Fri · Includes today");
+    expect(html).toContain("2 scheduled");
+    expect(html).toContain("Scheduled relists (1)");
+    expect(html).toContain("Vintage Levi&#x27;s Jacket");
+    expect(html).toContain("Cadence · Scheduled for");
+    expect(html).toContain("$55 → $50");
+    expect(html).toContain("Open listing");
+    expect(html).toContain(">Skip<");
+  });
+
+  it("shows an error and disables cadence toggle when relist cadence fails to load", () => {
+    useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => {
+      if (queryKey[0] === "auto-relist-cadence") {
+        return { isPending: false, isError: true, isFetching: false, refetch: vi.fn(), data: undefined };
+      }
+      return { isPending: false, isError: false, data: [] };
+    });
+
+    const html = renderToStaticMarkup(<AutoRelistSection />);
+    expect(html).toContain("Could not load Relist cadence settings.");
+    expect(html).toMatch(/aria-label="Spread auto-relists across cadence"[^>]*data-disabled/);
   });
 
   it("labels a paused rule's saved preference separately from active relisting", () => {
