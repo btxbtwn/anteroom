@@ -1,1 +1,0 @@
-- Resume automatic offers, recent-like backfills, and mid-relist replacement publishes immediately when Chrome / Anteroom Bridge reconnects after a disconnect.
