@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1459 — 2026-12-08
+
+- Removed the experimental **Use Vendoo** workflow, Vendoo Chrome extension permissions and handlers, and remaining Vendoo references from Anteroom.
+
 ## 0.1.1458 — 2026-12-08
 
 - Bulk listing now opens a full label history dropdown when you click the **Labels** field (showing recent, item, expense-linked, and colored labels) and notes when a chosen label automatically calculates Cost of goods.
