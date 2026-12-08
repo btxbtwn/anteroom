@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1462 — 2026-12-08
+
+- Replaced the remaining "Vendoo import" order label in the Sales Ledger with "Imported sale".
+
 ## 0.1.1461 — 2026-12-08
 
 - Fix marketplace action startup cleanup and request-cancellation handling so failed or interrupted listing, check, and delist starts cannot deadlock a marketplace slot.
