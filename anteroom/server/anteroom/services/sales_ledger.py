@@ -110,10 +110,13 @@ def totals(data: dict | None, stale: bool = False) -> tuple[str | None, str | No
 
 
 def sale_out(sale: MarketplaceSale, title: str | None) -> dict:
+    from anteroom.services.vendoo_sales_archive import LEGACY_ORDER_ID, ORDER_ID
+
     financials, stale = financial_values(sale)
     net, profit = totals(financials, stale)
     raw = sale.financials if isinstance(sale.financials, dict) else {}
-    return {"id": sale.id, "marketplace": sale.marketplace, "order_id": sale.order_id, "line_id": sale.line_id,
+    order_id = ORDER_ID if sale.order_id == LEGACY_ORDER_ID else sale.order_id
+    return {"id": sale.id, "marketplace": sale.marketplace, "order_id": order_id, "line_id": sale.line_id,
             "listing_id": sale.listing_id, "quantity": sale.quantity, "order_status": sale.order_status, "source": sale.source,
             "alert_state": sale.state, "conversation_id": sale.conversation_id, "title": title,
             "sold_at": _iso(sale.sold_at), "received_at": _iso(sale.received_at),

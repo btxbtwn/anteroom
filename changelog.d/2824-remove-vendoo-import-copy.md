@@ -1,0 +1,1 @@
+- Replaced the remaining "Vendoo import" order label in the Sales Ledger with "Imported sale".

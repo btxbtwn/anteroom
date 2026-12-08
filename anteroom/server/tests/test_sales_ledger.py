@@ -560,6 +560,28 @@ def test_a_kept_vendoo_sale_and_the_marketplace_order_for_it_count_once(ledger):
     assert [row["id"] for row in rows if row["conversation_id"] == "blouse"] == ["etsy-blouse"]
 
 
+def test_archived_historical_sales_omit_vendoo_copy(ledger):
+    from datetime import datetime as dt
+
+    from anteroom.services.vendoo_sales_archive import LEGACY_ORDER_ID, ORDER_ID, archive
+
+    assert "vendoo" not in ORDER_ID.lower()
+    ledger.db.add(Conversation(id="legacy-sold", title="Vintage denim jacket", status="active",
+                               notes='{"vendooStatus":"sold","vendooSale":{"price":42,"marketplace":"poshmark","soldAt":"2026-10-01T12:00:00Z"}}'))
+    ledger.db.add(Conversation(id="legacy-row", title="Wool scarf", status="active", notes="{}"))
+    ledger.db.add(MarketplaceSale(id="vendoo-legacy-row", marketplace="ebay", order_id=LEGACY_ORDER_ID, line_id="legacy-row",
+                                  listing_id=None, quantity=1, order_status="paid", source="vendoo", state="dismissed",
+                                  conversation_id="legacy-row", sold_at=dt(2026, 10, 2, 12),
+                                  financials={"currency": "USD", "item_revenue": "25", "source": "vendoo"}))
+    ledger.db.commit()
+    assert archive(ledger.db) >= 1
+    rows = {row["conversation_id"]: row for row in report(ledger, start="1970-01-01")["rows"]}
+    assert rows["legacy-sold"]["order_id"] == ORDER_ID
+    assert rows["legacy-row"]["order_id"] == ORDER_ID
+    assert "vendoo" not in rows["legacy-sold"]["order_id"].lower()
+    assert "vendoo" not in rows["legacy-row"]["order_id"].lower()
+
+
 def test_an_ebay_line_saved_under_both_id_forms_counts_once(ledger):
     from anteroom.services.item_status import paid_lines
 

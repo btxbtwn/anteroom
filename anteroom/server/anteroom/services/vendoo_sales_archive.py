@@ -29,7 +29,8 @@ from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 log = logging.getLogger("anteroom.vendoo_sales_archive")
 
 ARCHIVED_KEY = "vendoo_sales_archived_at"
-ORDER_ID = "Vendoo import"
+ORDER_ID = "Imported sale"
+LEGACY_ORDER_ID = "Vendoo import"
 _archive_lock = threading.Lock()
 
 
