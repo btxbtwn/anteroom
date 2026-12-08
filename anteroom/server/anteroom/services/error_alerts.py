@@ -90,7 +90,10 @@ def scrub(text: str, limit: int) -> str:
 
 
 def _request() -> dict[str, Any] | None:
+    from anteroom.services.correlation import current_correlation_id
+
     context = request_context.get()
+    cid = current_correlation_id() or (context or {}).get("scope", {}).get("anteroom_correlation_id")
     if not context:
         from anteroom.services.service_context import current
 
@@ -98,16 +101,29 @@ def _request() -> dict[str, Any] | None:
             seller = current()
         except RuntimeError:
             seller = None
-        return {"method": None, "route": "-", "request_id": None, "seller_id": seller.seller_id} if seller else None
+        if not seller and not cid:
+            return None
+        info: dict[str, Any] = {
+            "method": None,
+            "route": "-",
+            "request_id": None,
+            "seller_id": seller.seller_id if seller else None,
+        }
+        if cid:
+            info["correlation_id"] = cid
+        return info
     scope = context["scope"]
     route = scope.get("route")
     seller = (scope.get("state") or {}).get("seller")
-    return {
+    info = {
         "method": scope.get("method"),
         "route": getattr(route, "path", None) or "-",
         "request_id": context.get("request_id"),
         "seller_id": getattr(seller, "user_id", None),
     }
+    if cid:
+        info["correlation_id"] = cid
+    return info
 
 
 def _app_module(frame: traceback.FrameSummary) -> str | None:

@@ -1,0 +1,34 @@
+name: Formal verification (TLA+)
+
+on:
+  pull_request:
+    paths:
+      - "docs/formal/**"
+      - "anteroom/scripts/check-formal.sh"
+      - ".github/workflows/formal-verification.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/formal/**"
+      - "anteroom/scripts/check-formal.sh"
+      - ".github/workflows/formal-verification.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-verification-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  tlc:
+    name: Model-check TLA+ specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run TLC on docs/formal/*.tla
+        run: bash anteroom/scripts/check-formal.sh

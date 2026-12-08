@@ -128,6 +128,17 @@ pythonVersion = "3.12"
 typeCheckingMode = "standard"
 stubPath = "typings"
 
+# Enforce stricter type rules on the canonical domain package.
+[[tool.basedpyright.executionEnvironments]]
+root = "server/anteroom/domain"
+reportUnknownParameterType = "error"
+reportUnknownArgumentType = "error"
+reportUnknownVariableType = "error"
+reportUnknownMemberType = "error"
+reportUntypedFunctionDecorator = "error"
+reportMissingParameterType = "error"
+reportMissingTypeArgument = "error"
+
 # Lower layers must not import higher ones: routes stay thin, services hold the
 # behavior, repositories hold queries, models hold tables. ignore_imports lists
 # the imports that broke this rule when the check was added; remove a line when

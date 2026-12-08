@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from time import perf_counter
 
 from anteroom import request_phases
+from anteroom.services import correlation, feature_flags
 from anteroom.services.hosted_browser_relay import WAIT_S
 from anteroom.services.mac_inference import INVOKE_DEADLINE_SEC, POLL_WAIT_S
 
@@ -113,46 +114,61 @@ class RequestTimingMiddleware:
             return
         started = time.perf_counter()
         details: dict[str, int | str] = {}
+        inbound_cid = correlation.extract_from_asgi_headers(scope.get("headers") or ())
 
         phases = request_phases.Phases()
         failed = True
 
-        async def timed_send(message):
-            nonlocal failed
-            if message["type"] == "http.response.start":
-                failed = message["status"] >= 400
-                elapsed = time.perf_counter() - started
-                route = getattr(scope.get("route"), "path", "unmatched")
-                key = (scope["method"], route)
-                allowance = ROUTE_SECONDS.get(key, SLOW_SECONDS)
-                # A command arriving during the poll wait returns 200; an empty wait returns 204.
-                if message["status"] in (200, 204):
-                    allowance += POLL_SECONDS.get(key, 0)
-                # Twenty minutes of sales history is not slow when its caller allowed it.
-                deadline = details.get("deadline_s")
-                if isinstance(deadline, int):
-                    allowance = max(allowance, deadline + SLOW_SECONDS)
-                # A snapshot read that waited for its seller's next build is
-                # not slow for that wait (hosted_read_snapshots.REBUILD_SECONDS).
-                held = details.get("held_ms", 0)
-                allowance += held / 1000 if isinstance(held, int) else 0
-                if elapsed >= allowance:
-                    details.update(phases.snapshot())
-                    log.warning("Slow response: %s %s %s %dms%s", scope["method"], route,
-                                message["status"], round(elapsed * 1000),
-                                "".join(f" {name}={value}" for name, value in details.items()))
-            await send(message)
+        with correlation.bind_correlation_id(inbound_cid) as cid:
+            scope["anteroom_correlation_id"] = cid
 
-        token = _details.set(details)
-        phase_token = request_phases.current.set(phases)
-        try:
-            await self.app(scope, receive, timed_send)
-        except Exception:
-            failed = True
-            raise
-        finally:
-            phases.close()
-            if failed:
-                scope["anteroom_request_phases"] = phases.snapshot()
-            request_phases.current.reset(phase_token)
-            _details.reset(token)
+            async def timed_send(message):
+                nonlocal failed
+                if message["type"] == "http.response.start":
+                    if feature_flags.is_enabled("correlation_response_headers"):
+                        raw_headers = message.get("headers")
+                        headers: list[tuple[bytes, bytes]] = list(raw_headers) if raw_headers else []
+                        if not any(k.lower() == correlation.CORRELATION_HEADER_BYTES for k, _ in headers):
+                            headers.append((correlation.CORRELATION_HEADER_BYTES, cid.encode("ascii")))
+                            message = {**message, "headers": headers}
+                    failed = message["status"] >= 400
+                    elapsed = time.perf_counter() - started
+                    route = getattr(scope.get("route"), "path", "unmatched")
+                    key = (scope["method"], route)
+                    allowance = ROUTE_SECONDS.get(key, SLOW_SECONDS)
+                    # A command arriving during the poll wait returns 200; an empty wait returns 204.
+                    if message["status"] in (200, 204):
+                        allowance += POLL_SECONDS.get(key, 0)
+                    # Twenty minutes of sales history is not slow when its caller allowed it.
+                    deadline = details.get("deadline_s")
+                    if isinstance(deadline, int):
+                        allowance = max(allowance, deadline + SLOW_SECONDS)
+                    # A snapshot read that waited for its seller's next build is
+                    # not slow for that wait (hosted_read_snapshots.REBUILD_SECONDS).
+                    held = details.get("held_ms", 0)
+                    allowance += held / 1000 if isinstance(held, int) else 0
+                    if elapsed >= allowance:
+                        details.update(phases.snapshot())
+                        log.warning(
+                            "Slow response: %s %s %s %dms%s",
+                            scope["method"],
+                            route,
+                            message["status"],
+                            round(elapsed * 1000),
+                            "".join(f" {name}={value}" for name, value in details.items()),
+                        )
+                await send(message)
+
+            token = _details.set(details)
+            phase_token = request_phases.current.set(phases)
+            try:
+                await self.app(scope, receive, timed_send)
+            except Exception:
+                failed = True
+                raise
+            finally:
+                phases.close()
+                if failed:
+                    scope["anteroom_request_phases"] = phases.snapshot()
+                request_phases.current.reset(phase_token)
+                _details.reset(token)
