@@ -18,7 +18,7 @@
   // and how it checks them: a signed approval on every relayed command, binding the photos
   // relayed with it (background/cloud-approvals.js). It no longer declares the writes-only
   // `marketplace.signed_approvals` of Bridges 0.2.56 to 0.2.67, which the server drops later.
-  const RELAY_CAPABILITIES = ['marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts', 'marketplace.signed_commands', 'marketplace.cloud_connect'];
+  const RELAY_CAPABILITIES = ['marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'marketplace.signed_commands', 'marketplace.cloud_connect'];
 
   function isHostedOrigin(value) {
     try { return new URL(value).origin === ORIGIN; } catch { return false; }

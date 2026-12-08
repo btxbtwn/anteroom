@@ -185,7 +185,7 @@ def build_missing_fields_request(listing: dict, gaps: list[dict[str, Any]], evid
         current = listing_value_for_field(listing, marketplace, field) or "(empty)"
         rejected = str(gap.get("rejected") or "").strip()
         status = (
-            f"Vendoo rejected {rejected!r}; choose an allowed option"
+            f"Marketplace rejected {rejected!r}; choose an allowed option"
             if rejected
             else "empty in listing JSON"
         )

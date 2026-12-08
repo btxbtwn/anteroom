@@ -70,7 +70,7 @@ def test_live_items_are_refused_and_vendoo_listed_items_warned(db, client):
     rows = _preview(client, [draft.id, live.id, vendoo.id, "missing"])
     assert rows["Draft"]["review_token"] and not rows["Draft"]["warning"]
     assert "Still listed on eBay" in rows["Live"]["skip_reason"] and rows["Live"]["review_token"] is None
-    assert rows["Vendoo"]["review_token"] and "Vendoo" in rows["Vendoo"]["warning"]
+    assert rows["Vendoo"]["review_token"] and "earlier import" in rows["Vendoo"]["warning"]
     assert db.get(Conversation, draft.id) is not None
 
 

@@ -1,6 +1,5 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
-import type { VendooDraft } from "./vendooDraft";
 import type { ListRequest } from "./contract.gen";
 import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
@@ -595,11 +594,6 @@ export const api = {
       preview ? "/business-expenses/import/preview" : "/business-expenses/import",
       { method: "POST", body: JSON.stringify(body) },
     ),
-  },
-  vendooDraft: {
-    check: (id: string) => request<VendooDraft>(`/conversations/${seg(id)}/vendoo-draft/check`, { method: "POST" }),
-    status: (id: string) => request<VendooDraft>(`/conversations/${seg(id)}/vendoo-draft`),
-    send: (id: string, revisionId: string) => request<VendooDraft>(`/conversations/${seg(id)}/vendoo-draft`, { method: "POST", body: JSON.stringify({ revision_id: revisionId }) }),
   },
   marketplaceMedia: {
     rules: () => request<MarketplaceMediaRules>("/marketplace-media"),
@@ -1751,7 +1745,6 @@ export const api = {
         settled_shelf_expanded: boolean;
         hidden_vendoo_labels: string[];
         theme: "dark" | "light" | "system";
-        listing_mode: "direct" | "vendoo";
         jev_field_review: boolean;
         listing_names: ListingNames;
         model_favorites: ModelFavorite[];
@@ -1762,7 +1755,6 @@ export const api = {
       recent_vendoo_labels?: string[];
       settled_shelf_expanded?: boolean;
       theme?: "dark" | "light" | "system";
-      listing_mode?: "direct" | "vendoo";
       jev_field_review?: boolean;
       listing_names?: ListingNames;
       remember_labels?: string | string[];
@@ -1778,7 +1770,6 @@ export const api = {
         settled_shelf_expanded: boolean;
         hidden_vendoo_labels: string[];
         theme: "dark" | "light" | "system";
-        listing_mode: "direct" | "vendoo";
         jev_field_review: boolean;
         listing_names: ListingNames;
         model_favorites: ModelFavorite[];

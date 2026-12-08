@@ -24,9 +24,7 @@ test("Experimental preserves saved settings and omits the disabled hosted browse
       await expect(page.getByRole("switch", { name: "Use Vendoo" })).toHaveCount(0);
       if (phone) await page.getByRole("button", { name: "Settings", exact: true }).click();
       await sections.getByRole("button", { name: "Experimental", exact: true }).click();
-      const vendoo = page.getByRole("switch", { name: "Use Vendoo" });
-      await expect(vendoo).toBeEnabled();
-      await expect(vendoo).toHaveAttribute("aria-checked", String(saved.listing_mode === "vendoo"));
+      await expect(page.getByRole("switch", { name: "Use Vendoo" })).toHaveCount(0);
       const jev = page.getByRole("switch", { name: "Check draft fields with Jev" });
       await expect(jev).toBeEnabled();
       await expect(jev).toHaveAttribute("aria-checked", String(saved.jev_field_review));
@@ -36,6 +34,8 @@ test("Experimental preserves saved settings and omits the disabled hosted browse
       await page.screenshot({ path: info.outputPath(`experimental-${theme}.png`) });
     }
     if (phone) await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("combobox", { name: "Search settings" }).fill("vendoo");
+    await expect(page.getByRole("option", { name: /Use Vendoo/i })).toHaveCount(0);
     await page.getByRole("combobox", { name: "Search settings" }).fill("hosted marketplace browser");
     await expect(page.getByRole("option", { name: "Hosted marketplace browser Experimental" })).toHaveCount(0);
     expect(writes).toEqual([]);

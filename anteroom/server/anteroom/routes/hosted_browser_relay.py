@@ -75,6 +75,7 @@ async def next_command(capabilities: str = Query('', max_length=400)):
 
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    # Transition: Bridges <= 0.2.114 still advertise retired 'vendoo.drafts' in heartbeats; remove after 2027-02-01.
     capabilities: list[Literal['marketplace.actions', 'marketplace.regions',
                                'marketplace.sessions', 'marketplace.sales_history',
                                'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts',

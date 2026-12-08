@@ -863,15 +863,14 @@ def _open_delist(db: Session, conv_id: str, marketplaces: list[str], confirm: bo
                  requested_by: str | None = None, relist_rule_id: str | None = None) -> tuple[list[str], dict, str, set[str]]:
     from anteroom.services.extension_connection import current_extension
 
-    from anteroom.services import cloud_sessions, listing_mode
+    from anteroom.services import cloud_sessions
 
-    listing_mode.require("direct", db)
     names = list(dict.fromkeys(str(m).strip().lower() for m in marketplaces if str(m or "").strip()))
     if confirm is not True:
         raise DelistError(400, "Confirm the delist before anything is deleted.")
     if not names or any(name not in MARKETPLACES for name in names):
         raise DelistError(400, "Name the marketplaces to delist.")
-    with listing_mode.guard(db, "direct"):
+    with start_gate(db):
         known = listings(db, conv_id)
         for name in names:
             if name == "mercari" and relist_rule_id is not None:
@@ -945,9 +944,7 @@ def _start_followup_delete(db: Session, conv_id: str, name: str, base: dict, job
 def _start_delete(db: Session, conv_id: str, name: str, base: dict, job_id: str,
                   relist_rule_id: str | None = None, expected_revision_id: str | None = None) -> dict | None:
     if relist_rule_id is not None:
-        from anteroom.services import listing_mode
-
-        with listing_mode.guard(db, "direct"):
+        with start_gate(db):
             _require_relist_rule(db, relist_rule_id, name)
             if expected_revision_id is not None:
                 listing = ListingRepo(db).get_current(conv_id)

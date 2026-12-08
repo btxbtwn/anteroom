@@ -212,37 +212,6 @@ class ChromeBridgeTest(unittest.TestCase):
             ["open", "-a", "/Applications/Google Chrome.app"],
         )
 
-    def test_launch_args_open_listing_url(self):
-        executable = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        with patch.object(chrome_bridge.sys, "platform", "darwin"):
-            args = chrome_bridge.launch_args(executable, "https://web.vendoo.co/app/item/abc123")
-        self.assertEqual(args[-1], "https://web.vendoo.co/app/item/abc123")
-
-    def test_launch_args_reject_non_vendoo_url(self):
-        executable = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        with patch.object(chrome_bridge.sys, "platform", "darwin"):
-            args = chrome_bridge.launch_args(executable, "https://evil.example/phishing")
-        self.assertEqual(args, ["open", "-a", "/Applications/Google Chrome.app"])
-
-    def test_listing_url_for_job(self):
-        self.assertEqual(
-            chrome_bridge.listing_url_for_job("abc123", "https://web.vendoo.co/app/item/abc123"),
-            "https://web.vendoo.co/app/item/abc123",
-        )
-        self.assertEqual(
-            chrome_bridge.listing_url_for_job("abc123", None),
-            "https://web.vendoo.co/app/item/abc123",
-        )
-        self.assertIsNone(chrome_bridge.listing_url_for_job("new", None))
-        self.assertIsNone(chrome_bridge.listing_url_for_job(None, "https://evil.example/item/abc"))
-        self.assertIsNone(chrome_bridge.listing_url_for_job("../etc/passwd", None))
-
-    def test_launch_studio_chrome_rejects_non_vendoo_url(self):
-        with patch.object(chrome_bridge, "chrome_executable", return_value=Path("/bin/chrome")):
-            with self.assertRaises(chrome_bridge.ChromeBridgeError) as raised:
-                chrome_bridge.launch_studio_chrome("https://evil.example")
-        self.assertIn("not a supported listing URL", str(raised.exception))
-
     def test_missing_chrome_is_a_clear_error(self):
         with patch.object(chrome_bridge, "chrome_executable", return_value=None):
             with self.assertRaises(chrome_bridge.ChromeBridgeError) as raised:
@@ -283,7 +252,6 @@ class ChromeBridgeTest(unittest.TestCase):
         quit.assert_called_once()
         cmd = popen.call_args[0][0]
         self.assertEqual(cmd, ["open", "-a", "/Applications/Google Chrome.app"])
-        self.assertNotIn("https://web.vendoo.co/app", cmd)
         self.assertNotIn("-n", cmd)
         self.assertNotIn("--user-data-dir", " ".join(cmd))
         self.assertNotIn("--load-extension", " ".join(cmd))

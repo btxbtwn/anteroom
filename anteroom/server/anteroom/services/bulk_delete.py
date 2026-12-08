@@ -73,7 +73,7 @@ def review_row(db: Session, conv_id: str) -> dict:
                               "deleting it here would not take the listing down.")
         return row
     if conv.status == "active":
-        row["warning"] = "Vendoo shows this item as listed. Deleting it here does not change Vendoo."
+        row["warning"] = "This item is marked as listed from an earlier import. Deleting it here does not delist it on the marketplace."
     listing = ListingRepo(db).get_current(conv_id)
     basis = [conv.id, conv.title, conv.notes, conv.status, str(conv.updated_at),
              listing.current_revision_id if listing else None, sorted(records.items()), sorted(known.items())]

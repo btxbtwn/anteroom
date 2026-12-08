@@ -11,7 +11,6 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from test_hosted_browser_relay import direct_mode  # noqa: F401
 from test_seller_sessions import USER_ID
 from anteroom.services import bridge_approvals, browser_bridge, hosted_browser_relay
 from anteroom.services.bridge_approvals import SIGNED_APPROVALS, SIGNED_COMMANDS_CAPABILITY
@@ -79,7 +78,7 @@ def test_only_writes_for_a_bridge_that_checks_them_are_signed(key):
     for kind in ('job.cancel', 'marketplace.sessions', 'marketplace.promotion_check', 'marketplace.promotion_result'):
         read = {'type': kind, 'job_id': None, 'message_id': 'a' * 32, 'payload': {'request_id': 'a' * 32}}
         assert bridge_approvals.signed(USER_ID, read, {SIGNED_APPROVALS}) == read
-    for kind in ('job.vendoo_api', 'marketplace.execute', 'marketplace.result', 'marketplace.delete', 'marketplace.promote'):
+    for kind in ('marketplace.execute', 'marketplace.result', 'marketplace.delete', 'marketplace.promote'):
         write = {'type': kind, 'job_id': 'job-1', 'message_id': 'a' * 32, 'payload': {'request_id': 'a' * 32}}
         assert 'approval' in bridge_approvals.signed(USER_ID, write, {SIGNED_APPROVALS})['payload'], kind
 
@@ -165,7 +164,7 @@ def test_the_bridge_accepts_what_the_server_signs_and_nothing_else(key):
     assert _bridge_verifies('', signed, USER_ID) == 'no_key'
 
 
-def test_the_relay_signs_a_write_as_the_page_takes_it(direct_mode, key):  # noqa: F811
+def test_the_relay_signs_a_write_as_the_page_takes_it(key):
     hosted_browser_relay._relays.clear()
     capabilities = {MARKETPLACE_ACTIONS, SIGNED_APPROVALS}
 
@@ -186,7 +185,7 @@ def test_the_relay_signs_a_write_as_the_page_takes_it(direct_mode, key):  # noqa
     assert _bridge_verifies(key.spki, execute, USER_ID) is None
 
 
-def test_the_relay_binds_a_lists_photos_and_the_bridge_refuses_swapped_bytes(direct_mode, key, monkeypatch):  # noqa: F811
+def test_the_relay_binds_a_lists_photos_and_the_bridge_refuses_swapped_bytes(key, monkeypatch):
     import hashlib
 
     hosted_browser_relay._relays.clear()

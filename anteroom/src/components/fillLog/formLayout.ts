@@ -98,8 +98,8 @@ const FORM_LAYOUTS: Record<string, SectionSpec[]> = {
       label: "Additional Details",
       fields: [
         { keys: ["tags"], label: "Tags" },
-        { keys: ["labels"], label: "Vendoo Labels", always: true },
-        { keys: ["notes"], label: "Vendoo Internal Notes", always: true },
+        { keys: ["labels"], label: "Labels", always: true },
+        { keys: ["notes"], label: "Internal Notes", always: true },
       ],
     },
     { label: "More fields", extras: true },

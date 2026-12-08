@@ -45,7 +45,7 @@ SALES_HISTORY = "marketplace.sales_history"
 MARKETPLACE_PROMOTIONS = "marketplace.promotions"
 MARKETPLACE_FORM_READ = "marketplace.form.read"
 # The Bridge version that first declares each capability, and what it lets the web do.
-NEEDS = {"vendoo.drafts": ("0.2.55", "save Vendoo drafts"), MARKETPLACE_ACTIONS: ("0.2.40", "list on this marketplace"),
+NEEDS = {MARKETPLACE_ACTIONS: ("0.2.40", "list on this marketplace"),
          MARKETPLACE_SESSIONS: ("0.2.44", "check marketplace sign-in"),
          MARKETPLACE_IMPORT: ("0.2.53", "import your listings"),
          SALES_HISTORY: ("0.2.47", "read marketplace orders"),
@@ -53,7 +53,7 @@ NEEDS = {"vendoo.drafts": ("0.2.55", "save Vendoo drafts"), MARKETPLACE_ACTIONS:
          MARKETPLACE_FORM_READ: ("0.2.99", "refresh marketplace form choices")}
 
 # Each command, and the capability the Bridge must declare to receive it.
-COMMANDS = {"job.vendoo_api": "vendoo.drafts", "marketplace.execute": MARKETPLACE_ACTIONS, "marketplace.result": MARKETPLACE_ACTIONS,
+COMMANDS = {"marketplace.execute": MARKETPLACE_ACTIONS, "marketplace.result": MARKETPLACE_ACTIONS,
             "marketplace.delete": MARKETPLACE_ACTIONS, "job.cancel": MARKETPLACE_ACTIONS,
             "marketplace.sessions": MARKETPLACE_SESSIONS, "marketplace.connect": MARKETPLACE_SESSIONS,
             "marketplace.import.page": MARKETPLACE_IMPORT, "marketplace.import.listing": MARKETPLACE_IMPORT,
@@ -82,7 +82,6 @@ SENT_KEPT = 200
 # (``marketplace.like_events``) carry synthetic IDs for the Bridge protocol,
 # never a ``jobs`` row.
 TIMED_COMMANDS = frozenset({
-    "job.vendoo_api",
     "marketplace.execute",
     "marketplace.result",
     "marketplace.delete",

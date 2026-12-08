@@ -24,8 +24,8 @@ const MERCARI_OPERATIONS = {
 const MERCARI_PHOTO_EDGE = 1200;
 
 // Mercari's masterQuery fields, read from its web client (2026-10-26).
-// This public catalog contains no seller information. Never use Vendoo's
-// mirrored categories, sizes, or brand ids to validate a direct listing.
+// This public catalog contains no seller information. Always validate direct
+// listings against Mercari's own categories, sizes, and brand ids.
 const MERCARI_MASTER_QUERY = `query masterQuery {
   master {
     itemCategories { id name parentId itemSizeGroupId displayOrder }
@@ -445,8 +445,8 @@ function mercariDimensions(listing) {
   return { unit: 'INCH', length, width, height };
 }
 
-// What the seller filled in Anteroom, in Mercari's form fields. Studio's
-// form carries Vendoo's codes: condition id, the Ground Advantage class for
+// What the seller filled in Anteroom, in Mercari's form fields. Anteroom's
+// form carries Mercari's codes: condition id, the Ground Advantage class for
 // the weight, who pays, and the ships-from ZIP. ``brandId`` is added once
 // Mercari's id for the brand is known. The shipping class goes inside
 // ``shipping`` as ``classIds`` and ``suggestedClassIds``, the way Mercari's

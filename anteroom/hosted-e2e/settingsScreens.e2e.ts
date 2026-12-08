@@ -167,9 +167,10 @@ for (const scheme of ["light", "dark"] as const) {
       expect((await download).suggestedFilename()).toBe("anteroom-usage-2026-10.csv");
       await page.unroute(usagePath);
       await openSettings(page, "Experimental", phone);
-      const vendoo = page.getByRole("switch", { name: "Use Vendoo", exact: true });
-      await vendoo.scrollIntoViewIfNeeded();
-      await expect(vendoo).toBeVisible();
+      await expect(page.getByRole("switch", { name: "Use Vendoo" })).toHaveCount(0);
+      const jev = page.getByRole("switch", { name: "Check draft fields with Jev", exact: true });
+      await jev.scrollIntoViewIfNeeded();
+      await expect(jev).toBeVisible();
       await shot("settings-experimental");
 
       await openSettings(page, "Connections", phone);

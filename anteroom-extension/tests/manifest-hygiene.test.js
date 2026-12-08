@@ -25,9 +25,18 @@ test('Chrome is new enough for the worker\'s 30-second reconnect alarm', () => {
 });
 
 test('host permissions have callers', () => {
-  // Removed with their last callers: Depop's partner API and Vendoo's old API host.
-  for (const host of ['https://api.web.vendoo.co/*', 'https://api.depop.com/*']) {
+  // Removed with their last callers: Depop's partner API and all third-party cross-lister / Firebase hosts.
+  for (const host of [
+    'https://api.depop.com/*',
+    'https://securetoken.googleapis.com/*',
+    'https://firestore.googleapis.com/*',
+    'https://storage.googleapis.com/*',
+    'https://firebasestorage.googleapis.com/*',
+  ]) {
     assert.ok(!manifest.host_permissions.includes(host), host);
+  }
+  for (const host of manifest.host_permissions) {
+    assert.doesNotMatch(host, /vendoo/i, host);
   }
 });
 

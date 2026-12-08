@@ -1189,9 +1189,6 @@ def _due_automations(
     skip_cloud: bool = False,
 ) -> list[tuple[str, datetime, str, str]]:
     from anteroom.services import cloud_sessions
-    from anteroom.services.listing_mode import read
-    if read(db) == "vendoo":
-        return []
     query = db.query(PromotionAutomation).filter(
         PromotionAutomation.enabled.is_(True), PromotionAutomation.next_run_at <= moment,
     )
@@ -1266,9 +1263,6 @@ def _offer_automations(
     skip_cloud: bool = False,
 ) -> list[tuple[str, str]]:
     from anteroom.services import cloud_sessions
-    from anteroom.services.listing_mode import read
-    if read(db) == "vendoo":
-        return []
     allowed = tuple(m for m in ("poshmark", "depop") if marketplaces is None or m in marketplaces)
     if not allowed:
         return []

@@ -41,7 +41,6 @@ const emptyUiPrefs: Awaited<ReturnType<typeof api.settings.ui>> = {
   settled_shelf_expanded: false,
   hidden_vendoo_labels: [],
   theme: "system",
-  listing_mode: "direct",
   jev_field_review: false,
   listing_names: "title",
   model_favorites: [],

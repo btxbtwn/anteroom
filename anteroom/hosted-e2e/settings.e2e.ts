@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("the web offers Experimental and finds Use Vendoo in settings search", async ({ page }, info) => {
+test("the web offers Experimental without Use Vendoo and finds Jev in settings search", async ({ page }, info) => {
   await page.goto("/?sign-in");
   await page.getByLabel("Email address").fill("alice@sandbox.test");
   await page.getByLabel("Password").fill("sandbox");
@@ -8,12 +8,15 @@ test("the web offers Experimental and finds Use Vendoo in settings search", asyn
   if (info.project.name === "phone") await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Experimental", exact: true }).click();
-  await expect(page.getByRole("switch", { name: "Use Vendoo" })).toBeEnabled();
+  await expect(page.getByRole("switch", { name: "Use Vendoo" })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Check draft fields with Jev" })).toBeEnabled();
   await expect(page.getByRole("switch", { name: "Hosted marketplace browser" })).toHaveCount(0);
+  if (info.project.name === "phone") await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search settings" }).fill("vendoo");
+  await expect(page.getByRole("option", { name: /Use Vendoo/i })).toHaveCount(0);
   for (const [query, name, id] of [
-    ["vendoo", "Use Vendoo Experimental", "listing-mode"],
+    ["draft fields with jev", "Check draft fields with Jev Experimental", "jev-field-review"],
   ]) {
-    if (info.project.name === "phone") await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("combobox", { name: "Search settings" }).fill(query);
     await page.getByRole("option", { name }).click();
     await expect(page.locator(`#${id}`)).toBeFocused();

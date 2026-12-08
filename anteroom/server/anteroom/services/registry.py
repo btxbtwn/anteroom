@@ -819,7 +819,7 @@ class RegistryService:
             "Learned marketplace fields from previous fills. Include a value for every "
             "field that applies to this item's category. Leave out a field that does not "
             "apply to this item; never write \"Does Not Apply\".",
-            "When a field lists allowed values, copy one of them exactly — Vendoo rejects "
+            "When a field lists allowed values, copy one of them exactly — the marketplace rejects "
             "anything that is not on the list.",
             "",
         ]

@@ -224,7 +224,7 @@ def is_destructive(method: str, path: str, body_names: set[str]) -> str | None:
         if "updates" in parts and "versions" in parts and last == "install":
             return "replaces Anteroom with another published version"
         if last == "update" and "vendoo-api" in parts:
-            return "writes fields onto a Vendoo item"
+            return "writes fields onto an external listing"
     if "confirm" in body_names:
         return "the API requires seller confirmation in the body"
     return None

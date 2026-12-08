@@ -448,7 +448,7 @@ test('an update writes the live Poshmark post and does not create or publish ano
   assert.ok(!requests.some(r => r.path.includes('/users/') || r.path.endsWith('/status/published') || r.method === 'DELETE'));
 });
 
-test('Poshmark gets whole dollars, rounded the way Vendoo rounds', async () => {
+test('Poshmark gets whole dollars rounded to the nearest dollar', async () => {
   const { c, msg, requests } = setup();
   msg.payload.listing = { ...LISTING, price: 17.5 };
   assert.equal((await c.runPoshmarkApi(msg)).ok, true);
@@ -684,7 +684,7 @@ test('Poshmark sizes stay inside the department, gender and fit the listing name
   assert.equal(size(liveCategory('Women', 'Jeans').category, { size: 'US 10' }), '10:standard');
 });
 
-test('Vendoo\'s coded Poshmark size wins over the size text', () => {
+test('coded Poshmark size aspect wins over the size text', () => {
   const { c } = setup();
   const kids = liveCategory('Kids', 'Shirts & Tops').category;
   const listing = { size: 'XL', form: { aspects: { [`${kids.id}_size`]: 'XLB', [`${kids.id}_size_scale`]: 'boys' } } };
@@ -693,7 +693,7 @@ test('Vendoo\'s coded Poshmark size wins over the size text', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(c.poshmarkSize(kids, custom, { kids: true }).size)), { id: 'Fits 10-12', display: 'Fits 10-12' });
 });
 
-test('Poshmark reads only its own stored category, never Vendoo\'s', () => {
+test('Poshmark reads only its own stored direct category id', () => {
   const { c } = setup();
   const liveId = 'a'.repeat(24);
   const stale = 'b'.repeat(24);
@@ -703,10 +703,10 @@ test('Poshmark reads only its own stored category, never Vendoo\'s', () => {
     marketplace_category_objects: { poshmark: { path: [DEPT, SHIRTS, stale] } } };
   assert.equal(c.poshmarkCategory(catalog, stored).leaf, liveId);
   assert.deepEqual(stored.marketplace_category_objects.poshmark.path, [DEPT, SHIRTS, stale]);
-  const vendooOnly = { marketplace_categories: { poshmark: 'Men > Shirts > Tees - Short Sleeve' },
+  const legacyOnly = { marketplace_categories: { poshmark: 'Men > Shirts > Tees - Short Sleeve' },
     marketplace_category_objects: { poshmark: { path: [DEPT, SHIRTS, liveId], displayPath: ['Men', 'Shirts', 'Tees - Short Sleeve'] } },
     form: { overrides: { categoryV2: { path: [DEPT, SHIRTS, liveId] } } } };
-  assert.equal(c.poshmarkCategory(catalog, vendooOnly), null);
+  assert.equal(c.poshmarkCategory(catalog, legacyOnly), null);
 });
 
 test('a Global & Traditional Wear leaf skips the grouping id', () => {

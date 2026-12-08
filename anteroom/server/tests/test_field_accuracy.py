@@ -30,7 +30,7 @@ class PromptOptionsTest(unittest.TestCase):
             [{"marketplace": "etsy", "field": "Sleeve length", "options": options, "rejected": "Long"}],
         )
         self.assertIn("Option 59", text)
-        self.assertIn("Vendoo rejected 'Long'", text)
+        self.assertIn("Marketplace rejected 'Long'", text)
 
     def test_canonical_option_matches_case_and_punctuation(self):
         self.assertEqual(canonical_option("long sleeve", ["Long Sleeve", "Short Sleeve"]), "Long Sleeve")

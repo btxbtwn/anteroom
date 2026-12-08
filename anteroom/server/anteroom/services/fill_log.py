@@ -457,7 +457,7 @@ async def repair_missing_fields(provider, raw_text: str, user_request: str = "")
 
 def summarize_missing_fields(patches: list[dict]) -> str:
     market_labels = {
-        "general": "Vendoo",
+        "general": "General",
         "ebay": "eBay",
         "etsy": "Etsy",
         "poshmark": "Poshmark",
@@ -483,9 +483,9 @@ def summarize_missing_fields(patches: list[dict]) -> str:
         label = market_labels.get(market) or market.replace("_", " ").title()
         lines.append(f"{label} / {field}: {text}")
     if not lines:
-        return "Saved field values to the listing JSON. Review them in Forms, then Fill on Vendoo."
+        return "Saved field values to the listing JSON."
     if len(lines) == 1:
-        return f"Saved to the listing JSON — {lines[0]}. Fill on Vendoo when ready."
+        return f"Saved to the listing JSON — {lines[0]}."
     bullet = "\n".join(f"- {line}" for line in lines[:MAX_PATCH_FIELDS])
     return f"Saved to the listing JSON:\n{bullet}"
 
@@ -823,7 +823,7 @@ class FillLogService:
                     entry.reason = "Does not apply to this item"
                 elif entry.status == "not_applicable":
                     entry.status = "skipped"
-                    entry.reason = "Saved in Anteroom; needs Fill on Vendoo"
+                    entry.reason = "Saved in Anteroom"
                 updated += 1
         if updated:
             self._db.commit()

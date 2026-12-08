@@ -42,7 +42,8 @@ from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.repositories.item_summaries import ItemSummary, summary_columns
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ListingRepo
-from anteroom.services import clock, listing_mode, listing_persistence, seller_catalog_cache
+from anteroom.services import clock, listing_persistence, seller_catalog_cache
+from anteroom.services.api_job_lock import start_gate
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
@@ -645,7 +646,7 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
     filters = _clean_filters(body.get("filters"))
 
     moment = _now()
-    with listing_mode.guard(db):
+    with start_gate(db):
         row = db.query(MarketplaceRelistRule).filter_by(marketplace=market).first()
         if row is None:
             row = MarketplaceRelistRule(id=new_id(), marketplace=market)
@@ -1616,7 +1617,7 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
             "connection_requirement": connection,
         })
     return {"as_of": _iso(moment), "cadence": _cadence_view(db, cadence, moment=moment),
-            "rules": previews, "connection_verified": False, "listing_mode": listing_mode.read(db),
+            "rules": previews, "connection_verified": False,
             "note": "Eligibility and listing checks use saved records. The next pass rechecks the rule, listing and connection."}
 
 
@@ -2347,7 +2348,7 @@ def _reserve_relist_attempt(
     new_price = entry["new_price"]
     current_revision_id = entry["revision_id"]
     cadence_planned = entry.get("scheduled_for") is not None
-    with listing_mode.guard(db, "direct"):
+    with start_gate(db):
         rule = (
             db.query(MarketplaceRelistRule)
             .filter(MarketplaceRelistRule.id == rule_id)

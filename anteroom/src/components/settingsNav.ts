@@ -106,13 +106,6 @@ export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   { id: "listing-quality", title: "Help improve listings", section: "listings", targetId: "listing-quality",
     searchTerms: ["telemetry", "analytics", "privacy", "share", "usage data", "quality"] },
   {
-    id: "listing-mode",
-    title: "Use Vendoo",
-    section: "experimental",
-    targetId: "listing-mode",
-    searchTerms: ["listing workflow", "experimental"],
-  },
-  {
     id: "jev-field-review",
     title: "Check draft fields with Jev",
     section: "experimental",

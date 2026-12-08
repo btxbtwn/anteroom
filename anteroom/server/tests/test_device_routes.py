@@ -222,7 +222,6 @@ def test_a_marketplace_action_forwarded_from_the_worker_reaches_chrome_on_the_we
                 return response.json()
 
             monkeypatch.setattr(device_routes, 'post', post)
-            monkeypatch.setattr('anteroom.services.listing_mode.require', lambda mode: None)
             task = asyncio.create_task(browser_bridge.request(
                 SimpleNamespace(id='job-1'), 'marketplace.execute',
                 {'marketplace': 'depop', 'operation_id': 'job-1'}, timeout=EXECUTE_TIMEOUT_S))

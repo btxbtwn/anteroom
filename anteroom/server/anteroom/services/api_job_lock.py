@@ -28,7 +28,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from sqlalchemy import CursorResult, or_, select, update
+from sqlalchemy import CursorResult, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from anteroom.models.job import ACTIVE_JOB_STATUSES, RUNNING_JOB_STATUSES, Job
@@ -47,7 +47,7 @@ _start_gates: dict[str, list] = {}
 
 
 @contextmanager
-def start_gate() -> Iterator[None]:
+def start_gate(db: Session | None = None) -> Iterator[None]:
     from anteroom.services.service_context import current
 
     context = current()
@@ -61,6 +61,11 @@ def start_gate() -> Iterator[None]:
         lock: threading.Lock = entry[0]
     try:
         with lock:
+            if db is not None and db.bind is not None and db.bind.dialect.name == 'postgresql':
+                db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
+                    {"identity": f"anteroom-job-start:{key}"},
+                )
             yield
     finally:
         with _start_gates_lock:

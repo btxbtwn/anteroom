@@ -278,7 +278,7 @@ test('conditions map to Mercari IDs, and worn items never become Like new', () =
   ]) assert.equal(c.mercariConditionId(condition), id, condition);
 });
 
-test('the Mercari category is the one Anteroom stored, never Vendoo\'s', () => {
+test('the Mercari category is the direct id Anteroom stored', () => {
   const c = loadWorker();
   assert.equal(c.mercariCategoryId({ direct_category_ids: { mercari: '303' } }), 303);
   assert.equal(c.mercariCategoryId({ direct_category_ids: { mercari: 'Men > Tops' } }), null);
@@ -430,7 +430,7 @@ const clothing = extra => ({ title: 'Boys graphic tee', description: 'Soft cotto
     specifics: { shipping: { payerId: 1, carrierId: 2508, location: '70115', deliveryMethod: 'mercari_shipping' } },
     aspects: {}, sizes: BOYS_SIZES, ships_from_zip: '70115', ...extra?.form } });
 
-function withVendooBrand(c, journal, answer) {
+function withMercariBrand(c, journal, answer) {
   const asked = [];
   c.mercariCatalogData = async () => {
     asked.push('masterQuery');
@@ -448,7 +448,7 @@ const CLOTHING_DRAFT = { name: 'Boys graphic tee', description: 'Soft cotton tee
 test('a full Mercari clothing listing sends its category, size, brand, label inside shipping, payer and ZIP, and no box until the shoebox question is answered', async () => {
   const { c, requests, journal, setDraft } = worker();
   setDraft(CLOTHING_DRAFT);
-  const asked = withVendooBrand(c, journal, [200, [{ value: '9', label: 'Nike SB' }, { value: '5813', label: 'NIKE' }]]);
+  const asked = withMercariBrand(c, journal, [200, [{ value: '9', label: 'Nike SB' }, { value: '5813', label: 'NIKE' }]]);
   const result = await c.runMercariNative(message({ listing: clothing({ package_dimensions_in: '13x10x3' }) }));
   assert.equal(result.ok, true);
   const common = requests.find(r => r.body.operationName === 'addDraftItemMutation').body.variables.input.common;
@@ -468,7 +468,7 @@ test('a Mercari draft that lost its label, payer, size or brand is refused, and 
     [{ itemSize: null }, /\(size\)/], [{ brand: null }, /\(brand\)/], [{ itemCategory: { id: 1881 } }, /\(category\)/]]) {
     const saved = worker();
     saved.setDraft({ ...CLOTHING_DRAFT, ...lost });
-    withVendooBrand(saved.c, saved.journal, [200, [{ value: '5813', label: 'Nike' }]]);
+    withMercariBrand(saved.c, saved.journal, [200, [{ value: '5813', label: 'Nike' }]]);
     const result = await saved.c.runMercariNative(message({ listing: clothing() }));
     assert.equal(result.ok, false);
     assert.match(result.error, named);
@@ -476,7 +476,7 @@ test('a Mercari draft that lost its label, payer, size or brand is refused, and 
       draftItemQuery: { draftItem: { ...CLOTHING_DRAFT, ...lost, draftItemStatus: 'DRAFT_ITEM_STATUS_READY', draftItemActionsRequired: [] } },
       listDraftItemMutation: { listDraftItem: 'm12345678901' },
     }[op]) });
-    withVendooBrand(listed.c, listed.journal, [200, [{ value: '5813', label: 'Nike' }]]);
+    withMercariBrand(listed.c, listed.journal, [200, [{ value: '5813', label: 'Nike' }]]);
     const refused = await listed.c.runMercariNative(publish({ listing: clothing() }));
     assert.equal(refused.ok, false);
     assert.equal(refused.safe_to_retry, true);
@@ -496,7 +496,7 @@ test('a Mercari parent category is submitted for marketplace validation', async 
   assert.ok(opsOf().includes('addDraftItemMutation'));
 });
 
-test('a stored Mercari category is the one that is listed, and the Vendoo id stays put', () => {
+test('a stored Mercari direct category is the one that is listed, and the legacy id stays put', () => {
   const { c } = worker();
   const listing = clothing();
   listing.direct_category_ids = { mercari: '2001' };
@@ -570,7 +570,7 @@ test('a letter saved where Mercari lists its own size resolves to that size, and
   assert.match(size({ size: 'S', mercari_specifics: { size: 'S', nativeSizeId: '' } }).problem, /Mercari offers/);
 });
 
-test('Mercari ships from current Settings instead of a cached Vendoo ZIP', () => {
+test('Mercari ships from current Settings instead of a cached form ZIP', () => {
   const { c } = worker();
   const listing = clothing();
   listing.form.ships_from_zip = '70125';
@@ -617,7 +617,7 @@ test('Mercari validates seller fields after receiving an attempt', async () => {
 
 test('a Mercari brand catalog failure stops before any upload', async () => {
   const { c, requests, journal } = worker();
-  withVendooBrand(c, journal, [503, {}]);
+  withMercariBrand(c, journal, [503, {}]);
   const result = await c.runMercariNative(message({ listing: clothing() }));
   assert.equal(result.error_code, 'rejected');
   assert.ok(result.error);
@@ -673,7 +673,7 @@ test('a Mercari draft input it no longer accepts is reported as a form change, s
   const { c, journal } = worker({ respond: op => (op === 'addDraftItemMutation'
     ? { errors: [{ message: 'Field "sizeId" is not defined by type "DraftItemCommonInput".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] }
     : { uploadDraftItemImage: { images: [{ id: 'i1' }] } }) });
-  withVendooBrand(c, journal, [200, [{ value: '5813', label: 'Nike' }]]);
+  withMercariBrand(c, journal, [200, [{ value: '5813', label: 'Nike' }]]);
   const result = await c.runMercariNative(message({ listing: clothing() }));
   assert.equal(result.error_code, 'schema_drift');
   assert.equal(result.safe_to_retry, true);
@@ -704,9 +704,8 @@ test('Mercari Smart Pricing sends its floor and refuses mismatched read-back or 
   assert.ok(c.mercariDraftDifferences({ ...draft, conditionId: 1 }, common).includes('condition'));
 });
 
-test('Mercari reads its own catalog over GraphQL without Vendoo or session export', async () => {
+test('Mercari reads its own catalog over GraphQL without session export', async () => {
   const { c, requests, journal } = worker({ respond: op => op === 'masterQuery' ? { master: NATIVE_MASTER } : undefined });
-  c.loadCachedVendooSession = () => assert.fail('Direct listing must not read Vendoo sign-in');
   const master = await c.mercariCatalogData(Date.now() + 30000);
   assert.equal(master.itemBrands[0].name, 'GB Girls');
   assert.match(requests[0].body.query, /itemSizeGroups/);

@@ -43,11 +43,6 @@ async def request(job, message_type: str, payload: dict[str, Any] | None = None,
 
 
 async def _request(job, message_type: str, payload: dict[str, Any] | None = None, *, timeout: float = READ_TIMEOUT_SEC) -> dict:
-    if message_type in {"job.vendoo_api", "marketplace.execute", "marketplace.delete", "marketplace.promote"}:
-        from anteroom.services import listing_mode
-
-        # A hosted seller's mode is read from the database: keep that off the event loop.
-        await asyncio.to_thread(listing_mode.require, "vendoo" if message_type == "job.vendoo_api" else "direct")
     manager = _manager()
     # A hosted relay may read the device route from Postgres: keep it off the event loop.
     if not await asyncio.to_thread(lambda: manager.connected):

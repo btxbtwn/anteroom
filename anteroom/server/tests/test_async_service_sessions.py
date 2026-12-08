@@ -13,8 +13,6 @@ STILL_ON_THE_LOOP = {
     "services/extension_connection.py:extension_websocket",
     "services/hosted_automation_scheduler.py:run_owner",
     "services/marketplace_accounts.py:autodelist_for_sales",
-    "services/vendoo_drafts.py:_ops",
-    "services/vendoo_drafts.py:run",
 }
 
 

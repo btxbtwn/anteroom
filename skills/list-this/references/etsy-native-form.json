@@ -20,7 +20,7 @@
     "Which fields share a row. Item weight beside Item size is a guess; every other row is full width.",
     "Required markers on the page. Required here follows createDraftListing (title, description, price, quantity, who_made, when_made, taxonomy_id) and photos.",
     "Helper text under each field. The help lines here paraphrase Etsy's help center, not the page.",
-    "The on-page option labels for What is it? and When was it made? (these are Vendoo's labels, mapped to Etsy's codes on List).",
+    "The on-page option labels for What is it? and When was it made? (mapped to Etsy's codes on List).",
     "Whether When was it made? sits in the Category tab (help center) or under How it's made (2026 seller reports).",
     "Whether free-text Materials sits under Attributes and whether Styles is still on the form.",
     "Field order inside Pricing & shipping beyond its two sub-headings."
