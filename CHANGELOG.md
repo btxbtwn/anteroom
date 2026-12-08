@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1458 — 2026-12-08
+
+- Bulk listing now opens a full label history dropdown when you click the **Labels** field (showing recent, item, expense-linked, and colored labels) and notes when a chosen label automatically calculates Cost of goods.
+- Retired the legacy **Box** field and **Analytics → Boxes** tab in favor of label-linked inventory purchase expenses, automatically migrating any existing bought boxes into inventory purchase expenses and item labels without double-counting Cash P&L.
+
 ## 0.1.1457 — 2026-12-08
 
 - Expand automated test coverage across pricing rules, profit and loss accounting, post-sale auto-delisting, scheduled drafts, mobile button tap targets, and release checks so regressions are caught before shipping.
