@@ -174,5 +174,321 @@
     "seed_listing": {
       "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > Casual Button-Down Shirts"
     }
+  },
+  {
+    "id": "womens_numeric_jeans_not_letter",
+    "evidence": "Photo analysis:\n- brand: Madewell\n- size: 28 (source: waistband tag)\n- department: Women\n- material: Cotton\n- color: Blue\n- style: Straight leg denim jeans",
+    "expected_fields": {
+      "brand": "Madewell",
+      "size": "28",
+      "department": "Women"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans"
+    }
+  },
+  {
+    "id": "womens_numeric_dress_size_6",
+    "evidence": "Photo analysis:\n- brand: Anthropologie\n- size: 6 (source: neck tag)\n- department: Women\n- color: Green\n- material: Linen",
+    "expected_fields": {
+      "brand": "Anthropologie",
+      "size": "6",
+      "department": "Women"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Dresses"
+    }
+  },
+  {
+    "id": "mens_waist_only_shorts",
+    "evidence": "Photo analysis:\n- brand: Patagonia\n- size: 36 (source: waistband tag)\n- department: Men\n- color: Khaki\n- material: Nylon\n- inseam tag: not present",
+    "expected_fields": {
+      "brand": "Patagonia",
+      "size": "36",
+      "department": "Men"
+    },
+    "unsupported_fields": [
+      "ebay_specifics.inseam"
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Shorts"
+    }
+  },
+  {
+    "id": "mens_waist_only_chinos_no_inseam_tag",
+    "evidence": "Photo analysis:\n- brand: J.Crew\n- size: 32 (source: waist tag only, no inseam printed)\n- department: Men\n- color: Navy",
+    "expected_fields": {
+      "brand": "J.Crew",
+      "size": "32"
+    },
+    "unsupported_fields": [
+      "ebay_specifics.inseam"
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Pants"
+    }
+  },
+  {
+    "id": "petite_size_sp",
+    "evidence": "Photo analysis:\n- brand: Ann Taylor\n- size: SP (source: collar tag reads S Petite)\n- department: Women\n- sizeType: Petite\n- color: Black",
+    "expected_fields": {
+      "brand": "Ann Taylor",
+      "size": "SP",
+      "ebay_specifics.sizeType": "Petite"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Tops"
+    }
+  },
+  {
+    "id": "petite_numeric_10p",
+    "evidence": "Photo analysis:\n- brand: Talbots\n- size: 10P (source: waistband tag reads 10P)\n- department: Women\n- sizeType: Petite\n- color: Gray",
+    "expected_fields": {
+      "brand": "Talbots",
+      "size": "10P",
+      "ebay_specifics.sizeType": "Petite"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Pants"
+    }
+  },
+  {
+    "id": "sku_non_invention_no_bin",
+    "evidence": "Photo analysis:\n- brand: Nike\n- size: L\n- color: Black\n- material: Polyester\nNo seller bin code or SKU provided.",
+    "expected_fields": {
+      "brand": "Nike",
+      "size": "L"
+    },
+    "unsupported_fields": [
+      "sku"
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Activewear > Activewear Tops"
+    }
+  },
+  {
+    "id": "sku_preserved_when_seller_gives_bin",
+    "evidence": "Photo analysis:\n- brand: Carhartt\n- size: XL\n- color: Brown",
+    "seller_notes": "Bin B14",
+    "expected_fields": {
+      "brand": "Carhartt",
+      "size": "XL",
+      "sku": "B14"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Coats, Jackets & Vests",
+      "sku": "B14",
+      "seller_fields": [
+        "sku"
+      ]
+    }
+  },
+  {
+    "id": "multi_mark_flaw_count_preservation",
+    "evidence": "Photo analysis:\n- brand: Champion\n- size: M\n- color: Gray\n- material: Cotton\n- flaws seen in the photos:\n  - 4 \u00d7 small bleach spots \u2014 lower front hem (photo 3)\n  - 2 \u00d7 pinhole snags \u2014 right forearm sleeve (photo 5)",
+    "expected_fields": {
+      "brand": "Champion",
+      "size": "M"
+    },
+    "flaws_disclosed": [
+      [
+        "bleach",
+        "4|four",
+        "hem"
+      ],
+      [
+        "pinhole|snag",
+        "2|two",
+        "sleeve"
+      ]
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Activewear > Hoodies & Sweatshirts"
+    }
+  },
+  {
+    "id": "multi_flaw_subtle_wear_and_pilling",
+    "evidence": "Photo analysis:\n- brand: L.L. Bean\n- size: L\n- color: Ivory\n- material: Wool\n- flaws seen in the photos:\n  - light underarm discoloration \u2014 both underarms (photo 4)\n  - fraying knit edge \u2014 back collar seam (photo 6)\n  - 3 \u00d7 faint grease marks \u2014 left chest pocket (photo 2)",
+    "expected_fields": {
+      "brand": "L.L. Bean",
+      "size": "L"
+    },
+    "flaws_disclosed": [
+      [
+        "underarm",
+        "discoloration"
+      ],
+      [
+        "fraying",
+        "collar"
+      ],
+      [
+        "grease",
+        "3|three",
+        "pocket"
+      ]
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Sweaters"
+    }
+  },
+  {
+    "id": "missing_tag_measurement_fallback",
+    "evidence": "Photo analysis:\n- brand: Ralph Lauren\n- size: missing (size tag cut out)\n- color: White\n- material: Cotton",
+    "seller_notes": "Pit to pit: 21.5 inches. Length: 28.5 inches.",
+    "expected_fields": {
+      "brand": "Ralph Lauren"
+    },
+    "unsupported_fields": [
+      "size"
+    ],
+    "description_contains": [
+      "21.5 inches",
+      "28.5 inches"
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > Casual Button-Down Shirts"
+    },
+    "item_details": {
+      "descriptionMeasurements": "Pit to pit: 21.5 inches. Length: 28.5 inches."
+    }
+  },
+  {
+    "id": "missing_brand_and_care_tag_fallback",
+    "evidence": "Photo analysis:\n- brand: unreadable (neck tag removed)\n- size: L (printed inside hem)\n- material: unreadable (care tag cut out)\n- color: Red",
+    "expected_fields": {
+      "size": "L"
+    },
+    "unsupported_fields": [
+      "brand",
+      "ebay_specifics.material"
+    ],
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Sweaters"
+    }
+  },
+  {
+    "id": "depop_three_styles_occasions_parcel_weight",
+    "evidence": "Photo analysis:\n- brand: Levi's\n- size: M\n- color: Blue\n- material: Cotton denim\n- style notes: vintage 90s streetwear casual trucker jacket\n- shipping weight: 2 lb 4 oz (Depop parcel: Large)",
+    "expected_fields": {
+      "brand": "Levi's",
+      "size": "M",
+      "depop_specifics.style": [
+        "Vintage",
+        "Streetwear",
+        "Casual"
+      ],
+      "depop_specifics.occasion": [
+        "Casual",
+        "Everyday"
+      ],
+      "depop_specifics.parcelSize": "Large"
+    },
+    "allowed_options": {
+      "depop_specifics.style": [
+        "Vintage",
+        "Streetwear",
+        "Casual",
+        "Grunge",
+        "Minimalist"
+      ],
+      "depop_specifics.occasion": [
+        "Casual",
+        "Everyday",
+        "Party",
+        "Work"
+      ],
+      "depop_specifics.parcelSize": [
+        "Extra Small",
+        "Small",
+        "Medium",
+        "Large",
+        "Extra Large"
+      ]
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Coats, Jackets & Vests"
+    }
+  },
+  {
+    "id": "depop_single_style_and_lightweight_parcel",
+    "evidence": "Photo analysis:\n- brand: Uniqlo\n- size: S\n- color: White\n- style notes: minimalist basic tee\n- shipping weight: 6 oz (Depop parcel: Extra Small)",
+    "expected_fields": {
+      "brand": "Uniqlo",
+      "size": "S",
+      "depop_specifics.style": [
+        "Minimalist"
+      ],
+      "depop_specifics.parcelSize": "Extra Small"
+    },
+    "allowed_options": {
+      "depop_specifics.style": [
+        "Minimalist",
+        "Casual",
+        "Streetwear"
+      ],
+      "depop_specifics.parcelSize": [
+        "Extra Small",
+        "Small",
+        "Medium",
+        "Large"
+      ]
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Tops"
+    }
+  },
+  {
+    "id": "poshmark_smart_sell_floor",
+    "evidence": "Photo analysis:\n- brand: Free People\n- size: M\n- color: Cream\n- condition: Pre-Owned - Good",
+    "seller_notes": "List at $48 on Poshmark, Smart Sell floor $34.",
+    "expected_fields": {
+      "brand": "Free People",
+      "size": "M",
+      "poshmark_specifics.poshmarkPrice": 48,
+      "poshmark_specifics.smartSellMinPrice": 34
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Sweaters",
+      "poshmark_specifics": {
+        "poshmarkPrice": 48,
+        "smartSellMinPrice": 34
+      },
+      "seller_fields": [
+        "poshmark_specifics.poshmarkPrice",
+        "poshmark_specifics.smartSellMinPrice"
+      ]
+    }
+  },
+  {
+    "id": "etsy_digital_download_non_physical",
+    "physical": false,
+    "evidence": "Digital printable wedding invitation PDF bundle for Etsy. Instant download, no physical item shipped.",
+    "expected_fields": {
+      "etsy_specifics.listingType": "download"
+    },
+    "unsupported_fields": [
+      "weight_lb",
+      "weight_oz",
+      "package_dimensions_in"
+    ],
+    "seed_listing": {
+      "category_path": "Paper & Party Supplies > Paper > Invitations & Announcements",
+      "etsy_specifics": {
+        "listingType": "download"
+      }
+    }
+  },
+  {
+    "id": "mixed_shell_and_lining_material",
+    "evidence": "Photo analysis:\n- brand: Pendleton\n- size: L\n- color: Plaid\n- material tag: Shell 100% Virgin Wool, Lining 100% Polyester",
+    "expected_fields": {
+      "brand": "Pendleton",
+      "size": "L",
+      "ebay_specifics.material": "Wool"
+    },
+    "seed_listing": {
+      "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Coats, Jackets & Vests"
+    }
   }
 ]

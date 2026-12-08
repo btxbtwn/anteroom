@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.database import Base, get_db
+from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.automation import MarketplaceRelistLog, MarketplaceRelistRule, ScheduledPublishLog
 from anteroom.models.conversation import Conversation, Photo, new_id
@@ -55,15 +56,14 @@ def _valid_listing_json(**overrides) -> dict:
 
 
 class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
-    def setUp(self):
-        from tempfile import TemporaryDirectory
+    @pytest.fixture(autouse=True)
+    def _inject_migrated_engine(self, migrated_engine):
+        self._migrated_engine = migrated_engine
 
-        # One connection per thread: relist runs read on several worker threads at
-        # once, and a single shared sqlite3 connection crashes under that (SIGSEGV).
-        folder = self.enterContext(TemporaryDirectory())
-        engine = create_engine(f"sqlite:///{folder}/relist.db", connect_args={"check_same_thread": False})
-        self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+    def setUp(self):
+        engine = self._migrated_engine
+        if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+            self.assertEqual(engine.dialect.name, "postgresql")
         self.Session = sessionmaker(bind=engine)
         self.db = self.Session()
         app.dependency_overrides[get_db] = lambda: self.db

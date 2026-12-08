@@ -1207,6 +1207,7 @@ def test_ready_pull_requests_are_queued_with_the_merge_lane_token_only() -> None
     # queues is a separate one, kept where only main can read it.
     assert job["environment"] == "merge-lane"
     assert set(job["permissions"].values()) == {"read"}
+    assert job["permissions"].get("actions") == "read"
     assert job["concurrency"] == {"group": "queue-ready-prs", "cancel-in-progress": "false"}
     # A run on main, a failed run and a cancelled run cannot make a pull request
     # ready, so they take no runner. The schedule and a manual run always pass.
@@ -1342,3 +1343,94 @@ def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
     assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
     assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step
+
+
+def test_queue_ready_prs_pauses_when_main_ci_is_red_with_fix_main_escape_hatch() -> None:
+    lane = _load_script("queue-ready-prs")
+    # Newest completed non-cancelled push CI run determines whether main is red.
+    assert lane.main_ci_failure_reason([
+        {"id": 50, "status": "in_progress", "conclusion": None},
+        {"id": 49, "status": "completed", "conclusion": "cancelled"},
+        {"id": 48, "status": "completed", "conclusion": "failure"},
+        {"id": 47, "status": "completed", "conclusion": "success"},
+    ]) == "main's latest push CI run #48 ended with failure"
+    assert lane.main_ci_failure_reason([
+        {"id": 50, "status": "in_progress", "conclusion": None},
+        {"id": 49, "status": "completed", "conclusion": "success"},
+        {"id": 48, "status": "completed", "conclusion": "failure"},
+    ]) is None
+
+    ordinary = _pull(10)
+    fix_main = _pull(11, labels={"nodes": [{"name": "fix-main"}]})
+    queue, skipped = lane.plan(
+        [ordinary, fix_main],
+        "head",
+        lambda _pr, _path: ["head"],
+        main_ci_failure="main's latest push CI run #48 ended with failure",
+    )
+    assert [pr["number"] for pr in queue] == [11]
+    assert dict(skipped) == {
+        10: "paused while main is red (main's latest push CI run #48 ended with failure); add 'fix-main' label to override",
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/fly/Dockerfile",
+        ".dockerignore",
+        "anteroom/pyproject.toml",
+        "anteroom/uv.lock",
+        "anteroom/package.json",
+        "anteroom/package-lock.json",
+    ],
+)
+def test_queue_ready_prs_gates_hosted_image_files_on_amd64_smoke(path: str) -> None:
+    lane = _load_script("queue-ready-prs")
+    files = {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": path, "changeType": "MODIFIED"}]}
+    missing_smoke = _pull(20, files=files)
+    assert lane.blocker(missing_smoke) == "Build and smoke hosted image (amd64) is missing"
+
+    failed_smoke = _pull(
+        21,
+        files=files,
+        checks=[
+            _check("Quick checks", "SUCCESS"),
+            _check("Linked issue", "SUCCESS"),
+            _check("Build and smoke hosted image (amd64)", "FAILURE"),
+        ],
+    )
+    assert lane.blocker(failed_smoke) == "Build and smoke hosted image (amd64) is FAILURE"
+
+    passed_smoke = _pull(
+        22,
+        files=files,
+        checks=[
+            _check("Quick checks", "SUCCESS"),
+            _check("Linked issue", "SUCCESS"),
+            _check("Build and smoke hosted image (amd64)", "SUCCESS"),
+        ],
+    )
+    assert lane.blocker(passed_smoke) is None
+
+
+def test_deploy_hosted_verifies_smoke_account_auth_before_migrations() -> None:
+    steps = workflow("deploy-hosted.yml")["jobs"]["deploy"]["steps"]
+    names = [step.get("name", step.get("uses", "")) for step in steps]
+    auth_idx = names.index("Verify smoke account auth before migrations")
+    migrate_idx = names.index("Apply pending migrations")
+    assert auth_idx < migrate_idx
+    auth_step = steps[auth_idx]
+    assert "deploy/fly/release_smoke.py --auth-only" in auth_step["run"]
+    assert auth_step["env"] == {
+        "HOSTED_SMOKE_ACCOUNT": "${{ secrets.HOSTED_SMOKE_ACCOUNT }}",
+        "SUPABASE_PUBLISHABLE_KEY": "${{ vars.SUPABASE_PUBLISHABLE_KEY }}",
+    }
+
+
+def test_check_sh_validates_extension_sample_untracked_js_skills_and_ios_models() -> None:
+    script = (ROOT / "check.sh").read_text()
+    assert "anteroom-extension/sample-listing.json" in script
+    assert "git ls-files --others --exclude-standard 'anteroom-extension/*.js'" in script
+    assert "skills/list-this/references/*.json" in script
+    assert "./anteroom-ios/tools/test-models.sh" in script

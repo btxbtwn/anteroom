@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from anteroom.database import Base, get_db
+from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.listing import Listing, ListingRevision
@@ -26,9 +26,14 @@ def _now() -> datetime:
 
 
 class SaleQuantitySyncAndTrackerTest(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def _inject_migrated_engine(self, migrated_engine):
+        self._migrated_engine = migrated_engine
+
     def setUp(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
+        engine = self._migrated_engine
+        if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+            self.assertEqual(engine.dialect.name, "postgresql")
         self.Session = sessionmaker(bind=engine)
         self.db = self.Session()
         app.dependency_overrides[get_db] = lambda: self.db

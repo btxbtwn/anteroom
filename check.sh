@@ -162,18 +162,20 @@ fi
 
 if changed '^(anteroom-ios|contracts)/'; then
   if [[ "$(uname)" == "Darwin" ]]; then
+    run "iPhone model checks" ./anteroom-ios/tools/test-models.sh
     run "iPhone sandbox UI tests" ./anteroom-ios/test-sandbox.sh
   else
-    echo "iPhone sandbox UI tests require macOS and run in CI; unavailable on this machine."
+    echo "iPhone checks require macOS and run in CI; unavailable on this machine."
   fi
 fi
 
 if component extension; then
   run "Extension" bash -c "
     anteroom/node_modules/.bin/oxlint -c anteroom-extension/.oxlintrc.json --deny-warnings anteroom-extension
-    git ls-files 'anteroom-extension/*.js' | grep -F -x -f <(printf '%s\n' \"\$CHANGED\") | xargs -r -n1 node --check
+    { git ls-files 'anteroom-extension/*.js'; git ls-files --others --exclude-standard 'anteroom-extension/*.js'; } | sort -u | grep -F -x -f <(printf '%s\n' \"\$CHANGED\") | xargs -r -n1 node --check
     node --test 'anteroom-extension/tests/*.test.js'
     '$PY' -m json.tool anteroom-extension/manifest.json >/dev/null
+    '$PY' -m json.tool anteroom-extension/sample-listing.json >/dev/null
     node anteroom-extension/tools/version-bump/check.js '$BASE'
   "
 fi
@@ -183,7 +185,12 @@ if component relay; then
 fi
 
 if changed '^skills/'; then
-  run "Skills" bash -c "test -f skills/list-this/SKILL.md && '$PY' -m json.tool skills/list-this/references/anteroom-dropdown-options.json >/dev/null"
+  run "Skills" bash -c "
+    test -f skills/list-this/SKILL.md
+    for f in skills/list-this/references/*.json; do
+      '$PY' -m json.tool \"\$f\" >/dev/null || exit 1
+    done
+  "
 fi
 
 echo

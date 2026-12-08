@@ -16,7 +16,6 @@ import asyncio
 import copy
 import logging
 import math
-import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
@@ -43,7 +42,7 @@ from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.repositories.item_summaries import ItemSummary, summary_columns
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ListingRepo
-from anteroom.services import listing_mode, listing_persistence, seller_catalog_cache
+from anteroom.services import clock, listing_mode, listing_persistence, seller_catalog_cache
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.chrome_listing import (
     mercari_smart_pricing_meets_price,
@@ -106,7 +105,7 @@ class AutoRelistError(ValueError):
 
 
 def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+    return clock.naive_utc_now()
 
 
 def _as_naive_utc(value: datetime | None) -> datetime | None:
@@ -2647,12 +2646,12 @@ async def run_auto_relist(
     outcomes: list[dict[str, Any]] = []
     blocked_markets: set[str] = set()
     discarded_pre_dispatch = False
-    started = time.monotonic()
+    started = clock.monotonic()
     for index, entry in enumerate(plan):
         if process_handoff.draining():
             log.info("Auto-relist stops for this Machine's shutdown; %d due listings wait for the next one.", len(plan) - index)
             break
-        if time_budget is not None and index and time.monotonic() - started >= time_budget.total_seconds():
+        if time_budget is not None and index and clock.monotonic() - started >= time_budget.total_seconds():
             log.info("Auto-relist pass used its %s; %d due listings wait for the next pass.", time_budget, len(plan) - index)
             break
         conv_id = entry["conversation_id"]

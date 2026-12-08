@@ -17,6 +17,7 @@ _H = delist_tests.MarketplaceDelistTest
 
 
 class SaleDelistFollowupTest(unittest.TestCase):
+    _inject_migrated_engine = _H._inject_migrated_engine
     setUp = _H.setUp
     tearDown = _H.tearDown
     _answer_by_marketplace = _H._answer_by_marketplace

@@ -36,6 +36,7 @@ hosted = [
 dev = [
     # Pinned: a new release can find new errors and break the recorded baseline.
     "basedpyright==1.40.2",
+    "hypothesis>=6.100",
     "import-linter>=2.15",
     "pip-audit>=2.9",
     "psycopg[binary]>=3.2",

@@ -4,16 +4,16 @@ from __future__ import annotations
 import asyncio
 from io import BytesIO
 import logging
+import os
 import threading
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.database import Base, get_db, load_models
+from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.conversation import Photo
 from anteroom.repositories.queries import ConversationRepo
@@ -35,14 +35,11 @@ def _sample_jpeg(width: int = 240, height: int = 160, color: tuple[int, int, int
     return buf.getvalue()
 
 
-def _make_sqlite_sessions(tmp_path):
-    load_models()
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'test.db'}",
-        connect_args={"check_same_thread": False, "timeout": 30},
-    )
-    Base.metadata.create_all(engine)
-    return sessionmaker(bind=engine)
+@pytest.fixture
+def sessions(migrated_engine):
+    if os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+        assert migrated_engine.dialect.name == "postgresql"
+    return sessionmaker(bind=migrated_engine)
 
 
 # ---------------------------------------------------------------------------
@@ -50,8 +47,7 @@ def _make_sqlite_sessions(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_different_photos_edit_concurrently_without_holding_db_tx(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_different_photos_edit_concurrently_without_holding_db_tx(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
 
     setup_db = sessions()
@@ -108,8 +104,7 @@ def test_different_photos_edit_concurrently_without_holding_db_tx(tmp_path, monk
     assert photo_edits._photo_locks == {}
 
 
-def test_same_photo_rotations_serialize_and_clean_up_lock(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_same_photo_rotations_serialize_and_clean_up_lock(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
 
     setup_db = sessions()
@@ -156,8 +151,7 @@ def test_same_photo_rotations_serialize_and_clean_up_lock(tmp_path, monkeypatch)
         verify_db.close()
 
 
-def test_aborted_commit_cleans_up_uploaded_blob_and_returns_409(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_aborted_commit_cleans_up_uploaded_blob_and_returns_409(tmp_path, monkeypatch, sessions):
     store = LocalPhotoStore(str(tmp_path))
     monkeypatch.setattr("anteroom.services.photo_store._store", store)
 
@@ -198,8 +192,7 @@ def test_aborted_commit_cleans_up_uploaded_blob_and_returns_409(tmp_path, monkey
         db.close()
 
 
-def test_post_commit_delete_failure_still_returns_200_and_logs_warning(tmp_path, monkeypatch, caplog):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_post_commit_delete_failure_still_returns_200_and_logs_warning(tmp_path, monkeypatch, caplog, sessions):
     store = LocalPhotoStore(str(tmp_path))
     monkeypatch.setattr("anteroom.services.photo_store._store", store)
 
@@ -235,8 +228,7 @@ def test_post_commit_delete_failure_still_returns_200_and_logs_warning(tmp_path,
         db.close()
 
 
-def test_preview_releases_db_transaction_before_rendering(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_preview_releases_db_transaction_before_rendering(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
 
     db = sessions()
@@ -473,8 +465,7 @@ def test_turns_work_across_distinct_event_loops(monkeypatch):
 
 
 @pytest.mark.parametrize("failure_stage", ["commit", "refresh", None])
-def test_photo_edit_commit_cleanup_and_response_snapshot(tmp_path, monkeypatch, failure_stage):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_photo_edit_commit_cleanup_and_response_snapshot(tmp_path, monkeypatch, failure_stage, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as db:
         conv = ConversationRepo(db).create(title="Hat")
@@ -527,8 +518,7 @@ def test_photo_edit_commit_cleanup_and_response_snapshot(tmp_path, monkeypatch, 
             assert not db.in_transaction()
 
 
-def test_photo_edit_releases_preexisting_read_transaction_before_waiting_on_lock(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_photo_edit_releases_preexisting_read_transaction_before_waiting_on_lock(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as seed:
         conv = ConversationRepo(seed).create(title="Boots")
@@ -561,8 +551,7 @@ def test_photo_edit_releases_preexisting_read_transaction_before_waiting_on_lock
         assert saved.stored_filename != "original.jpg"
 
 
-def test_photo_edit_noop_reset_returns_detached_snapshot_after_concurrent_delete(tmp_path, monkeypatch):
-    sessions = _make_sqlite_sessions(tmp_path)
+def test_photo_edit_noop_reset_returns_detached_snapshot_after_concurrent_delete(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as db:
         conv = ConversationRepo(db).create(title="Scarf")

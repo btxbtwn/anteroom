@@ -1,4 +1,5 @@
 """Verify an isolated seller can save and reopen one internal draft after rollout."""
+import argparse
 import json
 import os
 import re
@@ -13,7 +14,8 @@ INVENTORY = "https://myanteroom.com/api/conversations"
 TITLE = "Anteroom production release check"
 
 
-def verify(client, account, publishable_key):
+def verify_auth(client, account, publishable_key):
+    """Fast pre-migration auth check: confirm the smoke seller can sign into Supabase with the expected user_id."""
     config = tomllib.loads(Path(__file__).with_name("fly.toml").read_text())
     auth = config["build"]["args"]["VITE_SUPABASE_URL"]
     response = client.post(
@@ -25,6 +27,11 @@ def verify(client, account, publishable_key):
     session = response.json()
     if not account["user_id"] or session["user"]["id"] != account["user_id"]:
         raise RuntimeError("Unexpected smoke seller identity")
+    return session
+
+
+def verify(client, account, publishable_key):
+    session = verify_auth(client, account, publishable_key)
     headers = {"Authorization": f"Bearer {session['access_token']}"}
 
     def request(method, url, **kwargs):
@@ -62,6 +69,15 @@ def verify(client, account, publishable_key):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--auth-only", action="store_true", help="Only verify smoke seller Supabase login before migrating.")
+    args = parser.parse_args()
     with httpx.Client(timeout=10, follow_redirects=False) as client:
-        verify(client, json.loads(os.environ["HOSTED_SMOKE_ACCOUNT"]), os.environ["SUPABASE_PUBLISHABLE_KEY"])
-    print("The release seller saved and reopened its internal draft.")
+        account = json.loads(os.environ["HOSTED_SMOKE_ACCOUNT"])
+        publishable_key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
+        if args.auth_only:
+            verify_auth(client, account, publishable_key)
+            print("The release seller authenticated against Supabase.")
+        else:
+            verify(client, account, publishable_key)
+            print("The release seller saved and reopened its internal draft.")

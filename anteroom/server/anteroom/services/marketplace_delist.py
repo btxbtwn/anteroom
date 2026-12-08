@@ -38,7 +38,7 @@ from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
 from anteroom.repositories.item_summaries import ItemSummary
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo, as_dict
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
-from anteroom.services import browser_bridge, marketplace_accounts
+from anteroom.services import browser_bridge, clock, marketplace_accounts
 from anteroom.services.api_job_lock import claim_api_job, job_is_live, release_api_job, start_gate
 from anteroom.services.listing_result import scrub
 from anteroom.services.marketplace_identity import listing_id, listing_reference
@@ -63,7 +63,7 @@ def _require_relist_rule(db: Session, rule_id: str, marketplace: str) -> None:
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return clock.utc_now().isoformat(timespec="seconds")
 
 
 def _time(value) -> datetime | None:
@@ -388,7 +388,7 @@ def _mark(db: Session, conv_id: str, marketplace: str, state: str, url: str | No
         raise DelistError(409, "A delist is running. Wait for it to finish.")
     known = listings(db, conv_id).get(marketplace) or {}
     # Full precision: a sale reported later in the same second must still count as newer.
-    value: dict = {"state": state, "at": datetime.now(UTC).isoformat()}
+    value: dict = {"state": state, "at": clock.utc_now().isoformat()}
     if state == "listed":
         reference = listing_reference(marketplace, url)
         if not reference:
@@ -574,7 +574,7 @@ async def _check_removal(job, name: str, payload: dict, cloud: bool) -> str | No
 
 
 def _due_removals(db: Session, *, force_chrome_waiting: bool = False):
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = clock.naive_utc_now()
     query = db.query(MarketplaceListing.conversation_id, MarketplaceListing.marketplace)
     if force_chrome_waiting:
         query = query.filter(MarketplaceListing.removal_check_at.isnot(None))
@@ -594,7 +594,7 @@ def request_removal_check(db: Session, conv_id: str, name: str) -> dict:
     _record_delete(db, conv_id, name, {**receipt, "verification": "checking", "reads": 0}, commit=False)
     row = MarketplaceListingRepo(db).row(conv_id, name)
     assert row is not None
-    row.removal_check_at = datetime.now(UTC).replace(tzinfo=None)
+    row.removal_check_at = clock.naive_utc_now()
     db.commit()
     return listings(db, conv_id)
 
@@ -619,7 +619,7 @@ def _claim_removal(db: Session, conv_id: str, name: str, *, force_chrome_waiting
     from anteroom.services.extension_connection import current_extension
 
     pending = _pending_removal(db, conv_id, name)
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = clock.naive_utc_now()
     if not pending:
         return None
     row, receipt = pending
@@ -670,7 +670,7 @@ def _finish_removal_read(db: Session, conv_id: str, name: str, receipt: dict, re
     verification = "still_present" if result == "present" else "needs_review" if reads >= 3 else "checking"
     _record_delete(db, conv_id, name, {**receipt, "state": "failed", "verification": verification,
                                        "reads": reads}, commit=False)
-    row.removal_check_at = (datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=reads)
+    row.removal_check_at = (clock.naive_utc_now() + timedelta(minutes=reads)
                             if verification == "checking" else None)
     db.commit()
 
@@ -926,7 +926,7 @@ def _require_followup_sale(db: Session, conv_id: str, sale_id: str, names: list[
     sold_at = _time(sale.sold_at or sale.received_at) if sale else None
     if (sale is None or str(sale.conversation_id) != conv_id or sale.source != "marketplace"
             or sale.order_status not in PAID_STATUSES or sale.marketplace in names
-            or sold_at is None or sold_at < datetime.now(UTC) - WINDOW
+            or sold_at is None or sold_at < clock.utc_now() - WINDOW
             or stock_after_sale(db, conv_id, sale.marketplace, sale.listing_id)["status"] != "sold_out"):
         raise DelistError(409, "The sale changed: it is no longer paid or the item has stock.", reason="sale_changed")
     return sold_at
@@ -1010,7 +1010,7 @@ def _record_delete(db: Session, conv_id: str, name: str, value: dict, *, commit:
         row = MarketplaceListing(conversation_id=conv_id, marketplace=name)
         db.add(row)
     if row is not None:
-        row.removal_check_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=15) if pending else None
+        row.removal_check_at = clock.naive_utc_now() + timedelta(seconds=15) if pending else None
     if commit:
         db.commit()
 

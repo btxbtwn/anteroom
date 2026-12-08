@@ -198,6 +198,14 @@ jobs:
           echo "label=${label}" >> "$GITHUB_OUTPUT"
           echo "ref=registry.fly.io/${FLY_APP}:${label}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify smoke account auth before migrations
+        if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
+        timeout-minutes: 1
+        env:
+          HOSTED_SMOKE_ACCOUNT: ${{ secrets.HOSTED_SMOKE_ACCOUNT }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: python deploy/fly/release_smoke.py --auth-only
+
       - name: Apply pending migrations
         if: steps.gate.outputs.skip != 'true' && steps.wait.outputs.deferred != 'true'
         working-directory: anteroom
