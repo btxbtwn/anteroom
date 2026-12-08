@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1460 — 2026-12-08
+
+- Added a social preview image (`og:image`), `sitemap.xml`, `apple-touch-icon.png`, `favicon.ico`, legal page SEO metadata, a branded 404 page for unknown browser URLs, and immutable browser caching for hashed frontend assets on myanteroom.com.
+
 ## 0.1.1459 — 2026-12-08
 
 - Removed the experimental **Use Vendoo** workflow, Vendoo Chrome extension permissions and handlers, and remaining Vendoo references from Anteroom.

@@ -1,1 +1,0 @@
-- Added a social preview image (`og:image`), `sitemap.xml`, `apple-touch-icon.png`, `favicon.ico`, legal page SEO metadata, a branded 404 page for unknown browser URLs, and immutable browser caching for hashed frontend assets on myanteroom.com.
