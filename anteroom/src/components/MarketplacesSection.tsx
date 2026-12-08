@@ -1,3 +1,4 @@
+import { useChromeBridge } from "../app/chromeBridge";
 import { useWorkspaceRuntime } from "../app/runtime";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, BadgeDollarSignIcon, CalendarClockIcon, CheckCircle2Icon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleIcon, ClockIcon, EllipsisIcon, ExternalLinkIcon, MinusCircleIcon, ReceiptIcon, SendIcon, SparklesIcon, SquarePenIcon, Trash2Icon, XCircleIcon } from "lucide-react";
@@ -283,11 +284,17 @@ export function rowStatus(marketplace: Marketplace, live: MarketplaceListing | u
 }
 
 
+export type MarketplaceConnectionState =
+  | { connected: true }
+  | { connected: false; actionLabel: string; targetId: string };
+
 /** A marketplace's card in List everywhere's picker. */
-export function listChoice(marketplace: NativeMarketplace, { status, canAct, listable, retryIn, soldSomewhere, check }: {
+export function listChoice(marketplace: NativeMarketplace, { status, canAct, listable, retryIn, soldSomewhere, check, connection }: {
   status: Status; canAct: boolean; listable: boolean; retryIn: number; soldSomewhere: boolean;
   /** The saved listing's field check, or null while it is unknown. */
   check: PreflightCheck | null;
+  /** Live connection status for this marketplace, when known. */
+  connection?: MarketplaceConnectionState;
 }): ListChoice {
   const choice = (label: string, tone: ListChoice["tone"], selectable = false, missing?: ListChoice["missing"]): ListChoice =>
     ({ marketplace, label, tone, selectable, ...(missing?.length ? { missing } : {}) });
@@ -295,6 +302,15 @@ export function listChoice(marketplace: NativeMarketplace, { status, canAct, lis
   if (status.tone === "live" && status.label === "Listed") return choice("Listed", "listed");
   if (!canAct) return choice("Not available here", "muted");
   if (soldSomewhere) return choice("Not listed", "muted");
+  if (connection && !connection.connected) {
+    return {
+      marketplace,
+      label: "Not connected",
+      tone: "muted",
+      selectable: false,
+      connectAction: { label: connection.actionLabel, targetId: connection.targetId },
+    };
+  }
   if (!listable || status.tone === "busy" || status.tone === "waiting") return choice(status.label, "muted");
   if (retryIn > 0) return choice(`Retry in ${retryIn}s`, "muted");
   // Missing fields are advice, as on List…: the seller may still try.
@@ -369,11 +385,41 @@ export function MarketplacesLayout({
   children?: ReactNode;
 }) {
   const runtime = useWorkspaceRuntime();
+  const bridge = useChromeBridge();
   const phone = usePhoneLayout();
   // Which marketplaces this app can act on: all of them on the Mac, eBay on the web.
   const canAct = (marketplace: string) => runtime.actionMarketplaces.has(marketplace);
   disabled = disabled || runtime.actionMarketplaces.size === 0;
   const queryClient = useQueryClient();
+  const hasDirectActions = canAct("ebay") || canAct("etsy");
+  const hasChromeActions = canAct("poshmark") || canAct("mercari") || canAct("depop");
+  const appStatus = useQuery({
+    queryKey: ["status"],
+    queryFn: ({ signal }) => api.status({ signal }),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const directConnections = useQuery({
+    queryKey: ["direct-connections"],
+    queryFn: api.directConnections.status,
+    enabled: hasDirectActions,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const extensionStatus = useQuery({
+    queryKey: ["extension-status"],
+    queryFn: api.extension.status,
+    enabled: !runtime.hosted && hasChromeActions,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const marketplaceSessions = useQuery({
+    queryKey: ["marketplace-sessions"],
+    queryFn: api.marketplaceSessions.status,
+    enabled: hasChromeActions && (runtime.hosted ? runtime.features.has("marketplace_sessions") : Boolean(extensionStatus.data?.connected)),
+    staleTime: 60_000,
+    retry: false,
+  });
   const paneRef = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef(new Map<string, number>());
   useLayoutEffect(() => {
@@ -670,8 +716,41 @@ export function MarketplacesLayout({
     const draft = drafts[marketplace as NativeMarketplace];
     return draft?.error_code === "rate_limited" ? secondsUntil(draft.retry_after, now) : 0;
   };
+  function connectionFor(marketplace: Marketplace): MarketplaceConnectionState | undefined {
+    // Offline sandbox runs without real OAuth/Chrome connections so sandbox tests can exercise listing flows.
+    if (appStatus.data?.sandbox || (!runtime.hosted && appStatus.isPending)) return undefined;
+    if (marketplace === "ebay" || marketplace === "etsy") {
+      const account = directConnections.data?.accounts?.[marketplace];
+      if (!account) return undefined;
+      return account.connected
+        ? { connected: true }
+        : { connected: false, actionLabel: `Connect ${marketplaceName(marketplace)}`, targetId: `direct-${marketplace}` };
+    }
+    const market = marketplace as ExtensionSessionMarket;
+    const session = marketplaceSessions.data?.sessions?.[market];
+    if (market === "poshmark" && (session?.cloud_connected || (session?.mode === "cloud" && session?.state === "signed_in"))) {
+      return { connected: true };
+    }
+    if (session?.state === "signed_in") return { connected: true };
+    if (!runtime.hosted && extensionStatus.data?.connected === false) {
+      return { connected: false, actionLabel: "Connect Anteroom Bridge", targetId: "connections" };
+    }
+    if (runtime.hosted) {
+      const relayConnected = marketplaceSessions.data?.chrome_connected === true;
+      if (!relayConnected && !marketplaceSessions.isPending && (marketplaceSessions.data?.chrome_connected === false || (bridge !== null && bridge.connection !== null && !bridge.connected))) {
+        return { connected: false, actionLabel: "Connect Anteroom Bridge", targetId: "connections" };
+      }
+    }
+    if (session?.state === "signed_out" || session?.state === "expired") {
+      return { connected: false, actionLabel: `Connect ${marketplaceName(marketplace)}`, targetId: `chrome-${marketplace}` };
+    }
+    return undefined;
+  }
+
   function listable(marketplace: Marketplace, status: Status): boolean {
     if (!canAct(marketplace) || unconfirmed(marketplace) || queuedOn(marketplace)) return false;
+    const conn = connectionFor(marketplace);
+    if (conn && !conn.connected) return false;
     // A delisted listing keeps its ID, but nothing is live there: it can be listed again.
     const entry = listings[marketplace];
     if (status.tone === "live" || status.label === "Sold here" || status.label === "In review" || (entry?.listing_id && entry.state !== "deleted")) return false;
@@ -718,11 +797,28 @@ export function MarketplacesLayout({
       const pending = starting[m] === "update";
       return <Button size="xs" variant="outline" disabled={busy || startingOn(m) || noRevision} onClick={() => void updateNow(m)}>{pending ? "Updating…" : "Update…"}</Button>;
     }
+    const conn = connectionFor(marketplace);
+    const entry = listings[marketplace];
+    const notLiveOrSold = status.tone !== "live" && status.label !== "Sold here" && status.label !== "In review"
+      && !(entry?.listing_id && entry.state !== "deleted") && !soldSomewhere;
+    if (conn && !conn.connected && notLiveOrSold) {
+      return onOpenConnections ? (
+        <Button size="xs" variant="outline" onClick={() => onOpenConnections(conn.targetId)}>
+          {conn.actionLabel}
+        </Button>
+      ) : null;
+    }
     if (!listable(marketplace, status)) return null;
     const pending = startingOn(m);
     const wait = retryIn(marketplace);
     return (
-      <Button size="xs" variant="outline" disabled={busy || pending || listBlocked(marketplace)} onClick={() => void listNow(m)}>
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={busy || pending || listBlocked(marketplace)}
+        title={noRevision ? "Add a photo or title to save this draft first" : undefined}
+        onClick={() => void listNow(m)}
+      >
         {pending ? "Working…" : wait > 0 ? `Retry in ${wait}s` : "List…"}
       </Button>
     );
@@ -1150,6 +1246,7 @@ export function MarketplacesLayout({
     status: statusById.get(marketplace)!, canAct: canAct(marketplace), retryIn: retryIn(marketplace), soldSomewhere,
     listable: listable(marketplace, statusById.get(marketplace)!) && !running(marketplace) && !startingOn(marketplace),
     check: preflightCheck(marketplace),
+    connection: connectionFor(marketplace),
   }));
   const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined =>
     isEbayInventoryLocationEdit(field)
@@ -1241,7 +1338,9 @@ export function MarketplacesLayout({
     // the few that actually need a look (unconfirmed, ineligible, live);
     // a row not listed yet says whether its required fields are filled.
     const quiet = status?.tone === "idle";
-    const check = marketplace && quiet ? preflightCheck(marketplace) : null;
+    const conn = marketplace ? connectionFor(marketplace) : undefined;
+    const disconnected = Boolean(conn && !conn.connected);
+    const check = marketplace && quiet && !disconnected ? preflightCheck(marketplace) : null;
     const missing = check?.missing.length ?? 0;
     const line = <>
       {status && !quiet && (
@@ -1253,7 +1352,12 @@ export function MarketplacesLayout({
           <span className="min-w-0 text-pretty">{status.label}</span>
         </span>
       )}
-      {status && quiet && !check && (rechecking
+      {status && quiet && disconnected && (
+        <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+          <span className="truncate">Not connected</span>
+        </span>
+      )}
+      {status && quiet && !disconnected && !check && (rechecking
         // The previous revision's answer is not this one's; keep the line, not the answer.
         ? <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
             <span className="sr-only">{status.label}. </span><span className="truncate">Checking…</span>
@@ -1334,7 +1438,8 @@ export function MarketplacesLayout({
         for (const marketplace of marketplaces) action.mutate({ marketplace, kind: "list",
           confirmedEbayAdRate: marketplace === "ebay" ? ebayPromotionRate(savedListing) : undefined });
       }}
-      onEditField={onEditField} />}
+      onEditField={onEditField}
+      onConnect={onOpenConnections} />}
     {selectedMarketplace && <HeldWhileChecking checking={rechecking} holdKey={selectedMarketplace}>
       {selectedPreflightNotice}
     </HeldWhileChecking>}
@@ -1379,6 +1484,9 @@ export function MarketplacesLayout({
           </div>
           {detail && <p className={cn((selectedStatus.tone === "failed" || selectedStatus.hasError) ? "text-destructive-foreground" : "text-muted-foreground")}
             role={(selectedStatus.tone === "failed" || selectedStatus.hasError) ? "alert" : undefined}>{detail}</p>}
+          {!detail && noRevision && canAct(selectedMarketplace) && listable(selectedMarketplace, selectedStatus) && (
+            <p className="text-muted-foreground">Add a photo or title to save this draft first.</p>
+          )}
           {said && <p className="whitespace-pre-wrap break-words text-muted-foreground" data-marketplace-message>{said}</p>}
           {reconnectNotice(selectedMarketplace)}
           {!absorbDraftError && errorActions(selectedMarketplace, selectedStatus)}

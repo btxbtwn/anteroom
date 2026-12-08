@@ -1229,6 +1229,7 @@ export const api = {
       chrome_available?: boolean;
       conversations?: number;
       setup_guide_dismissed?: boolean;
+      sandbox?: boolean;
       data_dir?: string;
     }>("/status", options),
 

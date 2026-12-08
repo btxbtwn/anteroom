@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SettingsCode, SettingsNote, SettingsRow, SettingsSection, SettingsSelect } from "./SettingsLayout";
 import { useWorkspaceRuntime } from "../../app/runtime";
+import { reopenGettingStarted } from "../../onboarding";
 import { ErrorEmailStatus } from "./ErrorEmailStatus";
 
 function AppearanceSection() {
@@ -179,7 +180,13 @@ function SellerRegionSection() {
   );
 }
 
-export function GeneralSettings({ onOpenSetupGuide }: { onOpenSetupGuide?: () => void }) {
+export function GeneralSettings({
+  onOpenSetupGuide,
+  onShowGettingStarted,
+}: {
+  onOpenSetupGuide?: () => void;
+  onShowGettingStarted?: () => void;
+}) {
   const { hosted } = useWorkspaceRuntime();
   const { data: status } = useQuery({
     queryKey: ["status"],
@@ -190,17 +197,35 @@ export function GeneralSettings({ onOpenSetupGuide }: { onOpenSetupGuide?: () =>
       <AppearanceSection />
       <SellerRegionSection />
       <ErrorEmailStatus />
-      {!hosted ? <SettingsSection id="setup-guide" title="Setup guide">
+      <SettingsSection id="setup-guide" title="Getting started">
         <SettingsRow
-          title="First-run tutorial"
-          description="Walk through ChatGPT or MiMo, Brave Search, Connect Chrome, and how the listing workspace is laid out."
+          title="Getting started checklist"
+          description="Show the Getting started checklist on Today to finish setting up AI, marketplaces, or your first listings."
           control={
-            <Button size="xs" variant="outline" onClick={onOpenSetupGuide}>
-              Open setup guide
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                reopenGettingStarted();
+                onShowGettingStarted?.();
+              }}
+            >
+              Show on Today
             </Button>
           }
         />
-      </SettingsSection> : null}
+        {!hosted ? (
+          <SettingsRow
+            title="First-run tutorial"
+            description="Walk through listing AI, marketplaces, Anteroom Bridge, and how the listing workspace is laid out."
+            control={
+              <Button size="xs" variant="outline" onClick={onOpenSetupGuide}>
+                Open setup guide
+              </Button>
+            }
+          />
+        ) : null}
+      </SettingsSection>
       <SettingsSection id="about" title="About">
         <AboutVersionRow version={status?.version || "…"} />
         <WhatsNewRow />

@@ -25,7 +25,9 @@ test("a new seller creates an account and is asked to confirm their email", asyn
   await expect(page.getByRole("alert")).toContainText("Sign in instead");
   await page.getByLabel("Email address").fill(`new-${Date.now()}@example.com`);
   await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("sent a confirmation link");
+  await page.getByRole("button", { name: "Back to sign in" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
 
@@ -60,7 +62,7 @@ test("in the Mac app, password resets open in the browser", async ({ page }) => 
   await signIn(page, "alice@sandbox.test", "sandbox");
   await page.getByRole("button", { name: "Account", exact: true }).click();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Connect Anteroom Extension" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect Anteroom Bridge" })).toHaveCount(0);
 });
 
 test("the browser opens straight to the reset form from the Mac app", async ({ page }) => {

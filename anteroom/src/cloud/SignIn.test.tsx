@@ -58,18 +58,53 @@ it("renders sign-in errors with destructive alert styling instead of muted text"
   }
 });
 
-it("signup instructions name only the supported browser marketplaces", () => {
+it("keeps Create Account focused on account creation with Terms, Privacy, and password visibility toggle", async () => {
   const before = window.location.href;
   window.history.replaceState(null, "", "?create-account");
   try {
     const html = renderToStaticMarkup(<SignIn client={client} sandbox />);
     expect(html).toContain("Create your account");
-    for (const name of ["Poshmark", "Mercari", "Depop"]) expect(html).toContain(name);
+    expect(html).not.toContain("Poshmark");
     expect(html).not.toContain("Vinted");
     expect(html).not.toContain("Sellwild");
+    expect(html).toContain('aria-label="Show characters"');
     expect(html).toContain('href="/terms"');
     expect(html).toContain('href="/privacy"');
   } finally { window.history.replaceState(null, "", before); }
+});
+
+it("shows a dedicated Check your email screen after signup confirmation is required", async () => {
+  const before = window.location.href;
+  window.history.replaceState(null, "", "?create-account");
+  const signUp = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
+  const resend = vi.fn().mockResolvedValue({ error: null });
+  const authClient = { auth: { signUp, resend } } as unknown as SupabaseClient;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(() => root.render(<SignIn client={authClient} />));
+    const emailInput = container.querySelector<HTMLInputElement>("#email")!;
+    const passwordInput = container.querySelector<HTMLInputElement>("#password")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(() => {
+      setValue.call(emailInput, "new@example.com");
+      emailInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(passwordInput, "supersecret");
+      passwordInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const form = container.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector("h1")?.textContent).toBe("Check your email");
+    expect(container.textContent).toContain("new@example.com");
+    expect(container.textContent).toContain("Resend confirmation email");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    window.history.replaceState(null, "", before);
+  }
 });
 
 it("links Privacy, Terms, and Support from the landing page footer", async () => {

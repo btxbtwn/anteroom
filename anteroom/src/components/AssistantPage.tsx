@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { ArrowUpRightIcon, CircleAlertIcon, HourglassIcon, PercentIcon, TagIcon, TrendingUpIcon, type LucideIcon } from "lucide-react";
+import { ArrowUpRightIcon, CameraIcon, CircleAlertIcon, DownloadIcon, HourglassIcon, PercentIcon, PlugIcon, ShieldCheckIcon, TagIcon, TrendingUpIcon, type LucideIcon } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { ASSISTANT_MEMORY_KEY, ASSISTANT_NAME_KEY, AssistantRefused, type AssistantMessage, type AssistantThread } from "../api/assistant";
@@ -51,6 +51,14 @@ export const ASSISTANT_STARTERS: readonly { text: string; icon: LucideIcon }[] =
   { text: "Mark down everything listed over 90 days by 15%.", icon: PercentIcon },
 ];
 
+/** Onboarding-friendly prompts offered when the seller has no listings yet. */
+export const ASSISTANT_EMPTY_STARTERS: readonly { text: string; icon: LucideIcon }[] = [
+  { text: "How do I connect my marketplaces and create my first listing?", icon: PlugIcon },
+  { text: "How do I import my existing listings from eBay, Etsy, or Poshmark?", icon: DownloadIcon },
+  { text: "What photos and item details help Ant write the best listing?", icon: CameraIcon },
+  { text: "How does automatic delisting after a sale work?", icon: ShieldCheckIcon },
+];
+
 /** The home screen's greeting, by the seller's local time, with the name they asked to be called. */
 export function greeting(name = "", now = new Date()): string {
   const hour = now.getHours();
@@ -99,6 +107,8 @@ export function liveParts(live: Pick<LiveTurn, "question" | "asked">, turns: Ass
 interface Props {
   onOpenProviders: () => void;
   onOpenListing: (id: string) => void;
+  /** False when the seller has zero listings so starter prompts focus on getting started. */
+  hasInventory?: boolean;
   /** The open conversation. Null on a home screen that has not started one yet. */
   threadId?: string | null;
   /** A question started a conversation, or the seller picked a recent one; open it. */
@@ -205,7 +215,7 @@ function failedSubmissionsFor(bucketKey: string): readonly FailedSubmission[] {
  * question is answered from all of Studio's data. An answer can propose
  * changes to listings; they are written only when the seller applies them.
  */
-export function AssistantPage({ onOpenProviders, onOpenListing, threadId = null, onThreadReady, onShowHistory }: Props) {
+export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = true, threadId = null, onThreadReady, onShowHistory }: Props) {
   const queryClient = useQueryClient();
   const messages = useQuery({
     queryKey: messagesKey(threadId ?? ""),
@@ -931,7 +941,7 @@ export function AssistantPage({ onOpenProviders, onOpenListing, threadId = null,
             {/* On a phone the box stays at the bottom, within thumb reach, as in the conversation. */}
             {phone ? null : composer}
             <ul aria-label="Example questions" className="mx-3 mt-2 list-none divide-y sm:mx-4 divide-border/60 p-0">
-              {ASSISTANT_STARTERS.map(({ text, icon: Icon }) => (
+              {(hasInventory ? ASSISTANT_STARTERS : ASSISTANT_EMPTY_STARTERS).map(({ text, icon: Icon }) => (
                 <li key={text}>
                   <button
                     type="button"

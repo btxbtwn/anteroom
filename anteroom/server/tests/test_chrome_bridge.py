@@ -209,7 +209,7 @@ class ChromeBridgeTest(unittest.TestCase):
             args = chrome_bridge.launch_args(executable)
         self.assertEqual(
             args,
-            ["open", "-a", "/Applications/Google Chrome.app", "https://web.vendoo.co/app"],
+            ["open", "-a", "/Applications/Google Chrome.app"],
         )
 
     def test_launch_args_open_listing_url(self):
@@ -222,7 +222,7 @@ class ChromeBridgeTest(unittest.TestCase):
         executable = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         with patch.object(chrome_bridge.sys, "platform", "darwin"):
             args = chrome_bridge.launch_args(executable, "https://evil.example/phishing")
-        self.assertEqual(args[-1], "https://web.vendoo.co/app")
+        self.assertEqual(args, ["open", "-a", "/Applications/Google Chrome.app"])
 
     def test_listing_url_for_job(self):
         self.assertEqual(
@@ -241,7 +241,7 @@ class ChromeBridgeTest(unittest.TestCase):
         with patch.object(chrome_bridge, "chrome_executable", return_value=Path("/bin/chrome")):
             with self.assertRaises(chrome_bridge.ChromeBridgeError) as raised:
                 chrome_bridge.launch_studio_chrome("https://evil.example")
-        self.assertIn("not a Vendoo listing URL", str(raised.exception))
+        self.assertIn("not a supported listing URL", str(raised.exception))
 
     def test_missing_chrome_is_a_clear_error(self):
         with patch.object(chrome_bridge, "chrome_executable", return_value=None):
@@ -282,8 +282,8 @@ class ChromeBridgeTest(unittest.TestCase):
             result = chrome_bridge.launch_studio_chrome(visible=True)
         quit.assert_called_once()
         cmd = popen.call_args[0][0]
-        self.assertEqual(cmd[:3], ["open", "-a", "/Applications/Google Chrome.app"])
-        self.assertEqual(cmd[-1], "https://web.vendoo.co/app")
+        self.assertEqual(cmd, ["open", "-a", "/Applications/Google Chrome.app"])
+        self.assertNotIn("https://web.vendoo.co/app", cmd)
         self.assertNotIn("-n", cmd)
         self.assertNotIn("--user-data-dir", " ".join(cmd))
         self.assertNotIn("--load-extension", " ".join(cmd))

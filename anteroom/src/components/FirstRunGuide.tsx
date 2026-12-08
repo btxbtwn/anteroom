@@ -13,8 +13,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 export const SETUP_GUIDE_STEPS = [
   { id: "welcome", label: "Welcome" },
   { id: "listing-ai", label: "Listing AI" },
-  { id: "brave", label: "Brave Search" },
-  { id: "chrome", label: "Connect Chrome" },
+  { id: "marketplaces", label: "Marketplaces" },
   { id: "tour", label: "How Anteroom works" },
   { id: "ready", label: "Create a listing" },
 ] as const;
@@ -29,6 +28,7 @@ type FirstRunGuideProps = {
   creating?: boolean;
   onClose: () => void;
   onCreateListing: () => boolean;
+  onOpenConnections?: () => void;
 };
 
 export function FirstRunGuide({
@@ -38,6 +38,7 @@ export function FirstRunGuide({
   creating,
   onClose,
   onCreateListing,
+  onOpenConnections,
 }: FirstRunGuideProps) {
   const queryClient = useQueryClient();
   const [step, setStep] = useState<StepId>("welcome");
@@ -45,10 +46,8 @@ export function FirstRunGuide({
   const [mimoKey, setMimoKey] = useState("");
   const [cursorKey, setCursorKey] = useState("");
   const [claudeTerminalOpen, setClaudeTerminalOpen] = useState(false);
-  const [braveKey, setBraveKey] = useState("");
   const [mimoMessage, setMimoMessage] = useState<string | null>(null);
   const [cursorMessage, setCursorMessage] = useState<string | null>(null);
-  const [braveMessage, setBraveMessage] = useState<string | null>(null);
   const [keyProvider, setKeyProvider] = useState<KeyProviderId>("openai");
   const [aiKey, setAIKey] = useState("");
   const [aiKeyMessage, setAIKeyMessage] = useState<string | null>(null);
@@ -70,19 +69,26 @@ export function FirstRunGuide({
         ? pollMs(BUSY_POLL_MS)
         : false,
   });
+  const { data: directConnections } = useQuery({
+    queryKey: ["direct-connections"],
+    queryFn: api.directConnections.status,
+    retry: false,
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) =>
+      Object.values(query.state.data?.accounts ?? {}).some((account) => account.pending)
+        ? pollMs(BUSY_POLL_MS)
+        : false,
+  });
   const savedKeyIds = (aiKeys?.providers ?? []).filter((entry) => entry.masked_key).map((entry) => entry.id);
   const keyEntry = aiKeys?.providers.find((entry) => entry.id === keyProvider);
-  const { data: brave } = useQuery({
-    queryKey: ["settings-brave"],
-    queryFn: api.settings.brave,
-  });
 
   const chatgptSignedIn = Boolean(provider?.chatgpt?.signed_in);
   const chatgptPending = provider?.chatgpt?.pending;
   const claudeSignedIn = Boolean(provider?.claude?.signed_in);
   const mimoConfigured = Boolean(provider?.masked_key);
   const cursorConfigured = Boolean(provider?.masked_cursor_key);
-  const braveConfigured = Boolean(brave?.configured);
+  const ebayConnected = Boolean(directConnections?.accounts?.ebay?.connected);
+  const etsyConnected = Boolean(directConnections?.accounts?.etsy?.connected);
   const preferred = isListingProviderId(provider?.primary) ? provider.primary : null;
   const selectedListing =
     listingChoice ??
@@ -107,7 +113,7 @@ export function FirstRunGuide({
     mutationFn: (primary: ListingChoice) =>
       api.settings.setPreferredProvider({
         primary,
-        fallback: primary === "chatgpt" ? "mimo" : "chatgpt",
+        fallback: "none",
       }),
     onSuccess: refreshProvider,
   });
@@ -173,14 +179,11 @@ export function FirstRunGuide({
     setListingChoice(id);
     if (savedKeyIds.includes(id)) setPreferred.mutate(id);
   };
-  const saveBrave = useMutation({
-    mutationFn: (key: string) => api.settings.setBrave(key),
+  const connectDirect = useMutation({
+    mutationFn: (marketplace: "ebay" | "etsy") => api.directConnections.connect(marketplace),
     onSuccess: () => {
-      setBraveKey("");
-      setBraveMessage("Brave key saved in Keychain.");
-      queryClient.invalidateQueries({ queryKey: ["settings-brave"] });
+      void queryClient.invalidateQueries({ queryKey: ["direct-connections"] });
     },
-    onError: (err: Error) => setBraveMessage(err.message),
   });
 
   const steps: readonly { id: StepId; label: string }[] = SETUP_GUIDE_STEPS;
@@ -190,7 +193,7 @@ export function FirstRunGuide({
   const listingReady =
     chatgptSignedIn || claudeSignedIn || mimoConfigured || cursorConfigured || savedKeyIds.length > 0 || providerConfigured;
   const canCreateListing = true;
-  const chromeReady = extensionConnected;
+  const marketplacesReady = ebayConnected || etsyConnected || extensionConnected;
   const canAdvance =
     activeStep === "listing-ai" ? listingReady : true;
 
@@ -255,8 +258,7 @@ export function FirstRunGuide({
   const doneFor = (id: StepId) => {
     if (id === "welcome") return stepIndex > 0;
     if (id === "listing-ai") return listingReady;
-    if (id === "brave") return braveConfigured || stepIndex > steps.findIndex((item) => item.id === "brave");
-    if (id === "chrome") return chromeReady;
+    if (id === "marketplaces") return marketplacesReady;
     if (id === "tour") return stepIndex > steps.findIndex((item) => item.id === "tour");
     return false;
   };
@@ -301,9 +303,9 @@ export function FirstRunGuide({
                   {"Anteroom stays on this Mac. You add product photos, Ant drafts the listing, then you list it on the marketplace. Anteroom never publishes until you confirm."}
                 </p>
                 <ul className="setup-guide-points">
-                  <li>Choose ChatGPT, a Xiaomi MiMo key, or a Cursor API key so Ant can read photos.</li>
-                  <li>Optionally add Brave Search for sold-price comps.</li>
-                  <li>Create a listing now; connect Chrome when you need browser-based marketplace actions.</li>
+                  <li>Sign in with ChatGPT or Claude, or add an API key so Ant can read photos.</li>
+                  <li>Connect eBay or Etsy directly, or connect Anteroom Bridge in Chrome for Poshmark, Mercari, and Depop.</li>
+                  <li>Create your first listing from photos, or import existing listings from a connected marketplace.</li>
                 </ul>
               </>
             ) : null}
@@ -312,7 +314,7 @@ export function FirstRunGuide({
               <>
                 <h2 id="setup-guide-title" className="setup-guide-title">Choose listing AI</h2>
                 <p className="setup-guide-copy">
-                  Pick a primary. The other becomes the fallback automatically; you can change both later in Settings.
+                  Choose the AI provider Ant uses to read photos and write listings. You can set a fallback or switch anytime in Settings → Providers.
                 </p>
                 <div className="setup-guide-choices" role="radiogroup" aria-label="Listing AI">
                   <button
@@ -567,71 +569,56 @@ export function FirstRunGuide({
               </>
             ) : null}
 
-            {activeStep === "brave" ? (
+            {activeStep === "marketplaces" ? (
               <>
-                <h2 id="setup-guide-title" className="setup-guide-title">Brave Search (optional)</h2>
+                <h2 id="setup-guide-title" className="setup-guide-title">Connect marketplaces (optional)</h2>
                 <p className="setup-guide-copy">
-                  Sold-price comps use ChatGPT web search first. A Brave API key is the fallback when that misses. Skip if you only use ChatGPT, or get a key at{" "}
-                  <a href="https://api.search.brave.com" target="_blank" rel="noreferrer">
-                    api.search.brave.com
-                  </a>
-                  . Stored in Keychain.
+                  Create and generate drafts anytime without connecting. Connect eBay or Etsy directly in one click, or set up Anteroom Bridge in Chrome for Poshmark, Mercari, and Depop.
                 </p>
-                {braveConfigured ? (
-                  <p className="setup-guide-note">Brave is configured · {brave?.masked_key}</p>
-                ) : (
-                  <div className="setup-guide-task">
-                    <label className="setup-guide-field">
-                      <span>Brave API key</span>
-                      <input
-                        className="input font-mono"
-                        type="password"
-                        value={braveKey}
-                        onChange={(e) => setBraveKey(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && braveKey.trim()) saveBrave.mutate(braveKey);
-                        }}
-                        placeholder="BSA..."
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </label>
+                <div className="setup-guide-task">
+                  <p className="text-sm font-medium text-foreground">Direct accounts (eBay and Etsy)</p>
+                  <p className="setup-guide-note">Sign in through your browser — no Chrome extension required.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={!braveKey.trim() || saveBrave.isPending}
-                      onClick={() => saveBrave.mutate(braveKey)}
+                      className="btn btn-outline btn-sm"
+                      disabled={ebayConnected || connectDirect.isPending}
+                      onClick={() => connectDirect.mutate("ebay")}
                     >
-                      {saveBrave.isPending ? "Saving…" : "Save key"}
+                      {ebayConnected ? "eBay connected" : "Connect eBay"}
                     </button>
-                    {braveMessage ? <p className="setup-guide-note">{braveMessage}</p> : null}
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={etsyConnected || connectDirect.isPending}
+                      onClick={() => connectDirect.mutate("etsy")}
+                    >
+                      {etsyConnected ? "Etsy connected" : "Connect Etsy"}
+                    </button>
                   </div>
-                )}
-              </>
-            ) : null}
-
-            {activeStep === "chrome" ? (
-              <>
-                <h2 id="setup-guide-title" className="setup-guide-title">Connect Chrome (optional)</h2>
-                <p className="setup-guide-copy">
-                  {"Create and generate drafts without Chrome. eBay and Etsy use connected accounts. Poshmark, Mercari and Depop require desktop Chrome with Bridge connected. You can skip this step."}
-                </p>
-                {!chromeAvailable ? (
-                  <p className="setup-guide-copy">
-                    Install{" "}
-                    <a href="https://www.google.com/chrome" target="_blank" rel="noreferrer">
-                      Google Chrome
-                    </a>
-                    , then come back.
-                  </p>
-                ) : chromeReady ? (
-                  <p className="setup-guide-note">Extension connected.</p>
-                ) : (
-                  <div className="setup-guide-task">
-                    <ConnectChromeButton className="btn btn-primary btn-sm" />
-                    <ExtensionLoadPath />
-                  </div>
-                )}
+                  {connectDirect.isError ? (
+                    <p className="setup-guide-error">{(connectDirect.error as Error).message}</p>
+                  ) : null}
+                </div>
+                <div className="setup-guide-task mt-4">
+                  <p className="text-sm font-medium text-foreground">Anteroom Bridge for Poshmark, Mercari, and Depop</p>
+                  {!chromeAvailable ? (
+                    <p className="setup-guide-note">
+                      Install{" "}
+                      <a href="https://www.google.com/chrome" target="_blank" rel="noreferrer">
+                        Google Chrome
+                      </a>
+                      , then connect Anteroom Bridge from Settings → Connections.
+                    </p>
+                  ) : extensionConnected ? (
+                    <p className="setup-guide-note">Anteroom Bridge connected in Chrome.</p>
+                  ) : (
+                    <>
+                      <ConnectChromeButton className="btn btn-primary btn-sm" />
+                      <ExtensionLoadPath />
+                    </>
+                  )}
+                </div>
               </>
             ) : null}
 
@@ -640,7 +627,7 @@ export function FirstRunGuide({
                 <h2 id="setup-guide-title" className="setup-guide-title">How the app is laid out</h2>
                 <ul className="setup-guide-points">
                   <li>
-                    <strong>Sidebar</strong> — your listings. Use New listing to start a draft. Set up AI and connections in Settings.
+                    <strong>Sidebar</strong> — your listings. Use New listing to start a draft, and open Settings for AI providers and marketplace connections.
                   </li>
                   <li>
                     <strong>Photos</strong> — drag product pictures into the tray. Order matters; the first photo is the hero.
@@ -657,34 +644,45 @@ export function FirstRunGuide({
                   <li>
                     <strong>Marketplaces</strong> — list on eBay, Poshmark, and the others from here when you confirm. Anteroom never publishes on its own.
                   </li>
-                  <li>
-                    <strong>Footer</strong> — extension and listing-AI status. Set up listing AI before generating; Chrome is only needed for browser-based marketplace actions.
-                  </li>
                 </ul>
               </>
             ) : null}
 
             {activeStep === "ready" ? (
               <>
-                <h2 id="setup-guide-title" className="setup-guide-title">Create your first listing</h2>
+                <h2 id="setup-guide-title" className="setup-guide-title">Add your first inventory</h2>
                 <p className="setup-guide-copy">
-                  Drop in photos, add any notes, then ask Ant to draft the listing. Replay this guide anytime from Settings → General.
+                  Drop in product photos and ask Ant to draft your listing, or import listings you already have live. Replay this guide anytime from Settings → General.
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={creating || !canCreateListing}
-                  onClick={() => {
-                    if (onCreateListing()) finish();
-                  }}
-                >
-                  Create a listing
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={creating || !canCreateListing}
+                    onClick={() => {
+                      if (onCreateListing()) finish();
+                    }}
+                  >
+                    Create a listing
+                  </button>
+                  {onOpenConnections ? (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => {
+                        finish();
+                        onOpenConnections();
+                      }}
+                    >
+                      Import existing listings
+                    </button>
+                  ) : null}
+                </div>
                 {!canCreateListing ? (
                   <p className="setup-guide-note">
                     {listingReady
-                      ? "Waiting for Anteroom to see ChatGPT, MiMo, or Cursor before creating a listing."
-                      : "Sign in with ChatGPT or save a MiMo or Cursor key first."}
+                      ? "Waiting for Anteroom to see your listing AI before creating a listing."
+                      : "Set up a listing AI provider first."}
                   </p>
                 ) : null}
               </>
@@ -706,7 +704,7 @@ export function FirstRunGuide({
                 disabled={!canAdvance}
                 title={!canAdvance ? "Set up a listing AI first" : undefined}
               >
-                {isLast ? "Done" : (activeStep === "brave" && !braveConfigured) || (activeStep === "chrome" && !chromeReady) ? "Skip for now" : "Continue"}
+                {isLast ? "Done" : activeStep === "marketplaces" && !marketplacesReady ? "Skip for now" : "Continue"}
               </button>
             </div>
           </div>

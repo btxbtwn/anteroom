@@ -29,6 +29,7 @@ export type ListingPaneActions = {
   cleared: (id: string) => void;
   editInventoryLocation: () => void;
   openConnections: (targetId?: string) => void;
+  openProviders?: () => void;
   bulkCreated: (listings: BulkListingUploadResult[], generate: boolean) => void;
 };
 
@@ -50,6 +51,7 @@ export const ListingChatPane = memo(function ListingChatPane({
           convId={id}
           queuedMessage={listing.queuedMessage}
           onQueuedMessageConsumed={consumed}
+          onOpenProviders={actions.openProviders}
           onStatusChange={onStatusChange}
         />
       </Suspense>
@@ -130,6 +132,7 @@ export const ListingEditorPane = memo(function ListingEditorPane({
   const onEditTabChange = useCallback((value: string) => actions.dispatch({ type: "tab", id, value }), [actions, id]);
   const onAskChat = useCallback((text: string) => actions.askChat(id, text), [actions, id]);
   const onCleared = useCallback(() => actions.cleared(id), [actions, id]);
+  const onOpenChat = useCallback(() => onChatOpenChange?.(true), [onChatOpenChange]);
   let chatNode: ReactNode;
   if (chatOpen !== undefined && onChatOpenChange) {
     chatNode = <DesktopListingChat listing={listing} actions={actions} open={chatOpen} onOpenChange={onChatOpenChange} />;
@@ -144,6 +147,7 @@ export const ListingEditorPane = memo(function ListingEditorPane({
           editTab={listing.editTab}
           onEditTabChange={onEditTabChange}
           onAskChat={onAskChat}
+          onOpenChat={onChatOpenChange ? onOpenChat : undefined}
           onCleared={onCleared}
           onEditInventoryLocation={actions.editInventoryLocation}
           onOpenConnections={actions.openConnections}

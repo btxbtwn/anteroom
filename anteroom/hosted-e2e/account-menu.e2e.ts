@@ -10,7 +10,7 @@ test("account menu holds extension connection and sign out", async ({ page }, in
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeHidden();
   await account.click();
   await expect(page.getByText("alice@sandbox.test", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Connect Anteroom Extension", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect Anteroom Bridge", exact: true })).toBeVisible();
   await page.screenshot({ path: `e2e/results/hosted/account-${info.project.name}.png` });
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeHidden();

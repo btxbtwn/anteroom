@@ -58,7 +58,7 @@ test("an approved Chrome recovers from a missing Bridge without another Connect 
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "Account", exact: true }).click();
   await page.clock.fastForward(2500);
-  await expect(page.getByRole("button", { name: "Connect Anteroom Extension", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect Anteroom Bridge", exact: true })).toBeVisible();
   await page.evaluate(() => { (window as Window & { bridgeReady: boolean }).bridgeReady = true; });
   await page.clock.fastForward(15000);
   await expect(page.getByRole("button", { name: "Chrome connected", exact: true })).toBeVisible();

@@ -1,15 +1,58 @@
 import React, { useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { HOSTED_ORIGIN, useMacApp } from "../lib/macApp";
 import { authErrorMessage, type AuthAction } from "./authMessages";
 
-type Mode = "sign_in" | "create_account" | "reset";
+type Mode = "sign_in" | "create_account" | "reset" | "check_email";
 const MIN_PASSWORD = 8;
 
 /** Opens the reset form when the Mac app sends the seller here to reset in their browser. */
 const RESET_PATH = "/?forgot-password";
 
 export const SIGN_IN_INTRO = "One account for your listings on the web, on iPhone and on desktop.";
+
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  disabled,
+  autoComplete,
+  minLength,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  autoComplete: string;
+  minLength?: number;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="password-field relative flex items-center">
+      <input
+        id={id}
+        type={visible ? "text" : "password"}
+        required
+        minLength={minLength}
+        autoComplete={autoComplete}
+        value={value}
+        onChange={event => onChange(event.target.value)}
+        disabled={disabled}
+        className="w-full pe-10"
+      />
+      <button
+        type="button"
+        className="password-toggle absolute right-2 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={visible ? "Hide characters" : "Show characters"}
+        aria-pressed={visible}
+        onClick={() => setVisible((prev) => !prev)}
+      >
+        {visible ? <EyeOffIcon className="size-4" aria-hidden="true" /> : <EyeIcon className="size-4" aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
 
 export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; notice?: string; sandbox?: boolean }) {
   const mac = useMacApp();
@@ -50,13 +93,13 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
         const result = await client.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
         // With email confirmation on, Supabase answers without a session.
         if (!result.error && !result.data.session) {
-          setSent(`We sent a confirmation link to ${email}. Open it, then sign in here with your password.`);
           setCanResendConfirmation(true);
-          setMode("sign_in"); setPassword("");
+          setPassword("");
+          setMode("check_email");
         }
         return result;
       });
-    } else {
+    } else if (mode === "reset") {
       void run("reset", () => client.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin }),
         () => setSent(`If ${email} has an account, we sent it a link to set a new password. Open it in this browser.`));
     }
@@ -72,6 +115,30 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
     );
   }
 
+  if (mode === "check_email") {
+    return (
+      <div className="cloud-auth h-full overflow-y-auto">
+        <main className="sign-in">
+          <div className="pywebview-drag-region cloud-drag" aria-hidden="true" />
+          <h1>Check your email</h1>
+          <p role="status">
+            We sent a confirmation link to <strong>{email}</strong>. Open it to activate your account, then sign in with your password.
+          </p>
+          {sent && <p role="status">{sent}</p>}
+          {error && <p role="alert" className="text-destructive-foreground">{error}</p>}
+          <div className="mt-4 flex flex-col gap-2">
+            <button type="button" className="primary" onClick={() => switchTo("sign_in")}>
+              Back to sign in
+            </button>
+            <button type="button" className="link" disabled={pending || !email.trim()} onClick={resendConfirmation}>
+              {pending ? "Sending…" : "Resend confirmation email"}
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   const title = mode === "create_account" ? "Create your account" : mode === "reset" ? "Reset your password" : "Sign in";
   const button = mode === "create_account" ? "Create account" : mode === "reset" ? "Email me a reset link" : "Sign in";
   const busy = mode === "create_account" ? "Creating…" : mode === "reset" ? "Sending…" : "Signing in…";
@@ -82,16 +149,20 @@ export function SignIn({ client, notice, sandbox }: { client: SupabaseClient; no
         <h1>{title}</h1>
         <p>{mode === "reset" ? "Enter your account’s email. We’ll send a link to choose a new password." : SIGN_IN_INTRO}</p>
         {sandbox && <p>Local sandbox: use alice@sandbox.test or bob@sandbox.test with the password <code>sandbox</code>.</p>}
-        {mode === "create_account" && <p className="hint">Create drafts without Chrome. eBay and Etsy use connected accounts; Poshmark, Mercari and Depop require desktop Chrome with the Bridge extension for marketplace actions.</p>}
         {notice && <p role="status">{notice}</p>}
         <form onSubmit={submit}>
           <label htmlFor="email">Email address</label>
           <input id="email" type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} disabled={pending} />
           {mode !== "reset" && <>
             <label htmlFor="password">Password</label>
-            <input id="password" type="password" required minLength={mode === "create_account" ? MIN_PASSWORD : undefined}
+            <PasswordInput
+              id="password"
+              value={password}
+              onChange={setPassword}
+              disabled={pending}
+              minLength={mode === "create_account" ? MIN_PASSWORD : undefined}
               autoComplete={mode === "create_account" ? "new-password" : "current-password"}
-              value={password} onChange={event => setPassword(event.target.value)} disabled={pending} />
+            />
             {mode === "create_account" && <p className="hint">At least {MIN_PASSWORD} characters.</p>}
           </>}
           <button className="primary" disabled={pending}>{pending ? busy : button}</button>
@@ -149,8 +220,14 @@ export function SetPassword({ client, onDone }: { client: SupabaseClient; onDone
         <h1>Choose a new password</h1>
         <form onSubmit={event => void submit(event)}>
           <label htmlFor="new-password">New password</label>
-          <input id="new-password" type="password" autoComplete="new-password" required minLength={MIN_PASSWORD}
-            value={password} onChange={event => setPassword(event.target.value)} disabled={pending} />
+          <PasswordInput
+            id="new-password"
+            value={password}
+            onChange={setPassword}
+            disabled={pending}
+            autoComplete="new-password"
+            minLength={MIN_PASSWORD}
+          />
           <p className="hint">At least {MIN_PASSWORD} characters.</p>
           <button className="primary" disabled={pending}>{pending ? "Saving…" : "Save password"}</button>
         </form>

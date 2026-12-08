@@ -15,10 +15,10 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     id: "help-create-listing",
     title: "Create a listing from photos",
     steps: [
-      "Drop photos anywhere in the window, or press **+** (New listing) beside the listings search and use **Add Photos** on the **General** tab.",
+      "Drop photos anywhere in the window, or press **+** (New listing) beside the listings search and choose photos on the **General** tab.",
       "On **General**, fill in **Measurements (in)** and **Notes & Labels** with what you know about the item.",
-      "Open **Chat** and press **Generate listing**.",
-      "Check the result on **General** and each marketplace tab. Ask in the chat for any change you want.",
+      "Press **Generate with Ant** (or open **Ant** and press **Generate listing**).",
+      "Check the result on **General** and each marketplace tab. Ask Ant for any change you want.",
     ],
   },
   {
@@ -90,17 +90,17 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
   },
   {
     id: "help-connect-chrome",
-    title: "Connect Chrome and the extension",
+    title: "Connect Chrome and Anteroom Bridge",
     steps: [
+      "Install **Anteroom Bridge** in desktop Google Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe).",
       "Go to Settings → Connections and press **Connect Chrome**. Your everyday Chrome opens.",
-      "First time only: copy the **Listing extension folder** path, open chrome://extensions, turn on Developer mode, click Load unpacked, press ⌘⇧G, paste the path, then Go and Open.",
-      "Sign in to the marketplaces you list on in that Chrome window.",
-      "Settings → Connections shows **Connected** when it works. If it says offline or outdated, press **Connect Chrome** again.",
+      "Sign in to Poshmark, Mercari, or Depop in that same Chrome profile. (eBay and Etsy connect directly in Settings → Connections without Chrome.)",
+      "Settings → Connections shows **Connected** when Anteroom Bridge is ready. If it says offline or outdated, press **Connect Chrome** again.",
     ],
     hostedSteps: [
-      "Install **Anteroom Bridge** in desktop Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe), then reload this page.",
-      "Open the **Account** menu in the top-right corner and choose **Connect Anteroom Extension**, then approve the prompt in Chrome.",
-      "Sign in to Poshmark, Mercari, or Depop in that same Chrome window. (eBay and Etsy connect directly in Settings → Connections without Chrome.)",
+      "Install **Anteroom Bridge** in desktop Google Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/pdpgcemeaaldpbncpaejkoebenjfdofe), then reload this page.",
+      "Open Settings → Connections (or the **Account** menu in the top-right corner) and choose **Connect Anteroom Bridge**, then approve the prompt in Chrome.",
+      "Sign in to Poshmark, Mercari, or Depop in that same Chrome profile. (eBay and Etsy connect directly in Settings → Connections without Chrome.)",
       "Keep an Anteroom tab open in Chrome whenever you want marketplace actions or automatic sale checks to run.",
     ],
   },

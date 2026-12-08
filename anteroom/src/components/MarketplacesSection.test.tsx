@@ -901,3 +901,39 @@ describe("a field check that is not running", () => {
     expect(idle).not.toContain("to fill");
   });
 });
+
+describe("onboarding connection awareness", () => {
+  it("marks disconnected direct and Chrome marketplaces as Not connected with connect actions in listChoice", () => {
+    const ebayDisconnected = listChoice("ebay", {
+      status: { tone: "idle", label: "Not listed" },
+      canAct: true,
+      listable: true,
+      retryIn: 0,
+      soldSomewhere: false,
+      check: { ready: true, gaps: [], missing: [] },
+      connection: { connected: false, actionLabel: "Connect eBay", targetId: "direct-ebay" },
+    });
+    expect(ebayDisconnected.label).toBe("Not connected");
+    expect(ebayDisconnected.selectable).toBe(false);
+    expect(ebayDisconnected.connectAction).toEqual({ label: "Connect eBay", targetId: "direct-ebay" });
+
+    const poshDisconnected = listChoice("poshmark", {
+      status: { tone: "idle", label: "Not listed" },
+      canAct: true,
+      listable: true,
+      retryIn: 0,
+      soldSomewhere: false,
+      check: { ready: true, gaps: [], missing: [] },
+      connection: { connected: false, actionLabel: "Connect Anteroom Bridge", targetId: "chrome-bridge" },
+    });
+    expect(poshDisconnected.label).toBe("Not connected");
+    expect(poshDisconnected.selectable).toBe(false);
+    expect(poshDisconnected.connectAction).toEqual({ label: "Connect Anteroom Bridge", targetId: "chrome-bridge" });
+  });
+
+  it("explains why List is disabled on an unsaved blank draft", () => {
+    const html = render({}, {}, { selected: "ebay", revisionId: null });
+    expect(html).toContain("Add a photo or title to save this draft first.");
+    expect(html).toContain('title="Add a photo or title to save this draft first"');
+  });
+});

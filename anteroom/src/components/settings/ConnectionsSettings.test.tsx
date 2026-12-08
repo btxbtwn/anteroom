@@ -30,10 +30,11 @@ beforeEach(() => {
 });
 
 describe("Connections settings", () => {
-  it("keeps cached sign-in unconfirmed while a retry is pending", () => {
+  it("shows neutral waiting status instead of a warning while sign-in is pending", () => {
     useMutation.mockReturnValue({ mutate: vi.fn(), isPending: true, error: null });
     const html = renderToStaticMarkup(<ConnectionsSettings />);
-    expect(html).toContain("Sign-in not confirmed");
+    expect(html).toContain("Waiting for sign-in in Chrome");
+    expect(html).not.toContain("Sign-in not confirmed");
     expect(html).not.toContain("Signed in as ada");
   });
   it("identifies a sale-check timeout separately from a saved sign-in", () => {
@@ -343,5 +344,116 @@ describe("Connections settings", () => {
       notice: { button: "Update Bridge", message: ["Old."], action: { label: "Open Chrome Web Store", href: "https://chromewebstore.google.com/x" } } }));
     expect(outdated).toContain("Update needed");
     expect(outdated).toContain("Update Bridge");
+  });
+
+  it("places Anteroom Bridge above browser marketplaces when disconnected and shows Reopen approval window while pending", () => {
+    const bridge = (change: Partial<ChromeBridge>): ChromeBridge => ({
+      connection: { ok: true, state: "disconnected", extensionVersion: "" },
+      notice: { button: "Connect Anteroom Bridge", message: ["Anteroom Bridge isn’t answering in this Chrome."] },
+      connected: false, pending: false, outdated: false, busy: false, connect: vi.fn(), disconnect: vi.fn(), ...change,
+    });
+    const html = renderToStaticMarkup(
+      <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted: true }}>
+        <ChromeBridgeContextProvider value={bridge({ pending: true })}>
+          <ConnectionsSettings />
+        </ChromeBridgeContextProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+    expect(html.indexOf('id="chrome-bridge"')).toBeGreaterThan(-1);
+    expect(html.indexOf('id="chrome-bridge"')).toBeLessThan(html.indexOf('id="chrome-poshmark"'));
+    expect(html).toContain("Reopen approval window");
+  });
+
+  it("gates Poshmark Cloud sign-in until Poshmark is signed in to Chrome first", () => {
+    const base = useQuery.getMockImplementation()!;
+    useQuery.mockImplementation((options: { queryKey: string[] }) => {
+      if (options.queryKey[0] === "cloud-sessions") {
+        return {
+          data: {
+            enabled: ["poshmark"],
+            sessions: { poshmark: { cloud_connected: false } },
+          },
+          isError: false,
+          dataUpdatedAt: 1,
+        };
+      }
+      return base(options);
+    });
+    const bridge: ChromeBridge = {
+      connection: { ok: true, state: "connected", extensionVersion: "0.3.1" },
+      notice: { button: "Chrome connected", message: ["Connected to desktop Chrome."] },
+      connected: true,
+      pending: false,
+      outdated: false,
+      busy: false,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const html = renderToStaticMarkup(
+      <WorkspaceRuntimeProvider value={{ ...desktopRuntime, hosted: true }}>
+        <ChromeBridgeContextProvider value={bridge}>
+          <ConnectionsSettings />
+        </ChromeBridgeContextProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+    expect(html).toContain("Sign in to Poshmark in Chrome first.");
+  });
+
+  it("shows a setup hint when eBay returns zero Business Policies and a reminder when Etsy defaults are partial", () => {
+    const base = useQuery.getMockImplementation()!;
+    useQuery.mockImplementation((options: { queryKey: string[] }) => {
+      if (options.queryKey[0] === "direct-connections") {
+        return {
+          data: {
+            accounts: {
+              ebay: { connected: true, label: "seller", connectedAt: 5 },
+              etsy: { connected: true, label: "shop", connectedAt: 5 },
+            },
+          },
+        };
+      }
+      if (options.queryKey[0] === "ebay-listing-profiles") {
+        return {
+          data: {
+            fulfillment: [],
+            payment: [],
+            return: [],
+            locations: [],
+          },
+        };
+      }
+      if (options.queryKey[0] === "ebay-listing-defaults") {
+        return {
+          data: {
+            fulfillment_policy_id: null,
+            payment_policy_id: null,
+            return_policy_id: null,
+            merchant_location_key: null,
+          },
+        };
+      }
+      if (options.queryKey[0] === "etsy-listing-profiles") {
+        return {
+          data: {
+            shipping: [{ id: "ship-1", title: "Standard" }],
+            processing: [{ id: "ready-1", title: "Ready to ship" }],
+            returns: [{ id: "ret-1", title: "No returns" }],
+          },
+        };
+      }
+      if (options.queryKey[0] === "etsy-listing-defaults") {
+        return {
+          data: {
+            shipping_profile_id: "ship-1",
+            readiness_state_id: null,
+            return_policy_id: null,
+          },
+        };
+      }
+      return base(options);
+    });
+    const html = renderToStaticMarkup(<ConnectionsSettings />);
+    expect(html).toContain("Set up eBay Business Policies (shipping, payment, and returns) in eBay Seller Hub before listing on eBay.");
+    expect(html).toContain("Choose all 3 defaults to save.");
   });
 });

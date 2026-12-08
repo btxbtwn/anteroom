@@ -40,7 +40,7 @@ import { RegenerateListingButton, useClearListing } from "./ClearListingButton";
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
 import { MarketplacesLayout, useReportFixTargets } from "./MarketplacesSection";
 import { confirmDialog } from "../ui/confirmDialog";
-import { useChatBusy } from "./chat/liveChatStore";
+import { queueChatGenerate, useChatBusy } from "./chat/liveChatStore";
 import { MenuItem } from "./ui/menu";
 import { ListingActionsMenu } from "./ListingReviewActions";
 import { FavoriteToggle } from "./favorites";
@@ -77,6 +77,7 @@ import {
 interface Props {
   convId: string;
   onAskChat?: (text: string) => void;
+  onOpenChat?: () => void;
   onCleared?: () => void;
   reviewTab: ListingReviewTab;
   onReviewTabChange: (tab: ListingReviewTab) => void;
@@ -161,6 +162,7 @@ function reloadFailureMessage(market: string, error: unknown): string {
 export function ListingEditor({
   convId,
   onAskChat,
+  onOpenChat,
   onCleared,
   reviewTab,
   onReviewTabChange,
@@ -204,6 +206,11 @@ export function ListingEditor({
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
   });
   const { data: conversation } = conversationQuery;
+  const { data: photos } = useQuery({
+    queryKey: ["photos", convId],
+    queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
+  });
+  const hasPhotos = Boolean(photos?.length);
   // A failed read must not look like an empty listing: blank labels, notes and
   // photos read as lost data, and a label added there would replace the saved ones.
   // Fields stay editable while the first read is only slow.
@@ -329,7 +336,26 @@ export function ListingEditor({
               onChange={edits.save}
               inventoryLabels={<ItemDetails convId={convId} part="labels" garmentHint={garmentHint} manualCost={listing.cost} />}
             />,
-            railActions: runtime.features.has("generation") ? <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} /> : undefined,
+            railActions: runtime.features.has("generation") ? (
+              !data?.current_revision_id ? (
+                <Button
+                  type="button"
+                  variant={hasPhotos ? "default" : "outline"}
+                  size="sm"
+                  disabled={!hasPhotos || generating}
+                  title={hasPhotos ? "Let Ant draft this listing from your photos" : "Add product photos first so Ant can draft your listing"}
+                  onClick={() => {
+                    queueChatGenerate(convId);
+                    onOpenChat?.();
+                  }}
+                >
+                  <SparklesIcon />
+                  {generating ? "Generating…" : "Generate with Ant"}
+                </Button>
+              ) : (
+                <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} />
+              )
+            ) : undefined,
             railFavorite: conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined,
             railMenuItems: <MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
               {clearing.isPending ? "Clearing…" : "Clear listing"}

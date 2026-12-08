@@ -7,7 +7,7 @@ Anteroom
    Anteroom is signed with a Developer ID and notarized by Apple, so it opens
    like any other app. macOS asks once to confirm you want to open an app
    downloaded from the internet.
-3. In Settings → AI, sign in with ChatGPT or Claude, or paste an API key.
+3. In Settings → Providers, sign in with ChatGPT or Claude, or paste an API key.
 4. In Settings → Connections, connect eBay or Etsy directly.
 5. Optional (for Poshmark, Mercari, and Depop): install Anteroom Bridge from the
    Chrome Web Store:

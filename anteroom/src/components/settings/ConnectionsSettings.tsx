@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { BUSY_POLL_MS, EXTENSION_STATUS_POLL_MS, IDLE_POLL_MS, pollMs } from "../../api/polling";
+import { isUnsupportedBridgeBrowser } from "../../cloud/chromeNotice";
+import { HOSTED_ORIGIN, useMacApp } from "../../lib/macApp";
 import { extensionConnection } from "../ExtensionStatus";
 import { StatusDot } from "../StatusDot";
 import { CheckIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
@@ -58,7 +60,7 @@ const DIRECT_MARKETPLACES: { id: DirectMarketplace; name: string; what: string }
   {
     id: "ebay",
     name: "eBay",
-    what: "Connect eBay for sale alerts. Send offers to interested buyers from Automations → eBay offers.",
+    what: "List directly on eBay, get sale alerts, and send offers to interested buyers from Automations → eBay offers.",
   },
   {
     id: "etsy",
@@ -127,11 +129,30 @@ export function DirectConnectionRow({
   const { hosted } = useWorkspaceRuntime();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["direct-connections"] });
   const connect = useMutation({
-    mutationFn: () => api.directConnections.connect(marketplace.id),
-    // The Mac opens the page itself. On the web, this browser does.
-    onSuccess: (result) => { if (hosted) window.open(result.authorizeUrl, "_blank", "noopener,noreferrer"); },
+    mutationFn: async (popup?: Window | null) => {
+      try {
+        const result = await api.directConnections.connect(marketplace.id);
+        // The Mac opens the page itself. On the web, navigate the synchronously opened tab (avoids popup blockers).
+        if (hosted) {
+          if (popup && !popup.closed) {
+            try { popup.opener = null; } catch { /* ignore cross-origin restriction */ }
+            popup.location.href = result.authorizeUrl;
+          } else {
+            window.open(result.authorizeUrl, "_blank", "noopener,noreferrer");
+          }
+        }
+        return result;
+      } catch (err) {
+        if (popup && !popup.closed) popup.close();
+        throw err;
+      }
+    },
     onSettled: refresh,
   });
+  const startConnect = () => {
+    const popup = hosted && typeof window !== "undefined" ? window.open("", "_blank") : null;
+    connect.mutate(popup);
+  };
   const cancel = useMutation({ mutationFn: () => api.directConnections.cancel(marketplace.id), onSettled: refresh });
   const disconnect = useMutation({ mutationFn: () => api.directConnections.disconnect(marketplace.id), onSettled: refresh });
   const state = directAccountState(account);
@@ -156,7 +177,7 @@ export function DirectConnectionRow({
       Cancel
     </Button>
   ) : (
-    <Button size="xs" variant="outline" disabled={busy} onClick={() => connect.mutate()}>
+    <Button size="xs" variant="outline" disabled={busy} onClick={startConnect}>
       {connect.isPending ? <Spinner /> : null}
       Connect
     </Button>
@@ -199,7 +220,7 @@ export function DirectConnectionRow({
       {error && !account?.pending ? <SettingsNote tone="error">{error}</SettingsNote> : null}
       {marketplace.id === "etsy" && account?.connected ? <EtsyListingDefaults /> : null}
       {marketplace.id === "ebay" && account?.connected ? (
-        <EbayListingDefaults reconnecting={connect.isPending} onReconnect={() => connect.mutate()} />
+        <EbayListingDefaults reconnecting={connect.isPending} onReconnect={startConnect} />
       ) : null}
     </SettingsRow>
   );
@@ -230,6 +251,8 @@ function EtsyListingDefaults() {
     });
   };
   const disabled = !profiles.data || save.isPending;
+  const chosenCount = Number(Boolean(shipping)) + Number(Boolean(processing)) + Number(Boolean(returns));
+  const incompleteChoice = chosenCount > 0 && chosenCount < 3;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -251,6 +274,7 @@ function EtsyListingDefaults() {
         {save.isPending ? <Spinner /> : null}
       </div>
       {profiles.error || save.error ? <SettingsNote tone="error">{(save.error || profiles.error)?.message}</SettingsNote>
+        : incompleteChoice ? <SettingsNote role="status">Choose all 3 defaults to save.</SettingsNote>
         : <SettingsNote>New Etsy listings use these profiles, with the package weight and size from each listing.</SettingsNote>}
     </div>
   );
@@ -263,7 +287,7 @@ const EBAY_DEFAULTS = [
   ["locations", "merchant_location_key", "eBay ships-from location"],
 ] as const;
 
-/** Shown only when the account has more than one policy or location. One is used automatically. */
+/** Shown when the account has more than one policy/location to choose from, or is missing required eBay policies. */
 function EbayListingDefaults({ reconnecting, onReconnect }: { reconnecting: boolean; onReconnect: () => void }) {
   const queryClient = useQueryClient();
   const profiles = useQuery({ queryKey: ["ebay-listing-profiles"], queryFn: () => api.ebay.listingProfiles(), staleTime: 60_000, retry: false });
@@ -273,7 +297,15 @@ function EbayListingDefaults({ reconnecting, onReconnect }: { reconnecting: bool
     onSuccess: (data) => queryClient.setQueryData(["ebay-listing-defaults"], data),
   });
   const several = EBAY_DEFAULTS.filter(([kind]) => (profiles.data?.[kind].length ?? 0) > 1);
-  if (!profiles.error && several.length === 0) return null;
+  const missingPolicies = Boolean(
+    profiles.data && (
+      (profiles.data.fulfillment?.length ?? 0) === 0
+      || (profiles.data.payment?.length ?? 0) === 0
+      || (profiles.data.return?.length ?? 0) === 0
+    ),
+  );
+  const missingLocations = Boolean(profiles.data && (profiles.data.locations?.length ?? 0) === 0);
+  if (!profiles.error && several.length === 0 && !missingPolicies && !missingLocations) return null;
   const current = (key: (typeof EBAY_DEFAULTS)[number][1]) => defaults.data?.[key] ?? "";
   const choose = (key: (typeof EBAY_DEFAULTS)[number][1], value: string) => {
     if (!value) return;
@@ -286,16 +318,18 @@ function EbayListingDefaults({ reconnecting, onReconnect }: { reconnecting: bool
   };
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        {several.map(([kind, key, label]) => (
-          <Select key={key} value={current(key) || null} onValueChange={(value) => choose(key, value || "")} disabled={save.isPending}
-            items={profiles.data?.[kind].map((option) => ({ value: option.id, label: option.title }))}>
-            <SelectTrigger size="compact" className="w-52" aria-label={label}><SelectValue placeholder={label} /></SelectTrigger>
-            <SelectPopup>{profiles.data?.[kind].map((option) => <SelectItem key={option.id} value={option.id}>{option.title}</SelectItem>)}</SelectPopup>
-          </Select>
-        ))}
-        {save.isPending ? <Spinner /> : null}
-      </div>
+      {several.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {several.map(([kind, key, label]) => (
+            <Select key={key} value={current(key) || null} onValueChange={(value) => choose(key, value || "")} disabled={save.isPending}
+              items={profiles.data?.[kind].map((option) => ({ value: option.id, label: option.title }))}>
+              <SelectTrigger size="compact" className="w-52" aria-label={label}><SelectValue placeholder={label} /></SelectTrigger>
+              <SelectPopup>{profiles.data?.[kind].map((option) => <SelectItem key={option.id} value={option.id}>{option.title}</SelectItem>)}</SelectPopup>
+            </Select>
+          ))}
+          {save.isPending ? <Spinner /> : null}
+        </div>
+      ) : null}
       {profiles.error && !save.error ? (
         <div className="flex flex-wrap items-center gap-2">
           <SettingsNote tone="error">{profiles.error.message}</SettingsNote>
@@ -305,7 +339,15 @@ function EbayListingDefaults({ reconnecting, onReconnect }: { reconnecting: bool
           </Button>
         </div>
       ) : save.error ? <SettingsNote tone="error">{save.error.message}</SettingsNote>
-        : several.length > 0 ? <SettingsNote>New eBay listings use the policy and location you choose here.</SettingsNote> : null}
+        : missingPolicies ? (
+          <SettingsNote>
+            Set up eBay Business Policies (shipping, payment, and returns) in eBay Seller Hub before listing on eBay.
+          </SettingsNote>
+        ) : missingLocations ? (
+          <SettingsNote>
+            Add your Ships from ZIP in Settings → Listings so eBay knows where items ship from.
+          </SettingsNote>
+        ) : several.length > 0 ? <SettingsNote>New eBay listings use the policy and location you choose here.</SettingsNote> : null}
     </div>
   );
 }
@@ -357,35 +399,68 @@ function ChromeSessionRow({
     ? "Keep your sign-in in your browser. Leave Chrome open for listing actions and sales checks."
     : CHROME_SESSION_DETAILS[marketplace];
   const label = hosted || (session?.state !== "signed_in" && session?.state !== "expired") ? "Sign in" : "Sign in again";
+  const [failedReconnect, setFailedReconnect] = useState(false);
   const connect = useMutation({
     mutationFn: async () => {
       const result = await api.marketplaceSessions.connect(marketplace);
       if (!result.ok) throw new Error(result.error || "Chrome could not confirm the sign-in. Try again.");
       return result;
     },
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] }); },
+    onSuccess: (result) => {
+      if (result.signed_in) setFailedReconnect(false);
+      void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
+    },
+    onError: () => {
+      setFailedReconnect(true);
+    },
   });
-  const waiting = connect.data && !connect.data.signed_in;
-  const state = connect.isPending || connect.error || waiting
+  const waiting = Boolean(connect.data && !connect.data.signed_in);
+  useEffect(() => {
+    if (!waiting) return;
+    if (session?.state === "signed_in") {
+      connect.reset();
+      return;
+    }
+    const recheck = () => {
+      void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
+    };
+    window.addEventListener("focus", recheck);
+    return () => window.removeEventListener("focus", recheck);
+  }, [waiting, session?.state, connect, queryClient]);
+  const state = connect.error || (failedReconnect && connect.isPending)
     ? { tone: "warning" as const, label: "Sign-in not confirmed" }
-    : checking
-      ? { tone: "muted" as const, label: "Checking Chrome…" }
-      : chromeSessionPresentation(session, chromeReady, undefined, unavailable);
+    : connect.isPending || waiting
+      ? { tone: "muted" as const, label: "Waiting for sign-in in Chrome" }
+      : checking
+        ? { tone: "muted" as const, label: "Checking Chrome…" }
+        : chromeSessionPresentation(session, chromeReady, undefined, unavailable);
   const effectiveSignedIn = cloudConnected || (chromeReady && session?.state === "signed_in");
   const salesBlocked = effectiveSignedIn ? null : !chromeReady && !cloud ? "Connect Chrome to detect sales" : "Sign in to detect sales";
   const signIn = (
-    <Button size="xs" variant="outline" className={hosted ? "pointer-coarse:h-11" : undefined}
-      disabled={!chromeReady || connect.isPending}
-      aria-label={hosted ? `Sign in to ${name} in Chrome` : undefined}
-      aria-describedby={hosted ? helpId : undefined} onClick={() => connect.mutate()}>
-      {connect.isPending ? <Spinner /> : null}
-      {label}
-    </Button>
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Button size="xs" variant="outline" className={hosted ? "pointer-coarse:h-11" : undefined}
+        disabled={!chromeReady || connect.isPending}
+        aria-label={hosted ? `Sign in to ${name} in Chrome` : undefined}
+        aria-describedby={hosted ? helpId : undefined} onClick={() => connect.mutate()}>
+        {connect.isPending ? <Spinner /> : null}
+        {label}
+      </Button>
+      {waiting ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          className={hosted ? "pointer-coarse:h-11" : undefined}
+          onClick={() => void queryClient.refetchQueries({ queryKey: ["marketplace-sessions"] })}
+        >
+          Check sign-in
+        </Button>
+      ) : null}
+    </span>
   );
   const chromeFeedback = connect.error
     ? <SettingsNote tone="error">{connect.error.message}</SettingsNote>
     : waiting
-      ? <SettingsNote role="status">Finish signing in in Chrome, then choose {label}.</SettingsNote>
+      ? <SettingsNote role="status">Finish signing in in Chrome, then return here or choose Check sign-in.</SettingsNote>
       : null;
 
   return (
@@ -429,23 +504,58 @@ function awaitingCloudSignIn(pending: CloudSignInPending | undefined, session: M
 }
 
 function CloudSignIn({
-  session, statusError, checkedAt, pending, setPending,
+  session, statusError, checkedAt, pending, setPending, chromeReady, chromeSignedIn,
 }: {
   session?: MarketplaceCloudStatus;
   statusError: boolean;
   checkedAt: number;
   pending?: CloudSignInPending;
   setPending: (pending?: CloudSignInPending) => void;
+  chromeReady?: boolean;
+  chromeSignedIn?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { account } = useWorkspaceRuntime();
   const marketplace = "poshmark";
   const name = EXTENSION_SESSION_NAMES[marketplace];
   const helpId = `${marketplace}-cloud-sign-in-help`;
+  const [settledError, setSettledError] = useState<string | null>(null);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: CLOUD_SESSIONS_KEY });
     void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
   };
+  useEffect(() => {
+    if (!pending) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        source?: unknown;
+        version?: unknown;
+        event?: unknown;
+        marketplace?: unknown;
+        ok?: unknown;
+        cancelled?: unknown;
+        error?: unknown;
+      } | null;
+      if (
+        event.source !== window
+        || event.origin !== HOSTED_ORIGIN
+        || data?.source !== "anteroom-extension"
+        || data.version !== 1
+        || data.event !== "cloud_session_settled"
+        || data.marketplace !== marketplace
+      ) return;
+      setPending();
+      if (data.ok !== true && !data.cancelled && typeof data.error === "string") {
+        setSettledError(data.error);
+      } else {
+        setSettledError(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: CLOUD_SESSIONS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [pending, setPending, queryClient]);
   const acceptStatus = async (result: MarketplaceCloudResult) => {
     const confirmed = result.session;
     if (confirmed) {
@@ -459,6 +569,7 @@ function CloudSignIn({
   };
   const signIn = useMutation({
     mutationFn: async () => {
+      setSettledError(null);
       if (!account) throw new Error("Sign in to Anteroom first.");
       const { token, seller_region } = await api.cloudSessions.connectToken(marketplace);
       const { cloudExtension } = await import("../../api/cloudExtension");
@@ -478,6 +589,7 @@ function CloudSignIn({
     onError: refresh,
   });
   const waiting = awaitingCloudSignIn(pending, session);
+  const needsChromeFirst = !session?.cloud_connected && chromeSignedIn === false;
   const testUnconfirmed = Boolean(verify.error || (verify.data && !verify.data.ok));
   let state: ReturnType<typeof chromeSessionPresentation>;
   if (statusError) state = { tone: "muted", label: "Could not check Cloud" };
@@ -490,7 +602,7 @@ function CloudSignIn({
     expiring: session.expiring,
   }, true);
   const busy = signIn.isPending || verify.isPending || disconnect.isPending;
-  const error = signIn.error?.message || verify.error?.message || verify.data?.error
+  const error = settledError || signIn.error?.message || verify.error?.message || verify.data?.error
     || disconnect.error?.message || disconnect.data?.error || session?.last_error;
   const verified = verify.data?.ok && session?.cloud_connected && !statusError
     && verify.data.session?.connected_at === session.connected_at;
@@ -506,11 +618,16 @@ function CloudSignIn({
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button size="xs" variant="outline" className="pointer-coarse:h-11"
-          disabled={busy} aria-label={`Sign in to ${name} in Cloud`} aria-describedby={helpId}
-          onClick={() => { verify.reset(); disconnect.reset(); signIn.mutate(); }}>
+          disabled={busy || needsChromeFirst} aria-label={`Sign in to ${name} in Cloud`} aria-describedby={helpId}
+          onClick={() => { setSettledError(null); verify.reset(); disconnect.reset(); signIn.mutate(); }}>
           {signIn.isPending || waiting ? <Spinner /> : null}
           Sign in
         </Button>
+        {waiting ? (
+          <Button size="xs" variant="ghost" className="pointer-coarse:h-11" onClick={() => setPending()}>
+            Cancel
+          </Button>
+        ) : null}
         {session?.cloud_connected ? (
           <Button size="xs" variant="ghost" className="pointer-coarse:h-11"
             disabled={busy} aria-label={`Test ${name} cloud connection`}
@@ -531,6 +648,13 @@ function CloudSignIn({
           </Button>
         ) : null}
       </div>
+      {needsChromeFirst ? (
+        <SettingsNote>
+          {chromeReady
+            ? `Sign in to ${name} in Chrome first.`
+            : `Connect Anteroom Bridge and sign in to ${name} in Chrome first.`}
+        </SettingsNote>
+      ) : null}
       {waiting ? <SettingsNote role="status">Confirm the cloud sign-in in the Anteroom Bridge popup.</SettingsNote> : null}
       {verify.isPending ? <SettingsNote role="status">Testing connection…</SettingsNote> : null}
       {verified ? <SettingsNote role="status">Cloud sign-in verified.</SettingsNote> : null}
@@ -577,8 +701,15 @@ function HostedChromeSessions({ salesSwitch, checks, onOpenImport }: {
             salesSwitch={salesSwitch?.(marketplace, EXTENSION_SESSION_NAMES[marketplace])} checkError={checks?.[marketplace]} hosted
             cloudConnected={cloudSession?.cloud_connected} onOpenImport={onOpenImport}
             cloud={cloudEnabled ? (
-              <CloudSignIn session={cloudSession} statusError={cloud.isError}
-                checkedAt={cloud.dataUpdatedAt} pending={pending} setPending={setPending} />
+              <CloudSignIn
+                session={cloudSession}
+                statusError={cloud.isError}
+                checkedAt={cloud.dataUpdatedAt}
+                pending={pending}
+                setPending={setPending}
+                chromeReady={chromeReady}
+                chromeSignedIn={chromeReady && chromeSession?.state === "signed_in"}
+              />
             ) : null} />
         );
       })}
@@ -634,10 +765,65 @@ function RecoverOrders({ accounts }: { accounts: Partial<Record<DirectMarketplac
   );
 }
 
+function HostedChromeBridgeBlock() {
+  const bridge = useChromeBridge();
+  const mac = useMacApp();
+  if (bridge) {
+    return (
+      <SettingsSection id="connections" title="Anteroom Bridge">
+        <ChromeBridgeRow />
+      </SettingsSection>
+    );
+  }
+  if (mac) {
+    return (
+      <SettingsSection id="connections" title="Anteroom Bridge">
+        <SettingsRow
+          title="Chrome required for browser marketplaces"
+          description="This Mac app window can’t run Chrome extensions. Open myanteroom.com in desktop Google Chrome (or switch to Account › This Mac’s Listings) to connect Poshmark, Mercari, and Depop."
+        />
+      </SettingsSection>
+    );
+  }
+  return null;
+}
+
+function DesktopChromeBridgeBlock() {
+  const [connectMessage, setConnectMessage] = useState<string | null>(null);
+  return (
+    <SettingsSection id="connections" title="Anteroom Bridge">
+      <ExtensionConnectionRow />
+      <SettingsRow
+        title="Chrome"
+        description="Needed only for Poshmark, Mercari and Depop: install Anteroom Bridge, then connect Chrome."
+        control={
+          <span className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}
+            >
+              <ExternalLinkIcon />
+              Chrome Web Store
+            </Button>
+            <ConnectChromeButton
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+              onStatusMessage={setConnectMessage}
+            />
+          </span>
+        }
+      >
+        {connectMessage ? <SettingsNote tone="warning">{connectMessage}</SettingsNote> : null}
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
 function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
   const queryClient = useQueryClient();
   // Chrome sign-ins and sale checks use the seller's connected browser on the web.
   const { hosted, features } = useWorkspaceRuntime();
+  const bridge = useChromeBridge();
   const sessionWorkflows = !hosted || features.has("marketplace_sessions");
   const extension = useQuery({
     queryKey: ["extension-status"],
@@ -760,6 +946,7 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
     </SettingsRow>
   );
   if (hosted) {
+    const showBridgeAbove = bridge ? !bridge.connected : false;
     return (
       <>
         <SettingsSection id="accounts" title="Accounts">
@@ -768,9 +955,20 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
               salesSwitch={sessionWorkflows ? salesSwitch(marketplace.id, marketplace.name) : undefined} checkError={detection.data?.checks?.[marketplace.id]}
               onOpenImport={onOpenImport} />
           ))}
-          <HostedChromeSessions salesSwitch={sessionWorkflows ? salesSwitch : undefined} checks={detection.data?.checks}
-            onOpenImport={sessionWorkflows ? onOpenImport : undefined} />
+          {!showBridgeAbove ? (
+            <HostedChromeSessions salesSwitch={sessionWorkflows ? salesSwitch : undefined} checks={detection.data?.checks}
+              onOpenImport={sessionWorkflows ? onOpenImport : undefined} />
+          ) : null}
         </SettingsSection>
+        {showBridgeAbove ? (
+          <>
+            <HostedChromeBridgeBlock />
+            <SettingsSection title="Browser marketplaces">
+              <HostedChromeSessions salesSwitch={sessionWorkflows ? salesSwitch : undefined} checks={detection.data?.checks}
+                onOpenImport={sessionWorkflows ? onOpenImport : undefined} />
+            </SettingsSection>
+          </>
+        ) : null}
         {sessionWorkflows || recoverable ? (
           <SettingsSection id="after-sale" title="After a sale">
             {sessionWorkflows ? <>
@@ -785,9 +983,32 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
           </SettingsSection>
         ) : null}
         {sessionWorkflows ? <SaleDetectionTracker /> : null}
+        {!showBridgeAbove ? <HostedChromeBridgeBlock /> : null}
       </>
     );
   }
+  const showDesktopBridgeAbove = !chromeReady;
+  const chromeRows = (
+    <>
+      {CHROME_MARKET_ORDER.map((marketplace) => (
+        <ChromeSessionRow
+          key={marketplace}
+          marketplace={marketplace}
+          chromeReady={chromeReady}
+          session={chromeSessions.data?.sessions[marketplace]}
+          checking={chromeReady && chromeSessions.isPending}
+          unavailable={chromeSessions.error?.message}
+          salesSwitch={salesSwitch(marketplace, EXTENSION_SESSION_NAMES[marketplace])}
+          checkError={detection.data?.checks?.[marketplace]}
+          onOpenImport={onOpenImport}
+        />
+      ))}
+      <SettingsRow
+        title="Where the sign-in lives"
+        description="Poshmark, Mercari and Depop sign-ins stay in Chrome, and Anteroom asks you to sign in again when one expires."
+      />
+    </>
+  );
   return (
     <>
       <SettingsSection id="accounts" title="Accounts">
@@ -801,24 +1022,16 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
             onOpenImport={onOpenImport}
           />
         ))}
-        {CHROME_MARKET_ORDER.map((marketplace) => (
-          <ChromeSessionRow
-            key={marketplace}
-            marketplace={marketplace}
-            chromeReady={chromeReady}
-            session={chromeSessions.data?.sessions[marketplace]}
-            checking={chromeReady && chromeSessions.isPending}
-            unavailable={chromeSessions.error?.message}
-            salesSwitch={salesSwitch(marketplace, EXTENSION_SESSION_NAMES[marketplace])}
-            checkError={detection.data?.checks?.[marketplace]}
-            onOpenImport={onOpenImport}
-          />
-        ))}
-        <SettingsRow
-          title="Where the sign-in lives"
-          description="Poshmark, Mercari and Depop sign-ins stay in Chrome, and Anteroom asks you to sign in again when one expires."
-        />
+        {!showDesktopBridgeAbove ? chromeRows : null}
       </SettingsSection>
+      {showDesktopBridgeAbove ? (
+        <>
+          <DesktopChromeBridgeBlock />
+          <SettingsSection title="Browser marketplaces">
+            {chromeRows}
+          </SettingsSection>
+        </>
+      ) : null}
       <SettingsSection id="after-sale" title="After a sale">
         <SettingsRow
           id="sale-detection"
@@ -843,6 +1056,7 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
         <RecoverOrders accounts={accounts} />
       </SettingsSection>
       <SaleDetectionTracker />
+      {!showDesktopBridgeAbove ? <DesktopChromeBridgeBlock /> : null}
     </>
   );
 }
@@ -852,16 +1066,18 @@ function ChromeBridgeRow() {
   const bridge = useChromeBridge();
   if (!bridge) return null;
   const { connection, notice, connected, pending, outdated, busy } = bridge;
+  const unsupportedBrowser = !connected && isUnsupportedBridgeBrowser();
   const state = connection === null ? { tone: "muted" as const, label: "Checking Chrome…" }
     : outdated ? { tone: "warning" as const, label: "Update needed" }
     : connected ? { tone: "success" as const, label: connection.extensionVersion ? `Connected · ${connection.extensionVersion}` : "Connected" }
     : pending ? { tone: "warning" as const, label: "Waiting for approval in Chrome" }
+    : unsupportedBrowser ? { tone: "muted" as const, label: "Desktop Chrome required" }
     : { tone: "muted" as const, label: "Not connected" };
   return (
     <SettingsRow
       id="chrome-bridge"
       title="Anteroom Bridge"
-      description={notice.message.join(" ")}
+      description={notice?.message.join(" ") ?? (connected ? "Connected to desktop Chrome for Poshmark, Mercari, and Depop." : undefined)}
       status={
         <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <StatusDot tone={state.tone} />
@@ -870,7 +1086,7 @@ function ChromeBridgeRow() {
       }
       control={
         <span className="flex flex-wrap items-center justify-end gap-2">
-          {outdated && notice.action ? (
+          {outdated && notice?.action ? (
             <Button size="xs" variant="outline" className="pointer-coarse:h-11"
               render={<a href={notice.action.href} target="_blank" rel="noopener noreferrer" />}>
               <ExternalLinkIcon />
@@ -882,16 +1098,21 @@ function ChromeBridgeRow() {
               {busy ? <Spinner /> : null}
               Disconnect
             </Button>
-          ) : (
+          ) : pending ? (
+            <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={busy} onClick={() => void bridge.connect()}>
+              {busy ? <Spinner /> : null}
+              Reopen approval window
+            </Button>
+          ) : unsupportedBrowser ? null : (
             <>
               <Button size="xs" variant="outline" className="pointer-coarse:h-11"
                 render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}>
                 <ExternalLinkIcon />
                 Chrome Web Store
               </Button>
-              <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={busy || pending} onClick={() => void bridge.connect()}>
-                {busy && !pending ? <Spinner /> : null}
-                {pending ? "Approve in Chrome…" : busy ? "Connecting…" : "Connect"}
+              <Button size="xs" variant="outline" className="pointer-coarse:h-11" disabled={busy} onClick={() => void bridge.connect()}>
+                {busy ? <Spinner /> : null}
+                {busy ? "Connecting…" : "Connect"}
               </Button>
             </>
           )}
@@ -903,42 +1124,12 @@ function ChromeBridgeRow() {
 
 export function ConnectionsSettings({ onOpenImport }: { onOpenImport?: OpenImport }) {
   const { hosted } = useWorkspaceRuntime();
-  const bridge = useChromeBridge();
   if (hosted) {
-    return (
-      <>
-        <MarketplaceSection onOpenImport={onOpenImport} />
-        {bridge ? (
-          <SettingsSection id="connections" title="Chrome">
-            <ChromeBridgeRow />
-          </SettingsSection>
-        ) : null}
-      </>
-    );
+    return <MarketplaceSection onOpenImport={onOpenImport} />;
   }
   return (
     <>
       <MarketplaceSection onOpenImport={onOpenImport} />
-      <SettingsSection id="connections" title="Chrome">
-        <ExtensionConnectionRow />
-        <SettingsRow
-          title="Chrome"
-          description="Needed only for Poshmark, Mercari and Depop: install Anteroom Bridge, then connect Chrome."
-          control={
-            <span className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                size="xs"
-                variant="outline"
-                render={<a href={CHROME_WEB_STORE_URL} target="_blank" rel="noopener noreferrer" />}
-              >
-                <ExternalLinkIcon />
-                Chrome Web Store
-              </Button>
-              <ConnectChromeButton className={buttonVariants({ size: "xs", variant: "outline" })} />
-            </span>
-          }
-        />
-      </SettingsSection>
       <details id="advanced" className="group space-y-2.5">
         <summary className="flex min-h-7 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-2 rounded-md px-3 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />

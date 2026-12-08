@@ -40,6 +40,8 @@ interface Props {
   convId: string;
   queuedMessage?: string | null;
   onQueuedMessageConsumed?: () => void;
+  /** Opens Settings → Providers when a missing AI provider blocks generation. */
+  onOpenProviders?: () => void;
   /** What the chat is doing, for a minimized chat's pill. Reported once messages load. */
   onStatusChange?: (status: ListingChatStatus) => void;
 }
@@ -51,7 +53,7 @@ function messageRowPadding(m: Message): string {
 
 const preparingDrafts = new Set<string>();
 
-export function ChatPanel({ convId, queuedMessage, onQueuedMessageConsumed, onStatusChange }: Props) {
+export function ChatPanel({ convId, queuedMessage, onQueuedMessageConsumed, onOpenProviders, onStatusChange }: Props) {
   const queryClient = useQueryClient();
   const runtime = useWorkspaceRuntime();
   const uploadingPhotos = usePhotosUploading(convId);
@@ -589,6 +591,7 @@ export function ChatPanel({ convId, queuedMessage, onQueuedMessageConsumed, onSt
             canRetry={canRetry}
             onCancelDiscovery={handleCancelDiscovery}
             onRetry={handleRetry}
+            onOpenProviders={!runtime.features.has("managed_ai") ? onOpenProviders : undefined}
           />
         ) : null}
 

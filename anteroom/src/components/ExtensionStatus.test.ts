@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { extensionConnection } from "./ExtensionStatus";
 
 describe("extensionConnection", () => {
-  it("says Chrome is connected when the extension matches this build", () => {
+  it("says Chrome is connected when Anteroom Bridge matches this build", () => {
     expect(extensionConnection({ connected: true, up_to_date: true })).toEqual({
       label: "Connected",
       tone: "success",
-      detail: "Chrome is running this build's listing extension.",
+      detail: "Chrome is running Anteroom Bridge.",
     });
   });
 
@@ -42,7 +42,7 @@ describe("extensionConnection", () => {
     expect(view.detail).toContain("0.2.39");
   });
 
-  it("names the versions when Chrome's extension cannot list", () => {
+  it("names the versions and points to Chrome Web Store when Chrome's Bridge cannot list", () => {
     const view = extensionConnection({
       connected: true,
       up_to_date: false,
@@ -54,5 +54,7 @@ describe("extensionConnection", () => {
     expect(view.tone).toBe("warning");
     expect(view.detail).toContain("0.1.297");
     expect(view.detail).toContain("0.1.292");
+    expect(view.detail).toContain("Chrome Web Store");
+    expect(view.detail).not.toContain("Load unpacked");
   });
 });

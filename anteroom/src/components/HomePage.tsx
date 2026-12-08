@@ -15,6 +15,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { api } from "../api/client";
+import { useChromeBridge } from "../app/chromeBridge";
+import { useWorkspaceRuntime } from "../app/runtime";
+import { dismissGettingStarted, useGettingStartedState } from "../onboarding";
+import { GettingStartedCardView } from "./SetupChecklist";
 import {
   applyGoalHomeSnapshot,
   browserTimeZone,
@@ -130,11 +134,47 @@ function priorityBadgeVariant(priority: AttentionItem["priority"]): "error" | "w
   return "outline";
 }
 
-export interface HomePageProps {
-  onNavigateAttention: (target: AttentionTarget) => void;
+export interface HomeOnboardingProps {
+  providerConfigured: boolean;
+  extensionConnected: boolean;
+  inventoryCount?: number;
+  creating?: boolean;
+  onOpenProviders: () => void;
+  onOpenConnections: (targetId?: string) => void;
+  onCreateListing: () => void;
+  onImportListings: () => void;
+  onStartGuide?: () => void;
 }
 
-export function HomePage({ onNavigateAttention }: HomePageProps) {
+export interface HomePageProps {
+  onNavigateAttention: (target: AttentionTarget) => void;
+  onboarding?: HomeOnboardingProps;
+}
+
+export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
+  const runtime = useWorkspaceRuntime();
+  const bridge = useChromeBridge();
+  const { dismissed: checklistDismissed, reopened: checklistReopened } = useGettingStartedState();
+  const checkOnboarding = Boolean(onboarding) && (!checklistDismissed || checklistReopened);
+  const directConnections = useQuery({
+    queryKey: ["direct-connections"],
+    queryFn: api.directConnections.status,
+    staleTime: 30_000,
+    retry: false,
+    enabled: checkOnboarding,
+  });
+  const sessionsEnabled = checkOnboarding && (
+    runtime.hosted
+      ? runtime.features.has("marketplace_sessions")
+      : Boolean(onboarding?.extensionConnected)
+  );
+  const marketplaceSessions = useQuery({
+    queryKey: ["marketplace-sessions"],
+    queryFn: api.marketplaceSessions.status,
+    staleTime: 60_000,
+    retry: false,
+    enabled: sessionsEnabled,
+  });
   const timezone = useMemo(() => browserTimeZone(), []);
   const queryClient = useQueryClient();
   const queryDef = useMemo(() => homeQuery(timezone), [timezone]);
@@ -388,6 +428,27 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
     ? `${today.shares_sent.toLocaleString()} ${today.shares_sent === 1 ? "share" : "shares"} · ${today.offers_sent.toLocaleString()} ${today.offers_sent === 1 ? "offer" : "offers"}`
     : undefined;
 
+  const managedAI = runtime.features.has("managed_ai");
+  const ebayConnected = Boolean(directConnections.data?.accounts?.ebay?.connected);
+  const etsyConnected = Boolean(directConnections.data?.accounts?.etsy?.connected);
+  const bridgeConnected = runtime.hosted ? Boolean(bridge?.connected) : Boolean(onboarding?.extensionConnected);
+  const chromeMarketplaceConnected = Object.values(marketplaceSessions.data?.sessions ?? {}).some(
+    (session) => session?.state === "signed_in" || session?.cloud_connected,
+  );
+  const inventoryCount = onboarding?.inventoryCount;
+  const aiReady = managedAI || Boolean(onboarding?.providerConfigured);
+  const onboardingLoading = inventoryCount === undefined
+    || directConnections.isPending
+    || (sessionsEnabled && marketplaceSessions.isPending);
+  const hasInventory = (inventoryCount ?? 0) > 0;
+  // Treat sellers who already have AI ready and existing inventory as onboarded
+  // unless they explicitly reopen the checklist, so Chrome-only sellers are not
+  // nudged whenever Chrome happens to be closed or when opening on a phone.
+  const setupComplete = aiReady && hasInventory;
+  const showGettingStarted = Boolean(onboarding)
+    && !checklistDismissed
+    && (checklistReopened || (!onboardingLoading && !setupComplete));
+
   return (
     <WorkspacePage width="expanded">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -400,6 +461,26 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
       </header>
 
       {error ? <PageError message={error.message} /> : null}
+
+      {showGettingStarted && onboarding ? (
+        <GettingStartedCardView
+          hosted={runtime.hosted}
+          managedAI={managedAI}
+          providerConfigured={onboarding.providerConfigured}
+          ebayConnected={ebayConnected}
+          etsyConnected={etsyConnected}
+          bridgeConnected={bridgeConnected}
+          chromeMarketplaceConnected={chromeMarketplaceConnected}
+          inventoryCount={inventoryCount ?? 0}
+          creating={onboarding.creating}
+          onOpenProviders={onboarding.onOpenProviders}
+          onOpenConnections={onboarding.onOpenConnections}
+          onCreateListing={onboarding.onCreateListing}
+          onImportListings={onboarding.onImportListings}
+          onStartGuide={onboarding.onStartGuide}
+          onDismiss={dismissGettingStarted}
+        />
+      ) : null}
 
       <PageSection
         title={

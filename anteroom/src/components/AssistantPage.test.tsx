@@ -172,4 +172,12 @@ describe("AssistantPage", () => {
     // A question never jumps ahead of one already waiting.
     expect(askNow(false, [held])).toBe("queue");
   });
+
+  it("shows onboarding-friendly starter prompts when the seller has no inventory yet", () => {
+    useQuery.mockReturnValue({ data: [], isLoading: false, isError: false, error: null });
+    const html = renderToStaticMarkup(<AssistantPage hasInventory={false} onOpenProviders={vi.fn()} onOpenListing={vi.fn()} />);
+    expect(html).toContain("How do I connect my marketplaces and create my first listing?");
+    expect(html).toContain("How do I import my existing listings from eBay, Etsy, or Poshmark?");
+    expect(html).not.toContain("What has been listed longest, and what should I do with it?");
+  });
 });

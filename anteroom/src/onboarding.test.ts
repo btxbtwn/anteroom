@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { dismissSetupGuide, isSetupGuideDismissed } from "./onboarding";
+import { dismissGettingStarted, dismissSetupGuide, isSetupGuideDismissed, reopenGettingStarted } from "./onboarding";
 import { api } from "./api/client";
 import { hasHostedApiSession } from "./api/transport";
 
@@ -26,4 +26,19 @@ test("recognizes pre-rename vendoo-studio.setup-guide dismissal", () => {
   const store = new Map([["vendoo-studio.setup-guide", "done"]]);
   vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null });
   expect(isSetupGuideDismissed()).toBe(true);
+});
+
+test("Getting started dismissal and reopen update local storage cleanly", () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+  });
+  dismissGettingStarted();
+  expect(store.get("anteroom.getting-started-dismissed")).toBe("1");
+  expect(store.get("anteroom.getting-started-reopened")).toBeUndefined();
+  reopenGettingStarted();
+  expect(store.get("anteroom.getting-started-dismissed")).toBeUndefined();
+  expect(store.get("anteroom.getting-started-reopened")).toBe("1");
 });

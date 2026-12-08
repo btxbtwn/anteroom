@@ -96,6 +96,8 @@ describe("settings on the web", () => {
     expect(searchSettings("mcp", settingsSearchItemsFor(true, true)).map((item) => item.id)).toEqual(["agent-cli"]);
     expect(searchSettings("support", settingsSearchItemsFor(true, true)).map((item) => item.id)).toContain("support");
     expect(searchSettings("how to", settingsSearchItemsFor(true, true)).map((item) => item.id)).toContain("help");
+    expect(searchSettings("getting started", settingsSearchItemsFor(true, true)).map((item) => item.id)).toContain("setup-guide");
+    expect(searchSettings("getting started", settingsSearchItemsFor(true, false)).map((item) => item.id)).toContain("setup-guide");
   });
 
   it("sends desktop-only sections to Providers on the web, and changes nothing on the Mac", () => {
