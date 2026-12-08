@@ -34,6 +34,19 @@ function statusToneClass(status: SaleSyncOutcome["status"]): string {
   return "text-muted-foreground";
 }
 
+function outcomeStatusLabel(status: SaleSyncOutcome["status"]): string {
+  if (status === "succeeded") return "Synced";
+  if (status === "failed") return "Failed";
+  if (status === "pending") return "Pending";
+  const words = String(status).replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : String(status);
+}
+
+function orderStatusLabel(status: string): string {
+  const words = status.replace(/_/g, " ").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : status;
+}
+
 export function SaleDetectionTracker() {
   const queryClient = useQueryClient();
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -115,30 +128,30 @@ export function SaleDetectionTracker() {
                   </span>
                 </div>
                 <p className="text-muted-foreground">
-                  Order status: {entry.orderStatus}
+                  Order status: {orderStatusLabel(entry.orderStatus)}
                   {entry.quantity != null ? ` · Qty sold: ${entry.quantity}` : ""}
                   {entry.remainingQuantity != null ? ` · Remaining: ${entry.remainingQuantity}` : ""}
                 </p>
                 {entry.outcomes.length ? (
-                  <ul className="space-y-1 pt-0.5">
+                  <ul className="divide-y divide-border/40 border-t border-border/40 pt-1">
                     {entry.outcomes.map((outcome, index) => (
                       <li
                         key={outcome.eventId ?? `${entry.saleId}-${outcome.marketplace}-${index}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 px-2.5 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 py-1.5"
                       >
                         <div className="min-w-0">
                           <span className="font-medium text-foreground">{marketplaceName(outcome.marketplace)}</span>
                           <span className="mx-1.5 text-muted-foreground">·</span>
                           <span className="text-muted-foreground">{actionLabel(outcome)}</span>
                           <span className="mx-1.5 text-muted-foreground">·</span>
-                          <span className={statusToneClass(outcome.status)}>{outcome.status}</span>
+                          <span className={statusToneClass(outcome.status)}>{outcomeStatusLabel(outcome.status)}</span>
                           {outcome.attempts > 0 ? (
                             <span className="ml-1.5 tabular-nums text-muted-foreground">
                               ({outcome.attempts} {outcome.attempts === 1 ? "try" : "tries"})
                             </span>
                           ) : null}
                           {outcome.newListingId ? (
-                            <span className="ml-1.5 font-mono text-muted-foreground">New ID {outcome.newListingId}</span>
+                            <span className="ml-1.5 font-mono text-2xs text-muted-foreground">Listing ID {outcome.newListingId}</span>
                           ) : null}
                           {outcome.error ? (
                             <p className="mt-0.5 text-destructive-foreground">{outcome.error}</p>

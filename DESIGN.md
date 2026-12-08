@@ -21,9 +21,14 @@ screen in the same PR or note it for a follow-up.
    already does it.
 3. **Content first, chrome quiet.** Navigation, labels and helper text sit
    behind the seller's data. Nothing decorative competes with a listing, a
-   price or an order.
-4. **Say less.** A page description is one sentence. Explain a rule once, where
-   the seller makes the decision, not in every section.
+   price or an order. Every border, badge, animation or flourish must orient
+   the seller, communicate a state change or guide a high-priority action — if
+   it only exists to look finished, delete it.
+4. **Say less, in the seller's words.** A page description is one sentence.
+   Explain a rule once, where the seller makes the decision, not in every
+   section. Use literal, plain-spoken verbs and nouns; never leak backend
+   architecture, queues, databases or raw internal status values into
+   user-facing copy.
 
 ## Use these, not new markup
 
@@ -122,6 +127,13 @@ active one (`.page-tabs`). No brand-colored or tinted tabs, no bordered
 buttons pretending to be tabs. One tab style per level of navigation across
 the whole app.
 
+**Badges and telemetry.** Reserve badges for exceptional, dynamic or non-default
+states (*Paused*, *Needs review*, *Disconnected*, *Revoked*, *Failed*). Do not
+display a perpetual badge (*Active*, *Connected*, *Live*, *Synced*, *Verified*)
+on normal default items, and hide zero-count badges when nothing needs
+attention. Never animate or pulse a badge or status dot unless it represents an
+active in-flight process.
+
 **Metrics.** Label (12px, muted), figure (24px), optional one-line footnote.
 An unknown value keeps its words ("Not available", "—") but renders at body
 size in muted color (`MetricValue`), so it never looks like data. Never show
@@ -129,13 +141,18 @@ size in muted color (`MetricValue`), so it never looks like data. Never show
 
 **Lists.** One `Panel` with dividers, not a stack of separate cards. Title on
 the left, the figure right-aligned, actions at the end of the row. Do not nest
-cards inside cards.
+cards inside cards (`Panel` inside `Panel`, `RowList` inside `Panel`, or
+bordered sub-cards inside a `SettingsRow`); separate groups inside a panel with
+spacing and hairline dividers.
 
 **Forms.** Label above every control. Group related checkboxes under a
 `legend` ("Actions", "Marketplaces"). Placeholders show an example or the
 empty meaning ("Any", "All matching items"), never a value that looks
 filled in. Show proper names (`marketplaceName("ebay")` is "eBay"), never
-internal ids. Put an error next to its field.
+internal ids or raw enum strings. Keep a disabled button's label as its action
+("Save offer settings"), not an instruction or status sentence ("Select items
+to import"); explain why it is disabled beside it when needed. Put an error
+next to its field.
 
 **Loading and empty states.** Skeletons should match the shape of the content
 they replace. An empty state says what is missing and what to do next, in one
@@ -236,16 +253,30 @@ Never rely on color alone: a status has a word or an icon too.
 Reject a change that adds any of these:
 
 - Purple, indigo or blue gradients; glows; aurora or blurred color backgrounds.
-- A saturated blue primary button, send button or switch; colored drop shadows
-  under buttons; soft floating shadows under inputs.
+- A saturated blue or purple primary button, send button or switch; colored drop
+  shadows under buttons; soft floating shadows under inputs.
+- Pulsing dots or perpetual telemetry badges (*Active*, *Connected*, *Live*,
+  *Synced*, *Verified*) on static, normal states.
 - A cloud of pill-shaped suggestion chips. Offer example prompts as a plain
   list with dividers.
 - Brand or accent colors in chrome: tab underlines, card top borders, side
   stripes, tinted section backgrounds.
-- Uppercase, letter-spaced labels above every heading.
+- Uppercase, letter-spaced or monospace "eyebrow" labels (`01 // OVERVIEW`),
+  decorative `//` prefixes, or zero-padded step numbers above headings.
 - Oversized bold headings (28px+, weight 700+) inside the app.
+- Context leakage in copy: exposing backend, database, queue or build internals,
+  raw enum values (`needs_review`, `succeeded`), or internal names (`thread`,
+  `answer object`) to the seller.
+- Performative marketing copy: hype verbs (*elevate, supercharge, unleash,
+  streamline, empower, unlock, transform*), slogan stacks, a hint beside a
+  button that repeats the button, or a disabled button labelled with an
+  instruction or status sentence instead of the action.
 - A heading, a subheading and a paragraph that all say the same thing.
-- Every section boxed in its own bordered card; cards inside cards.
+- Every section or list row boxed in its own bordered card; cards inside cards;
+  "fingernail" notch or pill tabs sticking off a card edge.
+- The second-order "tasteful AI" template: warm oatmeal/cream backgrounds,
+  decorative editorial serifs paired with monospace tags, or terracotta/sage
+  accents in a utilitarian workspace.
 - Emoji as icons. Use `lucide-react` icons at 16px, muted unless active.
 - Native browser controls next to styled ones.
 - A new gray, radius or font size that isn't in the scales above.
@@ -281,13 +312,17 @@ whether or not it shows marketplace logos.
 ## Before you ship a visible change
 
 `scripts/check-design.py` (run by `./check.sh` and CI) fails on a new hard-coded
-color, uppercase label, weight above 600, gradient, native select or checkbox,
-or arbitrary text size. `design_baseline.json` records the cases that were
-already there; it only shrinks. The rest of this list needs a person's eye.
+color, blue or purple accent, uppercase label, weight above 600, gradient,
+native select or checkbox, arbitrary text size, UI emoji, or marketing hype
+word. `design_baseline.json` records the cases that were already there; it only
+shrinks. The rest of this list needs a person's eye.
 
 
-- [ ] Uses the shared components above; no one-off page, tab or card styles.
-- [ ] No hard-coded colors; status color only where the state needs attention.
+- [ ] Uses the shared components above; no one-off page, tab or card styles, and
+      no nested panels or stacked row cards.
+- [ ] No hard-coded colors; status color only where the state needs attention;
+      badges appear only for dynamic, exceptional or non-default states and
+      never pulse unless work is in flight.
 - [ ] Sizes, weights, spacing and radii come from the scales above.
 - [ ] Figures use `tabular-nums`; IDs are mono and muted.
 - [ ] Empty, loading and error states are designed, not left blank.
@@ -296,7 +331,8 @@ already there; it only shrinks. The rest of this list needs a person's eye.
       the interface behaves**).
 - [ ] Works from the keyboard; touch targets meet the sizes above; new status
       changes are announced.
-- [ ] Copy is short and in the seller's words; no repeated explanations.
+- [ ] Copy is short, literal and in the seller's words; no marketing hype,
+      repeated explanations, context leakage, or raw internal status enums.
 - [ ] Researched how established design systems handle the element (see
       **Research before you design**); findings and sources are in the PR.
 - [ ] Checked in the sandbox in dark and light, at desktop (1440×900) and phone
@@ -331,3 +367,6 @@ already there; it only shrinks. The rest of this list needs a person's eye.
 - Apple, [Human Interface Guidelines: Typography](https://developer.apple.com/design/human-interface-guidelines/typography)
   (iOS body text defaults to 17pt)
 - The Fountain Institute, [Signs of a vibe-coded UI](https://www.thefountaininstitute.com/blog/signs-vibe-coded-ui)
+- [LLM UI Smells & How to Avoid Them](https://gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb)
+  (motivated UI elements, context leakage, fake telemetry, performative copy,
+  and second-order AI templates)

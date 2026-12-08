@@ -203,7 +203,7 @@ function ConnectedApps() {
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex items-center gap-2">
                     <span className="truncate font-medium text-foreground">{name}</span>
-                    <Badge variant={active ? "secondary" : "outline"} size="sm">{active ? "Connected" : "Disconnected"}</Badge>
+                    {!active ? <Badge variant="outline" size="sm">Disconnected</Badge> : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground tabular-nums">
                     <span>Connected {formatDate(app.created_at)}</span>
@@ -406,9 +406,7 @@ export function AgentSettings() {
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium text-foreground">{tok.name}</span>
-                      <Badge variant={tok.active ? "secondary" : "outline"} size="sm">
-                        {tok.active ? "Active" : "Revoked"}
-                      </Badge>
+                      {!tok.active ? <Badge variant="outline" size="sm">Revoked</Badge> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground tabular-nums">
                       <span className="font-mono">{tok.token_prefix}…</span>

@@ -14,6 +14,23 @@ import { useWorkspaceRuntime } from "../../app/runtime";
 
 export const MAX_WATERFALL_DELAY_MINUTES = 43200;
 
+const OFFER_STATE_LABELS: Record<string, string> = {
+  preview: "Preview",
+  sending: "Sending",
+  sent: "Sent",
+  failed: "Failed",
+  unknown: "Needs check",
+  checked: "Checked",
+  skipped: "Skipped",
+};
+
+function offerStateLabel(state: string): string {
+  const key = state.toLowerCase();
+  if (OFFER_STATE_LABELS[key]) return OFFER_STATE_LABELS[key];
+  const words = key.replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : state;
+}
+
 export interface WaterfallDraftStep {
   discount: string;
   delayMinutes: string;
@@ -235,7 +252,7 @@ export function EbayOffersSettings() {
           </p> : null}
           <Button size="xs" variant="outline" disabled={busy || !(data.allListings.enabled || data.listings.some((item) => item.enabled))}
             onClick={() => pause.mutate(undefined)}>Pause all</Button>
-          <div className="space-y-2 rounded-lg border border-border/60 p-3 text-xs">
+          <div className="space-y-2 border-t border-border/50 pt-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <p className="font-medium text-foreground">Waterfall offer steps (optional)</p>
@@ -266,7 +283,7 @@ export function EbayOffersSettings() {
               </div>
             ))}
           </div>
-          {activeScope === "all" ? <div className="space-y-3 rounded-lg border border-border/60 p-3">
+          {activeScope === "all" ? <div className="space-y-3 border-t border-border/50 pt-3">
             <p className="text-xs text-muted-foreground">Include every current eBay listing in Anteroom and automatically include future listings as they are listed or imported. No individual selection is needed.</p>
             <div className="flex flex-wrap gap-3">
               <label className="w-28 space-y-1 text-xs">Discount (%)
@@ -290,8 +307,7 @@ export function EbayOffersSettings() {
               );
               if (approved) enableAll.mutate({ discountPercent, minimumPrice, waterfallSteps });
             }}>{enableAll.isPending ? <><Spinner />Saving offer settings…</>
-              : allUnchanged ? "Offers enabled for all current and future listings"
-                : allEnabled ? "Save offer settings" : "Enable offers for all current and future listings"}</Button>
+              : allEnabled ? "Save offer settings" : "Enable offers for all current and future listings"}</Button>
           </div> : <>
           {data.allListings.enabled ? <SettingsNote>Pause all offers before enabling individual rules.</SettingsNote> : null}
           <div className="flex flex-wrap items-end gap-3">
@@ -341,13 +357,13 @@ export function EbayOffersSettings() {
           {selectedListings.length > 50 ? <SettingsNote tone="error">Select at most 50 listings per preview.</SettingsNote> : null}
           </>}
         </> : null}
-        {offers ? <div className="space-y-3 rounded-lg border border-border p-3" aria-label="Offer preview">
+        {offers ? <div className="space-y-3 border-t border-border/50 pt-3" aria-label="Offer preview">
           <p className="text-xs font-medium">Review offers · previews expire after 15 minutes</p>
           {offers.map((offer, index) => <div key={offer.id ?? index} className="space-y-1 border-t border-border/50 pt-2 text-xs">
             <p className="font-medium">{offer.title || offer.listingId}</p>
             {offer.offerPrice ? <p>${offer.currentPrice} → <strong>${offer.offerPrice}</strong> · minimum ${offer.minimumPrice} · {offer.discountPercent}% off</p> : null}
             <p className={offer.state === "failed" || offer.state === "unknown" ? "text-destructive-foreground" : "text-muted-foreground"}>
-              {offer.state === "preview" ? (offer.eligible ? "Ready to send to eBay-eligible buyers." : "No eligible buyers yet. You can enable automatic offers for future buyers.") : offer.note || offer.state}
+              {offer.state === "preview" ? (offer.eligible ? "Ready to send to eBay-eligible buyers." : "No eligible buyers yet. You can enable automatic offers for future buyers.") : offer.note || offerStateLabel(offer.state)}
             </p>
           </div>)}
           <div className="flex flex-wrap gap-2">
@@ -360,12 +376,12 @@ export function EbayOffersSettings() {
           </div>
           <p className="text-xs text-muted-foreground">Sending contacts eligible buyers immediately. Enabling automation saves these discounts and minimums for future checks.</p>
         </div> : null}
-        {data?.history.length ? <details className="rounded-lg border border-border/60 p-3 text-xs">
+        {data?.history.length ? <details className="border-t border-border/50 pt-3 text-xs">
           <summary className="cursor-pointer font-medium">Offer activity</summary>
           <div className="mt-2 max-h-80 space-y-3 overflow-y-auto">
             {data.history.map((offer) => <div key={offer.id} className="border-t border-border/50 pt-2">
               <p className="font-medium">{offer.title || offer.listingId} · ${offer.offerPrice}</p>
-              <p className="text-muted-foreground">{offer.createdAt ? new Date(offer.createdAt).toLocaleString() : ""} · {offer.state}</p>
+              <p className="text-muted-foreground">{offer.createdAt ? new Date(offer.createdAt).toLocaleString() : ""} · {offerStateLabel(offer.state)}</p>
               <p className="mt-1">{offer.note || (offer.state === "sending" ? "Waiting for eBay to confirm the send." : "")}</p>
               {offer.state === "unknown" && offer.id ? <div className="mt-2 flex flex-wrap items-center gap-3">
                 <a className="underline" href="https://www.ebay.com/sh/lst/active" target="_blank" rel="noreferrer">Check offers in Seller Hub</a>

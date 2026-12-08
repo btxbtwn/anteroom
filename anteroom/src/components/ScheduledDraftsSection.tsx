@@ -24,7 +24,7 @@ import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
-import { EmptyRow, FormField, PageError, PageSection, Panel, RowList } from "./WorkspacePage";
+import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspacePage";
 
 const SCHEDULE_MARKETPLACES = ["ebay", "etsy", "poshmark", "mercari", "depop"] as const;
 const KEY = scheduledDraftsQuery.queryKey;
@@ -36,6 +36,27 @@ interface CadenceFormState {
   windowEnd: string;
   weekdays: number[];
   startNextDay: boolean;
+}
+
+const HISTORY_STATUS_LABELS: Record<string, string> = {
+  published: "Published",
+  succeeded: "Published",
+  completed: "Published",
+  failed: "Failed",
+  partial: "Partially published",
+  needs_review: "Needs review",
+  scheduled: "Scheduled",
+  running: "Publishing",
+  cancelled: "Cancelled",
+  canceled: "Cancelled",
+  skipped: "Skipped",
+};
+
+function historyStatusLabel(status: string): string {
+  const key = status.toLowerCase();
+  if (HISTORY_STATUS_LABELS[key]) return HISTORY_STATUS_LABELS[key];
+  const words = key.replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : status;
 }
 
 function defaultFutureInput(): string {
@@ -445,7 +466,7 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
             </div>
           </div>
 
-          <RowList>
+          <ul className="divide-y divide-border/50">
             {drafts.map((draft) => (
               <li key={draft.conversation_id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
                 <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
@@ -488,7 +509,7 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
                 </div>
               </li>
             ))}
-          </RowList>
+          </ul>
         </Panel>
       )}
 
@@ -507,7 +528,7 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
                       {entry.title || entry.conversation_id} · {entry.marketplaces.map(marketplaceName).join(", ")}
                     </p>
                     <p className={isFailedStatus(entry.status) ? "text-destructive-foreground" : "text-muted-foreground"}>
-                      {entry.status}
+                      {historyStatusLabel(entry.status)}
                       {entry.error ? ` · ${entry.error}` : ""}
                     </p>
                   </div>

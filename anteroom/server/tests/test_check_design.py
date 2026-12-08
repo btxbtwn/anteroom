@@ -62,3 +62,21 @@ def test_brand_blue_accents_are_flagged_but_semantic_tokens_pass():
     assert matches("brand-blue-accent", "blue-500-helper") == 0
 
 
+def test_purple_accents_are_flagged_but_semantic_tokens_pass():
+    assert matches("purple-accent", 'className="bg-purple-600 text-violet-200"') == 2
+    assert matches("purple-accent", 'className="from-fuchsia-500"') == 1
+    assert matches("purple-accent", 'className="bg-primary text-foreground"') == 0
+
+
+def test_ui_emojis_are_flagged_but_functional_checkmarks_pass():
+    assert matches("ui-emoji", "<h2>🚀 Fast Performance</h2>") == 1
+    assert matches("ui-emoji", "<p>✨ Smart Workflows</p>") == 1
+    assert matches("ui-emoji", "<span>✓</span><span>✗</span><span>○</span>") == 0
+
+
+def test_hype_copy_is_flagged_but_plain_copy_passes():
+    assert matches("hype-copy", "<p>Supercharge your reselling workflow</p>") == 1
+    assert matches("hype-copy", "<p>It's your command center to streamline listings</p>") == 2
+    assert matches("hype-copy", "<p>List once across eBay, Poshmark, and Depop.</p>") == 0
+
+

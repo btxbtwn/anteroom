@@ -150,7 +150,7 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
             {send.isPending ? "Sending…" : "Send test email"}
           </Button>
         } status={send.error ? <SettingsNote tone="error">{send.error.message}</SettingsNote>
-          : send.isSuccess ? <SettingsNote tone="success" role="status">Test email accepted by the provider.</SettingsNote>
+          : send.isSuccess ? <SettingsNote tone="success" role="status">Test email sent.</SettingsNote>
             : !settings.data.sending_available ? <SettingsNote>Sending is unavailable for this account.</SettingsNote> : null} />
       </SettingsSection>
     </>

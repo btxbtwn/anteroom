@@ -74,7 +74,7 @@ export function OrderRecovery({ marketplace, connectedAt }: { marketplace: Direc
     {totals ? <div role="status" className="space-y-1 text-xs">
       <p>{totals.ordersScanned} orders checked · {totals.recorded} new order lines · {totals.updated} updated · {totals.unchanged} unchanged.</p>
       <p>{totals.skippedOrders} unpaid or unsupported orders skipped · {totals.matched} previously unmatched lines linked.</p>
-      {totals.conflicts ? <p>{totals.conflicts} order-line identity conflicts were kept for review; existing links were preserved.</p> : null}
+      {totals.conflicts ? <p>{totals.conflicts} conflicting order lines were kept for review; existing links were kept.</p> : null}
       {!run.isPending && nextPage != null ? <p>Stopped before page {nextPage}. Continue to check the remaining pages.</p> : null}
       {truncated ? <p>More orders remain beyond this recovery limit. Choose a narrower date range to continue.</p> : null}
     </div> : null}

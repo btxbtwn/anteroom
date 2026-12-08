@@ -4,7 +4,7 @@ import { reachability } from "../api/databaseReachability";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 
 export const UNREACHABLE_TITLE = "Can't reach your data right now — retrying";
-export const UNREACHABLE_DETAIL = "Anteroom's database isn't answering. This clears and reloads on its own once it's back.";
+export const UNREACHABLE_DETAIL = "Anteroom can't reach your account right now. This clears and reloads on its own once it's back.";
 
 /** Shown over the whole hosted app while `/api/ready` fails; only a passing check hides it. */
 export function DatabaseUnreachableBanner({ store = reachability }: { store?: Pick<typeof reachability, "get" | "subscribe"> }) {

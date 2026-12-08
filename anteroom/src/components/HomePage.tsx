@@ -405,12 +405,13 @@ export function HomePage({ onNavigateAttention }: HomePageProps) {
         title={
           <span className="flex items-center gap-2">
             <span>Needs attention</span>
-            <Badge variant={activeAttention.length > 0 ? "secondary" : "outline"} size="sm">
-              {activeAttention.length}
-            </Badge>
+            {activeAttention.length > 0 ? (
+              <Badge variant="secondary" size="sm">
+                {activeAttention.length}
+              </Badge>
+            ) : null}
           </span>
         }
-        description="Review alerts that may need action."
       >
         <WorkspaceTabs
           label="Needs attention views"
