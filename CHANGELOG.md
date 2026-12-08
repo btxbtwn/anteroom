@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1455 — 2026-12-08
+
+- Show a live, dismissible **Getting started** checklist on **Today** (with live status for AI, marketplaces, and creating or importing your first listings) that can be reopened anytime from **Settings → General** on both web and Mac.
+- Improve Mac onboarding: stop auto-dismissing the first-run guide on open, remove Brave Search from first-run steps, add direct eBay/Etsy setup, stop opening Vendoo when connecting Chrome, and show actionable feedback if Anteroom Bridge doesn't connect.
+- Mark unconnected marketplaces as **Not connected** with a direct connect button in the listing editor and **List everywhere…**, and explain why **List…** waits on a blank draft.
+- Improve **Settings → Connections** and sign-up: place **Anteroom Bridge** above browser marketplaces when disconnected, detect non-Chrome browsers, show neutral **Waiting for sign-in in Chrome** status with focus re-check, gate Poshmark Cloud sign-in on Chrome sign-in, prevent popup-blocked eBay/Etsy OAuth, add a dedicated **Check your email** sign-up screen with password visibility toggle, and surface inline hints for partial Etsy defaults and missing eBay Business Policies.
+- Add a clear photo dropzone and discoverable **Generate with Ant** action on blank drafts, link missing-AI errors directly to **Settings → Providers**, default hosted Providers to an API-key provider, add starter CTAs to empty Inventory/Sidebar/Assistant views, and standardize extension naming to **Anteroom Bridge**.
+
 ## 0.1.1454 — 2026-12-08
 
 - Fixed men's bottoms size normalization (`31 x 30` → waist `31` + eBay inseam) and Mercari waist size matching (`31` → `31 in.`) so eBay, Mercari, and Depop sizes populate cleanly during draft generation without mis-matching disjoint kids' size ranges.
