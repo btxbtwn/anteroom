@@ -1050,9 +1050,10 @@ class UnifiedReconnectWakeupTest(unittest.IsolatedAsyncioTestCase):
             patch("anteroom.services.marketplace_delist.reconcile_removals", new=AsyncMock(side_effect=make_step("removals"))),
             patch("anteroom.services.sale_delist_followup.run", new=AsyncMock(side_effect=make_step("delist_followup"))),
             patch("anteroom.services.draft_scheduling.run_due_scheduled_publishes", new=AsyncMock(side_effect=make_step("scheduled_publishes"))),
-            patch("anteroom.services.auto_relist.run_auto_relist", new=AsyncMock(side_effect=make_step("auto_relist"))),
+            patch("anteroom.services.auto_relist.run_auto_relist", new=AsyncMock(side_effect=make_step("auto_relist"))) as relist_mock,
             patch("anteroom.services.chrome_sales.check_due", new=AsyncMock(side_effect=make_step("chrome_sales"))),
-            patch("anteroom.services.promotion_automations.tick", new=AsyncMock(side_effect=make_step("promotions"))),
+            patch("anteroom.services.promotion_automations.check_new_likes", new=AsyncMock(side_effect=make_step("like_backfill"))) as likes_mock,
+            patch("anteroom.services.promotion_automations.tick", new=AsyncMock(side_effect=make_step("promotions"))) as promo_mock,
             patch("anteroom.services.mac_workspace.account_shown", return_value=False),
             patch.object(extension_reconnect, "_has_due_scheduled_drafts", return_value=True),
             patch.object(extension_reconnect, "_has_due_auto_relist", return_value=True),
@@ -1066,7 +1067,12 @@ class UnifiedReconnectWakeupTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("scheduled_publishes", order)
         self.assertIn("auto_relist", order)
         self.assertIn("chrome_sales", order)
+        self.assertIn("like_backfill", order)
         self.assertIn("promotions", order)
+        self.assertLess(order.index("like_backfill"), order.index("promotions"))
+        self.assertTrue(relist_mock.await_args.kwargs.get("chrome_reconnected"))
+        self.assertTrue(promo_mock.await_args.kwargs.get("chrome_reconnected"))
+        likes_mock.assert_awaited_once()
 
     async def test_hosted_browser_relay_note_seen_detects_disconnect_to_connect_transition(self):
         clock = [100.0]
@@ -1184,3 +1190,396 @@ class UnifiedReconnectWakeupTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(await sale_quantity_sync.retry_due_sync_events(session_factory=Session, chrome_reconnected=True), [])
         relister.assert_not_awaited()
+
+
+class OfferAndMidRelistReconnectBackfillTest(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+        self.db = self.Session()
+        self.addCleanup(self.engine.dispose)
+        self.addCleanup(self.db.close)
+
+    def _make_live_item(self, marketplace: str, listing_id: str, *, title: str = "Vintage Jacket", price: float = 50.0, age_days: int = 45):
+        conv = Conversation(id=new_id(), title=title, status="active")
+        self.db.add(conv)
+        self.db.add(Photo(
+            id=new_id(), conversation_id=conv.id, original_filename="photo1.jpg",
+            stored_filename="photo1.jpg", mime_type="image/jpeg", size_bytes=1024, display_order=0,
+        ))
+        self.db.commit()
+        rev = listing_persistence.save_revision(self.db, conv.id, _valid_listing(title, price), source="manual", commit=True)
+        listed_at = _now() - timedelta(days=age_days)
+        url = (
+            f"https://poshmark.com/listing/Item-{listing_id}"
+            if marketplace == "poshmark"
+            else f"https://www.mercari.com/us/item/{listing_id}/"
+        )
+        self.db.add(MarketplaceListing(
+            id=new_id(),
+            conversation_id=conv.id,
+            marketplace=marketplace,
+            state="published",
+            listing_id=listing_id,
+            listing_url=url,
+            listed_price=price,
+            listed_at=listed_at,
+            created_at=listed_at,
+            updated_at=listed_at,
+        ))
+        self.db.commit()
+        return conv, rev
+
+    def test_offer_rule_past_chrome_grace_resumes_immediately_on_reconnect(self):
+        from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
+        from anteroom.services import promotion_automations
+
+        posh_id = "a" * 24
+        conv, _ = self._make_live_item("poshmark", posh_id, price=60.0)
+        moment = _now()
+        with patch("anteroom.database.SessionLocal", self.Session):
+            created = promotion_automations.save(self.db, {
+                "name": "Poshmark auto-offer",
+                "marketplace": "poshmark",
+                "action": "offer",
+                "scope": "items",
+                "conversation_ids": [conv.id],
+                "discount_percent": 15,
+                "min_likes": 1,
+                "shipping_label": None,
+            })
+            promotion_automations.enable(self.db, created["id"])
+            row = self.db.get(PromotionAutomation, created["id"])
+            # Due longer than CHROME_GRACE so the disconnected tick records a failed run and pushes next_run_at forward.
+            row.next_run_at = moment - promotion_automations.CHROME_GRACE - timedelta(minutes=2)
+            self.db.commit()
+
+            disconnected = SimpleNamespace(connected=False, capabilities=frozenset())
+            with (
+                patch("anteroom.services.extension_connection.extension_manager", disconnected),
+                patch.object(promotion_automations, "_now", return_value=moment),
+            ):
+                ran = asyncio.run(promotion_automations.tick(now=moment, sleep=AsyncMock()))
+            self.assertEqual(ran, 1)
+            self.db.expire_all()
+            row = self.db.get(PromotionAutomation, created["id"])
+            self.assertGreater(row.next_run_at, moment)
+            runs = self.db.query(PromotionRun).filter_by(automation_id=created["id"]).all()
+            self.assertEqual(len(runs), 1)
+            self.assertIn("Connect Chrome first.", runs[0].note or "")
+
+            # Chrome reconnects 1 minute later (still well before next_run_at).
+            reconnect_at = moment + timedelta(minutes=1)
+            connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS, "marketplace.promotions"}))
+
+            async def fake_bridge(_job, command, payload, **_kwargs):
+                if command == "marketplace.promotion_check":
+                    return {
+                        "ok": True,
+                        "price_cents": 6000,
+                        "like_count": 2,
+                        "minimum_discount_percent": 10,
+                        "maximum_discount_percent": 79,
+                        "offer_price_cents": 5100,
+                        "shipping_discounts": [],
+                    }
+                if command == "marketplace.promote":
+                    return {"ok": True, "state": "done", "recipient_count": 2}
+                raise AssertionError(f"Unexpected command {command}")
+
+            with (
+                patch("anteroom.services.extension_connection.extension_manager", connected),
+                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=fake_bridge)) as bridge_mock,
+                patch.object(promotion_automations, "_now", return_value=reconnect_at),
+            ):
+                # Normal tick does not fire early, but reconnect tick DOES resume the interrupted round immediately.
+                self.assertEqual(asyncio.run(promotion_automations.tick(now=reconnect_at, sleep=AsyncMock())), 0)
+                resumed = asyncio.run(
+                    promotion_automations.tick(now=reconnect_at, sleep=AsyncMock(), chrome_reconnected=True)
+                )
+            self.assertEqual(resumed, 1)
+            sent_calls = [call for call in bridge_mock.await_args_list if call.args[1] == "marketplace.promote"]
+            self.assertEqual(len(sent_calls), 1)
+            # A subsequent reconnect after the round succeeded must NOT re-run early.
+            with (
+                patch("anteroom.services.extension_connection.extension_manager", connected),
+                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=fake_bridge)) as bridge_mock_2,
+                patch.object(promotion_automations, "_now", return_value=reconnect_at + timedelta(seconds=30)),
+            ):
+                again = asyncio.run(
+                    promotion_automations.tick(
+                        now=reconnect_at + timedelta(seconds=30), sleep=AsyncMock(), chrome_reconnected=True,
+                    )
+                )
+            self.assertEqual(again, 0)
+            bridge_mock_2.assert_not_awaited()
+
+    def test_offer_pre_dispatch_chrome_disconnect_in_perform_retries_on_reconnect_like_backfill(self):
+        from anteroom.models.listing_promotion import ListingPromotion
+        from anteroom.models.promotion_automation import PromotionAutomation
+        from anteroom.services import listing_promotions, promotion_automations
+
+        posh_id = "b" * 24
+        conv, _ = self._make_live_item("poshmark", posh_id, price=55.0)
+        base = _now()
+        with patch("anteroom.database.SessionLocal", self.Session):
+            created = promotion_automations.save(self.db, {
+                "name": "Poshmark like offer",
+                "marketplace": "poshmark",
+                "action": "offer",
+                "scope": "items",
+                "conversation_ids": [conv.id],
+                "discount_percent": 15,
+                "min_likes": 1,
+                "shipping_label": None,
+            })
+            promotion_automations.enable(self.db, created["id"])
+            row = self.db.get(PromotionAutomation, created["id"])
+            row.like_events_since = base - timedelta(minutes=5)
+            self.db.commit()
+
+            like_at = base - timedelta(minutes=1)
+            like_iso = like_at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+            async def fake_bridge_drop(_job, command, _payload, **_kwargs):
+                if command == "marketplace.like_events":
+                    return {"ok": True, "events": [{"listing_id": posh_id, "at": like_iso}]}
+                if command == "marketplace.promotion_check":
+                    return {
+                        "ok": True,
+                        "price_cents": 5500,
+                        "like_count": 1,
+                        "minimum_discount_percent": 10,
+                        "maximum_discount_percent": 79,
+                        "offer_price_cents": 4675,
+                        "shipping_discounts": [],
+                    }
+                raise AssertionError(f"Unexpected command {command}")
+
+            connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS, "marketplace.promotions"}))
+            # Preview succeeds, then Chrome drops right before perform() dispatches.
+            with (
+                patch("anteroom.services.extension_connection.extension_manager", connected),
+                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=fake_bridge_drop)),
+                patch.object(
+                    listing_promotions,
+                    "perform",
+                    new=AsyncMock(side_effect=listing_promotions.PromotionError(409, "Connect Chrome first.", "chrome")),
+                ),
+                patch.object(promotion_automations, "_now", return_value=base),
+            ):
+                ran = asyncio.run(promotion_automations.check_new_likes(sleep=AsyncMock()))
+            self.assertEqual(ran, 1)
+            self.db.expire_all()
+            failed_send = self.db.query(ListingPromotion).filter_by(listing_id=posh_id).one()
+            self.assertEqual(failed_send.state, "failed")
+            self.assertIsNone(failed_send.sent_at)
+
+            # Chrome reconnects: check_new_likes MUST backfill and send the offer instead of swallowing it.
+            async def fake_bridge_ok(_job, command, _payload, **_kwargs):
+                if command == "marketplace.like_events":
+                    return {"ok": True, "events": [{"listing_id": posh_id, "at": like_iso}]}
+                if command == "marketplace.promotion_check":
+                    return {
+                        "ok": True,
+                        "price_cents": 5500,
+                        "like_count": 1,
+                        "minimum_discount_percent": 10,
+                        "maximum_discount_percent": 79,
+                        "offer_price_cents": 4675,
+                        "shipping_discounts": [],
+                    }
+                if command == "marketplace.promote":
+                    return {"ok": True, "state": "done", "recipient_count": 1}
+                raise AssertionError(f"Unexpected command {command}")
+
+            with (
+                patch("anteroom.services.extension_connection.extension_manager", connected),
+                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=fake_bridge_ok)) as bridge_ok,
+                patch.object(promotion_automations, "_now", return_value=base + timedelta(minutes=1)),
+            ):
+                backfilled = asyncio.run(promotion_automations.check_new_likes(sleep=AsyncMock()))
+            self.assertEqual(backfilled, 1)
+            sent_calls = [call for call in bridge_ok.await_args_list if call.args[1] == "marketplace.promote"]
+            self.assertEqual(len(sent_calls), 1)
+            done_sends = self.db.query(ListingPromotion).filter_by(listing_id=posh_id, state="done").all()
+            self.assertEqual(len(done_sends), 1)
+
+    def test_auto_relist_mid_relist_pre_dispatch_chrome_drop_resumes_on_reconnect(self):
+        from anteroom.services.native_marketplaces import NativeMarketplaceError
+
+        old_id = "c" * 24
+        new_id_posh = "d" * 24
+        conv, _ = self._make_live_item("poshmark", old_id, price=42.0, age_days=45)
+        self.db.add(MarketplaceRelistRule(
+            id=new_id(), marketplace="poshmark", enabled=True, min_age_days=30, daily_cap=5,
+        ))
+        self.db.commit()
+
+        async def fake_delist(conv_id, markets, **_kwargs):
+            with self.Session() as s:
+                row = s.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace="poshmark").one()
+                row.state = "deleted"
+                row.listing_id = None
+                s.commit()
+            return {"poshmark": {"state": "deleted"}}
+
+        moment = _now()
+        connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS}))
+        # Delist succeeds, then Chrome drops before replacement list_now dispatches.
+        with (
+            patch("anteroom.database.SessionLocal", self.Session),
+            patch("anteroom.services.extension_connection.extension_manager", connected),
+            patch("anteroom.services.cloud_sessions.has_active_write_session", return_value=False),
+            patch("anteroom.services.marketplace_delist.delist", new=AsyncMock(side_effect=fake_delist)),
+            patch(
+                "anteroom.services.native_marketplaces.list_now",
+                new=AsyncMock(side_effect=NativeMarketplaceError(409, "Connect Chrome first.", reason="chrome_unavailable")),
+            ),
+        ):
+            first = asyncio.run(auto_relist.run_auto_relist(now=moment, scheduled=True, ignore_throttle=True))
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["status"], "down_needs_relist")
+
+        self.db.expire_all()
+        log_row = self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv.id).one()
+        self.assertEqual(log_row.status, "down_needs_relist")
+        self.assertIsNone(log_row.native_job_id)
+
+        # Chrome reconnects 25 minutes later (past PENDING_NO_JOB_GRACE = 15m):
+        # auto_relist resumes the replacement publish without re-delisting and without
+        # _reconcile_pending_relists clobbering the claimed row.
+        async def fake_list_now(conv_id, market, _req, **_kwargs):
+            with self.Session() as s:
+                pending_log = s.query(MarketplaceRelistLog).filter_by(conversation_id=conv_id, marketplace=market).one()
+                self.assertEqual(pending_log.status, "relist_pending")
+                # Even a concurrent reconcile pass must keep the freshly claimed resume pending.
+                auto_relist._reconcile_pending_relists(s, moment + timedelta(minutes=25), market)
+                s.expire_all()
+                pending_log = s.query(MarketplaceRelistLog).filter_by(conversation_id=conv_id, marketplace=market).one()
+                self.assertEqual(pending_log.status, "relist_pending")
+                row = s.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace=market).one()
+                row.state = "published"
+                row.listing_id = new_id_posh
+                row.listing_url = f"https://poshmark.com/listing/Item-{new_id_posh}"
+                s.commit()
+            return {"job_id": "job-relist-resumed", "state": "published", "listing_id": new_id_posh, "listing_url": f"https://poshmark.com/listing/Item-{new_id_posh}"}
+
+        async def fake_wait(_conv_id, _market, res):
+            return res
+
+        with (
+            patch("anteroom.database.SessionLocal", self.Session),
+            patch("anteroom.services.extension_connection.extension_manager", connected),
+            patch("anteroom.services.cloud_sessions.has_active_write_session", return_value=False),
+            patch("anteroom.services.native_marketplaces.list_now", new=AsyncMock(side_effect=fake_list_now)) as list_mock,
+            patch("anteroom.services.automation_actions.wait_for_native_result", new=AsyncMock(side_effect=fake_wait)),
+        ):
+            resumed = asyncio.run(
+                auto_relist.run_auto_relist(
+                    now=moment + timedelta(minutes=25), scheduled=True, ignore_throttle=True, chrome_reconnected=True,
+                )
+            )
+        self.assertEqual(len(resumed), 1)
+        self.assertEqual(resumed[0]["status"], "completed")
+        self.assertEqual(resumed[0]["new_listing_id"], new_id_posh)
+        list_mock.assert_awaited_once()
+
+        self.db.expire_all()
+        log_row = self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv.id).one()
+        self.assertEqual(log_row.status, "completed")
+        self.assertEqual(log_row.new_listing_id, new_id_posh)
+
+    def test_auto_relist_never_resumes_down_needs_relist_if_job_was_dispatched_or_rule_disabled(self):
+        conv_dispatched, _ = self._make_live_item("poshmark", "pm-old-1", price=40.0, age_days=45)
+        conv_disabled, _ = self._make_live_item("mercari", "m-old-2", price=35.0, age_days=45)
+        # Mark both old listings as deleted (down).
+        for cid, mkt in ((conv_dispatched.id, "poshmark"), (conv_disabled.id, "mercari")):
+            ml = self.db.query(MarketplaceListing).filter_by(conversation_id=cid, marketplace=mkt).one()
+            ml.state = "deleted"
+            ml.listing_id = None
+        self.db.add(MarketplaceRelistRule(id=new_id(), marketplace="poshmark", enabled=True, min_age_days=30, daily_cap=5))
+        self.db.add(MarketplaceRelistRule(id=new_id(), marketplace="mercari", enabled=False, min_age_days=30, daily_cap=5))
+        now = _now()
+        # Case 1: native_job_id already dispatched -> uncertain, MUST NOT auto-republish.
+        self.db.add(MarketplaceRelistLog(
+            id=new_id(), conversation_id=conv_dispatched.id, marketplace="poshmark",
+            old_listing_id="pm-old-1", status="down_needs_relist",
+            native_job_id="already-dispatched-job", reason="Connect Chrome first.", created_at=now,
+        ))
+        # Case 2: rule disabled -> MUST NOT auto-republish.
+        self.db.add(MarketplaceRelistLog(
+            id=new_id(), conversation_id=conv_disabled.id, marketplace="mercari",
+            old_listing_id="m-old-2", status="down_needs_relist",
+            native_job_id=None, reason="Connect Chrome first.", created_at=now,
+        ))
+        self.db.commit()
+
+        connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS}))
+        list_mock = AsyncMock()
+        with (
+            patch("anteroom.database.SessionLocal", self.Session),
+            patch("anteroom.services.extension_connection.extension_manager", connected),
+            patch("anteroom.services.native_marketplaces.list_now", list_mock),
+        ):
+            outcomes = asyncio.run(
+                auto_relist.run_auto_relist(
+                    now=now + timedelta(minutes=1), scheduled=True, ignore_throttle=True, chrome_reconnected=True,
+                )
+            )
+        self.assertEqual(outcomes, [])
+        list_mock.assert_not_awaited()
+
+    def test_auto_relist_never_resumes_edited_revision_and_restores_active_pre_dispatch_cancel(self):
+        old_id_1 = "e" * 24
+        old_id_2 = "f" * 24
+        conv_edited, orig_rev = self._make_live_item("poshmark", old_id_1, price=45.0, age_days=45)
+        conv_cancel, cancel_rev = self._make_live_item("poshmark", old_id_2, price=50.0, age_days=45)
+        for cid in (conv_edited.id, conv_cancel.id):
+            ml = self.db.query(MarketplaceListing).filter_by(conversation_id=cid, marketplace="poshmark").one()
+            ml.state = "deleted"
+            ml.listing_id = None
+        self.db.add(MarketplaceRelistRule(id=new_id(), marketplace="poshmark", enabled=True, min_age_days=30, daily_cap=5))
+        now = _now()
+        # Case 1: Seller edited the draft after the original attempt prepared orig_rev -> MUST NOT auto-resume.
+        listing_persistence.save_revision(self.db, conv_edited.id, _valid_listing("Edited Title", 80.0), source="manual", commit=False)
+        edited_log = MarketplaceRelistLog(
+            id=new_id(), conversation_id=conv_edited.id, marketplace="poshmark",
+            old_listing_id=old_id_1, price_revision_id=orig_rev.id, status="down_needs_relist",
+            native_job_id=None, reason="Connect Chrome first.", created_at=now,
+        )
+        # Case 2: Unedited draft cancelled while waiting for _wait_until_free (pre-dispatch) -> MUST restore to down_needs_relist.
+        cancel_log = MarketplaceRelistLog(
+            id=new_id(), conversation_id=conv_cancel.id, marketplace="poshmark",
+            old_listing_id=old_id_2, price_revision_id=cancel_rev.id, status="down_needs_relist",
+            native_job_id=None, reason="Connect Chrome first.", created_at=now,
+        )
+        self.db.add_all([edited_log, cancel_log])
+        self.db.commit()
+
+        async def cancel_before_dispatch(*_args, **_kwargs):
+            raise asyncio.CancelledError()
+
+        connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS}))
+        list_mock = AsyncMock()
+        with (
+            patch("anteroom.database.SessionLocal", self.Session),
+            patch("anteroom.services.extension_connection.extension_manager", connected),
+            patch("anteroom.services.cloud_sessions.has_active_write_session", return_value=False),
+            patch("anteroom.services.automation_actions._wait_until_free", new=AsyncMock(side_effect=cancel_before_dispatch)),
+            patch("anteroom.services.native_marketplaces.list_now", list_mock),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(
+                    auto_relist.run_auto_relist(
+                        now=now + timedelta(minutes=25), scheduled=True, ignore_throttle=True, chrome_reconnected=True,
+                    )
+                )
+        list_mock.assert_not_awaited()
+        self.db.expire_all()
+        # Edited item was never claimed; cancelled item was restored to down_needs_relist with original Chrome reason.
+        self.assertEqual(self.db.get(MarketplaceRelistLog, edited_log.id).status, "down_needs_relist")
+        restored = self.db.get(MarketplaceRelistLog, cancel_log.id)
+        self.assertEqual(restored.status, "down_needs_relist")
+        self.assertEqual(restored.reason, "Connect Chrome first.")
