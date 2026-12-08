@@ -72,18 +72,33 @@ def test_non_draft_records_are_not_exposed_or_editable(cloud, signing_keys):  # 
 
 def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F811
     (tmp_path/'assets').mkdir()
-    (tmp_path/'assets'/'cloud.js').write_text('console.log("cloud")')
+    (tmp_path/'assets'/'cloud-abc123.js').write_text('console.log("cloud")')
+    (tmp_path/'assets'/'theme-boot.js').write_text('console.log("boot")')
     (tmp_path/'cloud.html').write_text('<!doctype html><title>Anteroom</title>')
     (tmp_path/'favicon.png').write_bytes(b'\x89PNG')
+    (tmp_path/'favicon.ico').write_bytes(b'\x00\x00\x01\x00')
+    (tmp_path/'apple-touch-icon.png').write_bytes(b'\x89PNG')
+    (tmp_path/'og-image.png').write_bytes(b'\x89PNG')
     (tmp_path/'privacy.html').write_text('<!doctype html><title>Privacy</title>')
     (tmp_path/'terms.html').write_text('<!doctype html><title>Terms</title>')
-    (tmp_path/'robots.txt').write_text('User-agent: *\nAllow: /\n')
+    (tmp_path/'404.html').write_text('<!doctype html><title>Page not found</title>')
+    (tmp_path/'robots.txt').write_text('User-agent: *\nAllow: /\nSitemap: https://myanteroom.com/sitemap.xml\n')
+    (tmp_path/'sitemap.xml').write_text('<?xml version="1.0" encoding="UTF-8"?><urlset/>')
     with TestClient(create_app(PROJECT_URL, web_dir=Path(tmp_path))) as client:
         assert client.get('/').status_code == 200
-        # The browser fetches the tab icon without a session.
+        # The browser fetches icons and social preview without a session.
         icon = client.get('/favicon.png')
         assert icon.status_code == 200
         assert icon.headers['content-type'] == 'image/png'
+        ico = client.get('/favicon.ico')
+        assert ico.status_code == 200
+        assert ico.headers['content-type'] == 'image/x-icon'
+        apple_icon = client.get('/apple-touch-icon.png')
+        assert apple_icon.status_code == 200
+        assert apple_icon.headers['content-type'] == 'image/png'
+        og_image = client.get('/og-image.png')
+        assert og_image.status_code == 200
+        assert og_image.headers['content-type'] == 'image/png'
         # The Chrome Web Store listing and legal footers link privacy and terms; visitors have no session.
         privacy = client.get('/privacy')
         assert privacy.status_code == 200
@@ -96,8 +111,22 @@ def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F
         robots = client.get('/robots.txt')
         assert robots.status_code == 200
         assert robots.headers['content-type'].startswith('text/plain')
+        sitemap = client.get('/sitemap.xml')
+        assert sitemap.status_code == 200
+        assert sitemap.headers['content-type'].startswith('application/xml')
+        # Unknown browser navigations get a branded 404 page; API paths stay fail-closed 401.
+        not_found = client.get('/does-not-exist', headers={'Accept': 'text/html,application/xhtml+xml'})
+        assert not_found.status_code == 404
+        assert not_found.headers['content-type'].startswith('text/html')
+        assert 'Page not found' in not_found.text
+        assert client.get('/api/does-not-exist', headers={'Accept': 'text/html'}).status_code == 401
         assert client.head('/').status_code == 405  # GET-only index, no SPA fallback.
-        assert client.get('/assets/cloud.js').status_code == 200
+        chunk = client.get('/assets/cloud-abc123.js')
+        assert chunk.status_code == 200
+        assert 'immutable' in chunk.headers['cache-control']
+        boot = client.get('/assets/theme-boot.js')
+        assert boot.status_code == 200
+        assert boot.headers['cache-control'] == 'no-cache'
         for path in ['/api/drafts','/api/account','/api/conversations','/docs','/cloud.html','/api/health/']:
             assert client.get(path).status_code == 401
         assert client.post('/').status_code == 401
