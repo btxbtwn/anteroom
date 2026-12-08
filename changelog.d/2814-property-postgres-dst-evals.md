@@ -1,1 +1,0 @@
-- Expand automated test coverage across pricing rules, profit and loss accounting, post-sale auto-delisting, scheduled drafts, mobile button tap targets, and release checks so regressions are caught before shipping.

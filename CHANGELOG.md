@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1457 — 2026-12-08
+
+- Expand automated test coverage across pricing rules, profit and loss accounting, post-sale auto-delisting, scheduled drafts, mobile button tap targets, and release checks so regressions are caught before shipping.
+
 ## 0.1.1456 — 2026-12-08
 
 - Tighten automated safety, authentication, and network-timeout checks across the app, browser bridge, and webhook relay to prevent hung requests and regressions before release.
