@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -50,7 +50,7 @@ def parse_export(raw: bytes) -> list[dict[str, Any]]:
         if not any(cells.values()):
             continue
         try:
-            day = datetime.strptime(cells["date (et)"], "%b %d, %Y").date()
+            day = datetime.strptime(cells["date (et)"], "%b %d, %Y").replace(tzinfo=UTC).date()
             days[day] = {
                 "day": day,
                 "clicks": int(float(cells["clicks"] or 0)),

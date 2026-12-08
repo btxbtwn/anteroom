@@ -2,11 +2,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from anteroom.models.sale_event import SaleEvent
-from anteroom.services.inventory_analytics import AnalyticsItem
+
+
+class SaleEventItem(Protocol):
+    @property
+    def status(self) -> str: ...
+    @property
+    def sold_at(self) -> datetime | None: ...
+    @property
+    def marketplace(self) -> str | None: ...
+    @property
+    def conversation_id(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -18,7 +29,7 @@ class EventWindow:
     timezone: str
     item_ids: frozenset[str]
 
-    def covers(self, item: AnalyticsItem) -> bool:
+    def covers(self, item: SaleEventItem) -> bool:
         if item.status != "sold" or item.sold_at is None:
             return False
         if self.marketplaces and item.marketplace not in self.marketplaces:

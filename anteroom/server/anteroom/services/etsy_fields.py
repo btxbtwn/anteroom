@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -277,7 +277,7 @@ def etsy_when_made_codes(today: date | None = None) -> tuple[str, ...]:
     vintage. Once 2010 itself is vintage the 2010s band shrinks, and once 2020
     is vintage the open band starts at the first recent year.
     """
-    year = (today or date.today()).year
+    year = (today or datetime.now(UTC).date()).year
     first_recent = year - 19
     bands = ["made_to_order"]
     open_start = max(2020, first_recent)
@@ -304,7 +304,7 @@ def etsy_when_made_code(label: str, today: date | None = None) -> str:
     codes = etsy_when_made_codes(today)
     span = re.fullmatch(r"(\d{4})\s*[-_]\s*(\d{4})", text)
     before = re.fullmatch(r"before[ _](\d{4})", text)
-    year = (today or date.today()).year
+    year = (today or datetime.now(UTC).date()).year
     recent_before = _when_code(codes, lambda code: code.startswith("before_") and code != "before_1700")
     if text == "made to order":
         code = "made_to_order"
@@ -339,7 +339,7 @@ def _normalize_when_text(text: str) -> str:
 
 def _first_recent_year(today: date | None = None) -> int:
     """The first year Etsy does not call vintage (20 years old): 2007 in 2026."""
-    return (today or date.today()).year - 19
+    return (today or datetime.now(UTC).date()).year - 19
 
 
 # A start year or decade, a separator, then a year, a decade, a two-digit year
@@ -369,7 +369,7 @@ def _when_spans(text: str, today: date | None = None) -> list[tuple[int, int]]:
             last = first // 100 * 100 + int(match["short"])
             last += 100 if last < first else 0
         else:
-            last = (today or date.today()).year
+            last = (today or datetime.now(UTC).date()).year
         # Both ends of "1990s to 2010s" are decades: the span runs from the first year to the last.
         spans.append((min(first, last), max(_decade_end(first, match["start_s"]), last)))
     spans += [(int(decade) * 10, int(decade) * 10 + 9) for decade in _WHEN_DECADE.findall(text)]

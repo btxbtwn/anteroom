@@ -274,10 +274,12 @@ function SheetFieldControl({
   const fieldKeyRef = useRef(fieldKey);
   const disabledRef = useRef(controlDisabled);
   const onCommitRef = useRef(onCommit);
-  draftRef.current = draft;
-  fieldKeyRef.current = fieldKey;
-  disabledRef.current = controlDisabled;
-  onCommitRef.current = onCommit;
+  useEffect(() => {
+    draftRef.current = draft;
+    fieldKeyRef.current = fieldKey;
+    disabledRef.current = controlDisabled;
+    onCommitRef.current = onCommit;
+  });
 
   useEffect(() => {
     if (textRef.current !== text) {

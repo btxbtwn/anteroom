@@ -100,9 +100,14 @@
     // Serializing state changes prevents two tabs from overwriting each other's
     // session records across asynchronous chrome.storage operations.
     let tail = Promise.resolve();
+    /**
+     * @template T
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     */
     const serial = task => {
       const result = tail.then(task);
-      tail = result.catch(() => {});
+      tail = result.then(() => undefined, () => undefined);
       return result;
     };
     const site = isHostedOrigin;

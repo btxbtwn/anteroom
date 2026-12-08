@@ -55,7 +55,10 @@ _RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolE
 _thumb_slot = threading.Semaphore(2)
 # One client for every Storage call, so each reuses an open TLS connection
 # instead of paying a new handshake to Supabase. httpx clients are thread-safe.
-_storage = httpx.Client(limits=httpx.Limits(max_connections=20, max_keepalive_connections=10))
+_storage = httpx.Client(
+    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    timeout=SIGN_WAIT_SECONDS,
+)
 
 
 def normalize(data: bytes) -> tuple[bytes, int, int]:

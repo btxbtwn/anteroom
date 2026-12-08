@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
 
 MIMO_BASE_URL = "https://api.xiaomimimo.com/v1"
-MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-cn.xiaomimimo.com/v1"
+MIMO_TOKEN_PLAN_BASE_URL = "https://token-plan-cn.xiaomimimo.com/v1"  # noqa: S105 - API endpoint URL, not a secret
 
 
 # Vision APIs downscale server-side (roughly 2000px long edge), so larger uploads only add latency.

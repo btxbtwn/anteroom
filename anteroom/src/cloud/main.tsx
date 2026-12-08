@@ -67,7 +67,7 @@ function CloudApp() {
     connect();
     window.addEventListener("pywebviewready", connect);
     return () => window.removeEventListener("pywebviewready", connect);
-  }, [session?.access_token]);
+  }, [session?.access_token, session?.user.id]);
   useEffect(() => {
     let active = true;
     let received = false;

@@ -1,5 +1,9 @@
 import { useCallback, useSyncExternalStore, type SetStateAction } from "react";
-import type { ComposerImage } from "./ComposerAttachments";
+
+export interface ComposerImage {
+  id: string;
+  file: File;
+}
 
 export interface ComposerDraft {
   text: string;

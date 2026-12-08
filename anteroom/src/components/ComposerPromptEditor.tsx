@@ -154,6 +154,8 @@ interface Props {
  * inline as chips exactly where the seller dropped them, serialized back to a
  * markdown prompt whose quotes are links.
  */
+const editorPlaceholders = new WeakMap<object, string>();
+
 export function ComposerPromptEditor({
   value,
   onChange,
@@ -168,14 +170,15 @@ export function ComposerPromptEditor({
   autoFocus = false,
 }: Props) {
   const submitRef = useRef(onSubmit);
-  submitRef.current = onSubmit;
   const escapeRef = useRef(onEscape);
-  escapeRef.current = onEscape;
   const queueKeysRef = useRef({ onAlternateSubmit, onSendQueuedNow, onEditQueued });
-  queueKeysRef.current = { onAlternateSubmit, onSendQueuedNow, onEditQueued };
   const pasteFilesRef = useRef(onPasteFiles);
-  pasteFilesRef.current = onPasteFiles;
-  const placeholderRef = useRef(placeholder);
+  useEffect(() => {
+    submitRef.current = onSubmit;
+    escapeRef.current = onEscape;
+    queueKeysRef.current = { onAlternateSubmit, onSendQueuedNow, onEditQueued };
+    pasteFilesRef.current = onPasteFiles;
+  });
 
   const extensions = useMemo(
     () => [
@@ -197,7 +200,9 @@ export function ComposerPromptEditor({
         underline: false,
       }),
       CitationExtension,
-      Placeholder.configure({ placeholder: () => placeholderRef.current }),
+      Placeholder.configure({
+        placeholder: ({ editor: instance }) => editorPlaceholders.get(instance) ?? "",
+      }),
       Extension.create({
         name: "composer-submit",
         // Ahead of StarterKit's hard break, which also claims Mod-Enter.
@@ -255,8 +260,8 @@ export function ComposerPromptEditor({
   );
 
   useEffect(() => {
-    placeholderRef.current = placeholder;
     if (!editor || editor.isDestroyed) return;
+    editorPlaceholders.set(editor, placeholder);
     // Refresh the placeholder decoration without replacing the editor during
     // an Enter keydown. Replacing it leaves the value sync with a dead view.
     editor.view.dispatch(editor.state.tr);

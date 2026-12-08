@@ -48,7 +48,7 @@ async def run_cases(provider, cases: list[dict], output_dir: Path) -> dict:
     """Only write to a new evaluation directory; never send or publish a listing."""
     from anteroom import database
 
-    output_dir.mkdir(parents=True, exist_ok=False)
+    await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=False)
     engine = create_engine(f"sqlite:///{output_dir / 'drafts.db'}", connect_args={"check_same_thread": False})
     ensure_schema(engine)
     outputs = {}

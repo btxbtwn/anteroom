@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "lint": "../anteroom/node_modules/.bin/oxlint --deny-warnings src",
+    "typecheck": "../anteroom/node_modules/.bin/tsc --noEmit -p tsconfig.json",
     "test": "node --test 'tests/unit/*.test.js' && vitest run",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"

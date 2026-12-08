@@ -39,13 +39,38 @@ VERSION_FILE = ROOT / "anteroom" / "VERSION"
 
 # Dependency updates change manifests and lock files, not what sellers see.
 EXEMPT_BRANCHES = ("dependabot/",)
-# .github/review-bot/release_autofix.py names the branch after the note exists.
+# Legacy release-repair branches name the branch after the note exists.
 ANY_NOTE_BRANCHES = ("claude/release-fix/",)
 EXAMPLE_NOTE = "- Keep listing-rule loading from freezing the app."
 
 HEADING = re.compile(
     r"^##\s+(?P<version>\d+\.\d+\.\d+)\s*(?:[—–-]\s*(?P<date>\d{4}-\d{2}-\d{2}))?\s*$"
 )
+
+# Internal engineering/CI terms that usually mean a changelog.d/ bullet was
+# written for developers instead of sellers. Flagged as a warning so release
+# notes stay in plain seller-facing language.
+INTERNAL_JARGON_RE = re.compile(
+    r"\b("
+    r"alembic|basedpyright|baseline\.json|ci\s+workflow|check\.sh|checkjs|"
+    r"github\s+actions|import-linter|knip|mypy|oxlint|playwright|pyright|"
+    r"pytest|ruff|tsconfig|typeddict|unit\s+tests?|vitest|vulture"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def jargon_warnings(notes: list) -> list[str]:
+    """Return human-readable warnings for pending changelog.d/ notes using raw CI/test jargon."""
+    warnings: list[str] = []
+    for note in notes:
+        hits = sorted({match.group(1) for match in INTERNAL_JARGON_RE.finditer(note.body)})
+        if hits:
+            warnings.append(
+                f"{note.path.name}: contains internal CI/test jargon ({', '.join(hits)}); "
+                "rephrase in plain seller-facing words."
+            )
+    return warnings
 
 
 def parse(text: str) -> list[tuple[str, str]]:
@@ -197,6 +222,9 @@ def main() -> None:
         notes = read_notes(ROOT)
     except ValueError as exc:
         fail(f"malformed notes in {NOTES_DIR}/:\n{exc}")
+
+    for warning in jargon_warnings(notes):
+        print(f"WARNING ({NOTES_DIR}): {warning}", file=sys.stderr)
 
     pending = f", {len(notes)} pending note(s) in {NOTES_DIR}/" if notes else ""
     print(f"CHANGELOG.md documents {version} ({len(entries)} entries){pending}.")

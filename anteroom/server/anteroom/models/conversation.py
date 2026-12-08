@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from anteroom.models.listing import Listing
-    from anteroom.models.listing_video import ListingVideo
+from typing import Any
 
 import uuid
 from datetime import UTC, datetime
@@ -69,8 +65,8 @@ class Conversation(SellerOwned, Base):
 
     messages: Mapped[list[Message]] = relationship("Message", primaryjoin="and_(Conversation.id == foreign(Message.conversation_id), Conversation.user_id == Message.user_id)", back_populates="conversation", cascade="all, delete-orphan")
     photos: Mapped[list[Photo]] = relationship("Photo", primaryjoin="and_(Conversation.id == foreign(Photo.conversation_id), Conversation.user_id == Photo.user_id)", back_populates="conversation", cascade="all, delete-orphan")
-    videos: Mapped[list[ListingVideo]] = relationship("ListingVideo", primaryjoin="and_(Conversation.id == foreign(ListingVideo.conversation_id), Conversation.user_id == ListingVideo.user_id)", back_populates="conversation", cascade="all, delete-orphan")
-    listing: Mapped[Listing | None] = relationship("Listing", primaryjoin="and_(Conversation.id == foreign(Listing.conversation_id), Conversation.user_id == Listing.user_id)", back_populates="conversation", uselist=False, cascade="all, delete-orphan")
+    videos: Mapped[list[Any]] = relationship("ListingVideo", primaryjoin="and_(Conversation.id == foreign(ListingVideo.conversation_id), Conversation.user_id == ListingVideo.user_id)", back_populates="conversation", cascade="all, delete-orphan")
+    listing: Mapped[Any] = relationship("Listing", primaryjoin="and_(Conversation.id == foreign(Listing.conversation_id), Conversation.user_id == Listing.user_id)", back_populates="conversation", uselist=False, cascade="all, delete-orphan")
 
 
 class Message(SellerOwned, Base):

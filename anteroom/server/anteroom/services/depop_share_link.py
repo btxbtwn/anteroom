@@ -24,7 +24,7 @@ async def resolve(url: str | None) -> str | None:
         return url
     parser = _ProductLink()
     try:
-        async with asyncio.timeout(8), httpx.AsyncClient(follow_redirects=False) as client:
+        async with asyncio.timeout(8), httpx.AsyncClient(follow_redirects=False, timeout=8.0) as client:
             async with client.stream("GET", url.strip()) as response:
                 if response.is_redirect:
                     target = response.headers.get("location")

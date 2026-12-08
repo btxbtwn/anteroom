@@ -58,7 +58,7 @@ MAX_UPLOAD_BYTES = MAX_PHOTO_SIZE_MB * 1024 * 1024
 UPLOAD_TTL = timedelta(minutes=15)
 # Unused, unexpired links one seller may hold at once.
 MAX_ACTIVE_UPLOADS = 60
-UPLOAD_TOKEN_PREFIX = "aru_"
+UPLOAD_TOKEN_PREFIX = "aru_"  # noqa: S105 - public format prefix, not a secret
 UPLOAD_HEADER = "X-Upload-Token"
 UPLOAD_PATH = "/api/mcp/photo-uploads/"
 _UPLOAD_ID = re.compile(r"[0-9a-f]{32}")

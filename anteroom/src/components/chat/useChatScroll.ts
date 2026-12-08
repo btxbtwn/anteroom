@@ -55,7 +55,8 @@ export function useChatScroll(resetKey: string) {
   // The reader is dragging the scrollbar, or pressed a scrolling key just now.
   const draggingRef = useRef(false);
   const keyScrollAt = useRef(0);
-  const [showScrollToEnd, setShowScrollToEnd] = useState(false);
+  const [pillState, setPillState] = useState({ key: resetKey, visible: false });
+  const showScrollToEnd = pillState.key === resetKey && pillState.visible;
 
   const setScrollEl = useCallback((el: HTMLDivElement | null) => {
     scrollRef.current = el;
@@ -65,16 +66,16 @@ export function useChatScroll(resetKey: string) {
   const hidePill = useCallback(() => {
     if (pillTimer.current) clearTimeout(pillTimer.current);
     pillTimer.current = null;
-    setShowScrollToEnd(false);
-  }, []);
+    setPillState({ key: resetKey, visible: false });
+  }, [resetKey]);
 
   const offerPill = useCallback(() => {
     if (pillTimer.current) return;
     pillTimer.current = setTimeout(() => {
       pillTimer.current = null;
-      setShowScrollToEnd(true);
+      setPillState({ key: resetKey, visible: true });
     }, SCROLL_PILL_DELAY_MS);
-  }, []);
+  }, [resetKey]);
 
   const scrollToEnd = useCallback((smooth = false) => {
     const el = scrollRef.current;
@@ -90,8 +91,17 @@ export function useChatScroll(resetKey: string) {
   const pinChatToBottom = useCallback(() => scrollToEnd(false), [scrollToEnd]);
 
   useEffect(() => {
-    pinChatToBottom();
-  }, [resetKey, pinChatToBottom]);
+    stickRef.current = true;
+    followingRef.current = false;
+    if (pillTimer.current) {
+      clearTimeout(pillTimer.current);
+      pillTimer.current = null;
+    }
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastSample.current = sample(el);
+  }, [resetKey]);
 
   // The content growing, and the viewport shrinking (a phone's keyboard, the
   // composer growing), both keep a pinned transcript on its newest line.

@@ -15,7 +15,15 @@ export function useSettingsSearch(
   visible = true,
 ) {
   const [settingsQuery, setSettingsQuery] = useState("");
-  const [activeResultIndex, setActiveResultIndex] = useState(0);
+  const [rawResultIndex, setActiveResultIndex] = useState(0);
+  const [prevSettingsMode, setPrevSettingsMode] = useState(settingsMode);
+  if (prevSettingsMode !== settingsMode) {
+    setPrevSettingsMode(settingsMode);
+    if (!settingsMode) {
+      setSettingsQuery("");
+      setActiveResultIndex(0);
+    }
+  }
   const settingsSearchRef = useRef<HTMLInputElement>(null);
   const { hosted, features } = useWorkspaceRuntime();
   const managedAI = features.has("managed_ai");
@@ -25,17 +33,7 @@ export function useSettingsSearch(
     [settingsQuery, hosted, managedAI, chromeImport],
   );
   const isSettingsSearching = settingsQuery.trim().length > 0;
-
-  useEffect(() => {
-    if (!settingsMode) {
-      setSettingsQuery("");
-      setActiveResultIndex(0);
-    }
-  }, [settingsMode]);
-
-  useEffect(() => {
-    setActiveResultIndex((index) => Math.min(index, Math.max(settingsResults.length - 1, 0)));
-  }, [settingsResults.length]);
+  const activeResultIndex = Math.min(rawResultIndex, Math.max(settingsResults.length - 1, 0));
 
   useEffect(() => {
     if (!settingsMode || !visible) return;

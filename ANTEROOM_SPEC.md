@@ -1,18 +1,20 @@
 # Anteroom Specification
 
+> The original Version 1 local-only / MiMo-only scope, initial repo proposal, and milestone checklist are archived in [docs/archive/v1-spec.md](docs/archive/v1-spec.md). Cloud deployment and multi-seller isolation details live in [docs/cloud-architecture.md](docs/cloud-architecture.md) and [docs/hosted-production.md](docs/hosted-production.md).
+
 ## 1. Objective
 
-Create a purpose-built local web application that lets the user:
+Provide a purpose-built cross-listing workspace (Mac app, hosted web app at `myanteroom.com`, and SwiftUI iPhone app) that lets sellers:
 
-1. Add product photos and optional notes.
-2. Chat with Xiaomi MiMo about the item.
+1. Add product photos, videos, measurements, and optional notes.
+2. Chat with a configured AI provider (ChatGPT, Claude, Cursor, Xiaomi MiMo, or a seller-supplied provider key) about the item.
 3. Generate a complete listing (see `docs/json-contract.md`).
 4. Review and revise the listing conversationally.
 5. Edit individual fields or raw JSON directly.
-6. Validate the listing.
+6. Validate the listing against each marketplace's live form contract.
 7. Click **List** on a marketplace and confirm.
-8. List directly: eBay and Etsy through their APIs; Poshmark, Mercari, Depop through the extension, which writes through each marketplace's own signed-in web client.
-9. Watch progress in the web app; Anteroom reads every write back from the marketplace.
+8. List directly: eBay and Etsy through their APIs; Poshmark, Mercari, and Depop through the Anteroom Bridge Chrome extension (and cloud sessions where supported), writing through each marketplace's own signed-in web client.
+9. Watch progress in the app; Anteroom reads every write back from the marketplace.
 
 **List** and **Update** each name one marketplace and carry `confirm`. Save
 draft writes the marketplace's own draft and never publishes. Progress reports
@@ -21,9 +23,7 @@ issues link to their fields. History compares revisions and restores listing
 fields into a new revision; photos stay as they are, and restoration never
 lists or updates anything.
 
-The system is local-only, intended for one user, and never publishes without
-the seller's confirmation. Direct actions run side by side, one per
-marketplace, never alongside another automation job such as a delist.
+Anteroom runs both locally on the seller's Mac (`127.0.0.1:4318`, SQLite + macOS Keychain) and hosted on Fly.io + Supabase (per-seller Postgres RLS + Supabase Vault + Storage), and never publishes without explicit seller confirmation outside the four strictly scoped opt-in exceptions documented in `AGENTS.md`. Direct actions run side by side, one per marketplace, never alongside another automation job such as a delist.
 
 Generation prepares category ids and marketplace fields in the saved Anteroom
 listing using read-only category/schema requests. List and Update reuse this
@@ -35,14 +35,11 @@ marketplace.
 ### Confirmed
 
 - Purpose-built interface, not a T3 Code or LibreChat fork.
-- React and TypeScript frontend.
-- FastAPI Python backend.
-- SQLite persistence.
-- Xiaomi MiMo API.
-- `mimo-v2.5` for multimodal photo analysis.
-- `mimo-v2.5-pro` for listing synthesis, chat, and revisions.
-- macOS Keychain for API-key storage.
-- eBay and Etsy are listed through their APIs; Poshmark, Mercari, Depop through the Chrome extension in the seller's signed-in Chrome.
+- React and TypeScript web frontend (`anteroom/src/`), SwiftUI iPhone app (`anteroom-ios/`), and FastAPI Python backend (`anteroom/server/anteroom/`).
+- Persistence: SQLite on Mac; Postgres with per-seller Row Level Security (`anteroom_seller`, keyed on `user_id`) on hosted. All schema changes go through forward-only Alembic migrations.
+- Multi-provider AI layer (`anteroom/server/anteroom/providers/`): ChatGPT/Codex OAuth, Claude, Cursor, Xiaomi MiMo, and seller-configured API keys, all behind explicit per-call deadlines (`services/provider_deadlines.py`).
+- Secrets storage: macOS Keychain on Mac; Supabase Vault encrypted at rest and referenced per seller on hosted. Secrets never enter the database in plain text, logs, frontend responses, or extension messages.
+- eBay and Etsy are listed through their APIs; Poshmark, Mercari, Depop through the Chrome extension in the seller's signed-in Chrome (and opt-in cloud runner sessions where enabled).
 - Draft saving by default; never publish automatically unless the seller explicitly opts in.
 - Normal ad-hoc publishing, updating and delisting happen only when the seller confirms that action: `POST /api/conversations/{id}/native-marketplaces/{marketplace}/list` or `.../update` (one marketplace, named in the path, body `confirm`), `POST /api/conversations/{id}/marketplace-listings/delist` (marketplaces named, body `confirm`), and eBay `POST /api/ebay/actions/confirm` (`confirm: true`). Nothing publishes everywhere by default, on a queue, on a retry, or as a side effect. The four seller-enabled opt-in exceptions (all off by default, dated 2026-11-20 / 2026-11-22 / 2026-11-24 in `AGENTS.md`) are: (1) delisting or auto-adjusting quantity on other live marketplaces after a detected sale (never delisting cancelled/refunded orders or multi-quantity items with stock remaining), (2) scheduled draft publishing for a validated "Ready to list" draft with a seller-confirmed future time and named marketplaces (unscheduled automatically on edit), and (3) per-marketplace unattended auto-relist / eBay auto-recreate (capped at 100/day/marketplace, atomically updating tracked listing IDs; open buyer offers do not hold a relist back), and (4) an MCP agent whose access token or connected app the seller granted the Marketplaces permission may save marketplace drafts, publish, send saved edits to live listings and delist on the marketplaces each call names, with `confirm`.
 - The extension runs without its own interface. Anteroom owns review, confirmed actions, progress, and diagnostics.
@@ -63,118 +60,40 @@ its own Marketplaces tab.
 
 ### Security Decision
 
-The API key previously posted in chat must be rotated. It must not be committed, written to SQLite, included in logs, returned to the frontend, or sent to the extension. The replacement key will be entered through the application's local Settings page.
+API keys, OAuth tokens, and marketplace credentials must never be committed, written to the database in plain text, included in logs, returned to the frontend, or sent to the extension. On Mac they live in macOS Keychain; on hosted they live in Supabase Vault.
 
 ## 3. System Architecture
 
 ```text
-Anteroom (http://127.0.0.1:4318)
-├── React frontend
-│   ├── Listing library
-│   ├── Photo workspace
-│   ├── MiMo chat
-│   ├── Structured listing and JSON editors
-│   ├── Validation
-│   └── Automation progress
-├── FastAPI backend
-│   ├── MiMo provider
-│   ├── Listing rules and schema
-│   ├── Conversation and revision service
-│   ├── Photo storage
-│   ├── SQLite repository
-│   ├── Keychain service
-│   ├── Job orchestrator
-│   └── Authenticated WebSocket server
-└── Chrome extension (Bridge)
-    ├── Reconnecting WebSocket client
-    ├── Durable active-job state
-    ├── Marketplace workers (Poshmark, Mercari, Depop)
-    └── Field results and read-back
+Clients: React Web App (Mac & Hosted) │ SwiftUI iPhone App │ MCP Agents (/api/mcp)
+                                      │
+                                      ▼
+FastAPI Backend (Mac: 127.0.0.1:4318 / Hosted: Fly.io web + worker)
+├── Routes (thin HTTP/SSE/WS handlers; hosted requires Supabase JWT or scoped MCP token)
+├── Services (generation, validation, direct marketplaces, automations, analytics, MCP)
+├── Repositories & Domain types (queries, marketplace_listings, domain/marketplaces.py)
+├── Models & Alembic Migrations (SQLite on Mac; Postgres + RLS on hosted)
+├── Providers (ChatGPT, Claude, Cursor, MiMo, OpenAI/Anthropic API keys)
+└── Secrets (macOS Keychain on Mac; Supabase Vault on hosted)
+        │                                 │
+        ▼                                 ▼
+eBay & Etsy APIs (+ Cloudflare      Chrome Extension (Bridge) & Cloud Runner
+webhook-relay/ for webhooks)        (Poshmark, Mercari, Depop workers + read-back)
 ```
 
-The frontend communicates with FastAPI through HTTP and Server-Sent Events. The extension connects to FastAPI through an authenticated loopback WebSocket. API keys never leave the backend process.
+The frontend communicates with FastAPI through HTTP and Server-Sent Events. On Mac the extension connects through an authenticated loopback WebSocket; on hosted it communicates via signed command approvals relayed through the signed-in workspace tab. API keys and session secrets never leave the backend process.
 
-## 4. Proposed Repository Structure
+## 4. Repository Structure
 
-Add a new application at the workspace root:
+The monorepo contains five primary components:
 
-```text
-anteroom/
-├── README.md
-├── pyproject.toml
-├── package.json
-├── vite.config.ts
-├── tsconfig.json
-├── index.html
-├── src/
-│   ├── main.tsx
-│   ├── app/
-│   │   ├── App.tsx
-│   │   ├── router.tsx
-│   │   └── query-client.ts
-│   ├── api/
-│   │   ├── client.ts
-│   │   ├── conversations.ts
-│   │   ├── listings.ts
-│   │   ├── jobs.ts
-│   │   └── settings.ts
-│   ├── components/
-│   │   ├── AppShell.tsx
-│   │   ├── PhotoTray.tsx
-│   │   ├── ChatPanel.tsx
-│   │   ├── ChatComposer.tsx
-│   │   ├── ListingEditor.tsx
-│   │   ├── JsonEditor.tsx
-│   │   ├── ValidationPanel.tsx
-│   │   ├── ExtensionStatus.tsx
-│   │   └── JobProgress.tsx
-│   ├── features/
-│   │   ├── conversations/
-│   │   ├── listings/
-│   │   ├── automation/
-│   │   └── settings/
-│   ├── styles/
-│   │   ├── tokens.css
-│   │   └── app.css
-│   └── types/api.ts
-├── server/anteroom/
-│   ├── __init__.py
-│   ├── main.py
-│   ├── config.py
-│   ├── database.py
-│   ├── models/
-│   │   ├── conversation.py
-│   │   ├── listing.py
-│   │   ├── job.py
-│   │   └── protocol.py
-│   ├── repositories/
-│   │   ├── conversations.py
-│   │   ├── listings.py
-│   │   └── jobs.py
-│   ├── services/
-│   │   ├── keychain.py
-│   │   ├── photos.py
-│   │   ├── listing_rules.py
-│   │   ├── listing_generator.py
-│   │   ├── listing_revisions.py
-│   │   └── extension_gateway.py
-│   ├── providers/xiaomi_mimo.py
-│   ├── providers/chatgpt_codex.py
-│   ├── providers/cursor_agent.py
-│   └── routes/
-│       ├── conversations.py
-│       ├── listings.py
-│       ├── photos.py
-│       ├── jobs.py
-│       ├── settings.py
-│       ├── events.py
-│       └── extension.py
-└── tests/
-    ├── server/
-    └── frontend/
-```
+- `skills/` — Canonical listing rules (`list-this/`, `measure-this/`), dropdown JSON, and templates.
+- `anteroom/` — React/TypeScript frontend (`src/`), FastAPI backend (`server/anteroom/`), cloud marketplace runner (`server/anteroom/cloud_runner/`), and E2E suites (`e2e/`, `hosted-e2e/`).
+- `anteroom-extension/` — Chrome MV3 Bridge extension (`background/`, `content-scripts/`, `tests/`).
+- `anteroom-ios/` — Native SwiftUI iPhone app (`Sources/`, generated API contracts).
+- `webhook-relay/` — Cloudflare Worker + Durable Object relay for eBay/Etsy webhooks and OAuth pass-through.
 
-Do not add Redis, MongoDB, Celery, Docker, or a cloud backend in version 1.
+Unapproved infrastructure (Redis, MongoDB, Celery) remains prohibited; see `AGENTS.md` and `docs/cloud-architecture.md` for approved services.
 
 ## 5. Frontend Specification
 
@@ -851,43 +770,12 @@ Direct listing smoke test (a private draft on a disposable item):
 3. Check the record without writing.
 4. Confirm no publish action occurred.
 
-## 18. Implementation Milestones
-
-### Milestone 1: Contracts and Foundation
-
-- Create `anteroom/`.
-- Add FastAPI, React, SQLite, health endpoints, listing schema, and generated frontend types.
-- Verify one command starts the app and data survives restart.
-
-### Milestone 2: Settings and MiMo
-
-- Add Keychain settings, MiMo connection test, multimodal analysis, Pro synthesis, and streaming chat.
-- Verify photos produce evidence and Pro produces valid listing JSON.
-
-### Milestone 3: Listing Workspace
-
-- Add library, photo tray, chat, structured editor, JSON editor, validation, and revision history.
-- Verify generation, revisions, direct edits, undo, and responsive behavior.
-
-### Milestone 4: Extension Connection
-
-- Add pairing, authenticated WebSocket, heartbeat, reconnect, durable jobs, and acknowledgements.
-- Verify online status, duplicate prevention, and restart recovery.
-
-### Milestone 5: Direct Listing
-
-- Add List, Update and Save draft per marketplace: eBay and Etsy through their APIs; Poshmark, Mercari, Depop through the extension.
-- Verify each action reads the listing back and records its state, and a lost reply leaves the record `unknown` until Check reads it.
-
-### Milestone 6: Recovery and Polish
-
-- Add Check, Reset, cancellation, event history, listing links, diagnostics and documentation.
-- Verify a failed or lost action never creates a second listing.
-
-## 19. Relevant Existing Files
+## 18. Relevant Existing Files
 
 - `docs/json-contract.md`: the listing JSON shared by skills, Anteroom and the extension.
 - `docs/direct-form-parity.md`: each marketplace's form, sharing and offer support, with sources.
+- `docs/cloud-architecture.md` & `docs/hosted-production.md`: hosted Fly.io + Supabase architecture and production rules.
+- `docs/archive/v1-spec.md`: archived Version 1 local-only / MiMo milestones, non-goals, and completion criteria.
 - `skills/list-this/SKILL.md`: canonical listing-generation policy.
 - `skills/list-this/references/anteroom_listing_template.md`: JSON and marketplace guidance.
 - `anteroom/server/anteroom/services/native_marketplaces.py`: direct List, Update, Save draft, Check and Reset.
@@ -896,42 +784,11 @@ Direct listing smoke test (a private draft on a disposable item):
 - `anteroom-extension/sample-listing.json`: shared validation and automation fixture.
 - `anteroom-extension/README.md`: setup and workflow documentation.
 
-## 20. Non-Goals for Version 1
+## 19. Enduring Non-Goals
 
-> **Historical scope note:** This list records the original Version 1 scope only. Several items below have since shipped in subsequent milestones:
-> - **Multi-user accounts, cloud hosting, and hosted background workers** (`docs/cloud-architecture.md`, Fly.io + Supabase)
-> - **Native iPhone/iPad app** (`anteroom-ios/`, SwiftUI)
-> - **Multiple AI providers** beyond Xiaomi MiMo (e.g. ChatGPT/Codex, Claude/Cursor)
->
-> **Automatic publication** (without explicit seller confirmation) and **LibreChat or T3 Code integration** remain enduring non-goals.
-
-- Automatic publication.
-- Multi-user accounts.
-- Cloud hosting.
-- Native mobile application.
-- Distributed workers.
-- LibreChat or T3 Code integration.
-- Native Messaging unless browser-based photo upload fails.
-- A generalized provider framework beyond the small MiMo boundary.
-
-## 21. Completion Criteria
-
-Version 1 is complete when the user can:
-
-1. Start the local application.
-2. Configure a rotated Xiaomi MiMo key securely.
-3. Upload and reorder product photos.
-4. Generate a listing using MiMo V2.5 and V2.5 Pro.
-5. Chat to revise the listing.
-6. Edit structured fields or raw JSON.
-7. Pass validation.
-8. See that the extension is connected.
-9. Confirm **List** on one marketplace.
-10. Have the listing written and read back on that marketplace.
-11. See live progress and actionable failures.
-12. Check a lost or failed action without creating a duplicate listing.
-13. Open the listing on the marketplace.
-14. Confirm that nothing was published without the seller's confirmation.
+- Automatic publication without explicit seller confirmation (outside the four strictly scoped opt-in exceptions in `AGENTS.md`).
+- LibreChat or T3 Code fork/integration.
+- Unapproved infrastructure (Redis, MongoDB, Celery).
 
 
 ## Sale calendar in Marketing

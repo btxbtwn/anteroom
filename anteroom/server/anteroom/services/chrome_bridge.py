@@ -33,11 +33,13 @@ EXTENSION_SKIP = {
     ".playwright-mcp",
     "README.md",
     "__pycache__",
+    "globals.d.ts",
     "node_modules",
     "sample-listing.json",
     "studio-build.js",
     "tests",
     "tools",
+    "tsconfig.json",
 }
 
 BUILD_STAMP_NAME = "studio-build.js"
@@ -417,8 +419,8 @@ def studio_chrome_pids() -> list[int]:
     """PIDs for the leftover Studio-managed Chrome profile only, never everyday Chrome."""
     markers = studio_chrome_profile_markers()
     try:
-        output = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="], text=True)
-    except (OSError, subprocess.CalledProcessError):
+        output = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="], text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
         return []
     pids: list[int] = []
     for raw in output.splitlines():
@@ -489,12 +491,16 @@ def quit_studio_chrome(timeout_sec: float = 5.0) -> None:
     leftovers = studio_chrome_pids()
     if leftovers:
         for marker in studio_chrome_profile_markers():
-            subprocess.run(
-                ["pkill", "-f", marker],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            try:
+                subprocess.run(
+                    ["pkill", "-f", marker],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     if not studio_chrome_pids():
         clear_chrome_profile_locks()
 

@@ -92,6 +92,7 @@ function marketplaceMissing(marketplace, entries, marketplace_message = '') {
 
 // A failed reply in the shared contract. Unsafe always means uncertain.
 function marketplaceFailure(error, safe, extra = {}) {
+  /** @type {Record<string, any>} */
   const out = { ok: false, ...extra, safe_to_retry: safe === true, error: String(error?.message || error),
     error_code: safe === true ? (error?.code && error.code !== 'uncertain' ? error.code : 'rejected') : 'uncertain' };
   if (error?.marketplace_message) out.marketplace_message = error.marketplace_message;
@@ -146,8 +147,13 @@ function marketplaceStopped(marketplace) {
 //   expect: 'json' (default), 'text' or 'none'
 //   guard: false for cleanup that must run after a cancel or the deadline
 // Returns { status, data, headers }.
-async function marketplaceFetch(url, { marketplace, step, method = 'GET', headers = {}, body, credentials = 'include',
-  deadline, timeoutMs = 25000, retry = method === 'GET', expect = 'json', guard = true, cache } = {}) {
+/**
+ * @param {string} url
+ * @param {Record<string, any>} [options]
+ */
+async function marketplaceFetch(url, options = {}) {
+  const { marketplace, step, method = 'GET', headers = {}, body, credentials = 'include',
+    deadline, timeoutMs = 25000, retry = method === 'GET', expect = 'json', guard = true, cache } = options;
   const label = marketplaceLabel(marketplace);
   const write = !['GET', 'HEAD'].includes(method);
   if (typeof hydrateBridgeConfig === 'function') await hydrateBridgeConfig();
@@ -167,7 +173,7 @@ async function marketplaceFetch(url, { marketplace, step, method = 'GET', header
     let response;
     let failure = null;
     try {
-      response = await fetch(url, { method, headers, credentials, ...(body === undefined ? {} : { body }),
+      response = await fetch(url, { method, headers, credentials: /** @type {RequestCredentials} */ (credentials), ...(body === undefined ? {} : { body }),
         ...(cache ? { cache } : {}),
         signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] });
     } catch (error) {

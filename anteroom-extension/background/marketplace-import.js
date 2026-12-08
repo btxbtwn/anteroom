@@ -49,7 +49,7 @@ const importLast = {};
 async function importPace(marketplace) {
   const wait = (importLast[marketplace] || 0) + IMPORT_MIN_GAP_MS + Math.floor(Math.random() * 600) - Date.now();
   if (wait > 0) {
-    await new Promise(resolve => {
+    await new Promise(/** @param {(value?: void) => void} resolve */ resolve => {
       const timer = setTimeout(resolve, wait);
       if (timer === 0) resolve();
     });

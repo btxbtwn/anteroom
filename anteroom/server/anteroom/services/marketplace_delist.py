@@ -30,6 +30,7 @@ import httpx
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from anteroom.domain.marketplaces import DIRECT_MARKETPLACES
 from anteroom.models.automation import MarketplaceRelistRule
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_listing import MarketplaceListing, UNSETTLED_STATES
@@ -43,7 +44,7 @@ from anteroom.services.listing_result import scrub
 from anteroom.services.marketplace_identity import listing_id, listing_reference
 from anteroom.services.vendoo_import import merge_notes, parse_notes
 
-MARKETPLACES = ("ebay", "etsy", "poshmark", "mercari", "depop")
+MARKETPLACES = DIRECT_MARKETPLACES
 BROWSER_MARKETPLACES = {"poshmark", "mercari", "depop"}
 
 
@@ -910,7 +911,7 @@ def _open_delist(db: Session, conv_id: str, marketplaces: list[str], confirm: bo
 
         if repo.get_active() or has_active_account_send(db):
             raise DelistError(409, "Another automation job is queued or running. Wait for it to finish.")
-        job = repo.create(conv_id, listing.current_revision_id if listing else "", {"delist": names},
+        job = repo.create(conv_id, (listing.current_revision_id or "") if listing else "", {"delist": names},
                           status="dispatched", current_step="native_delist", requested_by=requested_by)
         claim_api_job(db, job.id)
     return names, known, job.id, cloud_names

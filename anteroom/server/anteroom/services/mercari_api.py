@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from typing import Any, cast
 
 import httpx
 from google.protobuf import descriptor_pb2, descriptor_pool, json_format, message_factory
@@ -67,7 +68,8 @@ async def shipping_quotes(category: int, ounces: int, dimensions: tuple[float, f
     async with client_ctx as client:
         guest = await client.get(token_url, headers=headers, timeout=20)
         guest.raise_for_status()
-        token = MESSAGES["Guest"].FromString(guest.content).token.accessToken
+        guest_msg = cast(Any, MESSAGES["Guest"].FromString(guest.content))
+        token = guest_msg.token.accessToken
         if not token:
             raise ValueError("Mercari did not issue an anonymous session.")
         request = MESSAGES["Request"](

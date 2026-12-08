@@ -221,7 +221,7 @@
         highestRev = Math.max(highestRev, claims.rev);
         return { ok: true, rev: claims.rev };
       });
-      tail = run.catch(() => {});
+      tail = run.then(() => undefined, () => undefined);
       return run;
     }
 

@@ -25,6 +25,7 @@ _PEER_URL_RE = re.compile(
 _peer_cache = httpx.Client(
     limits=httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=30.0),
     trust_env=False,
+    timeout=PEER_CACHE_TIMEOUT_S,
 )
 
 

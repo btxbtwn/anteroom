@@ -282,13 +282,14 @@ def send_email(subject: str, body: str, *, sender: str = "Anteroom Errors", time
 
     async def deliver() -> None:
         transport = _resend_transport()
-        client_kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(deadline),
-            "follow_redirects": False,
-        }
+        client_kwargs: dict[str, Any] = {}
         if transport is not None:
             client_kwargs["transport"] = transport
-        async with httpx.AsyncClient(**client_kwargs) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(deadline),
+            follow_redirects=False,
+            **client_kwargs,
+        ) as client:
             try:
                 async with asyncio.timeout(deadline):
                     response = await client.post(

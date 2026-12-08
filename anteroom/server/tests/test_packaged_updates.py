@@ -322,7 +322,7 @@ class PackagedUpdateTest(unittest.TestCase):
     def _fake_codesign(self, display: str, verify_code: int = 0, verify_err: str = ""):
         calls = []
 
-        def fake_run(args, capture_output=True, text=True):
+        def fake_run(args, capture_output=True, text=True, timeout=None):
             calls.append(args)
             if args[:2] == ["/usr/bin/codesign", "-dv"]:
                 return type("Result", (), {"returncode": 0, "stdout": "", "stderr": display})()
@@ -441,7 +441,7 @@ class PackagedUpdateTest(unittest.TestCase):
         app = Path(self.tmp.name) / "Anteroom.app"
         app.mkdir()
 
-        def fake_run(args, capture_output=True, text=True):
+        def fake_run(args, capture_output=True, text=True, timeout=None):
             return type(
                 "Result",
                 (),

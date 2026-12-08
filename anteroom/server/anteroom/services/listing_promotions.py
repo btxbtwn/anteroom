@@ -861,7 +861,7 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
         # a send another Machine finished since the check above stops this one.
         if blocked := blocking(db, row.marketplace, row.listing_id, row.action, new_like_at=new_like_at):
             raise PromotionError(409, blocked)
-        job = repo.create(conv.id, listing.current_revision_id if listing else "",
+        job = repo.create(conv.id, (listing.current_revision_id or "") if listing else "",
                           {"promotion": {"id": row.id, "marketplace": row.marketplace, "action": row.action,
                                          "executor": "cloud" if use_cloud else "chrome"}},
                           status="dispatched", current_step=STEP)

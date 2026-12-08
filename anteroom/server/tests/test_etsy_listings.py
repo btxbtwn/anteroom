@@ -231,7 +231,7 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertEqual(etsy_listings.draft_fields(vintage, creating=True)["when_made"], "1990s")
 
     def test_when_made_follows_etsys_ranges_for_the_year(self):
-        from datetime import date
+        from datetime import date, datetime
 
         from anteroom.services import etsy_fields
 
@@ -258,13 +258,13 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertNotIn("2010_2019", etsy_fields.etsy_when_made_codes(aged))
         self.assertEqual(etsy_fields.etsy_when_made_code("2010 - 2019 (Recently)", aged), "2011_2019")
 
-        class NewYear(date):
+        class NewYear(datetime):
             @classmethod
-            def today(cls):
-                return new_year
+            def now(cls, tz=None):
+                return datetime(new_year.year, new_year.month, new_year.day, tzinfo=tz)
 
         vintage = {**LISTING, "etsy_specifics": {**LISTING["etsy_specifics"], "when_made": "Before 2007 (Vintage)"}}
-        with patch.object(etsy_fields, "date", NewYear):
+        with patch.object(etsy_fields, "datetime", NewYear):
             self.assertEqual(etsy_listings.draft_fields(vintage, creating=True)["when_made"], "before_2008")
 
     def test_list_creates_uploads_and_activates_in_one_job_without_chrome(self):

@@ -63,7 +63,7 @@ def _row_counts(db: Session, known: set[str], *, limit: int) -> list[dict]:
 
 def _count(db: Session, table: str) -> int:
     # Table names come from the schema, never from a request.
-    return int(db.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar() or 0)
+    return int(db.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar() or 0)  # noqa: S608 - schema table name allowlisted by caller
 
 
 def database_path() -> Path:

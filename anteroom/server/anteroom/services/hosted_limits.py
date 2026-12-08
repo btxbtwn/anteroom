@@ -209,7 +209,10 @@ async def stream_upload_to_path(
                     raise HTTPException(413, too_large_detail)
                 out.write(chunk)
     except BaseException:
-        dest.unlink(missing_ok=True)
+        try:
+            os.unlink(dest)
+        except FileNotFoundError:
+            pass
         raise
     return written
 

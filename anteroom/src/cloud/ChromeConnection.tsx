@@ -1,18 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ChromeBridge } from "../app/chromeBridge";
 import { Popover, PopoverPopup } from "../components/ui/popover";
 
 /** The account menu's Connect Anteroom Bridge button and its panel, on the workspace's one Bridge connection. */
 export function ChromeConnection({ bridge }: { bridge: ChromeBridge }) {
-  const [expanded, setExpanded] = useState(false);
-  const anchor = useRef<HTMLDivElement>(null);
   const { notice, connected, pending, busy, outdated } = bridge;
+  const [expanded, setExpanded] = useState(outdated);
+  const [prevOutdated, setPrevOutdated] = useState(outdated);
+  const anchor = useRef<HTMLDivElement>(null);
+  // An outdated Bridge keeps bugs the site already fixed; say so once without waiting for a click.
+  if (outdated !== prevOutdated) {
+    setPrevOutdated(outdated);
+    if (outdated) setExpanded(true);
+  }
   async function connect() {
     setExpanded(true);
     await bridge.connect();
   }
-  // An outdated Bridge keeps bugs the site already fixed; say so once without waiting for a click.
-  useEffect(() => { if (outdated) setExpanded(true); }, [outdated]);
   return <div className="chrome-connection"><div ref={anchor} className="connection-controls">
     <button type="button" disabled={busy && !pending} onClick={() => connected || pending ? setExpanded(value => !value) : void connect()}>
       {busy && !pending ? "Connecting…" : notice.button}

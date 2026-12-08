@@ -199,6 +199,7 @@ async function handleEtsyWebhook(request, env) {
     signatureHeader: request.headers.get("webhook-signature"),
     rawBody,
     secret: env.ETSY_WEBHOOK_SECRET,
+    now: Date.now(),
   });
   if (!ok) return json({ error: "signature mismatch" }, 401);
   let payload;

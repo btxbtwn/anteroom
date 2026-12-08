@@ -34,12 +34,13 @@ export function ConnectorPage({ email, onSignOut }: { email: string; onSignOut: 
   }, [bridge]);
   useEffect(() => {
     const polling: { active: boolean; timer?: ReturnType<typeof setTimeout> } = { active: true };
+    const requestCounter = version;
     const poll = async () => {
       try { await refresh(); } catch { if (polling.active) setError("Could not read the connector. Reopen its connection window to try again."); }
       if (polling.active) polling.timer = setTimeout(() => { void poll(); }, 3000);
     };
     if (bridge) void poll();
-    return () => { polling.active = false; version.current++; clearTimeout(polling.timer); };
+    return () => { polling.active = false; requestCounter.current++; clearTimeout(polling.timer); };
   }, [bridge, refresh]);
   const run = async (name: string, action: () => Promise<unknown>) => {
     setBusy(current => ({ ...current, [name]: true })); setError("");

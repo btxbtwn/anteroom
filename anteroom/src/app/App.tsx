@@ -272,12 +272,14 @@ export function App() {
     if (!signIn) return;
     const name = signIn.marketplace === "ebay" ? "eBay" : "Etsy";
     if (runtime.views.has("settings")) {
-      setSettingsSection("connections");
-      setSettingsImport(null);
-      setSettingsTargetId(`direct-${signIn.marketplace}`);
-      setActiveView("settings");
-      setMobilePane(runtime.hosted ? "editor" : "workspace");
-      setMobileSidebarOpen(false);
+      queueMicrotask(() => {
+        setSettingsSection("connections");
+        setSettingsImport(null);
+        setSettingsTargetId(`direct-${signIn.marketplace}`);
+        setActiveView("settings");
+        setMobilePane(runtime.hosted ? "editor" : "workspace");
+        setMobileSidebarOpen(false);
+      });
     }
     void api.directConnections.finish(signIn.marketplace, signIn.state, signIn.claim)
       .then((done) => toastManager.add({ type: "success", title: `${name} is connected`, description: done.label ?? undefined }))
@@ -310,7 +312,7 @@ export function App() {
       return;
     }
     setupGuideAutoOpen = true;
-    setSetupGuideOpen(true);
+    queueMicrotask(() => setSetupGuideOpen(true));
   }, [status, runtime.hosted]);
 
   const selectedListing = conversations?.find((listing: { id: string }) => listing.id === selectedConvId);
@@ -366,7 +368,7 @@ export function App() {
     closeMobileSidebar();
   };
 
-  const openSettings = () => {
+  const openSettings = useCallback(() => {
     if (!runtime.views.has("settings")) return;
     if (activeView !== "settings") viewBeforeSettings.current = activeView;
     // Back from an item opened on an Import screen: that screen, as the seller left it.
@@ -380,14 +382,14 @@ export function App() {
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     // On mobile, land on the settings section list first so Providers etc. are reachable.
     setMobileSidebarOpen(isMobile && !resume);
-  };
+  }, [activeView, importReturn, isMobile, runtime.hosted, runtime.views]);
 
-  const closeSettings = () => {
+  const closeSettings = useCallback(() => {
     const back = viewBeforeSettings.current;
     setActiveView(back === "settings" ? shell.current : back);
     setSettingsTargetId(null);
     closeMobileSidebar();
-  };
+  }, [closeMobileSidebar]);
 
   const openPage = (view: "home" | "analytics" | "automations") => {
     if (!runtime.views.has(view)) return;
@@ -509,9 +511,11 @@ export function App() {
     if (settingsSection === "connections" && settingsImport) setImportReturn(settingsImport);
   };
 
-  useEffect(() => {
+  const [prevIsMobile, setPrevIsMobile] = useState(isMobile);
+  if (isMobile !== prevIsMobile) {
+    setPrevIsMobile(isMobile);
     if (!isMobile) setMobileSidebarOpen(false);
-  }, [isMobile]);
+  }
 
   useEffect(() => {
     if (!isMobile || !mobileSidebarOpen) return;
@@ -541,7 +545,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, isMobile, mobileSidebarOpen, settingsSection, settingsImport]);
+  }, [activeView, closeSettings, isMobile, mobileSidebarOpen, settingsSection, settingsImport]);
 
   const showMailToolbar = activeView === "listings" && mobileListOpen;
 
@@ -560,17 +564,25 @@ export function App() {
       closeMobileSidebar();
     }
   };
-  const mobileBack = activeView === "listings" && importReturn
-    ? { label: `Back to Import from ${marketplaceName(importReturn)}`, onClick: openSettings }
-    : activeView === "listings"
-    ? { label: "Inventory", onClick: () => setMobileSidebarOpen(true) }
-    : activeView === "settings" && settingsSection === "connections" && settingsImport
-      ? { label: "Back to Connections", onClick: () => setSettingsImport(null) }
-    : activeView === "settings"
-      ? { label: "Settings", onClick: () => setMobileSidebarOpen(true) }
-    : activeView === "inventory"
-      ? { label: "Inventory", onClick: () => { goListings(); setMobileSidebarOpen(true); } }
-      : null;
+  const mobileBack: { label: string; action: "openSettings" | "openSidebar" | "clearImport" | "openInventory" } | null =
+    activeView === "listings" && importReturn
+      ? { label: `Back to Import from ${marketplaceName(importReturn)}`, action: "openSettings" }
+      : activeView === "listings"
+      ? { label: "Inventory", action: "openSidebar" }
+      : activeView === "settings" && settingsSection === "connections" && settingsImport
+        ? { label: "Back to Connections", action: "clearImport" }
+      : activeView === "settings"
+        ? { label: "Settings", action: "openSidebar" }
+      : activeView === "inventory"
+        ? { label: "Inventory", action: "openInventory" }
+        : null;
+  const handleMobileBack = () => {
+    if (!mobileBack) return;
+    if (mobileBack.action === "openSettings") openSettings();
+    else if (mobileBack.action === "openSidebar") setMobileSidebarOpen(true);
+    else if (mobileBack.action === "clearImport") setSettingsImport(null);
+    else { goListings(); setMobileSidebarOpen(true); }
+  };
 
   const openSidebarForSearch = useCallback(() => {
     if (isMobile) setMobileSidebarOpen(true);
@@ -943,7 +955,7 @@ export function App() {
                 className="sidebar-icon-btn sidebar-toggle"
                 aria-label={mobileBack.label}
                 title={mobileBack.label}
-                onClick={mobileBack.onClick}
+                onClick={handleMobileBack}
               >
                 <ArrowLeftIcon className="size-4.5" />
               </button>

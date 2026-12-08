@@ -574,6 +574,7 @@ async function poshmarkPreparedPost(listing, deadline, origin = POSHMARK, { draf
   const catalog = await poshmarkCatalogData(deadline, origin);
   const brand = await poshmarkBrand(listing, deadline, origin);
   const styleTags = poshmarkPostStyleTags(listing, await poshmarkStyleTags(deadline, origin));
+  /** @type {Record<string, any>} */
   const post = poshmarkPostFields(catalog, listing, { brand, styleTags, draft });
   const discountId = listing.poshmark_specifics?.shippingDiscountId;
   if (Object.hasOwn(listing.poshmark_specifics || {}, 'shippingDiscountId')) {
@@ -605,6 +606,7 @@ function poshmarkPostDifferences(actual, expected, photoCount) {
     const at = Date.parse(String(value || ''));
     return Number.isFinite(at) ? Math.round(at / 60000) : null;
   };
+  /** @type {Record<string, any>} */
   const fields = {
     title: [text(actual.title), text(expected.title)],
     description: [text(actual.description), text(expected.description)],
