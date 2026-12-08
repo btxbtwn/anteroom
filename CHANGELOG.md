@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1461 — 2026-12-08
+
+- Fix marketplace action startup cleanup and request-cancellation handling so failed or interrupted listing, check, and delist starts cannot deadlock a marketplace slot.
+- Prevent duplicate hosted scheduler runs during temporary database delays and harden cross-machine locking for marketplace checks, resets, marks, and scheduled-draft edits.
+- Require strict boolean confirmations across scheduled-draft, auto-relist, and price-push inputs, enforce runtime write permits and AI streaming total deadlines, and report dead hosted schedulers or inconsistent job states in health checks and operator alerts.
+
 ## 0.1.1460 — 2026-12-08
 
 - Added a social preview image (`og:image`), `sitemap.xml`, `apple-touch-icon.png`, `favicon.ico`, legal page SEO metadata, a branded 404 page for unknown browser URLs, and immutable browser caching for hashed frontend assets on myanteroom.com.
