@@ -389,7 +389,13 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
             # The draft does not hold this revision.
             values["revision_id"] = record.get("previous_revision_id")
         return values
-    return {"state": "unknown", **contract, "error": reason or UNKNOWN, "error_code": "uncertain"}
+    values = {"state": "unknown", **contract, "error": reason or UNKNOWN, "error_code": "uncertain"}
+    if marketplace != "ebay" and action in {"save_draft", "publish"} and result.get("draft_url"):
+        candidate = draft_url(marketplace, result["draft_url"])
+        replaced = marketplace == "depop" and result.get("draft_replaced") is True
+        if replaced or not record.get("draft_url") or candidate == record["draft_url"]:
+            values["draft_url"] = candidate
+    return values
 
 
 def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, action: str, result: dict) -> dict:

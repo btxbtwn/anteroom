@@ -887,6 +887,63 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(self.actions(), ["publish"])
         self.assertEqual(self.bridge.call_args.args[2]["draft_url"], URLS["depop"])
 
+    def test_uncertain_save_draft_keeps_returned_draft_url_for_check_and_reset(self):
+        self.bridge.return_value = {
+            "ok": False, "safe_to_retry": False, "draft_url": URLS["mercari"],
+            "error": "Mercari changed its listing form.", "error_code": "uncertain",
+            "marketplace_message": "PersistedQueryNotFound",
+        }
+        self.list("mercari")
+        record = self.record("mercari")
+        self.assertEqual(record["state"], "unknown")
+        self.assertEqual(record["error_code"], "uncertain")
+        self.assertEqual(record["draft_url"], URLS["mercari"])
+
+        self.bridge.reset_mock()
+        self.bridge.return_value = {
+            "ok": False, "safe_to_retry": False, "draft_url": URLS["mercari"],
+            "error": "Mercari changed its listing form.", "error_code": "uncertain",
+            "marketplace_message": "PersistedQueryNotFound",
+        }
+        checked = self.client.post(f"{self.base}/mercari/check")
+        self.assertEqual(checked.status_code, 200, checked.text)
+        self.assertEqual(self.bridge.call_args.args[2]["context"]["draft_url"], URLS["mercari"])
+
+        reset = self.client.post(f"{self.base}/mercari/reset", json={"confirm": True})
+        self.assertEqual(reset.status_code, 200, reset.text)
+        after_reset = self.record("mercari")
+        self.assertEqual(after_reset["state"], "draft")
+        self.assertEqual(after_reset["draft_url"], URLS["mercari"])
+        self.assertIsNone(after_reset.get("revision_id"))
+
+    def test_uncertain_failure_keeps_existing_draft_url_and_rejects_invalid_draft_url(self):
+        MarketplaceListingRepo(self.db).save(self.conv.id, "mercari", {
+            "state": "draft", "draft_url": URLS["mercari"], "revision_id": None,
+        })
+        self.bridge.return_value = {
+            "ok": False, "safe_to_retry": False,
+            "draft_url": "https://www.mercari.com/sell/draft/m999999999/",
+            "error": "Read-back failed.", "error_code": "uncertain",
+        }
+        self.list("mercari")
+        record = self.record("mercari")
+        self.assertEqual(record["state"], "unknown")
+        self.assertEqual(record["draft_url"], URLS["mercari"])
+
+        MarketplaceListingRepo(self.db).save(self.conv.id, "mercari", {
+            "state": "not_saved", "draft_url": None, "revision_id": None,
+        })
+        self.bridge.return_value = {
+            "ok": False, "safe_to_retry": False,
+            "draft_url": "https://evil.example/sell/draft/m123/",
+            "error": "Read-back failed.", "error_code": "uncertain",
+        }
+        self.list("mercari")
+        bad = self.record("mercari")
+        self.assertEqual(bad["state"], "unknown")
+        self.assertIsNone(bad.get("draft_url"))
+        self.assertIn("valid saved draft link", bad["error"])
+
     def test_list_requires_confirmation_before_any_write(self):
         self.assertEqual(self.client.post(f"{self.base}/mercari/list", json={"revision_id": self.rev.id}).status_code, 400)
         self.bridge.assert_not_called()
