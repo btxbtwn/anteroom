@@ -19,7 +19,7 @@ import { setLiveFreshness } from "../api/queryClient";
 export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   listings: [
     "status", "conversations", "conversation", "listing", "listing-fields", "messages", "revisions", "revision",
-    "published-versions", "marketplace-listings", "marketplace-statuses", "native-marketplaces", "native-editor-form",
+    "published-versions", "marketplace-listings", "marketplace-history", "marketplace-statuses", "native-marketplaces", "native-editor-form",
     "native-preflight", "listing-videos", "similar-items", "import-reviews", "activity", "analytics", "sales-ledger",
     "profit-and-loss", "home", "scheduled-draft-cadence", "auto-relist-scheduled",
   ],
@@ -30,7 +30,7 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
     "ebay-listing-defaults", "ebay-listing-profiles", "etsy-listing-defaults", "etsy-listing-profiles", "status", "home",
   ],
   assistant: ["assistant"],
-  sales: ["marketplace-sales", "sales-ledger", "sale-calendar", "sale-detection", "analytics", "conversations",
+  sales: ["marketplace-sales", "marketplace-history", "sales-ledger", "sale-calendar", "sale-detection", "analytics", "conversations",
     "business-expenses", "profit-and-loss", "plaid-status", "boxes", "home"],
   automations: [
     "automations", "automation-approvals", "automation-gaps", "promotion-automations", "promotions",

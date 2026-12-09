@@ -17,6 +17,7 @@ import { confirmDialog } from "../ui/confirmDialog";
 import { AnteroomLogo } from "./AnteroomLogo";
 import { ListEverywhereDialog, type ListChoice } from "./ListEverywhereDialog";
 import { waitlist } from "./MarketplaceActivity";
+import { MarketplaceHistory } from "./MarketplaceHistory";
 import { MarketplaceLogo } from "./MarketplaceLogo";
 import { MarkSoldForm } from "./MarkSoldForm";
 import { deletable, delistPrompt, delistTargets } from "./marketplaceDelist";
@@ -445,6 +446,12 @@ export function MarketplacesLayout({
   const live = useQuery({ queryKey: liveKey, queryFn: ({ signal }) => api.marketplaceListings.get(convId, { signal }),
     refetchInterval: (query) => Object.values(query.state.data ?? {}).some((entry) =>
       entry.state === "deleting" || ["checking", "waiting_for_chrome", "reconnect"].includes(entry.verification ?? "")) ? pollMs(5000) : false });
+  const historyKey = ["marketplace-history", convId] as const;
+  const marketplaceHistory = useQuery({
+    queryKey: historyKey,
+    queryFn: ({ signal }) => api.marketplaceListings.history(convId, undefined, { signal }),
+    staleTime: 30_000,
+  });
   // A save can fix the fields a failed List asked for, which clears that error on the server.
   const seenRevision = useRef({ convId, revisionId });
   useEffect(() => {
@@ -464,6 +471,7 @@ export function MarketplacesLayout({
     onSuccess: (result) => {
       if (!result.recorded.length) return;
       queryClient.setQueryData(liveKey, result.listings);
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["sales-ledger"] });
       void queryClient.invalidateQueries({ queryKey: ["analytics"] });
@@ -489,6 +497,7 @@ export function MarketplacesLayout({
     // An action just ended: what is live, Needs attention, and the job list changed with it.
     if (wasRunning.current.runningKey && wasRunning.current.runningKey !== runningKey) {
       void queryClient.invalidateQueries({ queryKey: ["marketplace-listings", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["marketplace-history", convId] });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -594,6 +603,7 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: nativeKey });
       void queryClient.invalidateQueries({ queryKey: ["native-editor-form", convId] });
       void queryClient.invalidateQueries({ queryKey: liveKey });
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -611,6 +621,7 @@ export function MarketplacesLayout({
     retry: false,
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: liveKey });
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       // The sidebar row drops the delisted marketplaces and may read Draft.
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
@@ -631,6 +642,7 @@ export function MarketplacesLayout({
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: liveKey });
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: nativeKey });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
@@ -639,7 +651,10 @@ export function MarketplacesLayout({
   });
   const checkRemoval = useMutation({
     mutationFn: (marketplace: Marketplace) => api.marketplaceListings.checkRemoval(convId, marketplace),
-    onSuccess: data => queryClient.setQueryData(liveKey, data),
+    onSuccess: data => {
+      queryClient.setQueryData(liveKey, data);
+      void queryClient.invalidateQueries({ queryKey: historyKey });
+    },
     onError: (error, marketplace) => setActionErrors(current => ({ ...current, [marketplace]: error.message })),
     retry: false,
   });
@@ -655,6 +670,7 @@ export function MarketplacesLayout({
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: liveKey });
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: nativeKey });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["sales-ledger"] });
@@ -1257,6 +1273,9 @@ export function MarketplacesLayout({
   };
   const selectedMarketplace = MANAGED.has(selected) ? selected as Marketplace : null;
   const selectedStatus = selectedMarketplace ? statusById.get(selectedMarketplace) : undefined;
+  const selectedHistoryEvents = selectedMarketplace
+    ? (marketplaceHistory.data?.events ?? []).filter((event) => event.marketplace === selectedMarketplace)
+    : [];
   const selectedDraft = selectedMarketplace ? drafts[selectedMarketplace] : undefined;
   const selectedTargets = selectedMarketplace ? (fixTargets[selectedMarketplace] ?? []) : [];
   const selectedGaps = selectedMarketplace && !running(selectedMarketplace) && !unconfirmed(selectedMarketplace)
@@ -1515,6 +1534,7 @@ export function MarketplacesLayout({
               </details>
             );
           })()}
+          <MarketplaceHistory marketplace={selectedMarketplace} events={selectedHistoryEvents} />
         </section>
       )}
       <FixTargetsContext.Provider value={reportFields}>

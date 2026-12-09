@@ -1,0 +1,1 @@
+- Show per-marketplace listing history (listed, relisted, delisted, and sold dates) on each marketplace form in the listing editor.

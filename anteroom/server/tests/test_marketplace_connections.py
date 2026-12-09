@@ -684,3 +684,97 @@ def test_downgrade_refuses_before_ddl_when_multi_connection_or_history_exists(mi
         command.downgrade(config, "8afbfbc151dd")
     inspector = sa.inspect(engine)
     assert "connection_id" in {col["name"] for col in inspector.get_columns("marketplace_sales")}
+
+
+def test_marketplace_timeline_combines_live_history_sales_and_notes_without_duplicates(isolated_accounts):
+    import json
+    from fastapi.testclient import TestClient
+    from anteroom.main import app
+
+    store, _ = isolated_accounts
+    store["ebay"] = {"accountId": "seller-tl", "label": "tl_shop", "accessToken": "tok", "connectedAt": 100.0}
+    t0 = datetime(2026, 11, 1, 10, 0, 0)
+    t1 = datetime(2026, 11, 5, 14, 30, 0)
+    t2 = datetime(2026, 11, 10, 9, 15, 0)
+    t3 = datetime(2026, 11, 12, 16, 0, 0)
+
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=store)
+        conv = _make_item(db, "Canvas Jacket")
+        conv_id = conv.id
+        # Initial eBay listing -> delisted (archived) -> re-listed live.
+        MarketplaceListingRepo(db).save(conv_id, "ebay", {
+            "state": "published",
+            "listing_id": "1001",
+            "ebay_listing_id": "1001",
+            "listing_url": "https://www.ebay.com/itm/1001",
+            "listed_price": 55.0,
+            "listed_at": t0,
+        })
+        marketplace_delist._forget_deleted_listing(db, conv_id, "ebay", "1001")
+        # Also record a matching marketplaceDelists note for 1001 — should deduplicate against archived history.
+        conv = db.get(Conversation, conv_id)
+        assert conv is not None
+        conv.notes = json.dumps({
+            "marketplaceDelists": {
+                "ebay": {"state": "deleted", "listing_id": "1001", "at": t1.replace(tzinfo=UTC).isoformat()},
+                "mercari": {"state": "deleted", "listing_id": "m999", "at": t2.replace(tzinfo=UTC).isoformat(), "already": True},
+            },
+            "marketplaceMarks": {
+                "poshmark": {"state": "not_listed", "at": t3.replace(tzinfo=UTC).isoformat()},
+            },
+            "vendooDates": {
+                "listedByMarketplace": {"mercari": "2026-10-20T08:00:00Z"},
+            },
+        })
+        db.commit()
+
+        # Re-list eBay with a new live listing.
+        MarketplaceListingRepo(db).save(conv_id, "ebay", {
+            "state": "published",
+            "listing_id": "2002",
+            "ebay_listing_id": "2002",
+            "listing_url": "https://www.ebay.com/itm/2002",
+            "listed_price": 49.0,
+            "listed_at": t2,
+        })
+        # Record a paid sale on eBay.
+        relay_sales.record_sale(
+            db,
+            marketplace="ebay",
+            order_id="ord-tl-1",
+            line_id="line-tl-1",
+            listing_id="2002",
+            quantity=1,
+            sold_at=t3,
+        )
+
+    client = TestClient(app)
+    resp = client.get(f"/api/listings/{conv_id}/marketplace-history")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["history"]) == 1
+    events = body["events"]
+
+    ebay_events = [e for e in events if e["marketplace"] == "ebay"]
+    # Should have: delisted(archived, now), sold(t3), listed(2002 at t2), listed(1001 at t0) — no duplicate delist!
+    assert sum(1 for e in ebay_events if e["type"] == "delisted") == 1
+    assert any(e["type"] == "sold" and e.get("listingId") == "2002" for e in ebay_events)
+    assert any(e["type"] == "listed" and e.get("listingId") == "2002" and e.get("current") is True and e.get("price") == 49.0 for e in ebay_events)
+    assert any(e["type"] == "listed" and e.get("listingId") == "1001" and e.get("price") == 55.0 for e in ebay_events)
+
+    # Mercari fallback: already_gone delist + Vendoo listed date.
+    mercari_events = [e for e in events if e["marketplace"] == "mercari"]
+    assert [e["type"] for e in mercari_events] == ["already_gone", "listed"]
+
+    # Poshmark fallback: marked_not_listed.
+    posh_events = [e for e in events if e["marketplace"] == "poshmark"]
+    assert [e["type"] for e in posh_events] == ["marked_not_listed"]
+
+    # Filtered by marketplace.
+    filtered = client.get(f"/api/listings/{conv_id}/marketplace-history?marketplace=mercari")
+    assert filtered.status_code == 200
+    assert all(e["marketplace"] == "mercari" for e in filtered.json()["events"])
+
+    # Missing listing returns 404.
+    assert client.get("/api/listings/does-not-exist/marketplace-history").status_code == 404

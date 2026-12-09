@@ -49,3 +49,27 @@ export interface SellerSaleResult {
   /** Live listings elsewhere the seller may delist through the confirmed Delist. Never delisted here. */
   delist_offer: DelistMarketplace[];
 }
+export type MarketplaceHistoryEventType = "listed" | "delisted" | "relisted" | "sold" | "already_gone" | "marked_not_listed";
+export interface MarketplaceHistoryEvent {
+  id: string;
+  marketplace: DelistMarketplace;
+  type: MarketplaceHistoryEventType;
+  at: string;
+  listingId?: string | null;
+  listingUrl?: string | null;
+  price?: number | null;
+  current?: boolean;
+}
+export interface MarketplaceHistoryResponse {
+  history: {
+    id: string;
+    marketplace: DelistMarketplace;
+    listingId: string | null;
+    listingUrl: string | null;
+    listedPrice: number | null;
+    listedAt: string | null;
+    endedAt: string;
+    endReason: string;
+  }[];
+  events: MarketplaceHistoryEvent[];
+}
