@@ -1,1 +1,0 @@
-- Fixed hosted seller email alerts and test emails failing on Postgres with a temporary cloud data error when checking the daily send budget.

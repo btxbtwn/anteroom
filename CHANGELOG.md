@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1470 — 2026-12-09
+
+- Fixed hosted seller email alerts and test emails failing on Postgres with a temporary cloud data error when checking the daily send budget.
+
 ## 0.1.1469 — 2026-12-09
 
 - Speeds up pricing automation previews, marketplace listing sheets, Home and Attention loading, Inventory loading, Analytics, and Sales records by removing per-item N+1 database queries and redundant duplicate-item scanning.
