@@ -2382,6 +2382,80 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
         # Checked once in the main loop and once again in final TOCTOU revalidation.
         self.assertEqual(calls, [self.failed, self.failed])
 
+    def test_ci_postgres_shard_verification_failure_requires_later_pg_verify_execution(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
+        failed_jobs_payload = {
+            "total_count": 3,
+            "jobs": [
+                self._job(run_id=101, sha=self.failed, name="Studio backend Postgres (1/2)", conclusion="success"),
+                self._job(run_id=101, sha=self.failed, name="Studio backend Postgres (2/2)", conclusion="success"),
+                self._job(
+                    run_id=101,
+                    sha=self.failed,
+                    name="CI",
+                    conclusion="failure",
+                    steps=[
+                        {"name": "Require every selected job to succeed", "status": "completed", "conclusion": "success"},
+                        {"name": "Verify exact Postgres shard coverage and observations", "status": "completed", "conclusion": "failure"},
+                    ],
+                ),
+            ],
+        }
+        # Later docs-only run skips Postgres shard verification: must refuse.
+        routes_docs_only = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": failed_jobs_payload,
+            "actions/runs/102/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 1,
+                "jobs": [
+                    self._job(
+                        run_id=102,
+                        sha=self.later,
+                        name="CI",
+                        conclusion="success",
+                        steps=[
+                            {"name": "Require every selected job to succeed", "status": "completed", "conclusion": "success"},
+                            {"name": "Verify exact Postgres shard coverage and observations", "status": "completed", "conclusion": "skipped"},
+                        ],
+                    ),
+                ],
+            },
+            "actions/runs/102": later_run,
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes_docs_only[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("Verify exact Postgres shard coverage and observations", detail)
+
+        # Later backend run actually executes and passes Postgres shard verification: supersedes cleanly.
+        routes_backend = dict(routes_docs_only)
+        routes_backend["actions/runs/102/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": 3,
+            "jobs": [
+                self._job(run_id=102, sha=self.later, name="Studio backend Postgres (1/2)", conclusion="success"),
+                self._job(run_id=102, sha=self.later, name="Studio backend Postgres (2/2)", conclusion="success"),
+                self._job(
+                    run_id=102,
+                    sha=self.later,
+                    name="CI",
+                    conclusion="success",
+                    steps=[
+                        {"name": "Require every selected job to succeed", "status": "completed", "conclusion": "success"},
+                        {"name": "Verify exact Postgres shard coverage and observations", "status": "completed", "conclusion": "success"},
+                    ],
+                ),
+            ],
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes_backend[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "superseded", detail)
+
     def test_deploy_hosted_notify_deduplicates_open_alert_issues(self):
         text = (SCRIPTS_DIR.parent / "workflows" / "deploy-hosted.yml").read_text(encoding="utf-8")
         notify = text[text.index("\n  notify:\n"):]

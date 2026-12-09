@@ -1260,6 +1260,8 @@ def verify_push_coverage(
 SOURCE_CONTRACT_STEP = "Cross-component backend contract tests"
 SOURCE_CONTRACT_TOKEN = f"Studio code health / {SOURCE_CONTRACT_STEP}"
 COMMIT_SCOPED_GITLEAKS_STEP = "Scan the commits this change adds"
+PG_INVENTORY_VERIFY_STEP = "Verify exact Postgres shard coverage and observations"
+PG_INVENTORY_VERIFY_TOKEN = f"CI / {PG_INVENTORY_VERIFY_STEP}"
 
 
 def _step_conclusion(job: dict, step_name: str) -> str | None:
@@ -1339,6 +1341,16 @@ def _inspect_failed_push_jobs(
         contract_conclusion = _step_conclusion(jobs_by_name["Studio code health"], SOURCE_CONTRACT_STEP)
         if contract_conclusion not in ("success", "skipped"):
             failed_jobs.add(SOURCE_CONTRACT_TOKEN)
+    if "CI" in failed_jobs:
+        pg_ran = any(
+            jobs_by_name.get(name, {}).get("conclusion") not in (None, "skipped")
+            for name in ("Studio backend Postgres (1/2)", "Studio backend Postgres (2/2)")
+        )
+        pg_verify_conclusion = _step_conclusion(jobs_by_name["CI"], PG_INVENTORY_VERIFY_STEP)
+        if pg_verify_conclusion not in (None, "success", "skipped") or (
+            (pg_ran or failed_jobs == {"CI"}) and pg_verify_conclusion != "success"
+        ):
+            failed_jobs.add(PG_INVENTORY_VERIFY_TOKEN)
     return run_id, attempt, failed_jobs
 
 
@@ -1401,6 +1413,8 @@ def _inspect_passed_push_jobs(
             or {"Studio backend (1/2)", "Studio backend (2/2)"} <= succeeded
         ):
             succeeded.add(SOURCE_CONTRACT_TOKEN)
+        if _step_conclusion(jobs_by_name["CI"], PG_INVENTORY_VERIFY_STEP) == "success":
+            succeeded.add(PG_INVENTORY_VERIFY_TOKEN)
         # TOCTOU re-read: ensure the passing run was not rerun or altered while reading its jobs.
         latest_run = fetch(f"actions/runs/{run_id}")
         _, latest_attempt, _, latest_status, latest_conclusion = _validate_push_run(
