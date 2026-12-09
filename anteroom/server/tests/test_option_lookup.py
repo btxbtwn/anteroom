@@ -224,8 +224,19 @@ def run_targets(replies, rows=None):
 
 def test_targets_rules_override_the_no_json_only_reply_rule():
     _answer, _targets, provider = run_targets(['{"_field_targets":[]}', 'It is a men\'s shirt.'])
-    system = provider.messages[0][0]['content']
+    system = '\n'.join(m['content'] for m in provider.messages[0] if m['role'] == 'system')
     assert 'only exception' in system
+
+
+def test_base_system_prompt_stays_immutable_across_target_handshake_for_caching():
+    moved = 'Moved.\n```json\n[{"op":"replace","path":"/department","value":"Men"}]\n```'
+    answer, targets, provider = run_targets(['{"_field_targets":["department"]}', moved])
+    assert answer == [moved]
+    assert targets == [('department',)]
+    assert provider.messages[0][0] == provider.messages[1][0]
+    assert 'Before doing any work' not in provider.messages[0][0]['content']
+    assert 'Before doing any work' in provider.messages[0][1]['content']
+    assert 'Before doing any work' not in provider.messages[1][1]['content']
 
 
 def test_field_targets_inside_prose_or_a_fence_are_accepted():
