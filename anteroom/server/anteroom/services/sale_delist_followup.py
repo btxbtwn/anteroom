@@ -193,7 +193,7 @@ def still_listed(db: Session, *, detected_only: bool = False) -> list[dict]:
         if sold_out else {}
     )
     native_by_conv = native_for(db, convs) if convs else {}
-    known_by_conv = listings_for(db, list(convs.values()), native=native_by_conv) if convs else {}
+    known_by_conv = listings_for(db, list(convs.values()), native=native_by_conv, preloaded_stocks=stocks) if convs else {}
     found: dict[str, dict] = {}
     for sale in sales:
         conv_id = str(sale.conversation_id)

@@ -1,12 +1,12 @@
 import { SalesLedger } from "./SalesLedger";
 import { AccountingChoice, BusinessExpenses, expenseMoney, type AccountingMode } from "./BusinessExpenses";
 import { WorkspaceTabs } from "./WorkspaceTabs";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
 import { browserTimeZone } from "../api/home";
-import { shiftIsoDay } from "../api/pageQueries";
+import { inventoryAnalyticsQuery, shiftIsoDay } from "../api/pageQueries";
 import type { AnalyticsGroup, AnalyticsLabelGroup, AnalyticsLabelPool, AnalyticsRange, InventoryAnalytics } from "../api/types";
 import { formatPoolAmount } from "./labelCosts";
 import { labelDotClass } from "../labelColors";
@@ -64,8 +64,6 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   setMode?: (mode: AccountingMode) => void;
 }) {
   const [range, setRange] = useState<AnalyticsRange>("12m");
-  const [breakdownSearch, setBreakdownSearch] = useState("");
-  const [rankMetric, setRankMetric] = useState<RankMetric>("revenue");
   const [customStart, setCustomStart] = useState(() => isoDay(addDays(new Date(), -29)));
   const [customEnd, setCustomEnd] = useState(() => isoDay(new Date()));
   const timezone = useMemo(() => browserTimeZone(), []);
@@ -73,8 +71,7 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   const custom = range === "custom";
   const customValid = customStart !== "" && customEnd !== "" && customStart <= customEnd;
   const query = useQuery({
-    queryKey: ["analytics", range, custom ? customStart : null, custom ? customEnd : null, timezone],
-    queryFn: () => api.analytics.get(range, custom ? { start: customStart, end: customEnd } : undefined, timezone),
+    ...inventoryAnalyticsQuery(range, custom ? { start: customStart, end: customEnd } : undefined, timezone),
     placeholderData: keepPreviousData,
     enabled: !custom || customValid,
   });
@@ -152,22 +149,12 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
           </PageSection>
 
 
-          <PageSection title="Sales breakdowns" description="Top six of each for this period.">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block space-y-1 text-xs">Search breakdowns<Input type="search" placeholder="Marketplace, category, brand or label" value={breakdownSearch} onChange={event => setBreakdownSearch(event.target.value)} /></label>
-              <label className="block space-y-1 text-xs">Rank breakdowns by<Select value={rankMetric} onValueChange={value => { if (value) setRankMetric(value as RankMetric); }}>
-                <SelectTrigger aria-label="Rank breakdowns by" className="w-full"><SelectValue>{RANK_METRICS.find(item => item.value === rankMetric)?.label}</SelectValue></SelectTrigger>
-                <SelectPopup>{RANK_METRICS.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectPopup>
-              </Select></label>
-            </div>
-            {breakdownSearch ? <Button size="sm" variant="ghost" onClick={() => setBreakdownSearch("")}>Clear breakdown search</Button> : null}
-            <div className="grid gap-8 @3xl/page:grid-cols-2 @3xl/page:gap-6">
-              <PerformanceList title="Marketplaces" rows={data.marketplaces} marketplace metric={rankMetric} search={breakdownSearch} />
-              <PerformanceList title="Categories" rows={data.categories} metric={rankMetric} search={breakdownSearch} />
-              <PerformanceList title="Brands" rows={data.brands} metric={rankMetric} search={breakdownSearch} />
-              <PerformanceList title="Labels" rows={data.labels} metric={rankMetric} search={breakdownSearch} />
-            </div>
-          </PageSection>
+          <SalesBreakdownsSection
+            marketplaces={data.marketplaces}
+            categories={data.categories}
+            brands={data.brands}
+            labels={data.labels}
+          />
 
           {data.label_pools && data.label_pools.length > 0 ? <LabelPoolsSection pools={data.label_pools} /> : null}
 
@@ -201,25 +188,7 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
             ) : (
               <Panel>
                 {data.aging.map((row) => (
-                  <details key={row.label} className="group/age">
-                    <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                      <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/age:rotate-90" />
-                      <span className="min-w-0 flex-1 truncate text-foreground">{row.label}</span>
-                      <span className="text-xs text-muted-foreground tabular-nums">{row.count} listings</span>
-                      <span className="w-28 text-right text-foreground tabular-nums">{formatCurrency(row.asking_value)} asking</span>
-                    </summary>
-                    <ul className="divide-y divide-border/50 border-t border-border/50 bg-background/40">
-                      {row.listings.map((listing) => (
-                        <ListRow
-                          key={listing.conversation_id}
-                          title={listing.title}
-                          meta={listing.days_listed == null ? "No list date" : formatDays(listing.days_listed)}
-                          value={formatCurrency(listing.price)}
-                          onClick={() => onOpenListing(listing.conversation_id)}
-                        />
-                      ))}
-                    </ul>
-                  </details>
+                  <AgeBucketDetails key={row.label} row={row} onOpenListing={onOpenListing} />
                 ))}
               </Panel>
             )}
@@ -467,20 +436,90 @@ const RANK_METRICS: { value: RankMetric; label: string }[] = [
   { value: "count", label: "Items sold" },
 ];
 
-function PerformanceList({ title, rows, marketplace = false, metric, search }: {
+const AgeBucketDetails = memo(function AgeBucketDetails({
+  row,
+  onOpenListing,
+}: {
+  row: InventoryAnalytics["aging"][number];
+  onOpenListing: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="group/age"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-2.5 text-sm outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/age:rotate-90" />
+        <span className="min-w-0 flex-1 truncate text-foreground">{row.label}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{row.count} listings</span>
+        <span className="w-28 text-right text-foreground tabular-nums">{formatCurrency(row.asking_value)} asking</span>
+      </summary>
+      {open ? (
+        <ul className="divide-y divide-border/50 border-t border-border/50 bg-background/40">
+          {row.listings.map((listing) => (
+            <ListRow
+              key={listing.conversation_id}
+              title={listing.title}
+              meta={listing.days_listed == null ? "No list date" : formatDays(listing.days_listed)}
+              value={formatCurrency(listing.price)}
+              onClick={() => onOpenListing(listing.conversation_id)}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </details>
+  );
+});
+
+const SalesBreakdownsSection = memo(function SalesBreakdownsSection({
+  marketplaces,
+  categories,
+  brands,
+  labels,
+}: Pick<InventoryAnalytics, "marketplaces" | "categories" | "brands" | "labels">) {
+  const [breakdownSearch, setBreakdownSearch] = useState("");
+  const [rankMetric, setRankMetric] = useState<RankMetric>("revenue");
+  return (
+    <PageSection title="Sales breakdowns" description="Top six of each for this period.">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block space-y-1 text-xs">Search breakdowns<Input type="search" placeholder="Marketplace, category, brand or label" value={breakdownSearch} onChange={event => setBreakdownSearch(event.target.value)} /></label>
+        <label className="block space-y-1 text-xs">Rank breakdowns by<Select value={rankMetric} onValueChange={value => { if (value) setRankMetric(value as RankMetric); }}>
+          <SelectTrigger aria-label="Rank breakdowns by" className="w-full"><SelectValue>{RANK_METRICS.find(item => item.value === rankMetric)?.label}</SelectValue></SelectTrigger>
+          <SelectPopup>{RANK_METRICS.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectPopup>
+        </Select></label>
+      </div>
+      {breakdownSearch ? <Button size="sm" variant="ghost" onClick={() => setBreakdownSearch("")}>Clear breakdown search</Button> : null}
+      <div className="grid gap-8 @3xl/page:grid-cols-2 @3xl/page:gap-6">
+        <PerformanceList title="Marketplaces" rows={marketplaces} marketplace metric={rankMetric} search={breakdownSearch} />
+        <PerformanceList title="Categories" rows={categories} metric={rankMetric} search={breakdownSearch} />
+        <PerformanceList title="Brands" rows={brands} metric={rankMetric} search={breakdownSearch} />
+        <PerformanceList title="Labels" rows={labels} metric={rankMetric} search={breakdownSearch} />
+      </div>
+    </PageSection>
+  );
+});
+
+const PerformanceList = memo(function PerformanceList({ title, rows, marketplace = false, metric, search }: {
   metric: RankMetric;
   search: string;
   title: string;
   rows: (AnalyticsGroup & Partial<Pick<AnalyticsLabelGroup, "color" | "cost_per_item" | "roi">>)[];
   marketplace?: boolean;
 }) {
-  const ranked = rows.filter(row => (marketplace ? marketplaceName(row.id) : row.label).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())).sort((a, b) => {
-    const first = a[metric];
-    const second = b[metric];
-    if (first == null) return second == null ? a.label.localeCompare(b.label) : 1;
-    if (second == null) return -1;
-    return second - first || a.label.localeCompare(b.label);
-  }).slice(0, 6);
+  const ranked = useMemo(() => {
+    const needle = search.trim().toLocaleLowerCase();
+    const filtered = needle
+      ? rows.filter((row) => (marketplace ? marketplaceName(row.id) : row.label).toLocaleLowerCase().includes(needle))
+      : rows.slice();
+    return filtered.sort((a, b) => {
+      const first = a[metric];
+      const second = b[metric];
+      if (first == null) return second == null ? a.label.localeCompare(b.label) : 1;
+      if (second == null) return -1;
+      return second - first || a.label.localeCompare(b.label);
+    }).slice(0, 6);
+  }, [rows, marketplace, metric, search]);
   return (
     <PageSection
       aria-label={title}
@@ -506,7 +545,7 @@ function PerformanceList({ title, rows, marketplace = false, metric, search }: {
       )}
     </PageSection>
   );
-}
+});
 
 function LabelPoolsSection({ pools }: { pools: readonly AnalyticsLabelPool[] }) {
   return (

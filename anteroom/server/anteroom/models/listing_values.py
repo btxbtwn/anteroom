@@ -120,8 +120,21 @@ def dedupe_schema_errors(errors: Iterable[dict[str, str]]) -> list[dict[str, str
     return out
 
 
+_COLLAPSE_RE = re.compile(r"[\s\-–—/:]+")
+
+
+@lru_cache(maxsize=4096)
+def _word_re(text: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(text)}\b", flags=re.I)
+
+
+@lru_cache(maxsize=2048)
+def _pattern_re(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, flags=re.I)
+
+
 def collapse_option(text: str) -> str:
-    collapsed = re.sub(r"[\s\-–—/:]+", " ", str(text or "").strip().lower())
+    collapsed = _COLLAPSE_RE.sub(" ", str(text or "").strip().lower())
     return collapsed.strip()
 
 
@@ -135,18 +148,16 @@ def canonical_option(value: str, allowed: Iterable[str]) -> str | None:
         return None
     needle_full = collapse_option(needle)
     needle_key = normalized_option_key(needle)
-    ranked = sorted(
-        (
-            str(option).strip()
-            for option in allowed
-            if str(option).strip() and str(option).strip() != "----"
-        ),
-        key=lambda option: len(normalized_option_key(option)),
-        reverse=True,
-    )
-    for option in ranked:
-        option_full = collapse_option(option)
-        option_key = normalized_option_key(option)
+    prepared: list[tuple[str, str, str]] = []
+    for raw in allowed:
+        opt = str(raw).strip()
+        if not opt or opt == "----":
+            continue
+        opt_full = collapse_option(opt)
+        opt_key = collapse_option(opt.split("(", 1)[0])
+        prepared.append((opt, opt_full, opt_key))
+    prepared.sort(key=lambda entry: len(entry[2]), reverse=True)
+    for option, option_full, option_key in prepared:
         if needle_full == option_full or needle_key == option_key:
             return option
         if option_key and (
@@ -232,12 +243,15 @@ def infer_known_options(
         return out[:limit]
 
     text_hay = str(hay or "")
+    text_hay_lower = text_hay.lower()
+    collapsed_hay = collapse_option(text_hay)
     scores: dict[str, int] = {label: 0 for label in labels}
     for label in labels:
-        if re.search(rf"\b{re.escape(label)}\b", text_hay, flags=re.I):
+        label_lower = label.lower()
+        if (not label.isascii() or label_lower in text_hay_lower) and _word_re(label).search(text_hay):
             scores[label] += 3
         collapsed = collapse_option(label)
-        if collapsed and re.search(rf"\b{re.escape(collapsed)}\b", collapse_option(text_hay), flags=re.I):
+        if collapsed and (not collapsed.isascii() or collapsed in collapsed_hay) and _word_re(collapsed).search(collapsed_hay):
             scores[label] += 2
 
     for label, patterns in (cues or {}).items():
@@ -249,7 +263,7 @@ def infer_known_options(
         else:
             target = label
         for pattern in patterns:
-            if re.search(pattern, text_hay, flags=re.I):
+            if _pattern_re(pattern).search(text_hay):
                 scores[target] += 1
 
     ranked = sorted(

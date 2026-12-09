@@ -26,7 +26,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, overload
 
-from sqlalchemy import String, cast, update
+from sqlalchemy import String, cast, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -391,21 +391,56 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     filters = spec.get("filters") or {}
     actions = spec.get("actions") or []
     needs_live = any(action["type"] in {"delist", "relist"} for action in actions)
-    conversations = db.query(Conversation).all()
+    has_price_action = any(action["type"] == "price" for action in actions)
+    needs_listing = any(action["type"] in {"price", "update_fields", "regenerate", "relist"} for action in actions)
+    conv_id_filter = set(filters["conversation_ids"]) if filters.get("conversation_ids") else None
+    status_filter = filters.get("status")
+
+    conversations = db.execute(
+        select(Conversation.id, Conversation.title, Conversation.status, Conversation.notes)
+    ).all()
     need_haystack = bool(filters.get("department") or filters.get("category") or filters.get("brand"))
-    listings = _listings_by_conversation(db, need_haystack=need_haystack)
-    rows = db.query(MarketplaceListing).all()
-    by_item: dict[str, list[MarketplaceListing]] = {}
+    haystack_conv_ids: set[str] | None = None
+    if need_haystack:
+        haystack_conv_ids = {
+            conv.id
+            for conv in conversations
+            if (conv.status or "") != "sold"
+            and (not status_filter or (conv.status or "") == status_filter)
+            and (conv_id_filter is None or conv.id in conv_id_filter)
+        }
+    listings = _listings_by_conversation(db, need_haystack=need_haystack, haystack_conv_ids=haystack_conv_ids)
+    rows = db.execute(
+        select(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+            MarketplaceListing.created_at,
+            MarketplaceListing.listed_at,
+        )
+    ).all()
+    by_item: dict[str, list[Any]] = {}
     for row in rows:
         by_item.setdefault(row.conversation_id, []).append(row)
     listed = ListedIndex()
     listed.load(db, (conv.id for conv in conversations))
+
+    # Batch-preload per-item state (eliminates 4x N+1 queries across the shop).
+    sold_by_conv = _sold_marketplaces_batch(db)
+    baselines, first_prices = _preload_original_prices(db, [conv.id for conv in conversations])
+    applied_by_conv = (
+        _preload_applications(db, automation_id)
+        if automation_id and filters.get("min_age_days") is not None
+        else None
+    )
+
     items = []
+    new_baselines: list[ItemPriceBaseline] = []
     for conv in conversations:
         listing = listings.get(conv.id) or {}
         notes = parse_notes(conv.notes)
         live = [row for row in by_item.get(conv.id, []) if row.state in LIVE_STATES]
-        sold_on = _sold_marketplaces(db, conv.id)
+        sold_on = sold_by_conv.get(conv.id, set())
         if wanted:
             live_here = [row for row in live if row.marketplace in wanted and row.marketplace not in sold_on]
         else:
@@ -414,10 +449,20 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
             name for name in listed_markets(notes, live_here)
             if (not wanted or name in wanted) and name not in sold_on
         )
-        listed_at, listed_source = resolve_listed_at(listed, conv, live_here, wanted)
+        listed_at, listed_source = resolve_listed_at(listed, conv, live_here, wanted, notes=notes)
         age = _age_days(listed_at, moment)
         price = _number(listing.get("price"))
-        original = _original_price(db, conv.id, price, persist=persist_price and price is not None)
+        if conv.id in baselines:
+            original: float | None = baselines[conv.id]
+        else:
+            original = first_prices.get(conv.id)
+            if original is None:
+                original = price
+            if persist_price and price is not None and original is not None:
+                baselines[conv.id] = original
+                new_baselines.append(
+                    ItemPriceBaseline(conversation_id=conv.id, original_price=original, created_at=_naive(utcnow()))
+                )
         planned = _plan_price(actions, original, price)
         item = {
             "conversation_id": conv.id,
@@ -437,10 +482,17 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
         }
         reason = _skip_reason(
             db, conv, listing, item, filters, wanted, needs_live, moment, automation_id, actions, planned,
+            conv_id_filter=conv_id_filter,
+            has_price_action=has_price_action,
+            needs_listing=needs_listing,
+            applied_by_conv=applied_by_conv,
         )
         item["skip_reason"] = reason
         item["include"] = reason is None
         items.append(item)
+    if new_baselines:
+        db.add_all(new_baselines)
+        db.commit()
     items.sort(key=lambda item: (not item["include"], item["title"].lower()))
     return items
 
@@ -1065,15 +1117,23 @@ def _summary(spec: dict) -> str:
 _SPECIFICS_KEYS = ("ebay_specifics", "poshmark_specifics", "mercari_specifics", "depop_specifics", "etsy_specifics")
 
 
-def _listings_by_conversation(db: Session, *, need_haystack: bool = False) -> dict[str, dict]:
+def _listings_by_conversation(
+    db: Session,
+    *,
+    need_haystack: bool = False,
+    haystack_conv_ids: set[str] | None = None,
+) -> dict[str, dict]:
     """Read only the small projection automations need, never whole listing_json blobs (#2653)."""
+    base_rows = (
+        db.query(Listing.conversation_id, ListingRevision.inventory_fields)
+        .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+        .all()
+    )
+    out = {conv_id: dict(fields) for conv_id, fields in base_rows if isinstance(fields, dict)}
     if not need_haystack:
-        rows = (
-            db.query(Listing.conversation_id, ListingRevision.inventory_fields)
-            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
-            .all()
-        )
-        return {conv_id: dict(fields) for conv_id, fields in rows if isinstance(fields, dict)}
+        return out
+    if haystack_conv_ids is not None and not haystack_conv_ids:
+        return out
 
     lj = ListingRevision.listing_json
     extra_cols = [
@@ -1083,25 +1143,32 @@ def _listings_by_conversation(db: Session, *, need_haystack: bool = False) -> di
         *(lj[key]["categoryPath"] for key in _SPECIFICS_KEYS),
         *(lj[key]["category_path"] for key in _SPECIFICS_KEYS),
     ]
-    rows = (
-        db.query(Listing.conversation_id, ListingRevision.inventory_fields, *extra_cols)
+    extra_query = (
+        db.query(Listing.conversation_id, *extra_cols)
         .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
-        .all()
     )
-    out: dict[str, dict] = {}
-    for row in rows:
-        conv_id, fields, department, category, tags = row[0], row[1], row[2], row[3], row[4]
-        if not isinstance(fields, dict):
+    if haystack_conv_ids is not None:
+        ordered_ids = sorted(haystack_conv_ids)
+        extra_rows = []
+        for start in range(0, len(ordered_ids), 500):
+            batch = ordered_ids[start:start + 500]
+            extra_rows.extend(extra_query.filter(Listing.conversation_id.in_(batch)).all())
+    else:
+        extra_rows = extra_query.all()
+
+    for row in extra_rows:
+        conv_id, department, category, tags = row[0], row[1], row[2], row[3]
+        body = out.get(conv_id)
+        if body is None:
             continue
-        body = dict(fields)
         if department is not None:
             body["department"] = department
         if category is not None:
             body["category"] = category
         if tags is not None:
             body["tags"] = tags
-        camel_vals = row[5:5 + len(_SPECIFICS_KEYS)]
-        snake_vals = row[5 + len(_SPECIFICS_KEYS):]
+        camel_vals = row[4:4 + len(_SPECIFICS_KEYS)]
+        snake_vals = row[4 + len(_SPECIFICS_KEYS):]
         for key, camel, snake in zip(_SPECIFICS_KEYS, camel_vals, snake_vals, strict=True):
             if camel is not None or snake is not None:
                 spec: dict[str, Any] = {}
@@ -1110,8 +1177,89 @@ def _listings_by_conversation(db: Session, *, need_haystack: bool = False) -> di
                 if snake is not None:
                     spec["category_path"] = snake
                 body[key] = spec
-        out[conv_id] = body
     return out
+
+
+def _preload_original_prices(db: Session, conv_ids: list[str]) -> tuple[dict[str, float], dict[str, float]]:
+    """Batch-load price baselines and earliest revision prices without per-item queries."""
+    baselines = {
+        conv_id: float(price)
+        for conv_id, price in db.query(ItemPriceBaseline.conversation_id, ItemPriceBaseline.original_price).all()
+    }
+    missing = [conv_id for conv_id in conv_ids if conv_id not in baselines]
+    first_prices: dict[str, float] = {}
+    if not missing:
+        return baselines, first_prices
+    price_col = ListingRevision.inventory_fields["price"]
+    if len(missing) >= len(conv_ids) // 2:
+        rev_rows = (
+            db.query(ListingRevision.conversation_id, price_col)
+            .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
+            .all()
+        )
+        missing_set = set(missing)
+        for conv_id, raw_price in rev_rows:
+            if conv_id not in missing_set or conv_id in first_prices:
+                continue
+            num = _number(raw_price)
+            if num:
+                first_prices[conv_id] = num
+    else:
+        for start in range(0, len(missing), 500):
+            batch = missing[start:start + 500]
+            rev_rows = (
+                db.query(ListingRevision.conversation_id, price_col)
+                .filter(ListingRevision.conversation_id.in_(batch))
+                .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
+                .all()
+            )
+            for conv_id, raw_price in rev_rows:
+                if conv_id in first_prices:
+                    continue
+                num = _number(raw_price)
+                if num:
+                    first_prices[conv_id] = num
+    return baselines, first_prices
+
+
+def _preload_applications(db: Session, automation_id: str) -> dict[str, datetime | None]:
+    return dict(
+        db.query(AutomationApplication.conversation_id, AutomationApplication.applied_at)
+        .filter(AutomationApplication.automation_id == automation_id)
+        .all()
+    )
+
+
+def _sold_marketplaces_batch(db: Session) -> dict[str, set[str]]:
+    """Batch version of ``_sold_marketplaces`` using ``stocks_after_sales``."""
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.services.sale_inventory import stocks_after_sales
+
+    sale_rows = (
+        db.query(MarketplaceSale.conversation_id, MarketplaceSale.marketplace, MarketplaceSale.listing_id)
+        .filter(MarketplaceSale.conversation_id.is_not(None))
+        .all()
+    )
+    if not sale_rows:
+        return {}
+    keys: list[tuple[str, str, str | None]] = list(
+        dict.fromkeys((conv_id, marketplace, listing_id) for conv_id, marketplace, listing_id in sale_rows if conv_id is not None)
+    )
+    sold_by_conv: dict[str, set[str]] = {}
+    for start in range(0, len(keys), 500):
+        batch = keys[start:start + 500]
+        try:
+            stocks = stocks_after_sales(db, batch)
+        except Exception:
+            for conv_id in dict.fromkeys(key[0] for key in batch):
+                sold = _sold_marketplaces(db, conv_id)
+                if sold:
+                    sold_by_conv[conv_id] = sold
+            continue
+        for key in batch:
+            if stocks.get(key, {}).get("status") == "sold_out":
+                sold_by_conv.setdefault(key[0], set()).add(key[1])
+    return sold_by_conv
 
 
 def _current(db: Session, conv_id: str) -> tuple[ListingRevision | None, dict | None]:
@@ -1172,39 +1320,57 @@ def _plan_price(actions: list[dict], original: float | None, current: float | No
     return {"original_price": basis, "next_price": target, "floor": action.get("floor")}
 
 
-def _skip_reason(db, conv, listing, item, filters, wanted, needs_live, now, automation_id, actions, planned) -> str | None:
+def _skip_reason(
+    db, conv, listing, item, filters, wanted, needs_live, now, automation_id, actions, planned,
+    *,
+    conv_id_filter: set[str] | None = None,
+    has_price_action: bool | None = None,
+    needs_listing: bool | None = None,
+    applied_by_conv: dict[str, datetime | None] | None = None,
+) -> str | None:
     if (conv.status or "") == "sold":
         return "Sold items are never changed."
     if filters.get("status") and (conv.status or "") != filters["status"]:
         return f"Status is {conv.status or 'unset'}, not {filters['status']}."
-    if filters.get("conversation_ids") and conv.id not in filters["conversation_ids"]:
+    if conv_id_filter is not None:
+        if conv.id not in conv_id_filter:
+            return "Not one of the items this automation names."
+    elif filters.get("conversation_ids") and conv.id not in filters["conversation_ids"]:
         return "Not one of the items this automation names."
-    haystack = _haystack(conv, listing)
-    if filters.get("department") and not _department_matches(haystack, filters["department"]):
-        return f"Department is not {filters['department']}."
-    if filters.get("category") and not _category_matches(haystack, filters["category"]):
-        return f"Category is not {filters['category']}."
-    if filters.get("brand") and filters["brand"] not in haystack:
-        return f"Brand is not {filters['brand']}."
+    if filters.get("department") or filters.get("category") or filters.get("brand"):
+        haystack = _haystack(conv, listing)
+        if filters.get("department") and not _department_matches(haystack, filters["department"]):
+            return f"Department is not {filters['department']}."
+        if filters.get("category") and not _category_matches(haystack, filters["category"]):
+            return f"Category is not {filters['category']}."
+        if filters.get("brand") and filters["brand"] not in haystack:
+            return f"Brand is not {filters['brand']}."
     if needs_live and wanted and not item["marketplaces"]:
         if item.get("sold_marketplaces"):
             return "It sold on " + ", ".join(item["sold_marketplaces"]) + ". Sold listings are left as they are."
         return "It is not listed on " + ", ".join(wanted) + "."
     if filters.get("min_age_days") is not None:
+        min_days = int(filters["min_age_days"])
         if item["age_days"] is None:
             return "It has no listed date."
-        if item["age_days"] < int(filters["min_age_days"]):
+        if item["age_days"] < min_days:
             return f"Listed {item['age_days']} days, under {filters['min_age_days']}."
-        if automation_id and _cooled_down(db, automation_id, conv.id, int(filters["min_age_days"]), now):
-            return f"Already handled in the last {filters['min_age_days']} days."
+        if automation_id:
+            if applied_by_conv is not None:
+                applied_at = applied_by_conv.get(conv.id)
+                cooled = applied_at is not None and as_utc(applied_at) + timedelta(days=min_days) > as_utc(now)
+            else:
+                cooled = _cooled_down(db, automation_id, conv.id, min_days, now)
+            if cooled:
+                return f"Already handled in the last {filters['min_age_days']} days."
     if filters.get("max_age_days") is not None and item["age_days"] is not None and item["age_days"] > int(filters["max_age_days"]):
         return f"Listed {item['age_days']} days, over {filters['max_age_days']}."
-    if any(action["type"] == "price" for action in actions):
+    if has_price_action if has_price_action is not None else any(action["type"] == "price" for action in actions):
         if item["price"] is None:
             return "It has no price."
         if planned.get("error"):
             return planned["error"]
-    if any(action["type"] in {"price", "update_fields", "regenerate", "relist"} for action in actions) and not listing:
+    if (needs_listing if needs_listing is not None else any(action["type"] in {"price", "update_fields", "regenerate", "relist"} for action in actions)) and not listing:
         return "It has no listing yet."
     return None
 
@@ -1256,19 +1422,25 @@ def _haystack(conv: Conversation, listing: dict) -> str:
     return " ".join(str(part) for part in parts if part).lower()
 
 
+_RE_MEN = re.compile(r"\bmens?\b|men's|\bmale\b")
+_RE_WOMEN = re.compile(r"\bwomens?\b|women's")
+_RE_WOMEN_OR_FEMALE = re.compile(r"\bwomens?\b|women's|\bfemale\b")
+_RE_TSHIRT = re.compile(r"t-?\s*shirts?|\btees?\b")
+
+
 def _department_matches(text: str, want: str) -> bool:
     want = want.lower()
     if want in {"men", "mens", "men's", "male"}:
-        return bool(re.search(r"\bmens?\b|men's|\bmale\b", text)) and not re.search(r"\bwomens?\b|women's", text)
+        return bool(_RE_MEN.search(text)) and not _RE_WOMEN.search(text)
     if want in {"women", "womens", "women's", "female"}:
-        return bool(re.search(r"\bwomens?\b|women's|\bfemale\b", text))
+        return bool(_RE_WOMEN_OR_FEMALE.search(text))
     return want in text
 
 
 def _category_matches(text: str, want: str) -> bool:
     want = want.lower()
     if want in {"t-shirt", "tshirt", "tee", "tees"}:
-        return bool(re.search(r"t-?\s*shirts?|\btees?\b", text))
+        return bool(_RE_TSHIRT.search(text))
     return want in text
 
 

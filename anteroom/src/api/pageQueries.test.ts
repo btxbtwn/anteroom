@@ -7,7 +7,7 @@ const { api } = vi.hoisted(() => {
     home: { summary: read("home") },
     settings: { ui: read("settings-ui") },
     salesLedger: { list: read("sales-ledger") },
-    analytics: { overview: read("overview") },
+    analytics: { overview: read("overview"), get: read("analytics") },
     automations: {
       list: read("automations"),
       approvals: read("approvals"),
@@ -27,7 +27,7 @@ vi.mock("./client", () => ({ api }));
 
 import {
   automationsQuery, autoRelistCadenceQuery, autoRelistRulesQuery, autoRelistScheduledQuery,
-  directConnectionsQuery, homeQuery,
+  directConnectionsQuery, homeQuery, inventoryAnalyticsQuery,
   localLastThirtyDays, prefetchPageReads, salesLedgerQuery, salesOverviewQuery,
   scheduledDraftCadenceQuery, scheduledDraftsQuery, settingsUiQuery, shiftIsoDay,
 } from "./pageQueries";
@@ -54,6 +54,7 @@ describe("page prefetch", () => {
       directConnectionsQuery.queryKey,
       salesLedgerQuery({ start: localSales.start, end: localSales.end, q: "", attention: "all", sort: "newest" }, 1).queryKey,
       salesOverviewQuery(localSales.start, localSales.end, "all").queryKey,
+      inventoryAnalyticsQuery("12m").queryKey,
       ["ebay-offers"], ["promotion-automations"], ["automation-approvals"], ["automation-gaps"],
     ]) expect(client.getQueryData(key), JSON.stringify(key)).toBeDefined();
   });
@@ -98,6 +99,7 @@ describe("page prefetch", () => {
     track(api.settings.ui, { read: "settings-ui" });
     track(api.salesLedger.list, { read: "sales-ledger" });
     track(api.analytics.overview, { read: "overview" });
+    track(api.analytics.get, { read: "analytics" });
     track(api.automations.list, { read: "automations" });
     track(api.automations.approvals, { read: "approvals" });
     track(api.automations.scheduledDrafts, { read: "scheduled-drafts" });

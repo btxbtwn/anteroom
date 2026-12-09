@@ -227,11 +227,11 @@ def inventory_response(db):
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     with snapshot_step(db, 'direct'):
-        direct = MarketplaceListingRepo(db).summaries()
+        direct, live_revs = MarketplaceListingRepo(db).summaries_and_live_revisions()
     from anteroom.services.unsent_edits import unsent_edits
 
     with snapshot_step(db, 'unsent'):
-        unsent = unsent_edits(db, rows, revisions, commit_backfill=True)
+        unsent = unsent_edits(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
     from anteroom.services.price_consistency import DriftReader
 
     with snapshot_step(db, 'prices'):
@@ -243,7 +243,9 @@ def inventory_response(db):
         from anteroom.services.sales_records import missing_from_paid_lines
 
         # The analytics inputs hold every paid line; the rest of the ledger never counts here.
-        missing = missing_from_paid_lines(analytics.paid, rows_from_inputs(analytics))
+        financials_cache: dict[str, tuple[dict | None, bool]] = {}
+        analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
+        missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
         summaries = []
         for row in rows:
             summary = conversation_response(row, current.get(row.id), direct.get(row.id), notes=notes.get(row.id, {}), include_notes=False,

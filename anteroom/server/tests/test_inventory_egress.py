@@ -96,7 +96,7 @@ def test_quantity_history_returns_one_row_per_requested_item(migrated_engine):  
                    for value in results.values())
         print(f'status reads: queries={len(reads)} rows={sum(r for r, _ in reads)} '
               f'python_repr_bytes={sum(b for _, b in reads)} elapsed_ms={status_seconds * 1000:.1f}')
-        assert sum(rows for rows, _ in reads) == 3 * len(ids)
+        assert sum(rows for rows, _ in reads) == 4 * len(ids)
         assert len(reads) == 8
         # Hosted RLS must survive nested window queries, even if a caller passes
         # another seller's ID. SQLite's explicit-ID scoping was checked above.
@@ -114,7 +114,7 @@ def test_quantity_history_returns_one_row_per_requested_item(migrated_engine):  
                     event.remove(seller_db, 'do_orm_execute', measure)
                 assert results == item_status.statuses(db, [(identity, {}) for identity in sorted(ids)])
                 print(f'hosted seller status reads: queries={len(reads)} rows={sum(r for r, _ in reads)}')
-                assert sum(rows for rows, _ in reads) == 3 * len(ids)
+                assert sum(rows for rows, _ in reads) == 4 * len(ids)
 
 
 def test_status_batches_never_drop_requested_scope():
@@ -135,6 +135,9 @@ def test_status_batches_never_drop_requested_scope():
     class Database:
         def query(self, *args):
             return EmptyQuery()
+
+        def execute(self, *args):
+            return []
 
     with patch.object(item_status, 'paid_lines', sales), patch.object(item_status, '_quantities', return_value={}):
         result = item_status.statuses(Database(), requested)

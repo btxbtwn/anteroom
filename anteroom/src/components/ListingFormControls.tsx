@@ -210,16 +210,37 @@ export function SearchableSelect({
     setPrevValue(value);
     setQuery(value);
   }
-  const custom = !selectionOnly && query.trim() && !options.includes(query.trim()) ? query.trim() : "";
-  const matches = options.length > 200 ? options.filter((item) => item.toLowerCase().includes(query.toLowerCase())).slice(0, 100) : options;
-  const items = custom ? [custom, ...matches] : matches;
-  const groups = optionGroups && !custom ? groupedChoices(items, optionGroups) : null;
-  const unavailable = Boolean(choicesVerified && selectionOnly && options.length && value && !options.includes(value));
+  const { optionSet, lowerOptions } = React.useMemo(() => {
+    const set = new Set<string>(options);
+    const lower = options.length > 200 ? options.map((item) => item.toLowerCase()) : null;
+    return { optionSet: set, lowerOptions: lower };
+  }, [options]);
+  const trimmedQuery = query.trim();
+  const custom = !selectionOnly && trimmedQuery && !optionSet.has(trimmedQuery) ? trimmedQuery : "";
+  const matches = React.useMemo(() => {
+    if (!lowerOptions) return options;
+    const needle = query.toLowerCase();
+    if (!needle) return options.slice(0, 100);
+    const found: string[] = [];
+    for (let i = 0; i < lowerOptions.length; i++) {
+      if (lowerOptions[i]!.includes(needle)) {
+        found.push(options[i]!);
+        if (found.length === 100) break;
+      }
+    }
+    return found;
+  }, [options, lowerOptions, query]);
+  const items = React.useMemo(() => (custom ? [custom, ...matches] : matches), [custom, matches]);
+  const groups = React.useMemo(
+    () => (optionGroups && !custom ? groupedChoices(items, optionGroups) : null),
+    [optionGroups, custom, items],
+  );
+  const unavailable = Boolean(choicesVerified && selectionOnly && options.length && value && !optionSet.has(value));
   return (
     <div className="min-w-0">
       <Combobox<string>
         items={(groups ?? items) as string[]}
-        filter={onSearch ? null : undefined}
+        filter={onSearch || lowerOptions ? null : undefined}
         value={value || null}
         inputValue={query}
         disabled={disabled}
@@ -596,9 +617,14 @@ export function SearchableMultiSelect({
 }) {
   const anchor = React.useRef<HTMLDivElement>(null);
   const [query, setQuery] = React.useState("");
-  const custom = !selectionOnly && query.trim() && !options.includes(query.trim()) ? query.trim() : "";
-  const items = custom ? [custom, ...options] : options;
-  const unavailable = selectionOnly && options.length ? value.filter((item) => !options.includes(item)) : [];
+  const optionSet = React.useMemo(() => new Set<string>(options), [options]);
+  const trimmedQuery = query.trim();
+  const custom = !selectionOnly && trimmedQuery && !optionSet.has(trimmedQuery) ? trimmedQuery : "";
+  const items = React.useMemo(() => (custom ? [custom, ...options] : options), [custom, options]);
+  const unavailable = React.useMemo(
+    () => (selectionOnly && options.length ? value.filter((item) => !optionSet.has(item)) : []),
+    [selectionOnly, options.length, value, optionSet],
+  );
   const overLimit = maxValues != null && value.length > maxValues;
   const invalid = (choicesVerified && unavailable.length > 0) || overLimit;
   const clearable = value.length > 0 && !disabled;

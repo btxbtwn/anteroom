@@ -17,9 +17,11 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, cast
 
+from rapidfuzz import fuzz as _rapidfuzz
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -27,7 +29,6 @@ from anteroom.services import listing_persistence
 from anteroom.database import json_value
 from anteroom.services.chrome_import import (
     MATCH_THRESHOLD,
-    title_similarity,
     title_tokens,
 )
 from anteroom.services.photo_store import photo_store
@@ -199,27 +200,41 @@ def _load_sizes(db: Session, conv_ids: set[str]) -> dict[str, str]:
     return sizes
 
 
-def _load(db: Session, *, include_covers: bool = True) -> dict[str, _Item]:
+def _load(
+    db: Session,
+    *,
+    include_covers: bool = True,
+    preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
+    preloaded_conversations: list[tuple[str, Any, Any, Any]] | None = None,
+) -> dict[str, _Item]:
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.services.vendoo_import import parse_notes
 
     # Read brand and price from small stored inventory_fields instead of decompressing
     # full TOASTed listing_json blobs for the entire shop.
-    facets = {
-        conv_id: (brand, price)
-        for conv_id, brand, price in db.query(
-            Listing.conversation_id,
-            json_value(ListingRevision.inventory_fields, "brand"),
-            json_value(ListingRevision.inventory_fields, "price"),
-        ).join(ListingRevision, ListingRevision.id == Listing.current_revision_id).all()
-    }
+    if preloaded_facets is not None:
+        facets = preloaded_facets
+    else:
+        facets = {
+            conv_id: (brand, price)
+            for conv_id, brand, price in db.query(
+                Listing.conversation_id,
+                json_value(ListingRevision.inventory_fields, "brand"),
+                json_value(ListingRevision.inventory_fields, "price"),
+            ).join(ListingRevision, ListingRevision.id == Listing.current_revision_id).all()
+        }
     items: dict[str, _Item] = {}
     merged_ids: set[str] = set()
-    for conv_id, title, status, notes_raw in db.query(
-        Conversation.id, Conversation.title, Conversation.status, Conversation.notes
-    ).all():
-        notes = parse_notes(notes_raw)
+    conv_rows = (
+        preloaded_conversations
+        if preloaded_conversations is not None
+        else db.query(
+            Conversation.id, Conversation.title, Conversation.status, Conversation.notes
+        ).all()
+    )
+    for conv_id, title, status, notes_raw in conv_rows:
+        notes = notes_raw if isinstance(notes_raw, dict) else parse_notes(notes_raw)
         if notes.get("mergedInto"):
             merged_ids.add(conv_id)
             continue
@@ -257,16 +272,53 @@ def _pair(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a < b else (b, a)
 
 
+def _title_similarity_precomputed(
+    left_tokens: set[str],
+    left_sorted: str,
+    right_tokens: set[str],
+    right_sorted: str,
+) -> float:
+    """Exact ``chrome_import.title_similarity`` using pre-tokenized strings and LCS upper-bound pruning.
+
+    ``SequenceMatcher.ratio()`` counts greedy contiguous matching blocks whose sum is
+    always ``<= LCS(left_sorted, right_sorted)``, and ``rapidfuzz.fuzz.ratio`` computes
+    ``100 * 2 * LCS / (len1 + len2)`` in C++. When both token overlap and the LCS upper
+    bound are below ``MATCH_THRESHOLD``, ``title_similarity`` is strictly below threshold.
+    Otherwise exact ``SequenceMatcher.ratio()`` is computed so scores are bit-for-bit identical.
+    """
+    if not left_tokens or not right_tokens:
+        return 0.0
+    overlap = 2.0 * len(left_tokens & right_tokens) / (len(left_tokens) + len(right_tokens))
+    if overlap < MATCH_THRESHOLD:
+        total_len = len(left_sorted) + len(right_sorted)
+        min_len = len(left_sorted) if len(left_sorted) < len(right_sorted) else len(right_sorted)
+        if total_len == 0 or (2.0 * min_len / total_len) < MATCH_THRESHOLD:
+            return 0.0
+        # Exact LCS upper bound (1e-6 margin guards IEEE-754 rounding at the boundary).
+        if _rapidfuzz.ratio(left_sorted, right_sorted, score_cutoff=MATCH_THRESHOLD * 100.0 - 1e-4) == 0.0:
+            return 0.0
+    seq_ratio = SequenceMatcher(None, left_sorted, right_sorted).ratio()
+    return seq_ratio if seq_ratio >= overlap else overlap
+
+
 def find_similar(
     db: Session, *, compute_fingerprints: bool = True, limit: int = MAX_PAIRS,
     include_beyond_limit: Callable[[str, str], bool] | None = None,
+    preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
+    preloaded_conversations: list[tuple[str, Any, Any, Any]] | None = None,
+    preloaded_reviewed: set[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Pairs worth a look, most alike first. Reads and optionally fingerprints photos; changes no item."""
     from anteroom.models.conversation import Photo
     from anteroom.services.photos import cover_thumb_url
 
-    items = _load(db, include_covers=False)
-    skip = _reviewed(db)
+    items = _load(
+        db,
+        include_covers=False,
+        preloaded_facets=preloaded_facets,
+        preloaded_conversations=preloaded_conversations,
+    )
+    skip = preloaded_reviewed if preloaded_reviewed is not None else _reviewed(db)
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
     def note(a: str, b: str, reason: str, score: float, **extra: Any) -> None:
@@ -293,29 +345,77 @@ def find_similar(
                     for second in owners[index + 1:]:
                         note(first, second, reason, 1.0)
 
-    titled = {item.id: title_tokens(item.title) for item in items.values() if item.title.casefold() not in _UNTITLED}
-    by_word: dict[str, list[str]] = defaultdict(list)
-    for conv_id, words in titled.items():
+    # Sort titled items by id so index order i < j guarantees conv_id[i] < conv_id[j].
+    titled_ids = sorted(item.id for item in items.values() if item.title.casefold() not in _UNTITLED)
+    n_titled = len(titled_ids)
+    tokens_list: list[set[str]] = []
+    sorted_str_list: list[str] = []
+    brand_cf_list: list[str] = []
+    by_word: dict[str, list[int]] = defaultdict(list)
+    for idx, conv_id in enumerate(titled_ids):
+        item = items[conv_id]
+        words = title_tokens(item.title)
+        tokens_list.append(words)
+        sorted_str_list.append(" ".join(sorted(words)) if words else "")
+        brand_cf_list.append(item.brand.casefold())
         for word in words:
-            by_word[word].append(conv_id)
-    common = max(20, int(len(titled) * _COMMON_WORD_SHARE))
-    shared: dict[tuple[str, str], int] = defaultdict(int)
+            by_word[word].append(idx)
+
+    common = max(20, int(n_titled * _COMMON_WORD_SHARE))
+    # Partition each word's owners by normalized brand so only brand-agreeing pairs
+    # (same brand, or at least one unbranded) are enumerated. Packed int key avoids
+    # allocating hundreds of thousands of (str, str) tuples.
+    shift = max(20, n_titled.bit_length())
+    mask = (1 << shift) - 1
+    shared: dict[int, int] = defaultdict(int)
     for owners in by_word.values():
-        if len(owners) > common:
+        if len(owners) > common or len(owners) < 2:
             continue
-        for index, first in enumerate(owners):
-            for second in owners[index + 1:]:
-                shared[_pair(first, second)] += 1
+        by_brand: dict[str, list[int]] = {}
+        for idx in owners:
+            by_brand.setdefault(brand_cf_list[idx], []).append(idx)
+        unbranded = by_brand.pop("", None)
+        for group in by_brand.values():
+            glen = len(group)
+            if glen > 1:
+                for p in range(glen):
+                    i = group[p]
+                    base_i = i << shift
+                    for q in range(p + 1, glen):
+                        shared[base_i | group[q]] += 1
+        if unbranded:
+            ulen = len(unbranded)
+            for p in range(ulen):
+                i = unbranded[p]
+                base_i = i << shift
+                for q in range(p + 1, ulen):
+                    shared[base_i | unbranded[q]] += 1
+            for group in by_brand.values():
+                for u in unbranded:
+                    for b in group:
+                        key = (u << shift) | b if u < b else (b << shift) | u
+                        shared[key] += 1
+
     title_candidates: list[tuple[str, str, float]] = []
-    for (first, second), count in shared.items():
-        if _pair(first, second) in skip:
+    for packed, count in shared.items():
+        i = packed >> shift
+        j = packed & mask
+        tok_i = tokens_list[i]
+        tok_j = tokens_list[j]
+        li = len(tok_i)
+        lj = len(tok_j)
+        min_req = 2
+        if li < min_req:
+            min_req = li
+        if lj < min_req:
+            min_req = lj
+        if count < min_req:
             continue
-        left, right = items[first], items[second]
-        if count < min(2, len(titled[first]), len(titled[second])):
+        first = titled_ids[i]
+        second = titled_ids[j]
+        if (first, second) in skip:
             continue
-        if not _agree(left.brand, right.brand):
-            continue
-        score = title_similarity(left.title, right.title)
+        score = _title_similarity_precomputed(tok_i, sorted_str_list[i], tok_j, sorted_str_list[j])
         if score >= MATCH_THRESHOLD:
             title_candidates.append((first, second, score))
 

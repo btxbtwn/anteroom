@@ -154,10 +154,22 @@ def inventory_analytics(
         keep=item_inputs.paid if item_inputs is not None else (),
         label_pools=item_inputs.label_pools if item_inputs is not None else None,
     )
+    financials_cache: dict[str, tuple[dict | None, bool]] = {}
     if item_inputs is not None:
-        rows = rows_from_inputs(item_inputs)
+        rows = rows_from_inputs(item_inputs, financials_cache=financials_cache)
     assert rows is not None
-    return _range_payload(rows, inputs, incomplete_from(inputs.sale_records(rows)), range_id, clock, start, end, tz_name=tz_name)
+    return _range_payload(
+        rows,
+        inputs,
+        incomplete_from(
+            inputs.sale_records(rows, financials_cache=financials_cache, include_edit_basis=False, include_totals=False)
+        ),
+        range_id,
+        clock,
+        start,
+        end,
+        tz_name=tz_name,
+    )
 
 
 def analytics_ranges(
@@ -225,10 +237,23 @@ class _RangeInputs:
             end_read(db, keep=[*keep, *(line for line, _title in lines), *ad_entries])
         return cls(events=events, ad_entries=ad_entries, lines=lines, label_pools=pools)
 
-    def sale_records(self, rows: list[AnalyticsItem]) -> list[dict[str, Any]]:
+    def sale_records(
+        self,
+        rows: list[AnalyticsItem],
+        *,
+        financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
+        include_edit_basis: bool = True,
+        include_totals: bool = True,
+    ) -> list[dict[str, Any]]:
         from anteroom.services.sales_records import records_from_lines
 
-        return records_from_lines(self.lines, rows)
+        return records_from_lines(
+            self.lines,
+            rows,
+            financials_cache=financials_cache,
+            include_edit_basis=include_edit_basis,
+            include_totals=include_totals,
+        )
 
 
 def _range_payload(
@@ -455,7 +480,7 @@ def _read_analytics_inputs(
         paid = [line for batch in _id_batches(conv_ids) for line in read_paid_lines(db, set(batch))]
     lines = group_paid_lines(paid)
     own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes in conversations],
-                   preloaded_lines=lines)
+                   preloaded_lines=lines, whole_shop=(conv_ids is None))
     listed_at_base = (
         db.query(MarketplaceListing.conversation_id, func.min(MarketplaceListing.listed_at))
         .filter(MarketplaceListing.listed_at.is_not(None))
@@ -499,7 +524,11 @@ def _read_analytics_inputs(
     return AnalyticsInputs(facets, conversations, own, lines, listed_at, paid, label_pools)
 
 
-def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
+def rows_from_inputs(
+    inputs: AnalyticsInputs,
+    *,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
+) -> list[AnalyticsItem]:
     """Calculate costs and sales from already-loaded values, without database I/O."""
     from anteroom.services.item_status import counted_sales
     from anteroom.services.sell_through import _parse_moment
@@ -556,7 +585,18 @@ def rows_from_inputs(inputs: AnalyticsInputs) -> list[AnalyticsItem]:
             # Nothing is left to sell: reports from the other marketplaces are the
             # same sale being cleared, not more stock going out.
             own_lines = counted_sales(own_lines, derived.quantity)
-        sales = [] if effective in _BUSY else _item_sales(base, own_lines, listed_text, label_pools=label_pools, has_own_cost=own_cost is not None)
+        sales = (
+            []
+            if effective in _BUSY
+            else _item_sales(
+                base,
+                own_lines,
+                listed_text,
+                label_pools=label_pools,
+                has_own_cost=own_cost is not None,
+                financials_cache=financials_cache,
+            )
+        )
         # Unsold stock merged into another item is counted there; its sales still count here.
         merged_away = bool(notes.get("mergedInto")) and effective != "sold"
         if (effective != "sold" or not sales) and not merged_away:
@@ -574,13 +614,22 @@ def _item_sales(
     *,
     label_pools: LabelCostSnapshot | None = None,
     has_own_cost: bool = False,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
 ) -> list[AnalyticsItem]:
     """One row per line on the sales ledger, oldest first."""
     from anteroom.services.sell_through import _days_between
 
     ordered = sorted(lines, key=lambda line: (line.sold_at or line.received_at, line.id))
     return [
-        _ledger_row(base, line, listed_text, _days_between, label_pools=label_pools, has_own_cost=has_own_cost)
+        _ledger_row(
+            base,
+            line,
+            listed_text,
+            _days_between,
+            label_pools=label_pools,
+            has_own_cost=has_own_cost,
+            financials_cache=financials_cache,
+        )
         for line in ordered
     ]
 
@@ -593,13 +642,14 @@ def _ledger_row(
     *,
     label_pools: LabelCostSnapshot | None = None,
     has_own_cost: bool = False,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
 ) -> AnalyticsItem:
     """A sales-ledger line as a sold row, with the amounts the seller or marketplace recorded."""
     from anteroom.services.item_status import sale_moment
     from anteroom.services.sales_ledger import financial_values
 
     sold_at = sale_moment(line)
-    raw_data, stale = financial_values(line)
+    raw_data, stale = financial_values(line, cache=financials_cache)
     sale_currency = str(raw_data.get("currency") or "USD").upper() if raw_data and not stale else "USD"
     # Analytics totals are in dollars; another currency is a sale with no amount here.
     data = raw_data if raw_data and not stale and sale_currency == "USD" else {}

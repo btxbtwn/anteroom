@@ -11,6 +11,58 @@ and accounts must overlap; long work must leave navigation, input and unrelated
 drafts usable. This is a product requirement, not a promise of infinite hardware
 capacity or zero model/network latency.
 
+## Slowest API hotpaths & web page responsiveness (#2798), 2026-12-07
+
+Reproducible benchmarks added in `anteroom/scripts/benchmark-hotpaths.py` (1,000-item synthetic shop: 500 active across 0–180 days, 350 sold with `MarketplaceSale` financials, 150 draft, realistic ~16 KB `_native_forms` JSON blobs, ~5% near-duplicate apparel titles, pricing rules enabled, source boxes, expenses, goals, jobs) and `anteroom/scripts/benchmark-web.mjs` (Playwright against production `anteroom/dist` with 1,000-item fixture and 28,853 Mercari brands). Every API endpoint's canonical SHA-256 response digest was verified **100% identical** before vs after on both SQLite and Postgres 16.
+
+### Key root-cause fixes
+
+- **`POST /api/automations/preview` (`services/automations.py`, `services/automation_age.py`):** Batch-preloaded sold marketplaces (`stocks_after_sales`), price baselines + earliest revision prices, and automation cooldown applications; switched `Conversation`, `MarketplaceListing`, and `Job` reads to Core tuple projections; scoped `listing_json` haystack reads to eligible IDs; passed pre-parsed notes to `resolve_listed_at`; precompiled filter regexes. Eliminated ~4,494 N+1 queries per preview.
+- **`GET /api/listing-sheet` (`services/listing_sheet.py`, `models/listing_values.py`):** Replaced per-item `Conversation` / `Listing` / `ListingRevision` / `Photo` / `MarketplaceListing` / catalog queries with batched preloads (`current_revisions_for`, `all_photos_for`, `for_conversations`, `prepare_listing_snapshots`, `listing_readiness._preload_catalog`), cached reverse `option_values` maps per request, and cached compiled regexes + hoisted `collapse_option(text_hay)` with an ASCII substring guard in `infer_known_options`. Eliminated ~299 N+1 queries on 50-item sheets.
+- **`GET /api/home` & `GET /api/home/attention` (`services/similar_items.py`, `services/home_dashboard.py`, `services/marketplace_delist.py`, `services/sale_delist_followup.py`):** Pre-tokenized and brand-partitioned candidate pairs with packed integer keys, added a mathematically exact `rapidfuzz.fuzz.ratio` LCS upper bound before `difflib.SequenceMatcher` (bit-for-bit identical scores), shared `read_analytics_inputs` facets/conversations and `SimilarItemReview` rows across `home_summary` and `attention_inbox`, batched `MarketplaceListing.listed_at` across Today + listings goals, and reused `stocks_after_sales` inside `sale_delist_followup.still_listed`.
+- **`GET /api/conversations`, `GET /api/analytics`, `GET /api/sales-ledger` (`services/item_status.py`, `services/sales_ledger.py`, `services/sales_records.py`, `services/inventory_analytics.py`, `repositories/marketplace_listings.py`, `routes/hosted_workspace.py`, `routes/conversations.py`):** Added single-pass `summaries_and_live_revisions()` for `direct` + `unsent_edits`; desktop `list_conversations` now reuses `read_analytics_inputs`; skipped multi-quantity `VALUES` CTE scans for single-quantity items in `item_status.statuses`; added an exact fast validator (`_validate_financial_dict`) and per-request `financials_cache` replacing repeated Pydantic `FinancialEntry` validation; deferred `edit_basis` SHA-256 hashing to only the returned page rows in `list_sales` and skipped unused totals/hashes in `missing_from_paid_lines` and `incomplete_from`.
+- **Frontend web hotpaths (`AnalyticsPage.tsx`, `DiscountSuggestions.tsx`, `api/pageQueries.ts`, `InventoryTableFilters.tsx`, `InventoryTablePage.tsx`, `ListingFormControls.tsx`, `OfferAnalytics.tsx`):** Lazily mounted `<details>` listing lists on toggle (`AgeBucketDetails`); capped initial `DiscountSuggestions` render to 25 rows with "Show more" / "Show all"; isolated `SalesBreakdownsSection` + memoized `PerformanceList` so breakdown search does not re-render the rest of Analytics; prefetched `inventoryAnalyticsQuery` in `prefetchPageReads`; memoized `InventoryTableFilters` and gated its 12 full-inventory filter/count passes on menu `open`; memoized virtualized `OverviewDesktopRow` / `OverviewPhoneRow`; pre-lowercased 28,853-option `SearchableSelect` arrays with O(1) `Set` lookups, early-exit 100-match loop, and disabled redundant Base UI re-filtering when pre-filtered; hoisted `Intl.DateTimeFormat` and timezone in `OfferAnalytics`.
+
+### Backend API results (1,000 items, 5 runs, local zero-RTT)
+
+| Endpoint | SQLite p50 Before → After (Speedup) | Postgres p50 Before → After | SQL Queries Before → After | Response Parity |
+| --- | --- | --- | --- | --- |
+| `POST /api/automations/preview` (no filter) | 589.68 → 104.70 ms (**5.63x**) | 866.85 → 222.21 ms (**3.90x**)¹ | 4,510 → 16 (**282x fewer**) | Exact SHA-256 |
+| `POST /api/automations/preview` (brand+category) | 652.04 → 178.96 ms (**3.64x**) | 1,091.58 → 244.88 ms (**4.46x**) | 4,510 → 18 (**251x fewer**) | Exact SHA-256 |
+| `GET /api/listing-sheet` (25 poshmark) | 146.07 → 87.70 ms (**1.67x**) | 149.21 → 82.87 ms (**1.80x**) | 153 → 7 (**21.9x fewer**) | Exact SHA-256 |
+| `GET /api/listing-sheet` (50 poshmark) | 294.21 → 174.12 ms (**1.69x**) | 294.90 → 166.51 ms (**1.77x**) | 306 → 7 (**43.7x fewer**) | Exact SHA-256 |
+| `GET /api/home` | 1,390.86 → 169.21 ms (**8.22x**) | 1,353.10 → 161.52 ms (**8.38x**) | 66 → 52 | Exact SHA-256 |
+| `GET /api/home/attention` | 1,431.84 → 133.71 ms (**10.71x**) | 1,309.67 → 132.54 ms (**9.88x**) | 48 → 40 | Exact SHA-256 |
+| `GET /api/conversations` (hosted rebuild) | 222.74 → 167.60 ms (**1.33x**) | 279.42 → 398.28 ms (0.70x; 190.4 ms uncontended)¹ | 18 → 13 | Exact SHA-256 |
+| `GET /api/conversations` (desktop) | 374.96 → 301.64 ms (**1.24x**) | 468.31 → 496.31 ms (0.94x)¹ | 39 → 21 | Exact SHA-256 |
+| `GET /api/analytics` (12m) | 98.38 → 67.70 ms (**1.45x**) | 102.05 → 71.06 ms (**1.44x**) | 14 → 10 | Exact SHA-256 |
+| `GET /api/sales-ledger` (12m) | 97.79 → 58.67 ms (**1.67x**) | 85.53 → 60.97 ms (**1.40x**) | 12 → 8 | Exact SHA-256 |
+
+¹ The 5-run Postgres after-benchmark overlapped with concurrent test suites in other worktrees on this shared macOS host, inflating the `conversations` medians; an isolated single-process Postgres query profile on the same 1,000-item fixture measured `GET /api/conversations (hosted rebuild)` at **190.4 ms** (19 ms SQL across 12 queries without DriftReader) and `POST /api/automations/preview (no filter)` at **150.2 ms**.
+
+**Hosted 24 ms DB RTT projection (analytical, not directly measured on Fly/Supabase):** On hosted production's measured ~24 ms cross-region Postgres RTT, statement count dominates N+1 endpoints. Dropping `POST /api/automations/preview` from 4,510 to 16 statements removes ~4,494 serial round trips (~108 s of network wait → ~0.4 s, **>100x**); dropping `GET /api/listing-sheet` (50 items) from 306 to 7 statements removes ~299 round trips (~7.2 s → ~0.17 s DB wait).
+
+### Frontend web results (Playwright against production `anteroom/dist`)
+
+| Metric | Before | After | Change |
+| --- | --- | --- | --- |
+| `analytics_mount_dom_nodes` | 9,171 | 1,730 | **5.30x fewer DOM nodes** |
+| `analytics_tab_click_to_paint_ms` | 200.0 ms | 99.5 ms | **2.01x faster** |
+| `analytics_breakdown_search_p50_ms` | 66.3 ms | 32.9 ms | **2.02x faster** (0 dropped frames at 60 Hz double-rAF floor) |
+| `analytics_breakdown_search_p95_ms` | 67.8 ms | 33.7 ms | **2.01x faster** |
+| `inventory_scroll_frame_p50_ms` | 21.9 ms | 16.7 ms | **1.31x faster** (at 16.67 ms 60 Hz vsync floor) |
+| `inventory_scroll_frame_p95_ms` | 30.4 ms | 19.0 ms | **1.60x faster** |
+| `inventory_scroll_frame_max_ms` | 33.6 ms | 20.1 ms | **1.67x faster** |
+| `searchable_select_28k_p50_ms` | 32.7 ms | 33.0 ms | At 33.3 ms double-rAF vsync floor |
+| `searchable_select_28k_p95_ms` | 34.1 ms | 33.2 ms | At 33.3 ms double-rAF vsync floor |
+
+### Honest shortfalls vs 100x aspiration & remaining floors
+
+- **Local zero-RTT CPU floors:** On local SQLite/Postgres with ~0 ms query RTT, eliminating 282x SQL queries on `automations/preview` yielded 3.6–5.6x wall-clock speedup (remaining ~105–179 ms is Python note parsing, `JobEvent` publish-date resolution, and price-plan evaluation across 1,000 items), and eliminating 44x SQL queries on `listing-sheet` (50 items) yielded 1.7–1.8x locally (remaining ~167–174 ms is native Poshmark form attachment + preflight validation at ~3.3 ms/item). Reaching 100x wall-clock on local zero-RTT would require persisted materialized summaries or changing response scope; on hosted 24 ms RTT, the N+1 query elimination itself delivers >100x on `automations/preview`.
+- **`GET /api/home` and `/api/home/attention`:** Achieved 8.2–10.7x (removing ~1.25 s of O(N²) `difflib.SequenceMatcher` CPU). The remaining ~133–169 ms is spread across ~40–52 independent attention/goal/analytics checks rather than one remaining hotspot.
+- **`GET /api/conversations`, `/api/analytics`, `/api/sales-ledger`:** Achieved 1.24–1.67x locally. Full-inventory serialization of 1,000 rows plus `DriftReader`'s 7 `json_value` extractions on `listing_json` (when pricing rules are enabled) remain the next floor.
+- **Playwright double-rAF floor:** `analytics_breakdown_search` (66.3 → 32.9 ms) and `searchable_select_28k` (32.7 → 33.0 ms) both wait two 60 Hz animation frames (`~33.3 ms` minimum), so improvements below 16 ms per frame cannot register lower than ~33 ms in that harness.
+
 ## Pool resilience, `/screen` collapse, and frontend request scheduling, 2026-11-20
 
 Summary of changes on branch `t3/app-responsiveness-db-timeouts` (on top of `6dcc4bc1`, 0.1.1068):

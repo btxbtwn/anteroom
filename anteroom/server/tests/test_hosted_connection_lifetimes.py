@@ -58,10 +58,10 @@ def test_inventory_financial_calculations_release_the_read_connection(cloud, act
     original = sales_ledger.financial_values
     checked = []
 
-    def calculate(sale):
+    def calculate(sale, *args, **kwargs):
         assert not active_connections, 'Inventory financial calculations must run after the read session closes'
         checked.append(sale.id)
-        return original(sale)
+        return original(sale, *args, **kwargs)
 
     monkeypatch.setattr(sales_ledger, 'financial_values', calculate)
     response = client.get('/api/conversations', headers=alice)

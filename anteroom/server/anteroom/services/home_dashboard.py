@@ -125,6 +125,8 @@ def _listed_conversation_ids_in_window(
     analytics_rows: list,
     start_utc: datetime,
     end_utc: datetime,
+    *,
+    direct_listed_rows: list[tuple[str, datetime]] | None = None,
 ) -> set[str]:
     ids: set[str] = set()
     for row in analytics_rows:
@@ -133,6 +135,11 @@ def _listed_conversation_ids_in_window(
             ids.add(str(row.conversation_id))
     start_naive = _naive_utc(start_utc)
     end_naive = _naive_utc(end_utc)
+    if direct_listed_rows is not None:
+        for conv_id, listed_at in direct_listed_rows:
+            if conv_id and start_naive <= _naive_utc(listed_at) < end_naive:
+                ids.add(str(conv_id))
+        return ids
     direct_rows = (
         db.query(MarketplaceListing.conversation_id)
         .filter(
@@ -155,13 +162,16 @@ def _today_summary(
     *,
     now_utc: datetime,
     tz: ZoneInfo,
+    direct_listed_rows: list[tuple[str, datetime]] | None = None,
 ) -> dict[str, Any]:
     local_today = now_utc.astimezone(tz).date()
     start_utc, end_utc = _day_bounds_utc(local_today, tz)
     start_naive = _naive_utc(start_utc)
     end_naive = _naive_utc(end_utc)
 
-    listed_ids = _listed_conversation_ids_in_window(db, analytics_rows, start_utc, end_utc)
+    listed_ids = _listed_conversation_ids_in_window(
+        db, analytics_rows, start_utc, end_utc, direct_listed_rows=direct_listed_rows,
+    )
     drafts_created = int(
         db.query(func.count(Conversation.id))
         .filter(Conversation.created_at >= start_naive, Conversation.created_at < end_naive)
@@ -247,6 +257,7 @@ def compute_goal_progress(
     *,
     now_utc: datetime,
     tz: ZoneInfo,
+    direct_listed_rows: list[tuple[str, datetime]] | None = None,
 ) -> dict[str, Any]:
     local_today = now_utc.astimezone(tz).date()
     start_day, end_day = period_window(goal.period, local_today)
@@ -285,7 +296,11 @@ def compute_goal_progress(
     elif goal.metric == "sales":
         current = round(sum(float(row.sold_price or 0.0) for row in period_sales), 2)
     elif goal.metric == "listings":
-        current = float(len(_listed_conversation_ids_in_window(db, analytics_rows, start_utc, end_utc)))
+        current = float(
+            len(_listed_conversation_ids_in_window(
+                db, analytics_rows, start_utc, end_utc, direct_listed_rows=direct_listed_rows,
+            ))
+        )
     elif goal.metric == "sell_through_rate":
         sold_count = len(period_sales)
         denom = sold_count + active_count
@@ -759,7 +774,16 @@ def _relist_gap_items(db: Session) -> tuple[list[dict[str, Any]], set[tuple[str,
     return items, covered_pairs
 
 
-def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: set[str]) -> list[dict[str, Any]]:
+def _collect_attention_items(
+    db: Session,
+    *,
+    now_utc: datetime,
+    dismissed_keys: set[str],
+    preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
+    preloaded_similar_convs: list[tuple[str, Any, Any, Any]] | None = None,
+    preloaded_reviews: list[Any] | None = None,
+) -> list[dict[str, Any]]:
+    from anteroom.repositories.note_fields import note_fields
     from anteroom.services import similar_items
     from anteroom.services.unsent_edits import unsent_edits
 
@@ -768,7 +792,18 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
     items.extend(_still_listed_items(db, strict=False))
     items.extend(_connection_items(db, now_utc, strict=False))
 
-    conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at, Conversation.status).all()
+    if preloaded_similar_convs is not None:
+        conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at, Conversation.status).all()
+        similar_convs = preloaded_similar_convs
+    else:
+        conversations = db.query(
+            Conversation.id,
+            Conversation.title,
+            Conversation.updated_at,
+            Conversation.status,
+            note_fields(Conversation.notes, db.get_bind(), ("sku", "mergedInto")),
+        ).all()
+        similar_convs = [(row[0], row[1], row[3], row[4]) for row in conversations]
     conv_by_id = {conv.id: conv for conv in conversations}
 
     # 3. Failed marketplace publishes and failed jobs. Surface every failed or
@@ -945,10 +980,18 @@ def _collect_attention_items(db: Session, *, now_utc: datetime, dismissed_keys: 
 
     # 6. Potential duplicate / similar listings (read-only, no Storage fetches)
     try:
+        reviewed_pairs = (
+            {(row.first_id, row.second_id) for row in preloaded_reviews}
+            if preloaded_reviews is not None
+            else None
+        )
         with db.begin_nested():
             similar = similar_items.find_similar(
                 db, compute_fingerprints=False, limit=25,
                 include_beyond_limit=lambda a, b: _duplicate_key(a, b) in dismissed_keys,
+                preloaded_facets=preloaded_facets,
+                preloaded_conversations=similar_convs,
+                preloaded_reviewed=reviewed_pairs,
             )
         for pair in similar.get("pairs") or []:
             first = pair.get("first") or {}
@@ -988,22 +1031,68 @@ def home_summary(
     tz_name: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    from anteroom.services.inventory_analytics import load_rows
+    from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
 
     clock = _utc(now) or datetime.now(UTC)
     tz = _zone(tz_name)
-    analytics_rows = load_rows(db)
-
-    today = _today_summary(db, analytics_rows, now_utc=clock, tz=tz)
+    analytics_inputs = read_analytics_inputs(db)
+    analytics_rows = rows_from_inputs(analytics_inputs)
 
     goal_rows = (
         db.query(SellerGoal)
         .order_by(SellerGoal.created_at.asc(), SellerGoal.id.asc())
         .all()
     )
-    goals = [compute_goal_progress(db, goal, analytics_rows, now_utc=clock, tz=tz) for goal in goal_rows]
+    local_today = clock.astimezone(tz).date()
+    today_start_utc, today_end_utc = _day_bounds_utc(local_today, tz)
+    min_start_utc, max_end_utc = today_start_utc, today_end_utc
+    for goal in goal_rows:
+        if goal.metric == "listings":
+            g_start, g_end = period_window(goal.period, local_today)
+            s_utc, _ = _day_bounds_utc(g_start, tz)
+            _, e_utc = _day_bounds_utc(g_end, tz)
+            if s_utc < min_start_utc:
+                min_start_utc = s_utc
+            if e_utc > max_end_utc:
+                max_end_utc = e_utc
+    direct_listed_rows = [
+        (conv_id, listed_at)
+        for conv_id, listed_at in db.query(MarketplaceListing.conversation_id, MarketplaceListing.listed_at)
+        .filter(
+            MarketplaceListing.listed_at.is_not(None),
+            MarketplaceListing.listed_at >= _naive_utc(min_start_utc),
+            MarketplaceListing.listed_at < _naive_utc(max_end_utc),
+        )
+        .all()
+        if conv_id and listed_at is not None
+    ]
 
-    return {"today": today, "goals": goals, **attention_inbox(db, now=clock)}
+    today = _today_summary(db, analytics_rows, now_utc=clock, tz=tz, direct_listed_rows=direct_listed_rows)
+    goals = [
+        compute_goal_progress(
+            db, goal, analytics_rows, now_utc=clock, tz=tz, direct_listed_rows=direct_listed_rows,
+        )
+        for goal in goal_rows
+    ]
+
+    preloaded_facets = {
+        conv_id: (brand, price)
+        for conv_id, (price, _cost, brand, _category) in analytics_inputs.facets.items()
+    }
+    preloaded_similar_convs = [
+        (conv_id, title, status, notes)
+        for conv_id, title, status, notes in analytics_inputs.conversations
+    ]
+    return {
+        "today": today,
+        "goals": goals,
+        **attention_inbox(
+            db,
+            now=clock,
+            preloaded_facets=preloaded_facets,
+            preloaded_similar_convs=preloaded_similar_convs,
+        ),
+    }
 
 
 def _hidden_rows(db: Session, now_utc: datetime) -> tuple[dict[str, AttentionDismissal], dict[str, AttentionDismissal]]:
@@ -1019,16 +1108,23 @@ def _hidden_rows(db: Session, now_utc: datetime) -> tuple[dict[str, AttentionDis
     return snoozed, resolved
 
 
-def _resolved_duplicates(db: Session) -> list[dict[str, Any]]:
+def _resolved_duplicates(db: Session, *, preloaded_reviews: list[Any] | None = None) -> list[dict[str, Any]]:
     """Pairs the seller said are different items, newest first."""
     from anteroom.models.similar_item import SimilarItemReview
 
-    rows = (
-        db.query(SimilarItemReview.first_id, SimilarItemReview.second_id, SimilarItemReview.created_at)
-        .filter(SimilarItemReview.decision == "dismissed")
-        .order_by(SimilarItemReview.created_at.desc())
-        .all()
-    )
+    if preloaded_reviews is not None:
+        rows = sorted(
+            (row for row in preloaded_reviews if row.decision == "dismissed"),
+            key=lambda row: row.created_at or datetime.min,
+            reverse=True,
+        )
+    else:
+        rows = (
+            db.query(SimilarItemReview.first_id, SimilarItemReview.second_id, SimilarItemReview.created_at)
+            .filter(SimilarItemReview.decision == "dismissed")
+            .order_by(SimilarItemReview.created_at.desc())
+            .all()
+        )
     ids = {conv_id for row in rows for conv_id in (row.first_id, row.second_id)}
     titles = dict(db.query(Conversation.id, Conversation.title).filter(Conversation.id.in_(ids)).all()) if ids else {}
     return [
@@ -1069,11 +1165,35 @@ def email_attention_items(
     ]
 
 
-def attention_inbox(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
+def attention_inbox(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
+    preloaded_similar_convs: list[tuple[str, Any, Any, Any]] | None = None,
+) -> dict[str, Any]:
     """Needs Attention split into what shows, what is snoozed and what is resolved."""
+    from anteroom.models.similar_item import SimilarItemReview
+
     clock = _utc(now) or datetime.now(UTC)
     snoozed_rows, resolved_rows = _hidden_rows(db, clock)
-    all_items = _collect_attention_items(db, now_utc=clock, dismissed_keys=set(snoozed_rows))
+    review_rows = (
+        db.query(
+            SimilarItemReview.first_id,
+            SimilarItemReview.second_id,
+            SimilarItemReview.decision,
+            SimilarItemReview.created_at,
+        )
+        .all()
+    )
+    all_items = _collect_attention_items(
+        db,
+        now_utc=clock,
+        dismissed_keys=set(snoozed_rows),
+        preloaded_facets=preloaded_facets,
+        preloaded_similar_convs=preloaded_similar_convs,
+        preloaded_reviews=review_rows,
+    )
 
     active_items: list[dict[str, Any]] = []
     snoozed_items: list[dict[str, Any]] = []
@@ -1098,7 +1218,7 @@ def attention_inbox(db: Session, *, now: datetime | None = None) -> dict[str, An
         else:
             active_items.append(item)
             by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
-    resolved_items.extend(_resolved_duplicates(db))
+    resolved_items.extend(_resolved_duplicates(db, preloaded_reviews=review_rows))
 
     return {
         "needs_attention": active_items,

@@ -198,7 +198,13 @@ def native_for(db: Session, conv_ids) -> dict[str, dict[str, dict]]:
     return MarketplaceListingRepo(db).stock_records_for(conv_ids)
 
 
-def listings_for(db: Session, convs: Sequence[Conversation | ItemSummary], *, native: dict[str, dict[str, dict]] | None = None) -> dict[str, dict]:
+def listings_for(
+    db: Session,
+    convs: Sequence[Conversation | ItemSummary],
+    *,
+    native: dict[str, dict[str, dict]] | None = None,
+    preloaded_stocks: dict | None = None,
+) -> dict[str, dict]:
     """``listings`` for many loaded items, in a fixed number of queries however many items or sales there are."""
     from anteroom.services.sale_inventory import stocks_after_sales
 
@@ -212,7 +218,14 @@ def listings_for(db: Session, convs: Sequence[Conversation | ItemSummary], *, na
     notes = {conv.id: parse_notes(conv.notes) for conv in convs}
     sales = {conv.id: _current_sales(conv.id, rows.get(conv.id, ()), notes[conv.id], native.get(conv.id, {}))
              for conv in convs}
-    stocks = stocks_after_sales(db, [key for current in sales.values() for _row, key in current])
+    all_keys = [key for current in sales.values() for _row, key in current]
+    if preloaded_stocks is not None:
+        stocks = dict(preloaded_stocks)
+        missing = [key for key in all_keys if key not in stocks]
+        if missing:
+            stocks.update(stocks_after_sales(db, missing))
+    else:
+        stocks = stocks_after_sales(db, all_keys)
     return {conv.id: known_listings(notes[conv.id], native.get(conv.id, {}), _sold_from(notes[conv.id], sales[conv.id], stocks))
             for conv in convs}
 

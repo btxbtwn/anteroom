@@ -6,7 +6,7 @@
  *   spreadsheet (desktop/iPad) and scan-first list + Quick Edit sheet (phone),
  *   editing the same saved marketplace forms with explicit 2-step List confirmation.
  */
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -147,6 +147,10 @@ export function InventoryTablePage({
     () => editorTabs(marketplaceSettings?.selected, runtime).filter((id) => id !== "general"),
     [marketplaceSettings?.selected, runtime],
   );
+  const preferredMarketplaces = useMemo(
+    () => marketplaceSettings?.selected ?? marketplaces,
+    [marketplaceSettings?.selected, marketplaces],
+  );
   const sheetMarketplaces = useMemo(
     () => marketplaces.filter((id): id is NativeMarketplace => NATIVE_MARKETPLACES.has(id)),
     [marketplaces],
@@ -209,9 +213,15 @@ export function InventoryTablePage({
   }, [narrow, virtualizer]);
   const visible = virtualizer.getVirtualItems();
   const readiness = useInventoryReadiness(rows, visible[0]?.index ?? 0, visible[visible.length - 1]?.index ?? -1, isOverview);
-  const columns = { gridTemplateColumns: `minmax(${ITEM_MIN}, 1fr) 5.5rem repeat(${marketplaces.length}, ${CELL_WIDTH})` } as CSSProperties;
+  const columns = useMemo(
+    () => ({ gridTemplateColumns: `minmax(${ITEM_MIN}, 1fr) 5.5rem repeat(${marketplaces.length}, ${CELL_WIDTH})` }) as CSSProperties,
+    [marketplaces.length],
+  );
   // The table's own minimum, so a long title cannot widen the item column past it.
-  const tableWidth = { minWidth: `calc(${ITEM_MIN} + 5.5rem + ${marketplaces.length} * ${CELL_WIDTH})` } as CSSProperties;
+  const tableWidth = useMemo(
+    () => ({ minWidth: `calc(${ITEM_MIN} + 5.5rem + ${marketplaces.length} * ${CELL_WIDTH})` }) as CSSProperties,
+    [marketplaces.length],
+  );
 
   return (
     <WorkspacePage width="expanded" className="h-full min-h-0 gap-4 pb-6">
@@ -267,7 +277,7 @@ export function InventoryTablePage({
             <InventoryTableFilters
               listings={tabListings}
               allListings={all}
-              preferredMarketplaces={marketplaceSettings?.selected ?? marketplaces}
+              preferredMarketplaces={preferredMarketplaces}
               filters={tableFilters}
               labelColors={uiPrefs?.label_colors}
               pricingRulesOn={Boolean(pricingRules?.enabled)}
@@ -311,57 +321,19 @@ export function InventoryTablePage({
                     <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                       {visible.map((item) => {
                         const listing = rows[item.index];
-                        const title = listing.title || "Untitled";
-                        const name = (nameBySku && listing.sku?.trim()) || title;
-                        const warnings = hasRowWarnings(listing, warnMissingSku);
                         return (
-                          <div
+                          <OverviewPhoneRow
                             key={item.key}
-                            ref={virtualizer.measureElement}
-                            data-index={item.index}
-                            role="listitem"
-                            className="absolute inset-x-0 flex flex-col gap-2 border-b border-border/40 px-3 py-3"
-                            style={{ transform: `translateY(${item.start}px)` }}
-                          >
-                            <div className="flex items-start gap-2">
-                              <button
-                                type="button"
-                                className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                title={name === title ? title : `${name} · ${title}`}
-                                onClick={() => onOpenListing(listing.id)}
-                              >
-                                <ListingThumb src={displayCoverUrl(listing.cover_photo_url || listing.vendoo_cover_url)} className="size-10 shrink-0" />
-                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                  <span className="flex items-baseline justify-between gap-2">
-                                    <span className={cn("text-sm font-medium text-foreground", listing.sku && !nameBySku ? "truncate" : "line-clamp-2 leading-tight")}>{name}</span>
-                                    <span className="shrink-0 text-sm font-medium text-foreground tabular-nums">
-                                      {listing.price != null ? formatMoney(listing.price) : <span className="text-muted-foreground">—</span>}
-                                    </span>
-                                  </span>
-                                  {listing.sku && !nameBySku ? <span className="truncate font-mono text-2xs text-muted-foreground">{listing.sku}</span> : null}
-                                </span>
-                              </button>
-                              <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)} className="shrink-0 self-center" />
-                            </div>
-                            {warnings || listing.scheduled_publish_at ? (
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-[3.25rem]">
-                                <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
-                                {listing.scheduled_publish_at ? <DraftScheduleTag publishAt={listing.scheduled_publish_at} /> : null}
-                              </div>
-                            ) : null}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {marketplaces.map((id) => (
-                                <MarketplaceChipView
-                                  key={id}
-                                  listing={listing}
-                                  marketplace={id}
-                                  title={title}
-                                  onOpen={() => onOpenListing(listing.id, id)}
-                                  missing={readiness[listing.id]?.marketplaces[id as NativeMarketplace]?.missing}
-                                />
-                              ))}
-                            </div>
-                          </div>
+                            listing={listing}
+                            index={item.index}
+                            start={item.start}
+                            marketplaces={marketplaces}
+                            nameBySku={nameBySku}
+                            warnMissingSku={warnMissingSku}
+                            rowReadiness={readiness[listing.id]?.marketplaces}
+                            measureElement={virtualizer.measureElement}
+                            onOpenListing={onOpenListing}
+                          />
                         );
                       })}
                     </div>
@@ -391,55 +363,20 @@ export function InventoryTablePage({
                       <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                         {visible.map((item) => {
                           const listing = rows[item.index];
-                          const title = listing.title || "Untitled";
-                          const name = (nameBySku && listing.sku?.trim()) || title;
-                          const warnings = hasRowWarnings(listing, warnMissingSku);
                           return (
-                            <div
+                            <OverviewDesktopRow
                               key={item.key}
-                              ref={virtualizer.measureElement}
-                              data-index={item.index}
-                              role="row"
-                              aria-rowindex={item.index + 2}
-                              className="group/row absolute inset-x-0 grid border-b border-border/40"
-                              style={{ ...columns, minHeight: ROW_HEIGHT, transform: `translateY(${item.start}px)` }}
-                            >
-                              <div role="rowheader" className="sticky left-0 z-10 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] bg-background group-hover/row:bg-accent">
-                                <button
-                                  type="button"
-                                  className="flex min-h-12 min-w-0 cursor-pointer items-center gap-3 ps-4 pe-2 text-left outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                                  title={name === title ? title : `${name} · ${title}`}
-                                  onClick={() => onOpenListing(listing.id)}
-                                >
-                                  <ListingThumb src={displayCoverUrl(listing.cover_photo_url || listing.vendoo_cover_url)} className="size-9" />
-                                  <span className="flex min-w-0 flex-col gap-0.5">
-                                    {/* Two lines fit the row; the button's tooltip has the whole title. */}
-                                    <span className={cn("text-sm font-medium text-foreground", listing.sku && !nameBySku ? "truncate" : "line-clamp-2 leading-tight")}>{name}</span>
-                                    {listing.sku && !nameBySku ? <span className="truncate font-mono text-2xs text-muted-foreground">{listing.sku}</span> : null}
-                                  </span>
-                                </button>
-                                {/* A favorite keeps its star in view; the others offer one on hover, as Gmail's rows do. */}
-                                <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)}
-                                  className={cn("me-2 self-center", !listing.favorite && "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")} />
-                                {warnings ? (
-                                  <div className="col-span-2 ps-16 pe-2 pb-1.5">
-                                    <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
-                                  </div>
-                                ) : null}
-                                {listing.scheduled_publish_at ? (
-                                  <div className="col-span-2 ps-4 pe-2 pb-2">
-                                    <DraftScheduleTag publishAt={listing.scheduled_publish_at} />
-                                  </div>
-                                ) : null}
-                              </div>
-                              <div role="cell" className="flex items-center justify-end px-3 text-sm text-foreground tabular-nums group-hover/row:bg-accent">
-                                {listing.price != null ? formatMoney(listing.price) : <span className="text-muted-foreground">—</span>}
-                              </div>
-                              {marketplaces.map((id) => (
-                                <MarketplaceCellView key={id} listing={listing} marketplace={id} title={title} onOpen={() => onOpenListing(listing.id, id)}
-                                  missing={readiness[listing.id]?.marketplaces[id as NativeMarketplace]?.missing} />
-                              ))}
-                            </div>
+                              listing={listing}
+                              index={item.index}
+                              start={item.start}
+                              columns={columns}
+                              marketplaces={marketplaces}
+                              nameBySku={nameBySku}
+                              warnMissingSku={warnMissingSku}
+                              rowReadiness={readiness[listing.id]?.marketplaces}
+                              measureElement={virtualizer.measureElement}
+                              onOpenListing={onOpenListing}
+                            />
                           );
                         })}
                       </div>
@@ -471,6 +408,156 @@ export function InventoryTablePage({
     </WorkspacePage>
   );
 }
+
+type RowReadinessMap = Partial<Record<NativeMarketplace, { missing?: readonly MissingField[] }>>;
+
+const OverviewPhoneRow = memo(function OverviewPhoneRow({
+  listing,
+  index,
+  start,
+  marketplaces,
+  nameBySku,
+  warnMissingSku,
+  rowReadiness,
+  measureElement,
+  onOpenListing,
+}: {
+  listing: Listing;
+  index: number;
+  start: number;
+  marketplaces: readonly string[];
+  nameBySku: boolean;
+  warnMissingSku: boolean;
+  rowReadiness?: RowReadinessMap;
+  measureElement: (node: Element | null) => void;
+  onOpenListing: (id: string, tab?: string) => void;
+}) {
+  const title = listing.title || "Untitled";
+  const name = (nameBySku && listing.sku?.trim()) || title;
+  const warnings = hasRowWarnings(listing, warnMissingSku);
+  return (
+    <div
+      ref={measureElement}
+      data-index={index}
+      role="listitem"
+      className="absolute inset-x-0 flex flex-col gap-2 border-b border-border/40 px-3 py-3"
+      style={{ transform: `translateY(${start}px)` }}
+    >
+      <div className="flex items-start gap-2">
+        <button
+          type="button"
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={name === title ? title : `${name} · ${title}`}
+          onClick={() => onOpenListing(listing.id)}
+        >
+          <ListingThumb src={displayCoverUrl(listing.cover_photo_url || listing.vendoo_cover_url)} className="size-10 shrink-0" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex items-baseline justify-between gap-2">
+              <span className={cn("text-sm font-medium text-foreground", listing.sku && !nameBySku ? "truncate" : "line-clamp-2 leading-tight")}>{name}</span>
+              <span className="shrink-0 text-sm font-medium text-foreground tabular-nums">
+                {listing.price != null ? formatMoney(listing.price) : <span className="text-muted-foreground">—</span>}
+              </span>
+            </span>
+            {listing.sku && !nameBySku ? <span className="truncate font-mono text-2xs text-muted-foreground">{listing.sku}</span> : null}
+          </span>
+        </button>
+        <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)} className="shrink-0 self-center" />
+      </div>
+      {warnings || listing.scheduled_publish_at ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-[3.25rem]">
+          <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
+          {listing.scheduled_publish_at ? <DraftScheduleTag publishAt={listing.scheduled_publish_at} /> : null}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {marketplaces.map((id) => (
+          <MarketplaceChipView
+            key={id}
+            listing={listing}
+            marketplace={id}
+            title={title}
+            onOpen={() => onOpenListing(listing.id, id)}
+            missing={rowReadiness?.[id as NativeMarketplace]?.missing}
+          />
+        ))}
+      </div>
+    </div>
+  );
+});
+
+const OverviewDesktopRow = memo(function OverviewDesktopRow({
+  listing,
+  index,
+  start,
+  columns,
+  marketplaces,
+  nameBySku,
+  warnMissingSku,
+  rowReadiness,
+  measureElement,
+  onOpenListing,
+}: {
+  listing: Listing;
+  index: number;
+  start: number;
+  columns: CSSProperties;
+  marketplaces: readonly string[];
+  nameBySku: boolean;
+  warnMissingSku: boolean;
+  rowReadiness?: RowReadinessMap;
+  measureElement: (node: Element | null) => void;
+  onOpenListing: (id: string, tab?: string) => void;
+}) {
+  const title = listing.title || "Untitled";
+  const name = (nameBySku && listing.sku?.trim()) || title;
+  const warnings = hasRowWarnings(listing, warnMissingSku);
+  return (
+    <div
+      ref={measureElement}
+      data-index={index}
+      role="row"
+      aria-rowindex={index + 2}
+      className="group/row absolute inset-x-0 grid border-b border-border/40"
+      style={{ ...columns, minHeight: ROW_HEIGHT, transform: `translateY(${start}px)` }}
+    >
+      <div role="rowheader" className="sticky left-0 z-10 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] bg-background group-hover/row:bg-accent">
+        <button
+          type="button"
+          className="flex min-h-12 min-w-0 cursor-pointer items-center gap-3 ps-4 pe-2 text-left outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          title={name === title ? title : `${name} · ${title}`}
+          onClick={() => onOpenListing(listing.id)}
+        >
+          <ListingThumb src={displayCoverUrl(listing.cover_photo_url || listing.vendoo_cover_url)} className="size-9" />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            {/* Two lines fit the row; the button's tooltip has the whole title. */}
+            <span className={cn("text-sm font-medium text-foreground", listing.sku && !nameBySku ? "truncate" : "line-clamp-2 leading-tight")}>{name}</span>
+            {listing.sku && !nameBySku ? <span className="truncate font-mono text-2xs text-muted-foreground">{listing.sku}</span> : null}
+          </span>
+        </button>
+        {/* A favorite keeps its star in view; the others offer one on hover, as Gmail's rows do. */}
+        <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)}
+          className={cn("me-2 self-center", !listing.favorite && "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")} />
+        {warnings ? (
+          <div className="col-span-2 ps-16 pe-2 pb-1.5">
+            <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
+          </div>
+        ) : null}
+        {listing.scheduled_publish_at ? (
+          <div className="col-span-2 ps-4 pe-2 pb-2">
+            <DraftScheduleTag publishAt={listing.scheduled_publish_at} />
+          </div>
+        ) : null}
+      </div>
+      <div role="cell" className="flex items-center justify-end px-3 text-sm text-foreground tabular-nums group-hover/row:bg-accent">
+        {listing.price != null ? formatMoney(listing.price) : <span className="text-muted-foreground">—</span>}
+      </div>
+      {marketplaces.map((id) => (
+        <MarketplaceCellView key={id} listing={listing} marketplace={id} title={title} onOpen={() => onOpenListing(listing.id, id)}
+          missing={rowReadiness?.[id as NativeMarketplace]?.missing} />
+      ))}
+    </div>
+  );
+});
 
 function hasRowWarnings(listing: Listing, warnMissingSku: boolean): boolean {
   const hasDrift = Boolean(listing.price_drift?.length);

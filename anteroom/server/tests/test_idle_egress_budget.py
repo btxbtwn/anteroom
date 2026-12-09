@@ -1285,7 +1285,7 @@ MAX_TICK_BYTES = 240_000
 # What only the worker's catalog copy reads: an idle cycle must not read any of it again.
 _CATALOG_READS = {
     "listed dates from jobs": re.compile(
-        r"^SELECT jobs\.id AS jobs_id, jobs\.conversation_id AS jobs_conversation_id, jobs\.status AS jobs_status\b"),
+        r"^SELECT jobs\.conversation_id, jobs\.status, jobs\.current_step\b"),
     "listed dates from job events": re.compile(r"\bFROM job_events\b"),
     "item summaries": re.compile(r"^SELECT conversations\.id, conversations\.title, conversations\.status\b"),
     "listing links": re.compile(r"^SELECT marketplace_listings\.conversation_id, marketplace_listings\.marketplace, "

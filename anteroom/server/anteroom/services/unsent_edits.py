@@ -65,6 +65,7 @@ def unsent_edits(
     revisions: dict[str, str],
     *,
     commit_backfill: bool = False,
+    preloaded_live_revisions: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Conversations whose listing moved on after it was last listed.
 
@@ -77,7 +78,11 @@ def unsent_edits(
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     ids = [conv.id for conv in conversations]
-    direct = MarketplaceListingRepo(db).live_revisions(ids[0] if len(ids) == 1 else None)
+    direct = (
+        preloaded_live_revisions
+        if preloaded_live_revisions is not None
+        else MarketplaceListingRepo(db).live_revisions(ids[0] if len(ids) == 1 else None)
+    )
     pairs: dict[str, set[tuple[str, str]]] = {}
     for conv in conversations:
         current = revisions.get(conv.id)

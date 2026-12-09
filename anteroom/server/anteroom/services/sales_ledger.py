@@ -10,7 +10,7 @@ import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
@@ -82,17 +82,71 @@ def edit_basis(sale: MarketplaceSale) -> str:
     return order_basis(sale, tuple(field for field in BASIS_FIELDS if field != "order_observed_at"))
 
 
-def financial_values(sale: MarketplaceSale) -> tuple[dict | None, bool]:
+_CURRENCY_RE = re.compile(r"\A[A-Z]{3}\Z")
+_AMOUNT_RE = re.compile(r"\A[0-9]{1,12}(?:\.[0-9]{1,4})?\Z")
+_FEE_RE = re.compile(r"\A-?[0-9]{1,12}(?:\.[0-9]{1,4})?\Z")
+
+
+def _parse_money_fast(value: object, *, allow_negative: bool) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("not str")
+    stripped = value.strip()
+    pattern = _FEE_RE if allow_negative else _AMOUNT_RE
+    if not pattern.match(stripped):
+        raise ValueError("bad format")
+    # Fast path for canonical strings with no redundant leading zeros (matches format(Decimal(s), "f")).
+    if stripped[0] == "-":
+        body = stripped[1:]
+        if len(body) == 1 or body[0] != "0" or body[1] == ".":
+            return stripped
+    elif len(stripped) == 1 or stripped[0] != "0" or stripped[1] == ".":
+        return stripped
+    return format(Decimal(stripped), "f")
+
+
+def _validate_financial_dict(raw: dict) -> dict | None:
+    """Fast exact equivalent of ``FinancialEntry.model_validate(...).model_dump()``."""
+    currency = raw.get("currency")
+    if not isinstance(currency, str) or not _CURRENCY_RE.match(currency):
+        return None
+    try:
+        return {
+            "currency": currency,
+            "item_revenue": _parse_money_fast(raw.get("item_revenue"), allow_negative=False),
+            "shipping_credit": _parse_money_fast(raw.get("shipping_credit"), allow_negative=False),
+            "refunds": _parse_money_fast(raw.get("refunds"), allow_negative=False),
+            "fees": _parse_money_fast(raw.get("fees"), allow_negative=True),
+            "shipping_cost": _parse_money_fast(raw.get("shipping_cost"), allow_negative=False),
+            "item_cost": _parse_money_fast(raw.get("item_cost"), allow_negative=False),
+        }
+    except ValueError:
+        return None
+
+
+def financial_values(
+    sale: MarketplaceSale,
+    *,
+    cache: dict[str, tuple[dict | None, bool]] | None = None,
+) -> tuple[dict | None, bool]:
+    if cache is not None and sale.id in cache:
+        cached_data, cached_stale = cache[sale.id]
+        return (dict(cached_data) if cached_data is not None else None), cached_stale
     raw = sale.financials
     if raw is None:
-        return None, False
-    if not isinstance(raw, dict):
-        return None, True
-    try:
-        data = FinancialEntry.model_validate({field: raw.get(field) for field in ("currency", *AMOUNTS)}).model_dump()
-    except ValidationError:
-        return None, True
-    return data, raw.get("order_basis") != order_basis(sale)
+        result: tuple[dict | None, bool] = (None, False)
+    elif not isinstance(raw, dict):
+        result = (None, True)
+    else:
+        data = _validate_financial_dict(raw)
+        if data is None:
+            result = (None, True)
+        else:
+            result = (data, raw.get("order_basis") != order_basis(sale))
+    if cache is not None:
+        cache[sale.id] = (dict(result[0]) if result[0] is not None else None, result[1])
+    return result
 
 
 def totals(data: dict | None, stale: bool = False) -> tuple[str | None, str | None]:
@@ -109,11 +163,18 @@ def totals(data: dict | None, stale: bool = False) -> tuple[str | None, str | No
     return format(net, "f") if net is not None else None, format(profit, "f") if profit is not None else None
 
 
-def sale_out(sale: MarketplaceSale, title: str | None) -> dict:
+def sale_out(
+    sale: MarketplaceSale,
+    title: str | None,
+    *,
+    financials_cache: dict[str, tuple[dict | None, bool]] | None = None,
+    include_edit_basis: bool = True,
+    include_totals: bool = True,
+) -> dict:
     from anteroom.services.vendoo_sales_archive import LEGACY_ORDER_ID, ORDER_ID
 
-    financials, stale = financial_values(sale)
-    net, profit = totals(financials, stale)
+    financials, stale = financial_values(sale, cache=financials_cache)
+    net, profit = totals(financials, stale) if include_totals else (None, None)
     raw = sale.financials if isinstance(sale.financials, dict) else {}
     order_id = ORDER_ID if sale.order_id == LEGACY_ORDER_ID else sale.order_id
     return {"id": sale.id, "marketplace": sale.marketplace, "order_id": order_id, "line_id": sale.line_id,
@@ -121,7 +182,8 @@ def sale_out(sale: MarketplaceSale, title: str | None) -> dict:
             "alert_state": sale.state, "conversation_id": sale.conversation_id, "title": title,
             "sold_at": _iso(sale.sold_at), "received_at": _iso(sale.received_at),
             "financials": financials, "financials_stale": stale, "financial_revision": sale.financial_revision,
-            "financials_updated_at": raw.get("updated_at"), "order_basis": edit_basis(sale),
+            "financials_updated_at": raw.get("updated_at"),
+            "order_basis": edit_basis(sale) if include_edit_basis else None,
             "net_revenue": net, "profit": profit}
 
 
@@ -214,7 +276,8 @@ def _record_moment(row: dict) -> datetime | None:
 
 
 def sale_records(db: Session, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None,
-                 q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC", *, release: bool = False):
+                 q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC", *, release: bool = False,
+                 include_edit_basis: bool = True, out_sales_by_id: dict[str, MarketplaceSale] | None = None):
     from anteroom.services.sales_records import records
 
     tz = _zone(tz_name)
@@ -227,7 +290,8 @@ def sale_records(db: Session, start: date, end: date, marketplace: str | None = 
     start_utc = datetime(start.year, start.month, start.day, tzinfo=tz).astimezone(UTC)
     end_utc = (datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=1)).astimezone(UTC)
     search = q.strip().casefold()
-    rows = [row for row in records(db, conversation_id, release=release)
+    rows = [row for row in records(db, conversation_id, release=release,
+                                   include_edit_basis=include_edit_basis, out_sales_by_id=out_sales_by_id)
             if (moment := _record_moment(row)) is not None and start_utc <= moment < end_utc
             and (marketplace is None or row["marketplace"] == marketplace)
             and (not search or search in " ".join(str(row.get(key) or "") for key in ("title", "order_id", "line_id", "marketplace")).casefold())
@@ -255,7 +319,10 @@ def summary(rows) -> dict:
         group = groups.setdefault(data["currency"], {"currency": data["currency"], "lines": 0, "net_known": 0, "profit_known": 0,
                                                    "net_revenue": Decimal(0), "profit": Decimal(0)})
         group["lines"] += 1
-        net, profit = totals(data, stale)
+        if "net_revenue" in row and "profit" in row:
+            net, profit = row["net_revenue"], row["profit"]
+        else:
+            net, profit = totals(data, stale)
         if net is not None:
             group["net_known"] += 1
             group["net_revenue"] += Decimal(net)
@@ -277,9 +344,16 @@ def summary(rows) -> dict:
 
 def list_sales(db: Session, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None, page: int = 1,
                q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC", *, release: bool = False) -> dict:
-    records = sale_records(db, start, end, marketplace, conversation_id, q, attention, sort, tz_name=tz_name, release=release)
+    sales_by_id: dict[str, MarketplaceSale] = {}
+    records = sale_records(
+        db, start, end, marketplace, conversation_id, q, attention, sort,
+        tz_name=tz_name, release=release, include_edit_basis=False, out_sales_by_id=sales_by_id,
+    )
     totals = summary(records)
     rows = records[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    for row in rows:
+        if row["order_basis"] is None and row["id"] in sales_by_id:
+            row["order_basis"] = edit_basis(sales_by_id[row["id"]])
     return {"rows": rows, "summary": totals, "page": page, "has_more": page * PAGE_SIZE < totals["lines"]}
 
 

@@ -42,18 +42,18 @@ const OFFER_PERIODS = [
   { value: "today", label: "Today" }, { value: "week", label: "This week" },
   { value: "month", label: "This month" }, { value: "custom", label: "Custom dates" },
 ];
+const OFFER_DATE_FORMAT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+const OFFER_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function OfferAnalytics() {
   const [period, setPeriod] = useState("today");
   const [logOpen, setLogOpen] = useState(false);
   const [custom, setCustom] = useState(offerDates("today"));
   const dates = period === "custom" ? custom : offerDates(period);
-  const format = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-  const start = dates.start ? format.format(dateOnly(dates.start)) : "";
-  const end = dates.end ? format.format(dateOnly(dates.end)) : "";
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const query = useQuery({ queryKey: ["offer-analytics", dates.start, dates.end, timezone],
-    queryFn: () => api.analytics.offers({ ...dates, timezone }),
+  const start = dates.start ? OFFER_DATE_FORMAT.format(dateOnly(dates.start)) : "";
+  const end = dates.end ? OFFER_DATE_FORMAT.format(dateOnly(dates.end)) : "";
+  const query = useQuery({ queryKey: ["offer-analytics", dates.start, dates.end, OFFER_TIMEZONE],
+    queryFn: () => api.analytics.offers({ ...dates, timezone: OFFER_TIMEZONE }),
     enabled: !!dates.start && !!dates.end && dates.start <= dates.end,
     staleTime: 60_000 });
   return <PageSection aria-label="Offer activity" title="Offer activity"

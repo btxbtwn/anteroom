@@ -14,15 +14,15 @@ import threading
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from itertools import batched
+from typing import Any
 
-from sqlalchemy import or_
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
 from anteroom.database import json_value
-from anteroom.models.conversation import Conversation
 from anteroom.models.job import Job, JobEvent
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.repositories.item_summaries import ItemSummary, ListingDates
+from anteroom.repositories.item_summaries import ListingDates
 from anteroom.services.automation_prompt import MARKETPLACES
 from anteroom.services.automation_schedule import as_utc
 from anteroom.services.vendoo_import import VENDOO_MARKETPLACE_ALIASES, parse_notes
@@ -78,12 +78,20 @@ class ListedIndex:
 
         # A job's snapshot is a whole listing. Read only the age inputs from
         # jobs that may represent a successful native publish or Vendoo listing.
-        jobs = db.query(Job).options(load_only(Job.conversation_id, Job.status, Job.current_step, Job.vendoo_item_id,
-                                               Job.created_at, Job.updated_at)).filter(
-            selected, Job.created_at.is_not(None),
-            or_(Job.status == "imported", Job.current_step == "imported",
-                completed & or_(Job.current_step.in_(_NATIVE_PUBLISH_STEPS), Job.current_step.startswith("vendoo"),
-                                Job.vendoo_item_id != "")),
+        jobs = db.execute(
+            select(
+                Job.conversation_id,
+                Job.status,
+                Job.current_step,
+                Job.vendoo_item_id,
+                Job.created_at,
+                Job.updated_at,
+            ).where(
+                selected, Job.created_at.is_not(None),
+                or_(Job.status == "imported", Job.current_step == "imported",
+                    completed & or_(Job.current_step.in_(_NATIVE_PUBLISH_STEPS), Job.current_step.startswith("vendoo"),
+                                    Job.vendoo_item_id != "")),
+            )
         )
         for job in jobs:
             found = _publish_step(job)
@@ -91,7 +99,9 @@ class ListedIndex:
                 self._record_publish(job.conversation_id, *found)
             if _is_vendoo_job(job) and job.created_at is not None:
                 when = as_utc(job.created_at)
-                self.vendoo_jobs[job.conversation_id] = min(self.vendoo_jobs.get(job.conversation_id, when), when)
+                if when is not None:
+                    prev = self.vendoo_jobs.get(job.conversation_id)
+                    self.vendoo_jobs[job.conversation_id] = when if prev is None or when < prev else prev
 
     def _record_publish(self, conv_id: str, when: datetime, market: str) -> None:
         dates = self.publishes.get(conv_id, {})
@@ -106,12 +116,15 @@ def listed_markets(notes: dict, rows: Sequence[ListedRow]) -> set[str]:
 
 def resolve_listed_at(
     index: ListedIndex,
-    conv: Conversation | ItemSummary,
+    conv: Any,
     rows: Sequence[ListedRow],
     wanted: set[str],
+    *,
+    notes: dict | None = None,
 ) -> tuple[datetime | None, str | None]:
     """``(when, source)`` for this item. ``source`` is what the preview shows."""
-    notes = parse_notes(conv.notes)
+    if notes is None:
+        notes = parse_notes(conv.notes)
     candidates: list[tuple[datetime, str]] = []
     for market, when in index.publishes.get(conv.id, {}).items():
         if not wanted or market in wanted:
@@ -147,16 +160,19 @@ def _publish_event(payload: object, created_at: datetime | None) -> tuple[dateti
     return as_utc(created_at), market
 
 
-def _publish_step(job: Job) -> tuple[datetime, str] | None:
+def _publish_step(job: Any) -> tuple[datetime, str] | None:
     if job.status != "completed" or job.created_at is None:
         return None
     market = _NATIVE_PUBLISH_STEPS.get(job.current_step or "")
     if market is None:
         return None
-    return as_utc(job.updated_at or job.created_at), market
+    when = as_utc(job.updated_at or job.created_at)
+    if when is None:
+        return None
+    return when, market
 
 
-def _is_vendoo_job(job: Job) -> bool:
+def _is_vendoo_job(job: Any) -> bool:
     """An import or a finished Vendoo send. Filling fields only saves a draft."""
     step = str(job.current_step or "")
     if step == "automation":

@@ -9,18 +9,18 @@ demand.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
-from anteroom.services import label_costs, listing_readiness, native_contract, native_marketplaces
+from anteroom.services import listing_readiness, native_contract, native_marketplaces
 from anteroom.services.direct_preflight import same_answer
-from anteroom.services.job_snapshot import prepare_listing_snapshot
+from anteroom.services.job_snapshot import prepare_listing_snapshots
 from anteroom.services.native_form import attach_form
 from anteroom.services.seller_overrides import get_path, marketplace_text, price_for
-from anteroom.services.vendoo_import import parse_notes
 
 MAX_LISTINGS = listing_readiness.MAX_LISTINGS
 MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
@@ -101,11 +101,30 @@ SHEET_COLUMNS: dict[str, tuple[SheetColumnSpec, ...]] = {
 }
 
 
-def _option_label(raw: Any, field: dict[str, Any] | None) -> str:
+def _option_label(
+    raw: Any,
+    field: dict[str, Any] | None,
+    reverse_cache: dict[int, tuple[dict[str, Any], dict[str, str]]] | None = None,
+) -> str:
     if raw is None or raw == "" or raw == [] or raw == {}:
         return ""
     option_values = (field or {}).get("option_values") or {}
-    reverse = {str(option_id): str(label) for label, option_id in option_values.items()}
+    if not option_values:
+        if isinstance(raw, list):
+            return ", ".join(str(item) for item in raw if item not in (None, ""))
+        if isinstance(raw, bool):
+            return "Yes" if raw else "No"
+        return str(raw)
+    if reverse_cache is not None:
+        key = id(option_values)
+        cached = reverse_cache.get(key)
+        if cached is not None and cached[0] is option_values:
+            reverse = cached[1]
+        else:
+            reverse = {str(option_id): str(label) for label, option_id in option_values.items()}
+            reverse_cache[key] = (option_values, reverse)
+    else:
+        reverse = {str(option_id): str(label) for label, option_id in option_values.items()}
     if isinstance(raw, list):
         parts = [reverse.get(str(item), str(item)) for item in raw if item not in (None, "")]
         return ", ".join(parts)
@@ -259,6 +278,7 @@ def _fallback_value(prepared: dict[str, Any], marketplace: str, path: str) -> tu
     return text, text
 
 
+@lru_cache(maxsize=64)
 def _answer_keys(path: str, marketplace: str) -> tuple[str, ...]:
     """Candidate preflight/rejected field keys that refer to this sheet column."""
     keys: list[str] = [same_answer(path), path]
@@ -307,6 +327,7 @@ def _build_cell(
     fields_by_path: dict[str, dict[str, Any]],
     missing_by_answer: dict[str, dict[str, Any]],
     rejected_by_answer: dict[str, str],
+    reverse_cache: dict[int, tuple[dict[str, Any], dict[str, str]]] | None = None,
 ) -> dict[str, Any]:
     field = fields_by_path.get(spec.key)
     editable = spec.editable and not bool((field or {}).get("locked"))
@@ -346,9 +367,9 @@ def _build_cell(
         if spec.key == "direct_category_ids.ebay":
             ids = prepared.get("direct_category_ids") or {}
             raw_value = str(ids.get("ebay") or raw or "")
-            display_value = str(ids.get("ebay_path") or _option_label(raw, field))
+            display_value = str(ids.get("ebay_path") or _option_label(raw, field, reverse_cache))
         else:
-            display_value = _option_label(raw, field)
+            display_value = _option_label(raw, field, reverse_cache)
             if isinstance(raw, list):
                 raw_value = ", ".join(str(x) for x in raw if x not in (None, ""))
             elif raw is not None:
@@ -380,25 +401,45 @@ def for_listings(db: Session, marketplace: str, conv_ids: list[str]) -> dict[str
     Synchronous and read-only: routes run it in the FastAPI threadpool. Listings
     this seller cannot read are omitted.
     """
-    conv_repo = ConversationRepo(db)
-    listing_repo = ListingRepo(db)
-    market_repo = MarketplaceListingRepo(db)
     columns = SHEET_COLUMNS[marketplace]
-    rows: dict[str, dict[str, Any]] = {}
-    convs = [
-        conv for conv in (conv_repo.get(conv_id) for conv_id in list(dict.fromkeys(conv_ids))[:MAX_LISTINGS])
-        if conv is not None
-    ]
-    # Label expense pools span every labelled item, so read them once per sheet.
-    label_cost = label_costs.item_label_costs(
-        db, [(conv.id, parse_notes(getattr(conv, "notes", None))) for conv in convs],
-    ).get
+    ids = list(dict.fromkeys(conv_ids))[:MAX_LISTINGS]
+    if not ids:
+        return {"marketplace": marketplace, "listings": {}}
 
-    for conv in convs:
-        conv_id = conv.id
-        listing = listing_repo.get_current(conv_id)
-        revision = listing_repo.get_revision(listing.current_revision_id) if listing else None
-        if not revision or not isinstance(revision.listing_json, dict):
+    revisions_by_id = ListingRepo(db).current_revisions_for(ids)
+    items = [
+        (conv, revision.listing_json)
+        for conv_id in ids
+        if conv_id in revisions_by_id
+        for conv, revision in (revisions_by_id[conv_id],)
+        if revision is not None and isinstance(revision.listing_json, dict)
+    ]
+    rows: dict[str, dict[str, Any]] = {}
+    if not items:
+        for conv_id in ids:
+            if conv_id in revisions_by_id:
+                rows[conv_id] = {
+                    "revision_id": None,
+                    "ready": False,
+                    "needs_load": False,
+                    "cells": {},
+                    "missing": [],
+                }
+        return {"marketplace": marketplace, "listings": rows}
+
+    item_ids = [conv.id for conv, _ in items]
+    photos_by_id = ConversationRepo(db).all_photos_for(item_ids)
+    records_by_id = MarketplaceListingRepo(db).for_conversations(item_ids)
+    prepared_by_id = prepare_listing_snapshots(db, items)
+    leaves, context = listing_readiness._preload_catalog(db, list(prepared_by_id.values()), [marketplace])
+    reverse_cache: dict[int, tuple[dict[str, Any], dict[str, str]]] = {}
+
+    for conv_id in ids:
+        entry = revisions_by_id.get(conv_id)
+        if entry is None:
+            continue
+        _conv, revision = entry
+        if not revision or not isinstance(revision.listing_json, dict) or conv_id not in prepared_by_id:
             rows[conv_id] = {
                 "revision_id": None,
                 "ready": False,
@@ -408,12 +449,14 @@ def for_listings(db: Session, marketplace: str, conv_ids: list[str]) -> dict[str
             }
             continue
 
-        prepared = prepare_listing_snapshot(db, conv, revision.listing_json, label_cost=label_cost)
-        attached = attach_form(native_contract.copy_listing(prepared), marketplace, db=db)
-        photos = conv_repo.get_all_photos(conv_id)
-        records = market_repo.for_conversation(conv_id)
+        prepared = prepared_by_id[conv_id]
+        attached = attach_form(
+            native_contract.copy_listing(prepared), marketplace, leaves=leaves, schemas=context.schemas,
+        )
+        photos = photos_by_id.get(conv_id, [])
+        records = records_by_id.get(conv_id, {})
         preflight_result = native_marketplaces.preflight_for_marketplace(
-            db, conv_id, prepared, photos, records, marketplace, attached=attached
+            db, conv_id, prepared, photos, records, marketplace, attached=attached, context=context,
         )
 
         rejected_by_answer: dict[str, str] = {}
@@ -445,7 +488,9 @@ def for_listings(db: Session, marketplace: str, conv_ids: list[str]) -> dict[str
                     fields_by_path[path] = field_row
 
         cells = {
-            spec.key: _build_cell(spec, marketplace, attached, fields_by_path, missing_by_answer, rejected_by_answer)
+            spec.key: _build_cell(
+                spec, marketplace, attached, fields_by_path, missing_by_answer, rejected_by_answer, reverse_cache,
+            )
             for spec in columns
         }
 
