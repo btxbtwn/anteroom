@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1482 — 2026-12-09
+
+- Fixed MCP `edit_listing` silently reverting updates to marketplace fields that were already locked by a previous edit.
+
 ## 0.1.1481 — 2026-12-09
 
 - Keep the marketplace draft link when a direct draft save or publish ends unconfirmed, so Check can verify it and clearing the alert won't create a duplicate draft.
