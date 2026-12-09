@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1466 — 2026-12-09
+
+- Prevent transient `main` CI flakes from stalling hosted deploys when a later commit's push CI runs and passes the failed checks, harden mobile WebKit hit-target layout checks against drawer transitions, and deduplicate hosted deploy failure alert issues.
+
 ## 0.1.1465 — 2026-12-09
 
 - Cleaned up nested borders, redundant status badges, uppercase headers, and technical jargon across Today, Expenses, Automations, and Settings.

@@ -1,1 +1,0 @@
-- Prevent transient `main` CI flakes from stalling hosted deploys when a later commit's push CI runs and passes the failed checks, harden mobile WebKit hit-target layout checks against drawer transitions, and deduplicate hosted deploy failure alert issues.
