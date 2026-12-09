@@ -64,7 +64,7 @@ wheels = [
 
 [[package]]
 name = "anteroom"
-version = "0.1.1478"
+version = "0.1.1479"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

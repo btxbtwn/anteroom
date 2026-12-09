@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1479 — 2026-12-09
+
+- Fixed Mercari waist sizes (e.g. 32–52 in.) being rewritten to smaller waist labels like "25 in." when saving or normalizing drafts.
+
 ## 0.1.1478 — 2026-12-09
 
 - Editing an unrelated field on a listing no longer locks auto-copied Depop measurements or triggers a false Depop measurements validation warning.
