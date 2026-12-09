@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1469 — 2026-12-09
+
+- Speeds up pricing automation previews, marketplace listing sheets, Home and Attention loading, Inventory loading, Analytics, and Sales records by removing per-item N+1 database queries and redundant duplicate-item scanning.
+- Makes the Inventory analytics tab, breakdown search, Inventory table scrolling, and large brand pickers respond faster with less DOM work.
+
 ## 0.1.1468 — 2026-12-09
 
 - Removed unused frontend stylesheets, unreachable UI modules, and dead backend and Chrome Bridge helpers with no behavior changes.

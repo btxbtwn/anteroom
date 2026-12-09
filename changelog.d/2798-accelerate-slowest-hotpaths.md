@@ -1,2 +1,0 @@
-- Speeds up pricing automation previews, marketplace listing sheets, Home and Attention loading, Inventory loading, Analytics, and Sales records by removing per-item N+1 database queries and redundant duplicate-item scanning.
-- Makes the Inventory analytics tab, breakdown search, Inventory table scrolling, and large brand pickers respond faster with less DOM work.
