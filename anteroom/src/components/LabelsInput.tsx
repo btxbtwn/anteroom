@@ -443,6 +443,7 @@ export function LabelsInput({
                 <button
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={i === activeSuggestion}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 truncate px-2 py-1 text-left text-sm"
                   onMouseDown={(e) => e.preventDefault()}
@@ -454,6 +455,7 @@ export function LabelsInput({
                 <Button
                   variant="ghost-muted"
                   size="sm"
+                  tabIndex={-1}
                   className="me-0.5 shrink-0"
                   aria-label={`Delete "${label}" from saved labels`}
                   title="Delete saved suggestion; labels on items are kept"
