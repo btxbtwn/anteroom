@@ -523,6 +523,20 @@ def test_size_regressions(monkeypatch):
     mens_tees = by_name["Shirts > T-Shirts"]
     assert _mercari_size(_listing(mens_tees, "mercari", "S"))[0] == "S (34-36)"
     assert _mercari_size(_listing(mens_tees, "mercari", "M"))[0] == "M (38-40)"
+    # #2303: Men's waist sizes on Mercari have numeric nativeSizeIds (e.g. "25" for "34 in.",
+    # "26" for "36 in.") that collide with smaller waist labels ("25 in.", "26 in.").
+    # Native contract normalization must preserve the coded ID, never rewrite "25" to "25 in.".
+    from anteroom.services import native_contract
+
+    for waist, expected_label, expected_id in (("32", "32 in.", "23"), ("34", "34 in.", "25"), ("36", "36 in.", "26")):
+        assert _mercari_size(_listing(jeans, "mercari", waist))[0] == expected_label
+        draft = _listing(jeans, "mercari", waist)
+        draft["mercari_specifics"] = {"nativeSizeId": expected_id}
+        form = mercari_form.form(draft)
+        draft[native_contract.KEY] = native_contract.capture(draft, {"mercari": form}, ("mercari",))
+        constrained = native_contract.constrain_generated(dict(draft, mercari_specifics={"nativeSizeId": expected_id}), draft)
+        assert constrained["mercari_specifics"]["nativeSizeId"] == expected_id
+        assert mercari_form.size_label(constrained["mercari_specifics"]["nativeSizeId"]) == expected_label
 
 
 # --- Brands -------------------------------------------------------------------

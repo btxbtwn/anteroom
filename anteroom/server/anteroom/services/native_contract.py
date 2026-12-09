@@ -653,12 +653,19 @@ def _size_spelling(row: dict, value) -> str | None:
     if "size" not in str(row.get("label") or "").casefold().split() \
             and "size" not in path_of(row).casefold().split("."):
         return None
+    option_values = row.get("option_values") or {}
+    if isinstance(option_values, dict):
+        if str(value) in {str(item) for item in option_values.values()}:
+            return None
     options = [str(option) for option in row.get("options") or []]
     if not options or str(value) in options:
         return None
     from anteroom.models.sizes import size_choice
 
-    return size_choice(value, options)
+    matched = size_choice(value, options)
+    if matched is not None and isinstance(option_values, dict) and matched in option_values:
+        return str(option_values[matched])
+    return matched
 
 
 def _form_unavailable(contract: object) -> bool:

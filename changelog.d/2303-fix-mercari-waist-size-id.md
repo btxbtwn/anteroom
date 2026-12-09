@@ -1,0 +1,1 @@
+- Fixed Mercari waist sizes (e.g. 32–52 in.) being rewritten to smaller waist labels like "25 in." when saving or normalizing drafts.
