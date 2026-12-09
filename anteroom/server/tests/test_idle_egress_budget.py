@@ -844,6 +844,14 @@ def _run_invariant_auditor_idle(ctx: IdleContext) -> None:
     assert isinstance(counts, dict)
 
 
+def _run_sourcing_catalog_idle(ctx: IdleContext) -> None:
+    from anteroom.services import sourcing_catalog
+
+    with Session(ctx.engine) as db:
+        stats = sourcing_catalog.upsert_catalog_lots(db, sourcing_catalog.SUPPLIER_PAPERCRANE, [])
+    assert stats["active"] == 0
+
+
 def _run_database_watch_idle(ctx: IdleContext) -> None:
     from anteroom.services import database_watch, schema_migrations
 
@@ -880,6 +888,7 @@ COVERED_SCHEDULERS: dict[str, Callable[[IdleContext], None]] = {
     "anteroom-drafts": _run_drafts_idle,
     "anteroom-handoff": _run_handoff_idle,
     "anteroom-invariant-auditor": _run_invariant_auditor_idle,
+    "anteroom-sourcing-catalog": _run_sourcing_catalog_idle,
 }
 
 COVERED_LIFESPAN_THREADS: dict[str, Callable[[IdleContext], None]] = {

@@ -266,6 +266,7 @@ def test_unsafe_role_is_refused_on_a_new_connection(seller_engine):
 ALLOWED_SHARED_READONLY_TABLES: frozenset[str] = frozenset({
     "category_trees",
     "category_tree_nodes",
+    "sourcing_lots",
 })
 
 # Global operator-only tables with RLS scoped strictly to anteroom_api (no seller/public access).
@@ -369,7 +370,7 @@ def test_postgres_rls_grants_security_definer_and_policy_completeness(seller_eng
         bad_operator: list[str] = []
         for row in policy_rows:
             if row.tablename in ALLOWED_SHARED_READONLY_TABLES:
-                if row.cmd != "SELECT":
+                if row.cmd != "SELECT" and set(row.roles or ()) != {"anteroom_api"}:
                     bad_shared.append(f"{row.tablename}.{row.policyname}.cmd={row.cmd!r}")
                 continue
             if row.tablename in ALLOWED_OPERATOR_TABLES:

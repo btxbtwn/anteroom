@@ -539,7 +539,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
                 hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
-                hosted_seller_email, plaid_expenses, runtime_invariant_auditor,
+                hosted_seller_email, plaid_expenses, runtime_invariant_auditor, sourcing_catalog,
             )
             from anteroom.services import background_tasks as queue
             from anteroom.routes.assistant import answer_task
@@ -578,6 +578,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
                 (lambda: runtime_invariant_auditor.serve(engine), 'anteroom-invariant-auditor'),
+                (lambda: sourcing_catalog.serve(engine), 'anteroom-sourcing-catalog'),
                 (email_job, 'anteroom-seller-email'),
             ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
