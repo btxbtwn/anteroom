@@ -1,1 +1,0 @@
-- Tell the sold-comps research model its actual search budget (4 sold / 2 active searches) instead of mismatched 8 / 4 estimates so searches finish cleanly without being cut off.

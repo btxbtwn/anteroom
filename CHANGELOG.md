@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1473 — 2026-12-09
+
+- Tell the sold-comps research model its actual search budget (4 sold / 2 active searches) instead of mismatched 8 / 4 estimates so searches finish cleanly without being cut off.
+
 ## 0.1.1472 — 2026-12-09
 
 - Keep keyboard focus inside the bulk upload dialog when tabbing past the Labels input while label suggestions are open.
