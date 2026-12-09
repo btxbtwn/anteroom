@@ -52,22 +52,34 @@ class FailingProvider:
         raise RuntimeError(self.api_key)
 
 
-def test_stream_and_request_errors_do_not_expose_credentials():
-    provider = HostedProvider(FailingProvider())
+def test_stream_and_request_errors_do_not_expose_credentials(caplog):
+    from anteroom.providers.http_retry import ProviderHTTPError
+
+    class StatusFailingProvider(FailingProvider):
+        async def analyze_photos(self, *args, **kwargs):
+            raise ProviderHTTPError(f"HTTP 400: {self.api_key}", 400)
+
+    provider = HostedProvider(StatusFailingProvider())
     assert not hasattr(provider, 'api_key')
     assert not hasattr(provider, 'list_models')
 
     async def run():
-        with pytest.raises(ProviderUnavailable) as request_error:
-            await provider.analyze_photos([])
-        assert 'fake-private-key' not in ''.join(traceback.format_exception(request_error.value))
-        chunks = []
-        with pytest.raises(ProviderUnavailable) as stream_error:
-            async for chunk in provider.chat([]):
-                chunks.append(chunk)
-        assert chunks == ['first chunk']
-        assert 'fake-private-key' not in ''.join(traceback.format_exception(stream_error.value))
+        with caplog.at_level("WARNING", logger="anteroom.hosted_provider"):
+            with pytest.raises(ProviderUnavailable) as request_error:
+                await provider.analyze_photos([])
+            assert 'fake-private-key' not in ''.join(traceback.format_exception(request_error.value))
+            chunks = []
+            with pytest.raises(ProviderUnavailable) as stream_error:
+                async for chunk in provider.chat([]):
+                    chunks.append(chunk)
+            assert chunks == ['first chunk']
+            assert 'fake-private-key' not in ''.join(traceback.format_exception(stream_error.value))
     asyncio.run(run())
+    messages = [record.getMessage() for record in caplog.records if record.name == "anteroom.hosted_provider"]
+    assert len(messages) == 2
+    assert "analyze_photos failed: provider=fake model=vision error=ProviderHTTPError status=400" in messages[0]
+    assert "chat failed: provider=fake model=listing error=RuntimeError status=-" in messages[1]
+    assert all("fake-private-key" not in message for message in messages)
 
 
 def test_hosted_provider_preserves_signature_without_exposing_wrapped():
