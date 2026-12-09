@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1468 — 2026-12-09
+
+- Removed unused frontend stylesheets, unreachable UI modules, and dead backend and Chrome Bridge helpers with no behavior changes.
+- Consolidated duplicated cadence scheduling, AI provider, settings, MCP tool schema, API client, photo review, and Chrome Bridge helpers into shared modules.
+
 ## 0.1.1467 — 2026-12-09
 
 - Speed up CI and local checks by caching Alembic schema metadata and per-revision template databases, applying non-durable Postgres test settings, scaling backend CI to 4 shards, caching Playwright browsers with 4 internal shards, splitting minimal Python extras, and running independent frontend/code-health checks in parallel.
