@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MarketplaceListings } from "../api/marketplaceListings";
+import type { MarketplaceHistoryEvent, MarketplaceListings } from "../api/marketplaceListings";
 import type { ListingData } from "../api/types";
 import type { MissingField, NativeDraft, NativeDrafts, PreflightGap } from "../api/nativeMarketplaces";
 import { ApiRequestError } from "../api/transport";
@@ -55,11 +55,13 @@ function render(drafts: NativeDrafts, listings: MarketplaceListings = {}, { erro
   preflightMissing = false, preflightPlaceholder = false, preflightError = false, preflightFetching = undefined as boolean | undefined,
   nativeFields = [] as { key: string; path: string; label: string; value: string; required: boolean; options: string[] }[],
   listing = {} as ListingData, agentLocks = [] as string[], revisionId = "current" as string | null,
-  schedule = undefined as { ready_to_list: boolean; scheduled_publish_at: string | null } | undefined } = {}) {
+  schedule = undefined as { ready_to_list: boolean; scheduled_publish_at: string | null } | undefined,
+  historyEvents = [] as MarketplaceHistoryEvent[] } = {}) {
   useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) =>
     queryKey[0] === "native-marketplaces" ? { data: drafts, error, isError: Boolean(error), isPending: false }
     : queryKey[0] === "native-editor-form" ? { data: { marketplace: selected, native: true, fields: nativeFields, notes: notes ?? [] } }
     : queryKey[0] === "marketplace-listings" ? { data: listings, error: null, isPending: false }
+    : queryKey[0] === "marketplace-history" ? { data: { history: [], events: historyEvents }, error: null, isPending: false }
     : queryKey[0] === "etsy-listing-defaults" ? { data: etsyReady ? { shipping_profile_id: "1", readiness_state_id: "2", return_policy_id: "3" } : {}, isSuccess: true, isPending: false }
     : queryKey[0] === "draft-schedule" ? { data: schedule, isLoading: false }
     : queryKey[0] === "native-preflight" ? { data: preflightMissing ? undefined : withMissing(preflight), isPending: preflightMissing, isPlaceholderData: preflightPlaceholder, isFetching: preflightFetching ?? preflightPlaceholder, isError: preflightError }
@@ -935,5 +937,27 @@ describe("onboarding connection awareness", () => {
     const html = render({}, {}, { selected: "ebay", revisionId: null });
     expect(html).toContain("Add a photo or title to save this draft first.");
     expect(html).toContain('title="Add a photo or title to save this draft first"');
+  });
+
+  it("shows listing history for the selected marketplace on its form", () => {
+    const events: MarketplaceHistoryEvent[] = [
+      { id: "e-delist", marketplace: "ebay", type: "delisted", at: "2026-12-09T14:00:00+00:00", price: 45 },
+      { id: "e-list", marketplace: "ebay", type: "listed", at: "2026-12-01T10:00:00+00:00", price: 45 },
+      { id: "p-list", marketplace: "poshmark", type: "listed", at: "2026-12-02T12:00:00+00:00", price: 48 },
+    ];
+    const ebayHtml = render({}, {}, { selected: "ebay", historyEvents: events });
+    expect(ebayHtml).toContain('data-marketplace-history="ebay"');
+    expect(ebayHtml).toContain("Delisted");
+    expect(ebayHtml).toContain("History (2)");
+    expect(ebayHtml).not.toContain('data-marketplace-history="poshmark"');
+
+    const poshHtml = render({}, {}, { selected: "poshmark", historyEvents: events });
+    expect(poshHtml).toContain('data-marketplace-history="poshmark"');
+    expect(poshHtml).toContain("Listed");
+    expect(poshHtml).toContain("$48");
+    expect(poshHtml).not.toContain("History (");
+
+    const mercariHtml = render({}, {}, { selected: "mercari", historyEvents: events });
+    expect(mercariHtml).not.toContain("data-marketplace-history");
   });
 });

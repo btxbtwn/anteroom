@@ -121,10 +121,19 @@ async def disconnect(marketplace: str):
 
 
 @router.get("/api/listings/{conversation_id}/marketplace-history")
-def get_marketplace_history(conversation_id: str, marketplace: str | None = None, db: Session = Depends(get_db)):
-    if db.get(Conversation, conversation_id) is None:
+def get_marketplace_history(
+    conversation_id: str,
+    marketplace: str | None = None,
+    db: Session = Depends(get_db, scope="function"),
+):
+    from anteroom.repositories.queries import ConversationRepo
+
+    if ConversationRepo(db).get(conversation_id) is None:
         raise HTTPException(404, "Listing not found")
-    return {"history": marketplace_connections.listing_history(db, conversation_id, marketplace=marketplace)}
+    return {
+        "history": marketplace_connections.listing_history(db, conversation_id, marketplace=marketplace),
+        "events": marketplace_connections.marketplace_timeline(db, conversation_id, marketplace=marketplace),
+    }
 
 
 def _other_marketplaces(listings: dict, sold_on: str) -> list[str]:

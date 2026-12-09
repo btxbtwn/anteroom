@@ -16,6 +16,7 @@ describe("queryKeyMatchesTopic", () => {
   it("maps each server topic to the screens it covers", () => {
     expect(queryKeyMatchesTopic("listings", ["conversations"])).toBe(true);
     expect(queryKeyMatchesTopic("listings", ["listing", "c1"])).toBe(true);
+    expect(queryKeyMatchesTopic("listings", ["marketplace-history", "c1"])).toBe(true);
     expect(queryKeyMatchesTopic("listings", ["profit-and-loss", "accrual"])).toBe(true);
     expect(queryKeyMatchesTopic("photos", ["photos", "c1"])).toBe(true);
     expect(queryKeyMatchesTopic("jobs", ["jobs", "c1"])).toBe(true);
@@ -24,6 +25,7 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("settings", ["settings-provider"])).toBe(true);
     expect(queryKeyMatchesTopic("assistant", ["assistant", "threads"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["marketplace-sales"])).toBe(true);
+    expect(queryKeyMatchesTopic("sales", ["marketplace-history", "c1"])).toBe(true);
     expect(queryKeyMatchesTopic("automations", ["promotion-automations"])).toBe(true);
     // A send that finishes updates the offer card and an open offer log.
     expect(queryKeyMatchesTopic("automations", ["offer-log"])).toBe(true);

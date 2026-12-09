@@ -8,12 +8,14 @@ from typing import Any
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
+from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_connection import MarketplaceConnection, MarketplaceListingHistory
-from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services import keychain
 from anteroom.services.marketplace_identity import listing_id as listing_id_from_url
+from anteroom.services.vendoo_import import parse_notes
 
 log = logging.getLogger("anteroom.marketplace_connections")
 
@@ -395,3 +397,276 @@ def listing_history(
             "endReason": entry.end_reason,
         })
     return out
+
+
+_EVENT_PRIORITY = {
+    "sold": 4,
+    "already_gone": 3,
+    "delisted": 3,
+    "marked_not_listed": 3,
+    "relisted": 2,
+    "listed": 1,
+}
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _parse_iso_utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return _as_utc(parsed)
+
+
+def marketplace_timeline(
+    db: Session,
+    conversation_id: str,
+    marketplace: str | None = None,
+) -> list[dict[str, Any]]:
+    """Chronological (newest-first) listed, relisted, delisted, and sold events for an item."""
+    owner = _owner(db)
+    target_market = marketplace.lower() if marketplace else None
+    events: list[tuple[datetime, int, str, dict[str, Any]]] = []
+
+    def add_event(
+        *,
+        event_id: str,
+        market: str,
+        kind: str,
+        at: datetime | None,
+        listing_id: str | None = None,
+        listing_url: str | None = None,
+        price: float | None = None,
+        current: bool = False,
+    ) -> None:
+        if at is None:
+            return
+        if target_market and market != target_market:
+            return
+        payload: dict[str, Any] = {
+            "id": event_id,
+            "marketplace": market,
+            "type": kind,
+            "at": at.isoformat(),
+        }
+        if listing_id:
+            payload["listingId"] = listing_id
+        if listing_url:
+            payload["listingUrl"] = listing_url
+        if price is not None:
+            payload["price"] = price
+        if current:
+            payload["current"] = True
+        events.append((at, _EVENT_PRIORITY.get(kind, 0), event_id, payload))
+
+    # 1. Archived ended/replaced listing cycles from marketplace_listing_history.
+    hist_query = select(MarketplaceListingHistory).where(
+        MarketplaceListingHistory.user_id == owner,
+        MarketplaceListingHistory.conversation_id == conversation_id,
+    )
+    if target_market:
+        hist_query = hist_query.where(MarketplaceListingHistory.marketplace == target_market)
+    archived_delists: list[tuple[str, str | None, datetime, dict[str, Any]]] = []
+    listed_markets: set[str] = set()
+    for entry in db.scalars(hist_query).all():
+        end_kind = "relisted" if entry.end_reason == "relisted" else "delisted"
+        ended_at = _as_utc(entry.ended_at)
+        add_event(
+            event_id=f"history-end-{entry.id}",
+            market=entry.marketplace,
+            kind=end_kind,
+            at=ended_at,
+            listing_id=entry.listing_id,
+            listing_url=entry.listing_url,
+            price=entry.listed_price,
+        )
+        if end_kind == "delisted" and ended_at is not None and events:
+            archived_delists.append((entry.marketplace, entry.listing_id, ended_at, events[-1][3]))
+        if entry.listed_at is not None:
+            listed_markets.add(entry.marketplace)
+            add_event(
+                event_id=f"history-start-{entry.id}",
+                market=entry.marketplace,
+                kind="listed",
+                at=_as_utc(entry.listed_at),
+                listing_id=entry.listing_id,
+                listing_url=entry.listing_url,
+                price=entry.listed_price,
+            )
+
+    # 2. Currently live direct marketplace listings.
+    live_query = select(MarketplaceListing).where(
+        MarketplaceListing.user_id == owner,
+        MarketplaceListing.conversation_id == conversation_id,
+        MarketplaceListing.state.in_(LIVE_STATES),
+    )
+    if target_market:
+        live_query = live_query.where(MarketplaceListing.marketplace == target_market)
+    live_listed_markets: set[str] = set()
+    for row in db.scalars(live_query).all():
+        if row.listed_at is None:
+            continue
+        live_listed_markets.add(row.marketplace)
+        listed_markets.add(row.marketplace)
+        resolved_id = row.listing_id or row.ebay_listing_id or listing_id_from_url(row.marketplace, row.listing_url)
+        add_event(
+            event_id=f"live-{row.id}",
+            market=row.marketplace,
+            kind="listed",
+            at=_as_utc(row.listed_at),
+            listing_id=resolved_id,
+            listing_url=row.listing_url,
+            price=row.listed_price,
+            current=True,
+        )
+
+    # 3. Recorded paid marketplace sales.
+    sale_query = select(MarketplaceSale).where(
+        MarketplaceSale.user_id == owner,
+        MarketplaceSale.conversation_id == conversation_id,
+        MarketplaceSale.order_status.in_(PAID_STATUSES),
+    )
+    if target_market:
+        sale_query = sale_query.where(MarketplaceSale.marketplace == target_market)
+    sold_markets: set[str] = set()
+    for sale in db.scalars(sale_query).all():
+        sold_at = _as_utc(sale.sold_at or sale.received_at)
+        if sold_at is None:
+            continue
+        sold_markets.add(sale.marketplace)
+        add_event(
+            event_id=f"sale-{sale.id}",
+            market=sale.marketplace,
+            kind="sold",
+            at=sold_at,
+            listing_id=sale.listing_id,
+        )
+
+    # 4. Fallback receipts in conversation notes (legacy delists, seller marks, Vendoo dates).
+    conv = db.scalars(
+        select(Conversation).where(
+            Conversation.user_id == owner,
+            Conversation.id == conversation_id,
+        )
+    ).first()
+    notes = parse_notes(conv.notes) if conv is not None else {}
+
+    delists = notes.get("marketplaceDelists")
+    if isinstance(delists, dict):
+        for market_raw, record in delists.items():
+            market = str(market_raw).lower()
+            if not isinstance(record, dict) or record.get("state") != "deleted":
+                continue
+            delist_at = _parse_iso_utc(record.get("at"))
+            lid = str(record.get("listing_id") or "") or None
+            already = record.get("already") is True
+            matched_archived = None
+            for arch_market, arch_lid, arch_at, arch_payload in archived_delists:
+                if arch_market != market:
+                    continue
+                if (lid and arch_lid and lid == arch_lid) or (
+                    delist_at is not None and abs((delist_at - arch_at).total_seconds()) <= 5
+                ):
+                    matched_archived = arch_payload
+                    break
+            if matched_archived is not None:
+                if already:
+                    matched_archived["type"] = "already_gone"
+                continue
+            if delist_at is not None:
+                add_event(
+                    event_id=f"note-delist-{market}-{delist_at.isoformat()}",
+                    market=market,
+                    kind="already_gone" if already else "delisted",
+                    at=delist_at,
+                    listing_id=lid,
+                    listing_url=str(record.get("url") or "") or None,
+                )
+
+    marks = notes.get("marketplaceMarks")
+    if isinstance(marks, dict):
+        for market_raw, mark in marks.items():
+            market = str(market_raw).lower()
+            if not isinstance(mark, dict):
+                continue
+            mark_at = _parse_iso_utc(mark.get("at"))
+            if mark_at is None:
+                continue
+            state = mark.get("state")
+            if state == "listed" and market not in live_listed_markets:
+                url = str(mark.get("url") or "") or None
+                listed_markets.add(market)
+                add_event(
+                    event_id=f"mark-listed-{market}-{mark_at.isoformat()}",
+                    market=market,
+                    kind="listed",
+                    at=mark_at,
+                    listing_id=listing_id_from_url(market, url),
+                    listing_url=url,
+                )
+            elif state == "not_listed":
+                add_event(
+                    event_id=f"mark-not-listed-{market}-{mark_at.isoformat()}",
+                    market=market,
+                    kind="marked_not_listed",
+                    at=mark_at,
+                    listing_id=str(mark.get("listing_id") or "") or None,
+                )
+            elif state == "sold" and market not in sold_markets:
+                sold_markets.add(market)
+                add_event(
+                    event_id=f"mark-sold-{market}-{mark_at.isoformat()}",
+                    market=market,
+                    kind="sold",
+                    at=mark_at,
+                )
+
+    vendoo_dates = notes.get("vendooDates")
+    vendoo_urls = notes.get("vendooListingUrls")
+    if not isinstance(vendoo_urls, dict):
+        vendoo_urls = {}
+    if isinstance(vendoo_dates, dict):
+        listed_by = vendoo_dates.get("listedByMarketplace")
+        if isinstance(listed_by, dict):
+            for market_raw, when in listed_by.items():
+                market = str(market_raw).lower()
+                if market in listed_markets:
+                    continue
+                listed_at = _parse_iso_utc(when)
+                if listed_at is not None:
+                    url = str(vendoo_urls.get(market) or vendoo_urls.get(market_raw) or "") or None
+                    add_event(
+                        event_id=f"vendoo-listed-{market}",
+                        market=market,
+                        kind="listed",
+                        at=listed_at,
+                        listing_id=listing_id_from_url(market, url),
+                        listing_url=url,
+                    )
+        sold_by = vendoo_dates.get("soldByMarketplace")
+        if isinstance(sold_by, dict):
+            for market_raw, when in sold_by.items():
+                market = str(market_raw).lower()
+                if market in sold_markets:
+                    continue
+                sold_at = _parse_iso_utc(when)
+                if sold_at is not None:
+                    add_event(
+                        event_id=f"vendoo-sold-{market}",
+                        market=market,
+                        kind="sold",
+                        at=sold_at,
+                    )
+
+    events.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [item[3] for item in events]

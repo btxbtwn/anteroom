@@ -33,6 +33,7 @@ for path, handler, methods in (
     ('/api/marketplace-sales/recover', marketplace_accounts.recover_orders, ['POST']),
     ('/api/marketplace-sales/reconcile', marketplace_accounts.reconcile_sales, ['POST']),
     ('/api/marketplace-sales/{sale_id}/dismiss', marketplace_accounts.dismiss_sale, ['POST']),
+    ('/api/listings/{conversation_id}/marketplace-history', marketplace_accounts.get_marketplace_history, ['GET']),
     ('/api/ebay-offers', ebay_offers.status, ['GET']),
     ('/api/ebay-offers/preview', ebay_offers.preview, ['POST']),
     ('/api/ebay-offers/send', ebay_offers.send, ['POST']),

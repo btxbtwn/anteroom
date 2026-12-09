@@ -107,7 +107,7 @@ import type {
   DirectConnectionsStatus, DirectMarketplace, MarketplaceSale, MarketplaceSaleState, SaleDetectionStatus,
   SaleSyncOutcome, SaleTrackerResponse, StillListedResponse,
 } from "./directConnections";
-import type { DelistMarketplace, MarketplaceListings, MarketplaceMark, SalesCheck, SellerSale, SellerSaleResult } from "./marketplaceListings";
+import type { DelistMarketplace, MarketplaceHistoryResponse, MarketplaceListings, MarketplaceMark, SalesCheck, SellerSale, SellerSaleResult } from "./marketplaceListings";
 import type { ListingReadiness, NativeDraft, NativeDrafts, NativeMarketplace, NativePreflight } from "./nativeMarketplaces";
 import type { CloudConnectTokenResponse, ExtensionSessionConnect, ExtensionSessionMarket, ExtensionSessions } from "./marketplaceSessions";
 import type { EbayOffer, EbayOfferSelection, EbayOffersStatus, EbayWaterfallStep } from "./ebayOffers";
@@ -968,6 +968,11 @@ export const api = {
       postJson<SellerSaleResult>(`/conversations/${seg(convId)}/marketplace-listings/sold`, sale),
     checkSales: (convId: string) =>
       postJson<SalesCheck>(`/conversations/${seg(convId)}/marketplace-listings/check-sales`),
+    history: (convId: string, marketplace?: DelistMarketplace, options?: ReadOptions) =>
+      read<MarketplaceHistoryResponse>(
+        `/listings/${seg(convId)}/marketplace-history${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`,
+        options,
+      ),
   },
   nativeMarketplaces: {
     refreshForm: (convId: string, marketplace: string, revisionId: string, options?: ReadOptions) =>
