@@ -184,6 +184,12 @@ ${MERCARI_DRAFT_ITEM_FRAGMENT}`,
     __typename
   }
 }`,
+  UpdateItemStatusMutation: `mutation UpdateItemStatusMutation($input: UpdateItemStatusInput!) {
+  updateItemStatus(input: $input) {
+    status
+    __typename
+  }
+}`,
 };
 const MERCARI_PHOTO_EDGE = 1200;
 

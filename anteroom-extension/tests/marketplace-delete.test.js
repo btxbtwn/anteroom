@@ -125,6 +125,27 @@ test('Mercari delete declares the required item ID as non-null, so Mercari accep
   assert.match(s.bodies[0].query, /\$itemId:\s*String!/);
 });
 
+test('Mercari delete resends UpdateItemStatusMutation with its query document after PersistedQueryNotFound', async () => {
+  const operations = [];
+  const bodies = [];
+  let deleteCalls = 0;
+  const { c } = worker({ 'POST www.mercari.com/v1/api': (_n, init) => {
+    const body = JSON.parse(init.body);
+    operations.push(body.operationName);
+    bodies.push(body);
+    if (body.operationName === 'sellFetchItemsDetails') return [200, mercariItem()];
+    deleteCalls += 1;
+    if (deleteCalls === 1) return [200, { errors: [{ message: 'PersistedQueryNotFound' }] }];
+    return [200, { data: { updateItemStatus: { status: 'OK' } } }];
+  } });
+  const result = await c.runMarketplaceDelete({ marketplace: 'mercari', listing_id: MERCARI_ID, confirm: true });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.state, 'deleted');
+  assert.deepEqual(operations, ['sellFetchItemsDetails', 'UpdateItemStatusMutation', 'UpdateItemStatusMutation']);
+  assert.equal(bodies[1].query, undefined);
+  assert.match(bodies[2].query || '', /mutation UpdateItemStatusMutation/);
+});
+
 test('Mercari never deletes a sold or foreign listing, and a cancelled one is already deleted', async () => {
   for (const item of [mercariItem({ seller: { id: 2 } }), mercariItem({ status: 'trading' }), mercariItem({ status: 'sold_out' })]) {
     const s = mercari(item);

@@ -2106,6 +2106,20 @@ def _record_log(
     row.new_listing_id = new_listing_id
     row.status = status
     row.reason = reason
+    if (
+        status == "completed"
+        and row.price_revision_id
+        and row.original_revision_id
+        and row.price_revision_id != row.original_revision_id
+    ):
+        # _prepare_price_revision held every other live marketplace at its existing price,
+        # so any live marketplace still at original_revision_id has no unsent edits.
+        db.query(MarketplaceListing).filter(
+            MarketplaceListing.conversation_id == conv_id,
+            MarketplaceListing.marketplace != marketplace,
+            MarketplaceListing.state.in_(LIVE_STATES),
+            MarketplaceListing.revision_id == row.original_revision_id,
+        ).update({"revision_id": row.price_revision_id}, synchronize_session=False)
     rule = db.query(MarketplaceRelistRule).filter_by(marketplace=marketplace).first()
     if rule is not None:
         rule.last_run_at = moment
@@ -2666,6 +2680,7 @@ async def run_auto_relist(
                 "error": str(exc),
                 "error_code": exc.reason,
                 "pre_dispatch_chrome": exc.reason == "chrome_unavailable" and is_chrome_disconnected_refusal(str(exc)),
+                "pre_dispatch_busy": exc.status_code == 409 and "Another automation job is queued or running" in str(exc),
             }
         entry_res = res.get(marketplace) or {}
         if marketplace == "mercari" and entry_res.get("state") == "deleted" and entry_res.get("already_gone"):
@@ -2936,9 +2951,10 @@ async def run_auto_relist(
             except Exception:  # noqa: BLE001 - record the failed delist and go on with the pass
                 log.warning("Auto-relist could not put back the prices of %s after a failed delist", conv_id,
                             exc_info=True)
-            if scheduled and delister is None and delist_res.get("pre_dispatch_chrome"):
-                # Chrome disconnected before any delete was dispatched: discard the pending attempt
-                # so neither daily cap nor 6-hour backoff blocks retrying once Chrome reconnects.
+            if scheduled and delister is None and (delist_res.get("pre_dispatch_chrome") or delist_res.get("pre_dispatch_busy")):
+                # Chrome disconnected or another automation job held the slot before any delete
+                # was dispatched: discard the pending attempt so neither daily cap, 6-hour backoff,
+                # nor Needs Attention treats a transient pre-dispatch deferral as a failure.
                 await in_worker_session(_discard_pre_dispatch_attempt, attempt_id)
                 discarded_pre_dispatch = True
                 continue

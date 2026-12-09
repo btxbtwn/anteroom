@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -369,6 +370,27 @@ def prompt(contracts: dict) -> str:
 
 
 NOT_AN_OPTION = "Choose a value from this marketplace's current options."
+_DEPOP_MEASUREMENT_RE = re.compile(
+    r'^(?:(?:(\d+)[ -])?(\d+)/(\d+)|(\d+(?:\.\d+)?|\.\d+))\s*(?:cm|inches|inch|in\.?|["″])?$',
+    re.IGNORECASE,
+)
+
+
+def _is_positive_depop_measurement(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    text = str(value).strip()
+    match = _DEPOP_MEASUREMENT_RE.match(text)
+    if not match:
+        return False
+    if match.group(4) is not None:
+        amount = float(match.group(4))
+    else:
+        denom = int(match.group(3))
+        if denom <= 0:
+            return False
+        amount = int(match.group(1) or 0) + int(match.group(2)) / denom
+    return math.isfinite(amount) and amount > 0
 
 
 def value_error(row: dict, value) -> str | None:
@@ -418,7 +440,10 @@ def value_error(row: dict, value) -> str | None:
             allowed.update(str(item) for item in (row.get("option_values") or {}).values())
         if not allowed or any(str(item) not in allowed for item in values):
             return NOT_AN_OPTION
+    is_depop_measurement = path_of(row).startswith("depop_specifics.measurementInputs.")
     for item in values:
+        if is_depop_measurement and not _is_positive_depop_measurement(item):
+            return "Use a positive measurement in inches or cm."
         if row.get("max_length") and len(str(item)) > int(row["max_length"]):
             return f"Use at most {row['max_length']} characters."
         if row.get("input_type") == "boolean" and not isinstance(item, bool):
