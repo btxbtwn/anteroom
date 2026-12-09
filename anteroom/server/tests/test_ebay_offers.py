@@ -706,3 +706,59 @@ def test_ebay_checks_every_fifteen_minutes_and_waits_before_first_check(offers, 
             asyncio.run(ebay_offers._timer())
     assert events == [("wait", 900), ("check", None), ("wait", 900)]
     assert offers.client.get("/api/ebay-offers").json()["checkIntervalMinutes"] == 15
+
+
+def test_all_listings_409_keeps_policy_enabled_and_holds_listing_cooldown(offers):
+    assert enable_all(offers).status_code == 200
+    offers.remote.send_status = 409
+    offers.remote.send_body = {}
+    asyncio.run(ebay_offers.run_automation())
+    assert offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
+    offers.db.expire_all()
+    attempt = offers.db.query(EbayOfferAttempt).filter_by(state="failed").one()
+    assert "did not confirm" in (attempt.note or "").lower()
+    rule = offers.db.query(EbayOfferRule).one()
+    assert rule.last_attempt_at is not None
+    # A second sweep within 24 hours does not repeat the rejected listing.
+    asyncio.run(ebay_offers.run_automation())
+    assert len(offers.remote.sends) == 1
+
+
+def test_all_listings_auth_failure_pauses_policy_and_rate_limit_stops_sweep_without_disabling(offers):
+    assert enable_all(offers).status_code == 200
+    offers.remote.send_status = 429
+    offers.remote.send_body = {}
+    asyncio.run(ebay_offers.run_automation())
+    assert offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
+    offers.remote.send_status = 403
+    asyncio.run(ebay_offers.run_automation())
+    assert not offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
+
+
+def test_send_registers_marketplace_work_and_draining_stops_new_sends(offers, monkeypatch):
+    from anteroom.services import process_handoff
+
+    process_handoff.reset()
+    saw_busy = []
+    original_send = ebay_offers.ebay_api.send_offer
+
+    async def tracked_send(*args, **kwargs):
+        saw_busy.append(not process_handoff._idle.is_set())
+        return await original_send(*args, **kwargs)
+
+    assert enable_all(offers).status_code == 200
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ebay_offers.ebay_api, "send_offer", tracked_send)
+        asyncio.run(ebay_offers.run_automation())
+    assert saw_busy == [True]
+    assert process_handoff._idle.is_set()
+
+    # Once draining begins, run_automation starts no new sends.
+    offers.db.query(EbayOfferRule).update({"last_attempt_at": ebay_offers.now() - timedelta(days=2)})
+    offers.db.commit()
+    try:
+        process_handoff.begin_draining()
+        asyncio.run(ebay_offers.run_automation())
+        assert len(offers.remote.sends) == 1
+    finally:
+        process_handoff.reset()

@@ -1,0 +1,2 @@
+- Keep automatic eBay offers enabled when a single listing is rejected (such as an eBay 409 conflict) and finish in-flight eBay offers before a server deploy restarts the worker so they are not left unconfirmed.
+- Reuse the cached Mercari session during automatic offer scans instead of re-initializing on every listing, reducing mid-round Mercari browser checks and sign-out pauses.
