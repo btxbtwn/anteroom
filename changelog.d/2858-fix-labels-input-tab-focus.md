@@ -1,0 +1,1 @@
+- Keep keyboard focus inside the bulk upload dialog when tabbing past the Labels input while label suggestions are open.
