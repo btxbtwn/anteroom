@@ -393,6 +393,14 @@ def _is_positive_depop_measurement(value: object) -> bool:
     return math.isfinite(amount) and amount > 0
 
 
+def inventory_has_size(value: Any) -> bool:
+    """Whether an inventory row list contains at least one non-empty sizeId."""
+    return isinstance(value, list) and any(
+        isinstance(item, dict) and str(item.get("sizeId") or "").strip()
+        for item in value
+    )
+
+
 def value_error(row: dict, value) -> str | None:
     """Validate a supplied value without truncating, guessing, or selecting a substitute."""
     if value is None or value == "" or value == [] or value == {}:
@@ -405,6 +413,11 @@ def value_error(row: dict, value) -> str | None:
     values = value if many else [value]
     if row.get("max_values") and len(values) > int(row["max_values"]):
         return f"Choose at most {row['max_values']} values."
+    if row.get("input_type") == "inventory":
+        if not isinstance(value, list):
+            return "Use a list of sizes and quantities."
+        if all(isinstance(item, dict) for item in value) and not inventory_has_size(value):
+            return "Required field is empty." if row.get("required") else None
     if row.get("input_type") == "inventory" and "inventory_groups" in row:
         if not isinstance(value, list):
             return "Use a list of sizes and quantities."
@@ -797,7 +810,7 @@ def gaps(listing: dict, market: str) -> list[dict]:
         # does not stop the listing. The seller reads it, and can clear it.
         found.append(gap(path, "This field is not provided by the selected marketplace form.", blocking=False))
     for path, row in rows.items():
-        if row.get("locked") or row.get("input_type") in {"note", "badge", "photos", "inventory", "variations"}:
+        if row.get("locked") or row.get("input_type") in {"note", "badge", "photos", "variations"}:
             continue
         if not required_for_this_listing(row, listing, path):
             continue
@@ -853,9 +866,14 @@ def required_for_this_listing(row: dict, listing: dict, path: str) -> bool:
     """Whether this row's requirement applies to the listing as it is set up.
 
     eBay's start bid is required only for an auction. The form marks it required
-    unconditionally, which would block every Buy It Now listing.
+    unconditionally, which would block every Buy It Now listing. Poshmark's
+    inventory size row is required only when the category has size groups.
     """
-    if not row.get("required") or path != "ebay_specifics.auctionStartPrice":
+    if not row.get("required"):
+        return True
+    if row.get("input_type") == "inventory" and "inventory_groups" in row and not row.get("inventory_groups"):
+        return False
+    if path != "ebay_specifics.auctionStartPrice":
         return True
     from anteroom.services.marketplace_schemas import _ebay_listing_type
 
@@ -1024,6 +1042,15 @@ def shared_answer(listing: dict, row: dict, market: str, path: str) -> Any:
             from anteroom.services.poshmark_form import general_condition
 
             return general_condition(listing) or None
+        if path == "poshmark_specifics.inventoryRows" and "inventoryRows" not in specifics:
+            groups = row.get("inventory_groups")
+            if groups:
+                from anteroom.services.poshmark_form import initial_inventory
+
+                inferred = initial_inventory(listing, groups)
+                return inferred if inventory_has_size(inferred) else None
+            fallback = str(specifics.get("nativeSizeId") or marketplace_text(listing, "poshmark", "size") or "").strip()
+            return [{"sizeSetId": "", "sizeId": fallback, "quantity": listing.get("quantity", 1), "sku": ""}] if fallback else None
     if market == "etsy":
         specifics = listing.get("etsy_specifics")
         specifics = specifics if isinstance(specifics, dict) else {}

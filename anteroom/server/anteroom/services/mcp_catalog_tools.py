@@ -626,11 +626,24 @@ async def _save_reloaded_form(spec: dict, form: dict, expired: Callable[[], bool
             "remaining": remaining}
 
 
+def _row_missing_required(row: dict) -> bool:
+    if not row.get("required"):
+        return False
+    if row.get("input_type") == "inventory":
+        if "inventory_groups" in row and not row.get("inventory_groups"):
+            return False
+        from anteroom.services.native_contract import inventory_has_size
+
+        return not inventory_has_size(row.get("value"))
+    return row.get("value") in (None, "", [], {})
+
+
 def _form_result(out: dict[str, Any], form: dict) -> dict[str, Any]:
     out["category_id"] = form.get("category_id")
-    out["fields"] = [_summary(row, with_value=True) for row in form.get("fields") or [] if not _photo_or_note(row)]
-    out["missing_required"] = [row["path"] for row in out["fields"]
-                               if row["required"] and row.get("value") in (None, "", [], {})]
+    visible = [row for row in form.get("fields") or [] if not _photo_or_note(row)]
+    out["fields"] = [_summary(row, with_value=True) for row in visible]
+    out["missing_required"] = [str(row.get("path") or row.get("key") or "") for row in visible
+                               if _row_missing_required(row)]
     notes = [str(note) for note in form.get("notes") or [] if note]
     if notes:
         out["notes"] = notes

@@ -1,0 +1,1 @@
+- Flag missing or blank Poshmark sizes (`inventoryRows`) during draft validation and in `get_marketplace_form` instead of silently passing them.
