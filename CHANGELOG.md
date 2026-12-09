@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1465 — 2026-12-09
+
+- Cleaned up nested borders, redundant status badges, uppercase headers, and technical jargon across Today, Expenses, Automations, and Settings.
+
 ## 0.1.1464 — 2026-12-08
 
 - Resume automatic offers, recent-like backfills, and mid-relist replacement publishes immediately when Chrome / Anteroom Bridge reconnects after a disconnect.
