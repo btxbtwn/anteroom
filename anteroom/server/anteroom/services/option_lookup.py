@@ -177,15 +177,21 @@ async def chat_with_options(provider, messages: list[dict], catalog: OptionCatal
             'After the acknowledgement, complete the request, modifying only declared fields. '
             'These protocol replies are the only exception to the rule against JSON-only replies.\n'
         )
-    rules = TOOL_RULES + target_rules
-    for message in history:
-        if message.get("role") == "system" and isinstance(message.get("content"), str):
-            message["content"] += rules
-            break
+    system_index = next(
+        (i for i, m in enumerate(history) if m.get("role") == "system" and isinstance(m.get("content"), str)),
+        None,
+    )
+    if system_index is not None:
+        history[system_index]["content"] += TOOL_RULES
     else:
-        message = {"role": "system", "content": rules}
-        history.insert(0, message)
-    protocol_message = message
+        history.insert(0, {"role": "system", "content": TOOL_RULES})
+        system_index = 0
+    protocol_message: dict | None = None
+    if target_rules:
+        # Keep the transient target handshake in a separate trailing system message
+        # so acknowledging targets does not mutate the cached base system prompt.
+        protocol_message = {"role": "system", "content": target_rules}
+        history.insert(system_index + 1, protocol_message)
     searches = 0
     target_replies = 0
     targets_declared = on_targets is None
@@ -246,10 +252,11 @@ async def chat_with_options(provider, messages: list[dict], catalog: OptionCatal
                 on_targets(declared)
                 targets_declared = True
                 # The handshake applies once, not at the start of every model call.
-                protocol_message["content"] = protocol_message["content"].removesuffix(target_rules) + (
-                    "\nField targets have been acknowledged. Do not declare _field_targets again. "
-                    "Complete the request, modifying only the acknowledged fields. Your final answer must "
-                    "include the fenced JSON that saves them.\n")
+                if protocol_message is not None:
+                    protocol_message["content"] = (
+                        "\nField targets have been acknowledged. Do not declare _field_targets again. "
+                        "Complete the request, modifying only the acknowledged fields. Your final answer must "
+                        "include the fenced JSON that saves them.\n")
                 target_reply(text, 'Field targets acknowledged. Look up any choices needed for these fields first. '
                                    'Then reply with a short confirmation and the fenced JSON that saves the changes.')
                 continue

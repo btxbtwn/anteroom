@@ -278,7 +278,7 @@ class MiMoProvider(BaseProvider):
                         json={
                             "model": "mimo-v2.5",
                             "messages": messages,
-                            "max_tokens": 4096,
+                            "max_tokens": 8192,
                             "temperature": 0.3,
                         },
                     )

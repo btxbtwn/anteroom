@@ -760,3 +760,73 @@ def test_openrouter_sends_strict_schemas_only_to_hosts_that_honour_them(fake_htt
     run(collect(provider.quick_chat([{"role": "user", "content": "hi"}])))
     assert json.loads(calls[0].content)["provider"] == {"sort": "throughput", "require_parameters": True}
     assert json.loads(calls[1].content)["provider"] == {"sort": "throughput"}
+
+
+def test_openrouter_anthropic_caches_first_system_message_only(fake_http):
+    calls = fake_http(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}))
+    provider = OpenRouterProvider(
+        KEY_PROVIDERS["openrouter"], "sk-or", "anthropic/claude-haiku-5.5", "anthropic/claude-haiku-5.5",
+    )
+    messages = [
+        {"role": "system", "content": "Base listing rules"},
+        {"role": "system", "content": "Transient handshake"},
+        {"role": "user", "content": "Update size"},
+    ]
+    run(collect(provider.quick_chat(messages)))
+    sent = json.loads(calls[0].content)["messages"]
+    assert sent[0] == {
+        "role": "system",
+        "content": [{"type": "text", "text": "Base listing rules", "cache_control": {"type": "ephemeral"}}],
+    }
+    assert sent[1] == {"role": "system", "content": "Transient handshake"}
+    assert messages[0]["content"] == "Base listing rules"
+
+
+def test_openrouter_non_anthropic_and_web_search_skip_anthropic_cache_blocks(fake_http):
+    def handler(request):
+        if request.url.path.endswith("/responses"):
+            return httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "About $20"}]}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    calls = fake_http(handler)
+    gemini = OpenRouterProvider(
+        KEY_PROVIDERS["openrouter"], "sk-or", "google/gemini-3.5-flash-lite", "google/gemini-3.5-flash-lite", "minimal",
+    )
+    haiku = OpenRouterProvider(
+        KEY_PROVIDERS["openrouter"], "sk-or", "anthropic/claude-haiku-5.5", "anthropic/claude-haiku-5.5",
+    )
+    run(collect(gemini.quick_chat([{"role": "system", "content": "Rules"}, {"role": "user", "content": "hi"}])))
+    run(haiku.web_search([{"role": "system", "content": "Search rules"}, {"role": "user", "content": "comps"}]))
+    assert json.loads(calls[0].content)["messages"][0] == {"role": "system", "content": "Rules"}
+    assert json.loads(calls[1].content)["input"][0] == {"role": "system", "content": "Search rules"}
+
+
+def test_quick_chat_caps_higher_reasoning_effort_at_minimal(fake_http):
+    calls = fake_http(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}))
+    provider = OpenRouterProvider(KEY_PROVIDERS["openrouter"], "sk-or", "vision-m", "listing-m", "high")
+    run(collect(provider.quick_chat([{"role": "user", "content": "Pick category"}])))
+    assert json.loads(calls[0].content)["reasoning"] == {"effort": "minimal"}
+    assert provider.reasoning_effort == "high"
+
+
+def test_quick_chat_falls_back_to_configured_effort_when_minimal_rejected_with_400(fake_http):
+    replies = iter([
+        httpx.Response(400, json={"error": {"message": "effort 'minimal' is not supported"}}),
+        httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
+    ])
+    calls = fake_http(lambda request: next(replies))
+    provider = OpenRouterProvider(KEY_PROVIDERS["openrouter"], "sk-or", "vision-m", "listing-m", "high")
+    assert run(collect(provider.quick_chat([{"role": "user", "content": "Pick category"}]))) == ["ok"]
+    assert [json.loads(c.content)["reasoning"] for c in calls] == [{"effort": "minimal"}, {"effort": "high"}]
+
+
+def test_mimo_analyze_photos_uses_8192_max_tokens(fake_http, tmp_path):
+    from PIL import Image
+    from anteroom.providers.xiaomi_mimo import MiMoProvider
+
+    photo = tmp_path / "shirt.jpg"
+    Image.new("RGB", (64, 64), "red").save(photo)
+    calls = fake_http(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": '{"brand": {"value": "Nike", "confidence": "high"}}'}}]}))
+    result = run(MiMoProvider(api_key="mimo-key").analyze_photos([str(photo)]))
+    assert result["evidence"]["brand"]["value"] == "Nike"
+    assert json.loads(calls[0].content)["max_tokens"] == 8192

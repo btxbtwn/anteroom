@@ -289,6 +289,13 @@ class ChatCompletionsProvider:
         yield await self._complete(messages, self.vision_model)
 
     async def quick_chat(self, messages: list[dict]):
+        if self.spec.reasoning and self.reasoning_effort and self.reasoning_effort != "minimal":
+            try:
+                yield await self._complete(messages, self.listing_model, reasoning={"effort": "minimal"})
+                return
+            except http_retry.ProviderHTTPError as exc:
+                if exc.status != 400:
+                    raise
         yield await self._complete(messages, self.listing_model)
 
     def _can_retry_minimal_reasoning(self, model: str) -> bool:
@@ -329,15 +336,19 @@ class ChatCompletionsProvider:
             error = EmptyCompletionError(
                 self.spec.label, model, finish_reason(payload), len(chunk_thinking(payload)),
             )
-            if reasoning is True and self.spec.reasoning and chunk_thinking(payload).strip():
+            if reasoning is not False and self.spec.reasoning and chunk_thinking(payload).strip():
                 # Field fills and photo reads use plain completions too. Give
                 # reasoning-only replies the same bounded recovery as streams.
+                already_minimal = (
+                    (isinstance(reasoning, dict) and reasoning.get("effort") == "minimal")
+                    or not self._can_retry_minimal_reasoning(model)
+                )
                 try:
                     return await self._complete(messages, model, reasoning=False)
                 except EmptyCompletionError as retry:
                     raise RuntimeError(f"{error} Retried with reasoning off and {retry}") from retry
                 except http_retry.ProviderHTTPError as retry:
-                    if retry.status == 400 and self._can_retry_minimal_reasoning(model):
+                    if retry.status == 400 and not already_minimal:
                         try:
                             return await self._complete(messages, model, reasoning={"effort": "minimal"})
                         except EmptyCompletionError as fallback:
@@ -421,10 +432,35 @@ OPENROUTER_WEB_SEARCH_CEILING = 30
 OPENROUTER_WEB_SEARCH_ENGINE = "perplexity"
 
 
+def _with_anthropic_system_cache(messages: list[dict]) -> list[dict]:
+    """Attach an OpenRouter/Anthropic ephemeral cache breakpoint to the first system message."""
+    out: list[dict] = []
+    marked = False
+    for message in messages:
+        content = message.get("content")
+        if not marked and message.get("role") == "system" and isinstance(content, str) and content.strip():
+            out.append({
+                **message,
+                "content": [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}],
+            })
+            marked = True
+        else:
+            out.append(message)
+    return out
+
+
 class OpenRouterProvider(ChatCompletionsProvider):
     """OpenRouter runs model-directed web searches through its server tool."""
 
-    def _body(self, messages: list[dict], model: str, *, reasoning: bool | dict = True, **extra) -> dict:
+    def _body(
+        self,
+        messages: list[dict],
+        model: str,
+        *,
+        reasoning: bool | dict = True,
+        cache_system: bool = True,
+        **extra,
+    ) -> dict:
         # One model is served by several hosts, and default routing spreads
         # requests across them at random. A slow host turned a 1,600-token
         # field reply into an 81-second wait, so try the fastest host for the
@@ -435,7 +471,12 @@ class OpenRouterProvider(ChatCompletionsProvider):
             # Hosts that ignore a strict schema would return free text; send
             # the request only to hosts that honour every parameter.
             provider["require_parameters"] = True
-        return {**super()._body(messages, model, reasoning=reasoning, **extra), "provider": provider}
+        sent_messages = (
+            _with_anthropic_system_cache(messages)
+            if cache_system and model.startswith("anthropic/")
+            else messages
+        )
+        return {**super()._body(sent_messages, model, reasoning=reasoning, **extra), "provider": provider}
 
     async def web_search(
         self,
@@ -457,7 +498,7 @@ class OpenRouterProvider(ChatCompletionsProvider):
         domains = [d.strip() for d in (allowed_domains or ()) if isinstance(d, str) and d.strip()]
         if domains:
             parameters["allowed_domains"] = domains
-        body = self._body(messages, self.listing_model)
+        body = self._body(messages, self.listing_model, cache_system=False)
         body["input"] = body.pop("messages")
         # Unlike the one-search web plugin, the Responses server tool lets the
         # model refine queries, as the sold-comps research prompt asks.
