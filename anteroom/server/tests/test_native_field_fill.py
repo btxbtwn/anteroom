@@ -845,7 +845,7 @@ class FillNativeFieldsTest(unittest.IsolatedAsyncioTestCase):
             retry_messages = ask.await_args_list[1].args[1]
             self.assertNotIn("ebay_specifics.Material |", initial_messages[1]["content"])
             self.assertIn("--- Canonical listing rules ---", initial_messages[0]["content"])
-            self.assertIn("Rules (VIOLATION = INCORRECT LISTING)", initial_messages[0]["content"])
+            self.assertIn("## Rules", initial_messages[0]["content"])
             self.assertIn("sizeType = Regular", initial_messages[0]["content"])
             system_prompt = initial_messages[0]["content"]
             # Field filling never writes a title, description or price, so those

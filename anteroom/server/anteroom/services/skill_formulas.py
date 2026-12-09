@@ -398,7 +398,7 @@ def core_listing_rules() -> str:
     """Mandatory evidence and input policy, read from the canonical skill."""
     text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
     sections = []
-    for heading in ("## Input Requirements", "## Rules (VIOLATION = INCORRECT LISTING)"):
+    for heading in ("## Input Requirements", "## Rules"):
         start = text.index(heading)
         end = _SECTION_HEADING.search(text, start + len(heading))
         sections.append(text[start:end.start() if end else len(text)].strip())
@@ -413,7 +413,7 @@ def core_listing_rules() -> str:
 def size_rules() -> str:
     """Men's bottoms, petite and measurement-derived size rules, read from the canonical skill."""
     text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
-    start = text.index("**Men's Bottoms Sizing (MANDATORY):**")
+    start = text.index("**Men's Bottoms Sizing:**")
     end = text.index("**Valid Depop Values", start)
     return text[start:end].strip()
 

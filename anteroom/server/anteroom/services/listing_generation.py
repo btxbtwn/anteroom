@@ -201,13 +201,11 @@ async def run_listing_generation(
         child_tasks.append(comps_task)
 
     try:
-        skill_rules = await asyncio.to_thread(load_skill_rules, item_details)
         evidence: dict = {}
         history = await in_worker_session(lambda db: ConversationRepo(db).get_messages(conv_id))
         # A retry or Regenerate with the same photos and Item Details reuses the reading.
         reading = generation_reading(history, photos=analysis_fingerprint, notes=notes)
         existing = reading.text.strip() if reading else None
-        listing_rules = skill_rules
         if existing:
             analysis_text = existing
         else:
@@ -217,7 +215,6 @@ async def run_listing_generation(
                         vision_provider,
                         paths,
                         notes=item_details,
-                        listing_rules=listing_rules[:8000],
                     )
 
             analysis_task = asyncio.create_task(read_photos())

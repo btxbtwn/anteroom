@@ -173,11 +173,27 @@ def test_retrieval_is_independent_of_query_repetition():
 
 def test_canonical_evidence_policy_is_always_present_and_pinning_is_idempotent():
     rules = relevant_skill_rules(None, "unreadable tag cotton blouse")
-    assert "NEVER invent brand names" in rules
+    assert "Never invent brand names" in rules
     assert "## Input Requirements" in rules
     assert rules.count("## Etsy When Made Estimation") == 1
     assert skill_formulas.with_pinned_formulas(rules) == rules
     assert len(rules) <= 20000
+
+
+def test_custom_description_formula_never_leaks_stock_formula_into_retrieval_or_field_fill(monkeypatch):
+    from anteroom.services.catalog_index import field_fill_rules
+
+    monkeypatch.setattr(
+        skill_formulas,
+        "get_listing_formulas",
+        lambda: {"title": skill_formulas.DEFAULT_TITLE_FORMULA, "description": "Custom line: {item}"},
+    )
+    query = "description formula flaws measurements line breaks"
+    rules = relevant_skill_rules(None, query)
+    additional = rules.partition("--- Additional listing rules ---")[2]
+    assert "### DESCRIPTION Formula" not in additional
+    assert "Do not add Size, a full condition write-up" not in additional
+    assert "### DESCRIPTION Formula" not in field_fill_rules(None, query)
 
 
 def labelled_outputs(cases):
