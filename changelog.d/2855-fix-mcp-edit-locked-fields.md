@@ -1,0 +1,1 @@
+- Fixed MCP `edit_listing` silently reverting updates to marketplace fields that were already locked by a previous edit.
