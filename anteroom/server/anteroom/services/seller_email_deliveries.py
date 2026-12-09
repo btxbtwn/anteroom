@@ -33,7 +33,7 @@ def reserve_delivery(
     if daily_limit <= 0:
         return None
     owner = getattr(db, "user_id", LOCAL_USER_ID)
-    moment = utcnow()
+    moment = utcnow().replace(tzinfo=None)
     since = moment - timedelta(days=1)
     postgres = db.get_bind().dialect.name == "postgresql"
     if postgres:
