@@ -91,13 +91,13 @@ _ANSWER = "Answer"
 _FOCUS = {
     SOLD: (
         "Find recently sold comps for: {query}\n"
-        "Another search is covering listings still for sale, so spend every search on sold "
-        'items and return "live": [].'
+        "You have at most {max_calls} web searches. Another search is covering listings still for sale, "
+        'so spend every search on sold items and return "live": [].'
     ),
     ACTIVE: (
         "Find active marketplace listings still for sale for: {query}\n"
-        "Another search is covering sold comps, so spend every search on current listings "
-        'and return "comps": [].'
+        "You have at most {max_calls} web searches. Another search is covering sold comps, "
+        'so spend every search on current listings and return "comps": [].'
     ),
 }
 _AGENTS = {SOLD: ("comps-sold", "Sold comps"), ACTIVE: ("comps-active", "Active listings")}
@@ -120,11 +120,12 @@ def comps_search_prompt(side: str) -> str:
     return "\n\n".join((preamble, sections[_SECTIONS[side]], sections[_ANSWER]))
 
 
-def comps_search_messages(query: str, side: str) -> list[dict]:
+def comps_search_messages(query: str, side: str, *, max_calls: int | None = None) -> list[dict]:
     """The comp-research prompt for one side: sold comps or active listings."""
+    budget = _MAX_CALLS[side] if max_calls is None else max_calls
     return [
         {"role": "system", "content": comps_search_prompt(side)},
-        {"role": "user", "content": _FOCUS[side].format(query=query)},
+        {"role": "user", "content": _FOCUS[side].format(query=query, max_calls=budget)},
     ]
 
 

@@ -178,20 +178,25 @@ class SearchPromptTest(unittest.TestCase):
         system, user = comps_search_messages("Levi's 501 sold comps", SOLD)
         rules = system["content"]
         self.assertIn("Require explicit evidence that the item sold", rules)
-        self.assertIn("roughly eight searches", rules)
+        self.assertIn("Stay within your search budget", rules)
+        self.assertNotIn("roughly eight searches", rules)
         self.assertNotIn("still for sale, aiming", rules)
         self.assertNotIn("roughly four searches", rules)
         self.assertTrue(user["content"].startswith("Find recently sold comps for: Levi's 501"))
+        self.assertIn("at most 4 web searches", user["content"])
 
     def test_active_search_is_not_told_to_hunt_sold_comps(self):
         system, user = comps_search_messages("Levi's 501", ACTIVE)
         rules = system["content"]
         self.assertIn("still for sale, aiming for at least three", rules)
-        self.assertIn("roughly four searches", rules)
+        self.assertIn("Stay within your search budget", rules)
+        self.assertNotIn("roughly four searches", rules)
+        self.assertNotIn("roughly eight searches", rules)
         self.assertIn("An asking price is not a sold price", rules)
         self.assertNotIn("aim for at least six", rules)
         self.assertNotIn("Require explicit evidence that the item sold", rules)
         self.assertTrue(user["content"].startswith("Find active marketplace listings"))
+        self.assertIn("at most 2 web searches", user["content"])
 
     def test_both_sides_keep_the_shared_rules_and_answer_shape(self):
         for side in (SOLD, ACTIVE):
