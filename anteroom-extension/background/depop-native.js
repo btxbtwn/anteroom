@@ -1013,26 +1013,6 @@ function depopDraftMatches(draft, listing, fields) {
   return depopDraftMismatch(draft, listing, fields).length === 0;
 }
 
-// Pictures Depop will accept on a write. A bare id list is rejected on a live
-// listing (the product stores picture objects). Query strings are signatures.
-function depopPictureWrite(source) {
-  const written = [];
-  for (const row of depopPictureRows(source)) {
-    if (row && typeof row === 'object') {
-      const url = row.url || row.formats?.P0?.url || row.formats?.P0?.src;
-      if (typeof url === 'string' && url.startsWith('https://')) {
-        try { written.push({ url: new URL(url).origin + new URL(url).pathname }); continue; } catch { /* Keep the id. */ }
-      }
-      const id = Number(row.id ?? row.picture_id ?? row.pictureId);
-      if (Number.isInteger(id) && id > 0) written.push({ id });
-    } else {
-      const id = Number(row);
-      if (Number.isInteger(id) && id > 0) written.push({ id });
-    }
-  }
-  return written;
-}
-
 // Which fields the read-back actually contained. This stays at the front of
 // the job error so a long body still names what came back.
 function depopReadDigest(body) {
@@ -1234,19 +1214,7 @@ async function depopLiveFields(request, payload, product) {
 // One Depop step. Returns its result, or { error, safe_to_retry, ... } where
 // safe_to_retry means this step wrote nothing.
 async function depopPhotoBlob(photo) {
-  const bytes = Uint8Array.from(atob(photo.base64), char => char.charCodeAt(0));
-  const image = await createImageBitmap(new Blob([bytes], { type: photo.mime_type }));
-  const canvas = new OffscreenCanvas(1280, 1280);
-  try {
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, 1280, 1280);
-    const scale = Math.min(1280 / image.width, 1280 / image.height);
-    context.drawImage(image, (1280 - image.width * scale) / 2, (1280 - image.height * scale) / 2, image.width * scale, image.height * scale);
-  } finally {
-    image.close();
-  }
-  return canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
+  return marketplacePhotoBlob(photo, { squareSize: 1280, quality: 0.95 });
 }
 
 /** @returns {Promise<Record<string, any>>} */

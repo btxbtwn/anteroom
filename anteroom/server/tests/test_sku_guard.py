@@ -474,20 +474,6 @@ class ListingSkuTest(unittest.TestCase):
         self.assertIn("Bought at estate sale", notes)
         self.assertEqual(json.loads(notes)["sku"], "B2")
 
-    def test_the_discovered_field_fill_cannot_write_a_sku(self):
-        from anteroom.services import listing_field_gaps
-
-        self.save({**LISTING, "sku": "A1"})
-        patches = [{"marketplace": "general", "field": "SKU", "value": "X"},
-                   {"marketplace": "depop", "field": "SKU", "value": "X"}]
-        with patch.object(listing_field_gaps.RegistryService, "merge_learned_fields", lambda *a: None), \
-                patch.object(listing_field_gaps, "collect_empty_discovered_fields", lambda *a: [{"field": "x"}]), \
-                patch.object(listing_field_gaps, "_request_missing_field_values", AsyncMock(return_value=patches)):
-            asyncio.run(listing_field_gaps.fill_listing_field_gaps(self.conv.id, self.latest(), object(), evidence=""))
-        self.db.expire_all()
-        self.assertEqual(self.latest()["sku"], "A1")
-        self.assertNotIn("sku", self.latest().get("depop_specifics") or {})
-
     # Seller edits
 
     def test_the_seller_still_sets_and_clears_skus_directly(self):

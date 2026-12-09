@@ -21,18 +21,20 @@ export function formatCadenceWeekdays(weekdays: number[]): string {
   return unique.map((day) => WEEKDAY_LABELS[day] ?? String(day)).join(", ");
 }
 
+function formatWindowLabel(windowStart: string, windowEnd: string): string {
+  return windowStart === windowEnd
+    ? formatTimeOfDay(windowStart)
+    : `${formatTimeOfDay(windowStart)}–${formatTimeOfDay(windowEnd)}`;
+}
+
 export function formatCadenceSummary(cadence: DraftScheduleCadence): string {
-  const windowLabel = cadence.window_start === cadence.window_end
-    ? formatTimeOfDay(cadence.window_start)
-    : `${formatTimeOfDay(cadence.window_start)}–${formatTimeOfDay(cadence.window_end)}`;
+  const windowLabel = formatWindowLabel(cadence.window_start, cadence.window_end);
   const startLabel = cadence.start_next_day ? "Starts next day" : "Includes today";
   return `${cadence.daily_limit}/day · ${windowLabel} · ${formatCadenceWeekdays(cadence.weekdays)} · ${startLabel}`;
 }
 
 export function formatRelistCadenceSummary(cadence: RelistScheduleCadence): string {
-  const windowLabel = cadence.window_start === cadence.window_end
-    ? formatTimeOfDay(cadence.window_start)
-    : `${formatTimeOfDay(cadence.window_start)}–${formatTimeOfDay(cadence.window_end)}`;
+  const windowLabel = formatWindowLabel(cadence.window_start, cadence.window_end);
   if (!cadence.enabled) {
     return `Off · ${windowLabel} · ${formatCadenceWeekdays(cadence.weekdays)}`;
   }

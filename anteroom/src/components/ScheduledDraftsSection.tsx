@@ -14,7 +14,13 @@ import { refreshInventory } from "../api/inventoryRefresh";
 import { scheduledDraftCadenceQuery, scheduledDraftsQuery } from "../api/pageQueries";
 import type { DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleMode, DraftScheduleState } from "../api/automations";
 import { confirmDialog } from "../ui/confirmDialog";
-import { browserTimezone, WEEKDAY_LABELS } from "./automationsFormat";
+import { browserTimezone } from "./automationsFormat";
+import {
+  CadencePanel,
+  cadenceWindowFromConfig,
+  validateCadenceWindowForm,
+  type CadenceWindowFormState,
+} from "./CadencePanel";
 import { formatCadenceSummary, formatSlotWhen } from "./draftCadenceFormat";
 import { marketplaceName } from "./marketplaceNames";
 import { Button } from "./ui/button";
@@ -22,7 +28,6 @@ import { Checkbox } from "./ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
-import { Switch } from "./ui/switch";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspacePage";
 
@@ -30,12 +35,8 @@ const SCHEDULE_MARKETPLACES = ["ebay", "etsy", "poshmark", "mercari", "depop"] a
 const KEY = scheduledDraftsQuery.queryKey;
 const LOGS_KEY = ["scheduled-draft-logs"] as const;
 
-interface CadenceFormState {
+interface CadenceFormState extends CadenceWindowFormState {
   dailyLimit: string;
-  windowStart: string;
-  windowEnd: string;
-  weekdays: number[];
-  startNextDay: boolean;
 }
 
 const HISTORY_STATUS_LABELS: Record<string, string> = {
@@ -69,10 +70,7 @@ function defaultFutureInput(): string {
 function formFromCadence(cadence: DraftScheduleCadence | undefined): CadenceFormState {
   return {
     dailyLimit: String(cadence?.daily_limit ?? 5),
-    windowStart: cadence?.window_start ?? "09:00",
-    windowEnd: cadence?.window_end ?? "17:00",
-    weekdays: cadence?.weekdays?.length ? [...cadence.weekdays] : [0, 1, 2, 3, 4, 5, 6],
-    startNextDay: cadence?.start_next_day ?? true,
+    ...cadenceWindowFromConfig(cadence, true),
   };
 }
 
@@ -215,12 +213,9 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
       setError("Drafts per day must be a whole number between 1 and 100.");
       return;
     }
-    if (!cadenceForm.windowStart || !cadenceForm.windowEnd || cadenceForm.windowEnd < cadenceForm.windowStart) {
-      setError("Window end time must be at or after the start time.");
-      return;
-    }
-    if (!cadenceForm.weekdays.length) {
-      setError("Choose at least one active day for the publishing cadence.");
+    const windowError = validateCadenceWindowForm(cadenceForm, "publishing cadence");
+    if (windowError) {
+      setError(windowError);
       return;
     }
     setError("");
@@ -278,112 +273,42 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
         </Panel>
       ) : null}
 
-      <Panel divided={false}>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-sm font-medium text-foreground">Publishing cadence</p>
-            <p className="text-xs text-muted-foreground">
-              {cadence ? formatCadenceSummary(cadence) : "5/day · 9:00 AM–5:00 PM · Every day · Starts next day"}
-              {nextSlot ? ` · Next open slot: ${formatSlotWhen(nextSlot)}` : ""}
-            </p>
-          </div>
-          {editingCadence ? (
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setEditingCadence(false)}>
-              Cancel
-            </Button>
-          ) : (
-            <Button size="xs" variant="outline" disabled={busy} onClick={openCadenceEditor}>
-              Edit cadence
-            </Button>
-          )}
-        </div>
-
-        {editingCadence ? (
-          <div className="space-y-4 border-t border-border/50 px-4 py-3 text-sm">
-            <div className="flex flex-wrap items-end gap-3">
-              <FormField label="Drafts per day">
-                <Input
-                  type="number"
-                  min={1}
-                  max={100}
-                  className="w-24 tabular-nums"
-                  aria-label="Drafts per day"
-                  value={cadenceForm.dailyLimit}
-                  disabled={busy}
-                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, dailyLimit: e.target.value }))}
-                />
-              </FormField>
-              <FormField label="Window start">
-                <Input
-                  type="time"
-                  className="w-32 tabular-nums"
-                  aria-label="Cadence window start"
-                  value={cadenceForm.windowStart}
-                  disabled={busy}
-                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowStart: e.target.value }))}
-                />
-              </FormField>
-              <FormField label="Window end">
-                <Input
-                  type="time"
-                  className="w-32 tabular-nums"
-                  aria-label="Cadence window end"
-                  value={cadenceForm.windowEnd}
-                  disabled={busy}
-                  onChange={(e) => setCadenceForm((prev) => ({ ...prev, windowEnd: e.target.value }))}
-                />
-              </FormField>
-            </div>
-
-            <fieldset className="flex flex-col gap-1.5">
-              <legend className="mb-1 text-xs font-medium text-muted-foreground">Active days</legend>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {WEEKDAY_LABELS.map((label, dayIndex) => (
-                  <label key={label} className="inline-flex cursor-pointer items-center gap-1.5 text-sm text-foreground">
-                    <Checkbox
-                      checked={cadenceForm.weekdays.includes(dayIndex)}
-                      disabled={busy}
-                      onCheckedChange={(checked) =>
-                        setCadenceForm((prev) => ({
-                          ...prev,
-                          weekdays: checked === true
-                            ? [...new Set([...prev.weekdays, dayIndex])].sort((a, b) => a - b)
-                            : prev.weekdays.filter((d) => d !== dayIndex),
-                        }))
-                      }
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <label className="flex items-center justify-between gap-3">
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-foreground">Start on next active day</span>
-                <span className="block text-xs text-muted-foreground">
-                  Fill tomorrow's slots first instead of remaining slots today. Saving adjusts queued cadence drafts automatically.
-                </span>
-              </span>
-              <Switch
-                size="sm"
-                checked={cadenceForm.startNextDay}
-                disabled={busy}
-                aria-label="Start cadence on next active day"
-                onCheckedChange={(checked) => setCadenceForm((prev) => ({ ...prev, startNextDay: checked }))}
-              />
-            </label>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="xs" disabled={busy} onClick={handleSaveCadence}>
-                {saveCadence.isPending ? <Spinner size="sm" /> : null}
-                Save cadence
-              </Button>
-              <span className="text-xs text-muted-foreground">Timezone: {timezone}</span>
-            </div>
-          </div>
-        ) : null}
-      </Panel>
+      <CadencePanel
+        title="Publishing cadence"
+        summary={
+          <>
+            {cadence ? formatCadenceSummary(cadence) : "5/day · 9:00 AM–5:00 PM · Every day · Starts next day"}
+            {nextSlot ? ` · Next open slot: ${formatSlotWhen(nextSlot)}` : ""}
+          </>
+        }
+        editing={editingCadence}
+        busy={busy}
+        saving={saveCadence.isPending}
+        form={cadenceForm}
+        timezone={timezone}
+        windowStartAriaLabel="Cadence window start"
+        windowEndAriaLabel="Cadence window end"
+        startNextDayDescription="Fill tomorrow's slots first instead of remaining slots today. Saving adjusts queued cadence drafts automatically."
+        startNextDayAriaLabel="Start cadence on next active day"
+        leadingFields={
+          <FormField label="Drafts per day">
+            <Input
+              type="number"
+              min={1}
+              max={100}
+              className="w-24 tabular-nums"
+              aria-label="Drafts per day"
+              value={cadenceForm.dailyLimit}
+              disabled={busy}
+              onChange={(e) => setCadenceForm((prev) => ({ ...prev, dailyLimit: e.target.value }))}
+            />
+          </FormField>
+        }
+        onEdit={openCadenceEditor}
+        onCancel={() => setEditingCadence(false)}
+        onSave={handleSaveCadence}
+        onChange={(updater) => setCadenceForm((prev) => ({ ...prev, ...updater(prev) }))}
+      />
 
       {draftsQuery.isLoading ? (
         <Panel divided={false} className="px-4 py-3 text-xs text-muted-foreground">

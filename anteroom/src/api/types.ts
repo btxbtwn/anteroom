@@ -459,25 +459,6 @@ export interface StudioErrorLogEntry {
   detail: string | null;
 }
 
-export interface FillLogEntry {
-  id: string;
-  step: string;
-  marketplace: string;
-  field: string;
-  status: string;
-  reason: string;
-  selector: string;
-  value_preview: string;
-}
-
-export interface FillLogReport {
-  job_id: string;
-  summary: Record<string, number>;
-  by_marketplace: Record<string, { summary: Record<string, number>; entries: FillLogEntry[] }>;
-  log_path: string | null;
-}
-
-
 /** One field a marketplace form renders, as Vendoo's category schema defines it. */
 export interface NativeInventoryRow {
   sizeSetId: string;

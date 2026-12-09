@@ -458,6 +458,30 @@ def _charge_credits_in_tx(
     return CreditCharge(cost, period, plan.credits_one_time)
 
 
+def _charge_and_commit(
+    db: Session,
+    *,
+    kind: str,
+    cost: int,
+    action: str,
+    conversation_id: str | None = None,
+    reference_id: str | None = None,
+    now: datetime | None = None,
+) -> CreditCharge | None:
+    charge = _charge_credits_in_tx(
+        db,
+        kind=kind,
+        cost=cost,
+        action=action,
+        conversation_id=conversation_id,
+        reference_id=reference_id,
+        now=now,
+    )
+    if charge is not None:
+        db.commit()
+    return charge
+
+
 def charge_ai_listing(
     db: Session,
     conversation_id: str,
@@ -490,18 +514,10 @@ def charge_comps_refresh(
     now: datetime | None = None,
 ) -> CreditCharge | None:
     """Record (and enforce when active) Smart Credits for a standalone sold-comps search and commit."""
-    charge = _charge_credits_in_tx(
-        db,
-        kind=KIND_COMPS_REFRESH,
-        cost=COMPS_REFRESH_CREDITS,
-        action="sold comps lookup",
-        conversation_id=conversation_id,
-        reference_id=reference_id,
-        now=now,
+    return _charge_and_commit(
+        db, kind=KIND_COMPS_REFRESH, cost=COMPS_REFRESH_CREDITS, action="sold comps lookup",
+        conversation_id=conversation_id, reference_id=reference_id, now=now,
     )
-    if charge is not None:
-        db.commit()
-    return charge
 
 
 def _refund_credit(
@@ -551,18 +567,10 @@ def reserve_measurement_credit(
     now: datetime | None = None,
 ) -> CreditCharge | None:
     """Atomically meter (and enforce when active) credits for a yardstick measurement read before calling the model."""
-    charge = _charge_credits_in_tx(
-        db,
-        kind=KIND_MEASUREMENT_READ,
-        cost=MEASUREMENT_READ_CREDITS,
-        action="measurement read",
-        conversation_id=conversation_id,
-        reference_id=reference_id,
-        now=now,
+    return _charge_and_commit(
+        db, kind=KIND_MEASUREMENT_READ, cost=MEASUREMENT_READ_CREDITS, action="measurement read",
+        conversation_id=conversation_id, reference_id=reference_id, now=now,
     )
-    if charge is not None:
-        db.commit()
-    return charge
 
 
 def refund_measurement_credit(
@@ -615,18 +623,10 @@ def reserve_photo_credit(
 ) -> CreditCharge | None:
     """Atomically meter (and enforce when active) credits for one AI Studio photo call before hitting Photoroom."""
     kind, cost = photo_credit_cost(options)
-    charge = _charge_credits_in_tx(
-        db,
-        kind=kind,
-        cost=cost,
-        action="AI Studio edit",
-        conversation_id=conversation_id,
-        reference_id=photo_id,
-        now=now,
+    return _charge_and_commit(
+        db, kind=kind, cost=cost, action="AI Studio edit",
+        conversation_id=conversation_id, reference_id=photo_id, now=now,
     )
-    if charge is not None:
-        db.commit()
-    return charge
 
 
 def refund_photo_credit(
@@ -840,6 +840,70 @@ def _iso_or_none(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _seller_plan_payload(
+    *,
+    user_id: str,
+    plan_id: str,
+    billing_interval: str,
+    assigned_by: Any,
+    note: Any,
+    created_at: datetime | None,
+    updated_at: datetime | None,
+) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "plan_id": plan_id,
+        "billing_interval": billing_interval,
+        "assigned_by": assigned_by,
+        "note": note,
+        "created_at": _iso_or_none(created_at),
+        "updated_at": _iso_or_none(updated_at),
+    }
+
+
+def _seller_plan_list_entry(
+    *,
+    user_id: str,
+    raw_plan_id: Any,
+    billing_interval: str,
+    assigned_by: Any,
+    note: Any,
+    created_at: datetime | None,
+    updated_at: datetime | None,
+    credits_used_value: int,
+    listed_items_used_value: int,
+) -> dict[str, Any]:
+    pid = str(raw_plan_id) if raw_plan_id in PLANS_BY_ID else "free"
+    plan_def = PLANS_BY_ID[pid]
+    return {
+        **_seller_plan_payload(
+            user_id=user_id,
+            plan_id=pid,
+            billing_interval=billing_interval,
+            assigned_by=assigned_by,
+            note=note,
+            created_at=created_at,
+            updated_at=updated_at,
+        ),
+        "plan_name": plan_def.name,
+        "credits_used": max(0, credits_used_value),
+        "monthly_credits": plan_def.monthly_credits,
+        "credits_one_time": plan_def.credits_one_time,
+        "listed_items_used": listed_items_used_value,
+        "monthly_listed_items": plan_def.monthly_listed_items,
+    }
+
+
+def _seller_plan_list_response(target_period: str, sellers: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "period": target_period,
+        "limits_enforced": limits_enforced(),
+        "unlimited_emails": sorted(unlimited_emails()),
+        "sellers": sellers,
+        "plans": [item.to_public_dict() for item in PUBLIC_PLANS],
+    }
+
+
 def set_seller_plan(
     user_id: str,
     plan_id: str,
@@ -859,13 +923,8 @@ def set_seller_plan(
         row = db.scalar(select(SellerPlan).where(SellerPlan.user_id == owner))
         if row is None:
             row = SellerPlan(
-                user_id=owner,
-                plan_id=pid,
-                billing_interval=interval,
-                assigned_by=assigned_by,
-                note=clean_note,
-                created_at=now,
-                updated_at=now,
+                user_id=owner, plan_id=pid, billing_interval=interval,
+                assigned_by=assigned_by, note=clean_note, created_at=now, updated_at=now,
             )
             db.add(row)
         else:
@@ -875,15 +934,10 @@ def set_seller_plan(
             row.note = clean_note
             row.updated_at = now
         db.commit()
-        return {
-            "user_id": owner,
-            "plan_id": row.plan_id,
-            "billing_interval": row.billing_interval,
-            "assigned_by": row.assigned_by,
-            "note": row.note,
-            "created_at": _iso_or_none(row.created_at),
-            "updated_at": _iso_or_none(row.updated_at),
-        }
+        return _seller_plan_payload(
+            user_id=owner, plan_id=row.plan_id, billing_interval=row.billing_interval,
+            assigned_by=row.assigned_by, note=row.note, created_at=row.created_at, updated_at=row.updated_at,
+        )
 
     from anteroom import database
 
@@ -894,32 +948,17 @@ def set_seller_plan(
                     "SELECT user_id, plan_id, billing_interval, assigned_by, note, created_at, updated_at "
                     "FROM anteroom_private.set_seller_plan(:uid, :pid, :interval, :assigned_by, :note)"
                 ),
-                {
-                    "uid": owner,
-                    "pid": pid,
-                    "interval": interval,
-                    "assigned_by": assigned_by,
-                    "note": clean_note,
-                },
+                {"uid": owner, "pid": pid, "interval": interval, "assigned_by": assigned_by, "note": clean_note},
             ).mappings().one()
-        return {
-            "user_id": str(result["user_id"]),
-            "plan_id": str(result["plan_id"]),
-            "billing_interval": str(result["billing_interval"]),
-            "assigned_by": result["assigned_by"],
-            "note": result["note"],
-            "created_at": _iso_or_none(result["created_at"]),
-            "updated_at": _iso_or_none(result["updated_at"]),
-        }
+        return _seller_plan_payload(
+            user_id=str(result["user_id"]), plan_id=str(result["plan_id"]),
+            billing_interval=str(result["billing_interval"]), assigned_by=result["assigned_by"],
+            note=result["note"], created_at=result["created_at"], updated_at=result["updated_at"],
+        )
 
     with database.SessionLocal() as session:
         return set_seller_plan(
-            owner,
-            pid,
-            billing_interval=interval,
-            assigned_by=assigned_by,
-            note=clean_note,
-            db=session,
+            owner, pid, billing_interval=interval, assigned_by=assigned_by, note=clean_note, db=session,
         )
 
 
@@ -958,28 +997,18 @@ def list_seller_plans(
             row = plans.get(uid)
             pid = row.plan_id if row is not None and row.plan_id in PLANS_BY_ID else "free"
             plan_def = PLANS_BY_ID[pid]
-            sellers.append({
-                "user_id": uid,
-                "plan_id": pid,
-                "plan_name": plan_def.name,
-                "billing_interval": row.billing_interval if row is not None else "monthly",
-                "assigned_by": row.assigned_by if row is not None else None,
-                "note": row.note if row is not None else None,
-                "created_at": _iso_or_none(row.created_at) if row is not None else None,
-                "updated_at": _iso_or_none(row.updated_at) if row is not None else None,
-                "credits_used": credits_by_allowance.get((uid, plan_def.credits_one_time), 0),
-                "monthly_credits": plan_def.monthly_credits,
-                "credits_one_time": plan_def.credits_one_time,
-                "listed_items_used": items_by_user.get(uid, 0),
-                "monthly_listed_items": plan_def.monthly_listed_items,
-            })
-        return {
-            "period": target_period,
-            "limits_enforced": limits_enforced(),
-            "unlimited_emails": sorted(unlimited_emails()),
-            "sellers": sellers,
-            "plans": [item.to_public_dict() for item in PUBLIC_PLANS],
-        }
+            sellers.append(_seller_plan_list_entry(
+                user_id=uid,
+                raw_plan_id=pid,
+                billing_interval=row.billing_interval if row is not None else "monthly",
+                assigned_by=row.assigned_by if row is not None else None,
+                note=row.note if row is not None else None,
+                created_at=row.created_at if row is not None else None,
+                updated_at=row.updated_at if row is not None else None,
+                credits_used_value=credits_by_allowance.get((uid, plan_def.credits_one_time), 0),
+                listed_items_used_value=items_by_user.get(uid, 0),
+            ))
+        return _seller_plan_list_response(target_period, sellers)
 
     from anteroom import database
 
@@ -993,32 +1022,21 @@ def list_seller_plans(
                 ),
                 {"period": target_period},
             ).mappings().all()
-        sellers = []
-        for row in rows:
-            pid = str(row["plan_id"]) if row["plan_id"] in PLANS_BY_ID else "free"
-            plan_def = PLANS_BY_ID[pid]
-            sellers.append({
-                "user_id": str(row["user_id"]),
-                "plan_id": pid,
-                "plan_name": plan_def.name,
-                "billing_interval": str(row["billing_interval"]),
-                "assigned_by": row["assigned_by"],
-                "note": row["note"],
-                "created_at": _iso_or_none(row["created_at"]),
-                "updated_at": _iso_or_none(row["updated_at"]),
-                "credits_used": max(0, int(row["credits_used"] or 0)),
-                "monthly_credits": plan_def.monthly_credits,
-                "credits_one_time": plan_def.credits_one_time,
-                "listed_items_used": int(row["listed_items_used"] or 0),
-                "monthly_listed_items": plan_def.monthly_listed_items,
-            })
-        return {
-            "period": target_period,
-            "limits_enforced": limits_enforced(),
-            "unlimited_emails": sorted(unlimited_emails()),
-            "sellers": sellers,
-            "plans": [item.to_public_dict() for item in PUBLIC_PLANS],
-        }
+        sellers = [
+            _seller_plan_list_entry(
+                user_id=str(row["user_id"]),
+                raw_plan_id=row["plan_id"],
+                billing_interval=str(row["billing_interval"]),
+                assigned_by=row["assigned_by"],
+                note=row["note"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                credits_used_value=int(row["credits_used"] or 0),
+                listed_items_used_value=int(row["listed_items_used"] or 0),
+            )
+            for row in rows
+        ]
+        return _seller_plan_list_response(target_period, sellers)
 
     with database.SessionLocal() as session:
         return list_seller_plans(period=target_period, db=session)

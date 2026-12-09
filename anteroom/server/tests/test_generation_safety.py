@@ -12,7 +12,7 @@ from worker_sessions import memory_engine, worker_sessions
 from anteroom.services import listing_persistence
 from anteroom.database import Base, load_models
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
-from anteroom.services import listing_field_gaps, listing_generate
+from anteroom.services import listing_generate
 
 
 @pytest.fixture
@@ -57,28 +57,6 @@ def test_marketplace_only_photos_do_not_invalidate_item_reading(draft):
                      photo_fingerprint=listing_generate.photo_fingerprint(repo.get_photos(conv_id)))
     listing_persistence.add_photo(repo.db, conv_id, "b.jpg", "b.jpg", "image/jpeg", 10, marketplace="ebay")
     assert listing_generate.current_photo_analysis(repo, conv_id) == text
-
-
-def test_gap_fill_cannot_overwrite_an_edit_made_during_model_call(draft, monkeypatch):
-    db, conv_id = draft
-    listings = ListingRepo(db)
-    original = {"title": "Original", "price": 20}
-    listing_persistence.save_revision(listings.db, conv_id, original, source="model")
-    seller = {"title": "Seller edit", "price": 99}
-
-    async def reply(*args, **kwargs):
-        listing_persistence.save_revision(listings.db, conv_id, seller, source="user_form")
-        return [{"marketplace": "etsy", "field": "Pattern", "value": "Solid"}]
-
-    monkeypatch.setattr(listing_field_gaps.RegistryService, "merge_learned_fields", lambda *args: None)
-    monkeypatch.setattr(listing_field_gaps, "collect_empty_discovered_fields",
-                        lambda *args: [{"marketplace": "etsy", "field": "Pattern"}])
-    monkeypatch.setattr(listing_field_gaps, "_request_missing_field_values", reply)
-    with pytest.raises(RevisionConflict):
-        asyncio.run(listing_field_gaps.fill_listing_field_gaps(
-            conv_id, original, object(), evidence="Solid"))
-    assert listings.get_revisions(conv_id)[0].listing_json == seller
-    assert len(listings.get_revisions(conv_id)) == 2
 
 
 def test_validation_repair_cannot_overwrite_a_newer_seller_edit(draft, monkeypatch):

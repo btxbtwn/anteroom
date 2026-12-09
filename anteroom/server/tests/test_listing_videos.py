@@ -110,13 +110,15 @@ class ListingVideosTest(unittest.TestCase):
     def test_ebay_and_etsy_selection_check_their_own_limits_and_carry_the_file(self):
         video = self.upload()
         selected = listing_videos.selected_video(self.db, self.conv.id, {"ebay_specifics": {"videoId": video["id"]}}, "ebay")
-        self.assertEqual(listing_videos.video_bytes(selected), CLIP)
+        with listing_videos.open_verified_video(selected) as path:
+            self.assertEqual(path.read_bytes(), CLIP)
         with self.assertRaisesRegex(ValueError, "3 to 15 seconds"):
             listing_videos.selected_video(self.db, self.conv.id, {"etsy_specifics": {"videoId": video["id"]}}, "etsy")
         self.assertIsNone(listing_videos.selected_video(self.db, self.conv.id, {"etsy_specifics": {"videoId": ""}}, "etsy"))
         self.assertIn("ebay", self.client.get(self.base).json()["rules"])
         with self.assertRaisesRegex(ValueError, "changed"):
-            listing_videos.video_bytes({**selected, "checksum": "different"})
+            with listing_videos.open_verified_video({**selected, "checksum": "different"}):
+                pass
 
     def test_new_video_invalidates_an_automation_review(self):
         before, _ = approval_snapshot(self.db, self.conv.id, [])

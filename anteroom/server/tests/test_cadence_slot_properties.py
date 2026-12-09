@@ -190,12 +190,12 @@ def test_auto_relist_cadence_slot_allocation_invariants(
 )
 def test_day_slots_over_dst_gap_and_fold_window_produces_valid_utc_slots(tz_name, dst_day, daily_limit):
     """Window 00:30..04:30 straddles every 01:00-03:00 DST gap and fold without errors or extra slots."""
+    from anteroom.services import cadence_schedule
+
     tz = ZoneInfo(tz_name)
-    draft_slots = draft_scheduling._day_slots(dst_day, daily_limit, "00:30", "04:30", tz)
-    relist_slots = auto_relist._day_slots(dst_day, daily_limit, "00:30", "04:30", tz)
-    assert len(draft_slots) == daily_limit
-    assert relist_slots == draft_slots
-    for slot in draft_slots:
+    slots = cadence_schedule.day_slots(dst_day, daily_limit, "00:30", "04:30", tz)
+    assert len(slots) == daily_limit
+    for slot in slots:
         assert slot.tzinfo is None
         # Round-trip into the target timezone stays on dst_day.
         assert slot.replace(tzinfo=UTC).astimezone(tz).date() == dst_day

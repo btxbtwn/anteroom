@@ -307,13 +307,6 @@ a.sold-comps-row:hover .sold-comps-title {
   cursor: default;
 }
 
-.chat-citations {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 6px 6px;
-}
-
 .citation-chip {
   display: inline-flex;
   align-items: center;

@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 
 from anteroom.services.fill_log import FULL_OPTION_LIMIT, canonical_option, prompt_options
-from anteroom.services.listing_field_gaps import build_missing_fields_request
 from anteroom.services.listing_generate import format_photo_analysis
 
 
@@ -22,15 +21,6 @@ class PromptOptionsTest(unittest.TestCase):
         self.assertIn("Floral Blouse", shown)
         self.assertIn("Does Not Apply", shown)
         self.assertLessEqual(len(shown), 26)
-
-    def test_gap_request_shows_full_option_list_and_rejected_value(self):
-        options = [f"Option {index}" for index in range(60)]
-        text = build_missing_fields_request(
-            {"title": "Top"},
-            [{"marketplace": "etsy", "field": "Sleeve length", "options": options, "rejected": "Long"}],
-        )
-        self.assertIn("Option 59", text)
-        self.assertIn("Marketplace rejected 'Long'", text)
 
     def test_canonical_option_matches_case_and_punctuation(self):
         self.assertEqual(canonical_option("long sleeve", ["Long Sleeve", "Short Sleeve"]), "Long Sleeve")

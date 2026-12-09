@@ -11,16 +11,6 @@ from anteroom.services.registry import label_to_json_key
 
 log = logging.getLogger("anteroom.listing_patch")
 
-_SPECIAL_LABELS = {
-    "category_path": "Category",
-    "department": "Department",
-    "styleTags": "Style tags",
-    "primaryStoreCategory": "Store category",
-    "secondaryStoreCategory": "Secondary store category",
-    "primaryColor": "Primary color",
-    "secondaryColor": "Secondary color",
-}
-
 
 def extract_json_patch(text: str) -> list[dict] | None:
     """Find a JSON Patch array in raw, fenced, or mixed assistant text."""
@@ -49,26 +39,6 @@ def extract_json_patch(text: str) -> list[dict] | None:
         if _is_patch(parsed):
             return parsed
     return None
-
-
-def summarize_json_patch(operations: list[dict]) -> str:
-    lines: list[str] = []
-    for op in operations:
-        if not isinstance(op, dict):
-            continue
-        label = _path_label(str(op.get("path") or ""))
-        op_type = op.get("op")
-        if op_type == "remove":
-            lines.append(f"Removed {label}")
-            continue
-        if op_type not in {"replace", "add"}:
-            continue
-        lines.append(f"{label}: {_display_value(op.get('value'))}")
-    if not lines:
-        return "Saved those changes to the listing."
-    if len(lines) == 1:
-        return f"Updated the listing — {lines[0]}."
-    return "Updated the listing:\n" + "\n".join(f"- {line}" for line in lines)
 
 
 def apply_json_patch(document: dict, operations: list[dict]) -> dict:
@@ -105,34 +75,6 @@ def _is_patch(parsed: Any) -> bool:
 
 def _unescape_pointer(token: str) -> str:
     return token.replace("~1", "/").replace("~0", "~")
-
-
-def _path_label(path: str) -> str:
-    parts = [part for part in path.strip("/").split("/") if part and part != "-" and not part.isdigit()]
-    if not parts:
-        return "Field"
-    prefix = ""
-    first = parts[0]
-    if first.endswith("_specifics"):
-        market = first[: -len("_specifics")]
-        prefix = "eBay" if market == "ebay" else market.title()
-        parts = parts[1:]
-    key = parts[-1] if parts else first
-    label = _SPECIAL_LABELS.get(key) or _human_key(key)
-    return f"{prefix} {label}".strip() if prefix else label
-
-
-def _human_key(token: str) -> str:
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", token.replace("_", " "))
-    return spaced.replace("-", " ").strip().title()
-
-
-def _display_value(value: Any) -> str:
-    if isinstance(value, list):
-        return ", ".join(str(item) for item in value)
-    if value is None:
-        return ""
-    return str(value)
 
 
 def _resolve_key(container: Any, token: str) -> Any:

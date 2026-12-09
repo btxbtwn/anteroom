@@ -47,6 +47,7 @@ from anteroom.repositories.queries import ConversationRepo
 from anteroom.services import listing_persistence, photo_edits
 from anteroom.services import photos as photo_pipeline
 from anteroom.services.hosted_limits import hold_upload_slot, read_bounded_body
+from anteroom.services.mcp_schema import CONV_ID_SCHEMA, WRITE_ANNOTATIONS as _WRITE_ANNOTATIONS, prop, tool_def
 from anteroom.services.photo_store import photo_store
 
 log = logging.getLogger(__name__)
@@ -71,13 +72,6 @@ _ASPECT_TOLERANCE = 0.005
 
 # Where the MCP request arrived, so an upload link points back at the same server.
 request_origin: contextvars.ContextVar[str | None] = contextvars.ContextVar("mcp_request_origin", default=None)
-
-_WRITE_ANNOTATIONS = {
-    "readOnlyHint": False,
-    "destructiveHint": False,
-    "idempotentHint": False,
-    "openWorldHint": False,
-}
 
 
 class PhotoToolError(ValueError):
@@ -794,135 +788,103 @@ async def _apply_crops(
 
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "add_listing_photos",
-        "title": "Add listing photos",
-        "description": (
-            f"Add up to {MAX_INLINE_PHOTOS} photos to a listing, sent inline as base64 ({ACCEPTED_TYPES}). "
-            "The whole request must stay under 2 MB, so downscale photos to about 1600 px first; for "
-            "larger photos, or when you can run commands, use create_photo_upload_url instead. Photos are "
-            "added after the existing ones; use set_cover_photo to choose the first. Never published."
-        ),
-        "annotations": _WRITE_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "photos": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_INLINE_PHOTOS,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "data": {"type": "string", "description": "The image file, base64-encoded (a data: URL also works)."},
-                            "filename": {"type": "string", "maxLength": 200},
-                            "mime_type": {"type": "string", "description": "Optional; the type is read from the image itself."},
-                        },
-                        "required": ["data"],
-                        "additionalProperties": False,
+    tool_def(
+        "add_listing_photos",
+        "Add listing photos",
+        f"Add up to {MAX_INLINE_PHOTOS} photos to a listing, sent inline as base64 ({ACCEPTED_TYPES}). "
+        "The whole request must stay under 2 MB, so downscale photos to about 1600 px first; for "
+        "larger photos, or when you can run commands, use create_photo_upload_url instead. Photos are "
+        "added after the existing ones; use set_cover_photo to choose the first. Never published.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "photos": prop(
+                "array",
+                min_items=1,
+                max_items=MAX_INLINE_PHOTOS,
+                items=prop(
+                    "object",
+                    properties={
+                        "data": prop("string", "The image file, base64-encoded (a data: URL also works)."),
+                        "filename": prop("string", max_length=200),
+                        "mime_type": prop("string", "Optional; the type is read from the image itself."),
                     },
-                },
-            },
-            "required": ["conversation_id", "photos"],
-            "additionalProperties": False,
+                    required=["data"],
+                    additional_properties=False,
+                ),
+            ),
         },
-    },
-    {
-        "name": "create_photo_upload_url",
-        "title": "Create photo upload link",
-        "description": (
-            "For assistants that can run commands (Claude Code, Codex, Cursor): get single-use links to upload "
-            "photos from this computer to a listing, each with a ready curl command. Each link takes one "
-            f"{ACCEPTED_TYPES} photo up to {MAX_PHOTO_SIZE_MB} MB and expires in "
-            f"{int(UPLOAD_TTL.total_seconds() // 60)} minutes. Never published."
-        ),
-        "annotations": _WRITE_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "count": {
-                    "type": "integer", "minimum": 1, "maximum": MAX_PHOTO_COUNT, "default": 1,
-                    "description": "How many photos you will upload: one link each.",
-                },
-            },
-            "required": ["conversation_id"],
-            "additionalProperties": False,
+        required=["conversation_id", "photos"],
+        annotations=_WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "create_photo_upload_url",
+        "Create photo upload link",
+        "For assistants that can run commands (Claude Code, Codex, Cursor): get single-use links to upload "
+        "photos from this computer to a listing, each with a ready curl command. Each link takes one "
+        f"{ACCEPTED_TYPES} photo up to {MAX_PHOTO_SIZE_MB} MB and expires in "
+        f"{int(UPLOAD_TTL.total_seconds() // 60)} minutes. Never published.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "count": prop(
+                "integer", "How many photos you will upload: one link each.",
+                minimum=1, maximum=MAX_PHOTO_COUNT, default=1,
+            ),
         },
-    },
-    {
-        "name": "set_cover_photo",
-        "title": "Set cover photo",
-        "description": (
-            "Make one of a listing's photos the first (cover) photo, keeping the others in order. "
-            "Does not push changes to live marketplaces."
-        ),
-        "annotations": _WRITE_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "photo_id": {"type": "string", "description": "Photo ID from get_listing."},
-            },
-            "required": ["conversation_id", "photo_id"],
-            "additionalProperties": False,
+        required=["conversation_id"],
+        annotations=_WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "set_cover_photo",
+        "Set cover photo",
+        "Make one of a listing's photos the first (cover) photo, keeping the others in order. "
+        "Does not push changes to live marketplaces.",
+        {"conversation_id": CONV_ID_SCHEMA, "photo_id": prop("string", "Photo ID from get_listing.")},
+        required=["conversation_id", "photo_id"],
+        annotations=_WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "crop_listing_photos",
+        "Crop listing photos",
+        "Apply or clear a non-destructive crop on one or more general photos of a listing, keeping the "
+        "original upload, AI Studio background edit, rotation, and other adjustments intact. Pass aspect "
+        "('1:1' for square, '4:5', '3:4', or '4:3') for a centered crop across the listing's photos (or "
+        "named photo_ids), crop for a custom normalized box on one photo, or clear_crop: true to restore "
+        "the full frame. By default skip_matching leaves photos already at that aspect ratio untouched so "
+        "existing custom framing is kept. Does not push changes to live marketplaces.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "photo_ids": prop(
+                "array",
+                "Specific general photo IDs to crop. Omit to apply aspect or clear_crop to all general photos.",
+                min_items=1, max_items=MAX_PHOTO_COUNT, items=prop("string"),
+            ),
+            "aspect": prop(
+                "string",
+                "Centered aspect-ratio crop preset ('1:1' square, '4:5', '3:4', or '4:3').",
+                enum=photo_edits.CROP_ASPECTS,
+            ),
+            "crop": prop(
+                "object",
+                "Explicit normalized crop box (0..1 fractions of the turned frame). Requires a single photo_id.",
+                properties={
+                    "x": prop("number", minimum=0, maximum=1),
+                    "y": prop("number", minimum=0, maximum=1),
+                    "width": prop("number", exclusive_min=0, maximum=1),
+                    "height": prop("number", exclusive_min=0, maximum=1),
+                },
+                required=["x", "y", "width", "height"],
+                additional_properties=False,
+            ),
+            "clear_crop": prop("boolean", "Set true to clear existing crops back to the full frame."),
+            "skip_matching": prop(
+                "boolean",
+                "When using aspect, skip photos already matching that aspect ratio (keeps custom framing).",
+                default=True,
+            ),
         },
-    },
-    {
-        "name": "crop_listing_photos",
-        "title": "Crop listing photos",
-        "description": (
-            "Apply or clear a non-destructive crop on one or more general photos of a listing, keeping the "
-            "original upload, AI Studio background edit, rotation, and other adjustments intact. Pass aspect "
-            "('1:1' for square, '4:5', '3:4', or '4:3') for a centered crop across the listing's photos (or "
-            "named photo_ids), crop for a custom normalized box on one photo, or clear_crop: true to restore "
-            "the full frame. By default skip_matching leaves photos already at that aspect ratio untouched so "
-            "existing custom framing is kept. Does not push changes to live marketplaces."
-        ),
-        "annotations": _WRITE_ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "photo_ids": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_PHOTO_COUNT,
-                    "items": {"type": "string"},
-                    "description": "Specific general photo IDs to crop. Omit to apply aspect or clear_crop to all general photos.",
-                },
-                "aspect": {
-                    "type": "string",
-                    "enum": list(photo_edits.CROP_ASPECTS),
-                    "description": "Centered aspect-ratio crop preset ('1:1' square, '4:5', '3:4', or '4:3').",
-                },
-                "crop": {
-                    "type": "object",
-                    "description": "Explicit normalized crop box (0..1 fractions of the turned frame). Requires a single photo_id.",
-                    "properties": {
-                        "x": {"type": "number", "minimum": 0, "maximum": 1},
-                        "y": {"type": "number", "minimum": 0, "maximum": 1},
-                        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-                        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
-                    },
-                    "required": ["x", "y", "width", "height"],
-                    "additionalProperties": False,
-                },
-                "clear_crop": {
-                    "type": "boolean",
-                    "description": "Set true to clear existing crops back to the full frame.",
-                },
-                "skip_matching": {
-                    "type": "boolean",
-                    "default": True,
-                    "description": "When using aspect, skip photos already matching that aspect ratio (keeps custom framing).",
-                },
-            },
-            "required": ["conversation_id"],
-            "additionalProperties": False,
-        },
-    },
+        required=["conversation_id"],
+        annotations=_WRITE_ANNOTATIONS,
+    ),
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {tool["name"]: ("listings", "write") for tool in TOOLS}

@@ -193,23 +193,3 @@ def open_verified_video(video: dict) -> Iterator[Path]:
         raise ValueError("The selected listing video is missing. Choose another video or clear it.")
     _verify_video_file(path, video)
     yield path
-
-
-def video_bytes(video: dict) -> bytes:
-    """The selected file, refused when it is no longer the one the job selected."""
-    if _hosted():
-        from fastapi import HTTPException
-
-        from anteroom.services import hosted_videos
-        try:
-            data = hosted_videos.read(str(video.get("stored_filename") or ""))
-        except HTTPException:
-            raise ValueError("The selected listing video is missing. Choose another video or clear it.") from None
-    else:
-        path = VIDEOS_DIR / Path(str(video.get("stored_filename") or "")).name
-        if not path.name or not path.is_file():
-            raise ValueError("The selected listing video is missing. Choose another video or clear it.")
-        data = path.read_bytes()
-    if len(data) != video.get("size_bytes") or hashlib.sha256(data).hexdigest() != video.get("checksum"):
-        raise ValueError("The listing video changed. Choose it again before listing.")
-    return data

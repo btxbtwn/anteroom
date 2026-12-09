@@ -2,10 +2,6 @@ from __future__ import annotations
 
 import unittest
 
-from anteroom.services.vendoo_categories import (
-    pick_category_hit,
-    pick_mapped_category,
-)
 from anteroom.services.vendoo_encodings import (
     encode_field,
     observe_item_schema,
@@ -86,25 +82,6 @@ def _spec(name, *, options=(), min_values=0, max_values=1, free_text=False):
         },
         "options": built,
     }
-
-
-class PickCategoryHitTest(unittest.TestCase):
-    def test_prefers_exact_path_leaf(self):
-        hits = [
-            {"id": "wrong", "is_leaf": True, "path": "Women > Tops > Tees"},
-            {"id": "right", "is_leaf": True, "path": "Women > Tops > Blouses"},
-            {"id": "parent", "is_leaf": False, "path": "Women > Tops"},
-        ]
-        hit = pick_category_hit(hits, "Women > Tops > Blouses")
-        self.assertEqual(hit["id"], "right")
-
-    def test_falls_back_to_matching_leaf_name(self):
-        hits = [
-            {"id": "a", "is_leaf": True, "path": "Clothing > Women > Tops"},
-            {"id": "b", "is_leaf": True, "path": "Other > Blouses"},
-        ]
-        hit = pick_category_hit(hits, "Women > Tops > Blouses")
-        self.assertEqual(hit["id"], "b")
 
 
 class ObserveSchemaTest(unittest.TestCase):
@@ -192,76 +169,6 @@ class GeneralFormFieldsTest(unittest.TestCase):
     def test_size_without_a_category_omits_the_key(self):
         item, _ = self.build(category_id="", category_path="")
         self.assertNotIn("categoryId", item["generalDetails"]["size"])
-
-
-class MappedCategoryTest(unittest.TestCase):
-    """Vendoo's mapper offers alternates; its first answer is not always best."""
-
-    GENERAL = {"displayPath": [
-        "Clothing, Shoes & Accessories", "Kids", "Girls",
-        "Girls' Clothing (Sizes 4 & Up)", "Tops, Shirts & T-Shirts",
-    ]}
-
-    def hit(self, cid, labels):
-        return {"id": cid, "all_category_label": labels}
-
-    def test_the_wrong_gender_loses_to_the_right_one(self):
-        # Real answer for a girls' tee: eBay matched Boys', with Girls' among
-        # the alternates. Boys' Department offers no "Girls" at all.
-        match = self.hit("260966", ["Clothing, Shoes & Accessories", "Kids", "Boys",
-                                    "Boys' Clothing (Sizes 4 & Up)", "Tops, Shirts & T-Shirts"])
-        recs = [self.hit("260965", ["Clothing, Shoes & Accessories", "Kids", "Girls",
-                                    "Girls' Clothing (Sizes 4 & Up)", "Tops, Shirts & T-Shirts"])]
-        self.assertEqual(pick_mapped_category(self.GENERAL, match, recs)["id"], "260965")
-
-    def test_the_wrong_garment_loses_to_the_right_one(self):
-        # Etsy matched Tanks, whose Sleeve length offers only "Sleeveless".
-        match = self.hit("11142", ["Clothing", "Girls' Clothing", "Tops & Tees", "Tanks"])
-        recs = [self.hit("11143", ["Clothing", "Girls' Clothing", "Tops & Tees", "T-shirts"])]
-        self.assertEqual(pick_mapped_category(self.GENERAL, match, recs)["id"], "11143")
-
-    def test_tank_tops_does_not_beat_tees_for_womens_tops(self):
-        """Parent-echo scoring used to give Tank Tops a leaf hit on bare Tops."""
-        general = {"displayPath": [
-            "Clothing, Shoes & Accessories", "Women", "Women's Clothing", "Tops",
-        ]}
-        match = self.hit("tank", ["Women", "Tops", "Tank Tops"])
-        recs = [self.hit("tee", ["Women", "Tops", "Tees - Short Sleeve"])]
-        self.assertEqual(pick_mapped_category(general, match, recs)["id"], "tee")
-
-    def test_tunics_does_not_beat_tees_for_womens_tops(self):
-        """Vendoo often maps bare Women's Tops to Etsy Tunics; prefer a tee leaf."""
-        general = {"displayPath": [
-            "Clothing, Shoes & Accessories", "Women", "Women's Clothing", "Tops",
-        ]}
-        match = self.hit("tunic", [
-            "Clothing", "Women's Clothing", "Tops & Tees", "Tunics",
-        ])
-        recs = [self.hit("tee", [
-            "Clothing", "Women's Clothing", "Tops & Tees", "T-shirts",
-        ])]
-        self.assertEqual(pick_mapped_category(general, match, recs)["id"], "tee")
-
-    def test_real_tank_match_stands_when_general_names_tank(self):
-        general = {"displayPath": [
-            "Clothing, Shoes & Accessories", "Women", "Women's Clothing", "Tops", "Tank Tops",
-        ]}
-        match = self.hit("tank", ["Women", "Tops", "Tank Tops"])
-        recs = [self.hit("tee", ["Women", "Tops", "Tees - Short Sleeve"])]
-        self.assertEqual(pick_mapped_category(general, match, recs)["id"], "tank")
-
-    def test_the_match_keeps_a_tie(self):
-        """Only override Vendoo when something genuinely fits better."""
-        match = self.hit("a", ["Clothing", "Girls' Clothing", "Tops & Tees", "T-shirts"])
-        recs = [self.hit("b", ["Clothing", "Girls' Clothing", "Tops & Tees", "T-shirts"])]
-        self.assertEqual(pick_mapped_category(self.GENERAL, match, recs)["id"], "a")
-
-    def test_no_answer_at_all_is_none(self):
-        self.assertIsNone(pick_mapped_category(self.GENERAL, None, []))
-
-    def test_without_a_general_path_the_match_stands(self):
-        match = self.hit("a", ["Anything"])
-        self.assertEqual(pick_mapped_category({}, match, [self.hit("b", ["Other"])])["id"], "a")
 
 
 if __name__ == "__main__":

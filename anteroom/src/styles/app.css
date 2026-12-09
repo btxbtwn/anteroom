@@ -16,10 +16,7 @@
 @import "./sidebar.css" layer(legacy);
 @import "./empty-state.css" layer(legacy);
 @import "./chat.css" layer(legacy);
-@import "./item-details.css" layer(legacy);
 @import "./photo-tray.css" layer(legacy);
-@import "./listing-editor.css" layer(legacy);
-@import "./fields-panel.css" layer(legacy);
 @import "./settings.css" layer(legacy);
 @import "./analytics.css" layer(legacy);
 @import "./assistant.css" layer(legacy);

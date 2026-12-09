@@ -8,15 +8,14 @@ from __future__ import annotations
 
 from anteroom.services import model_usage
 
-import json
 import re
 
 import httpx
 
 from anteroom.providers import http_retry
+from anteroom.providers.base import iter_sse_json, photo_analysis_messages, stream_with_fallback
 from anteroom.providers.chat_completions import parse_evidence
 from anteroom.providers.claude_agent import _image_block
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
 from anteroom.providers.xiaomi_mimo import VISION_MAX_SIDE, StreamChunk, encode_images
 from anteroom.services import live_trace
 from anteroom.services.ai_key_catalog import key_provider
@@ -199,13 +198,7 @@ class AnthropicAPIProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise self._http_error(resp)
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        try:
-                            event = json.loads(line[5:].strip())
-                        except json.JSONDecodeError:
-                            continue
+                    async for event in iter_sse_json(resp, require_data_prefix=True):
                         message = event.get("message") or {}
                         call.usage(message.get("usage") or event.get("usage"), anthropic=True)
                         if event.get("type") == "error":
@@ -236,13 +229,9 @@ class AnthropicAPIProvider:
         listing_rules: str = "",
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
-        system = PHOTO_ANALYSIS_SYSTEM
-        if notes:
-            system += f"\n\nUser notes: {notes}"
-        if listing_rules:
-            system += f"\n\nAdditional rules:\n{listing_rules}"
-        parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": parts}]
+        messages = photo_analysis_messages(
+            await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+        )
         try:
             return parse_evidence(await self._complete(messages, self.vision_model))
         except Exception as exc:
@@ -252,22 +241,12 @@ class AnthropicAPIProvider:
         if not stream:
             yield await self._complete(messages, self.listing_model)
             return
-        yielded = False
-        try:
-            async for chunk in self._stream(messages, self.listing_model):
-                yielded = True
-                yield chunk
-        except NO_FALLBACK:
-            raise
-        except Exception:
-            if yielded:
-                raise
-            # The stream broke before answering, without an error status: one
-            # plain request may still work.
-            yield await self._complete(messages, self.listing_model)
-            return
-        if not yielded:
-            yield await self._complete(messages, self.listing_model)
+        async for chunk in stream_with_fallback(
+            lambda: self._stream(messages, self.listing_model),
+            lambda: self._complete(messages, self.listing_model),
+            no_fallback=NO_FALLBACK,
+        ):
+            yield chunk
 
     async def vision_chat(self, messages: list[dict]):
         yield await self._complete(messages, self.vision_model)

@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
+from anteroom.services.mcp_schema import CONV_ID_SCHEMA, READ_ANNOTATIONS, prop, tool_def
 
 log = logging.getLogger("anteroom.mcp_marketplace_tools")
 
@@ -49,141 +50,90 @@ MAX_JOBS_SHOWN = 10
 # A marketplace action starts only with at least this much of the call left to report on it.
 MIN_START_SECONDS = 1.0
 
-_MARKETPLACES_SCHEMA = {
-    "type": "array",
-    "items": {"type": "string", "enum": list(MARKETPLACES)},
-    "minItems": 1,
-    "maxItems": len(MARKETPLACES),
-    "uniqueItems": True,
-    "description": "Each marketplace to act on, by name. There is no 'all'.",
-}
-_CONFIRM_SCHEMA = {
-    "type": "boolean",
-    "description": "Must be true: the seller asked for exactly this action on exactly these marketplaces.",
-}
-_REVISION_SCHEMA = {
-    "type": "string",
-    "description": "current_revision_id from get_listing. Refused if the listing changed since.",
-}
+_MARKETPLACES_SCHEMA = prop(
+    "array", "Each marketplace to act on, by name. There is no 'all'.",
+    items=prop("string", enum=MARKETPLACES), min_items=1, max_items=len(MARKETPLACES), unique_items=True,
+)
+_CONFIRM_SCHEMA = prop("boolean", "Must be true: the seller asked for exactly this action on exactly these marketplaces.")
+_REVISION_SCHEMA = prop("string", "current_revision_id from get_listing. Refused if the listing changed since.")
+_AD_RATE_SCHEMA = prop("string", "The exact saved eBay percentage the seller confirmed, without a percent sign.")
 
 
-def _annotations(*, destructive: bool) -> dict[str, Any]:
+def _annotations(*, destructive: bool) -> dict[str, bool]:
     # Open world: each reaches a marketplace. Clients ask the seller before running these.
     return {"readOnlyHint": False, "destructiveHint": destructive, "idempotentHint": False, "openWorldHint": True}
 
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "save_marketplace_draft",
-        "title": "Save marketplace draft",
-        "description": (
-            "Save the listing as a private draft on each named marketplace where it is not listed yet. "
-            "Never publishes. Needs the Marketplaces permission set to Save drafts or higher. "
-            "Returns once each draft has started saving; call get_action_status for the result."
-        ),
-        "annotations": _annotations(destructive=False),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplaces": _MARKETPLACES_SCHEMA,
-                "expected_revision_id": _REVISION_SCHEMA,
-            },
-            "required": ["conversation_id", "marketplaces", "expected_revision_id"],
-            "additionalProperties": False,
+    tool_def(
+        "save_marketplace_draft",
+        "Save marketplace draft",
+        "Save the listing as a private draft on each named marketplace where it is not listed yet. "
+        "Never publishes. Needs the Marketplaces permission set to Save drafts or higher. "
+        "Returns once each draft has started saving; call get_action_status for the result.",
+        {"conversation_id": CONV_ID_SCHEMA, "marketplaces": _MARKETPLACES_SCHEMA, "expected_revision_id": _REVISION_SCHEMA},
+        required=["conversation_id", "marketplaces", "expected_revision_id"],
+        annotations=_annotations(destructive=False),
+    ),
+    tool_def(
+        "publish_listing",
+        "Publish listing",
+        "List the saved listing on each named marketplace, now or at publish_at. Only when the seller "
+        "asked for it: requires confirm=true and the Marketplaces permission set to Publish, update and "
+        "delist. Publishing now returns once each listing has started; it is not live until "
+        "get_action_status reports it published. publish_at schedules it with Scheduled Draft Publishing "
+        "instead (marks it Ready to list); editing the listing later unschedules it. "
+        "For enabled eBay promotion, show the saved rate to the seller and pass confirmed_ebay_ad_rate.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "marketplaces": _MARKETPLACES_SCHEMA,
+            "expected_revision_id": _REVISION_SCHEMA,
+            "confirm": _CONFIRM_SCHEMA,
+            "confirmed_ebay_ad_rate": _AD_RATE_SCHEMA,
+            "publish_at": prop("string", "Optional future time (ISO 8601 with a time zone) to publish instead of now.", fmt="date-time"),
         },
-    },
-    {
-        "name": "publish_listing",
-        "title": "Publish listing",
-        "description": (
-            "List the saved listing on each named marketplace, now or at publish_at. Only when the seller "
-            "asked for it: requires confirm=true and the Marketplaces permission set to Publish, update and "
-            "delist. Publishing now returns once each listing has started; it is not live until "
-            "get_action_status reports it published. publish_at schedules it with Scheduled Draft Publishing "
-            "instead (marks it Ready to list); editing the listing later unschedules it. "
-            "For enabled eBay promotion, show the saved rate to the seller and pass confirmed_ebay_ad_rate."
-        ),
-        "annotations": _annotations(destructive=True),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplaces": _MARKETPLACES_SCHEMA,
-                "expected_revision_id": _REVISION_SCHEMA,
-                "confirm": _CONFIRM_SCHEMA,
-                "confirmed_ebay_ad_rate": {"type": "string", "description": "The exact saved eBay percentage the seller confirmed, without a percent sign."},
-                "publish_at": {
-                    "type": "string",
-                    "format": "date-time",
-                    "description": "Optional future time (ISO 8601 with a time zone) to publish instead of now.",
-                },
-            },
-            "required": ["conversation_id", "marketplaces", "expected_revision_id", "confirm"],
-            "additionalProperties": False,
+        required=["conversation_id", "marketplaces", "expected_revision_id", "confirm"],
+        annotations=_annotations(destructive=True),
+    ),
+    tool_def(
+        "send_unsent_edits",
+        "Send unsent edits",
+        "Write the listing saved in Anteroom onto its live listing on each named marketplace. Only when the "
+        "seller asked for it: requires confirm=true and the Marketplaces permission set to Publish, update "
+        "and delist. Never lists again or creates a second listing. Returns once each update has started; "
+        "call get_action_status for the result. For enabled eBay promotion, show the saved rate to the seller "
+        "and pass confirmed_ebay_ad_rate.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "marketplaces": _MARKETPLACES_SCHEMA,
+            "expected_revision_id": _REVISION_SCHEMA,
+            "confirm": _CONFIRM_SCHEMA,
+            "confirmed_ebay_ad_rate": _AD_RATE_SCHEMA,
         },
-    },
-    {
-        "name": "send_unsent_edits",
-        "title": "Send unsent edits",
-        "description": (
-            "Write the listing saved in Anteroom onto its live listing on each named marketplace. Only when the "
-            "seller asked for it: requires confirm=true and the Marketplaces permission set to Publish, update "
-            "and delist. Never lists again or creates a second listing. Returns once each update has started; "
-            "call get_action_status for the result. For enabled eBay promotion, show the saved rate to the seller "
-            "and pass confirmed_ebay_ad_rate."
-        ),
-        "annotations": _annotations(destructive=True),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplaces": _MARKETPLACES_SCHEMA,
-                "expected_revision_id": _REVISION_SCHEMA,
-                "confirm": _CONFIRM_SCHEMA,
-                "confirmed_ebay_ad_rate": {"type": "string", "description": "The exact saved eBay percentage the seller confirmed, without a percent sign."},
-            },
-            "required": ["conversation_id", "marketplaces", "expected_revision_id", "confirm"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "delist_listing",
-        "title": "Delist listing",
-        "description": (
-            "End the item's live listing on each named marketplace. Only when the seller asked for it: requires "
-            "confirm=true and the Marketplaces permission set to Publish, update and delist. A listing that sold "
-            "is never ended. Reports each delist the marketplace confirmed; anything still running is reported "
-            "as running, to check with get_action_status."
-        ),
-        "annotations": _annotations(destructive=True),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string", "description": "Listing / conversation ID."},
-                "marketplaces": _MARKETPLACES_SCHEMA,
-                "confirm": _CONFIRM_SCHEMA,
-            },
-            "required": ["conversation_id", "marketplaces", "confirm"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "get_action_status",
-        "title": "Get marketplace action status",
-        "description": (
-            "What each marketplace action on a listing is doing: running, published, draft saved, delisted, "
-            "failed with the marketplace's reason, or unconfirmed with what the seller should check. Also its "
-            "scheduled publish and recent jobs, with the agent that started each. Read-only."
-        ),
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-        "inputSchema": {
-            "type": "object",
-            "properties": {"conversation_id": {"type": "string", "description": "Listing / conversation ID."}},
-            "required": ["conversation_id"],
-            "additionalProperties": False,
-        },
-    },
+        required=["conversation_id", "marketplaces", "expected_revision_id", "confirm"],
+        annotations=_annotations(destructive=True),
+    ),
+    tool_def(
+        "delist_listing",
+        "Delist listing",
+        "End the item's live listing on each named marketplace. Only when the seller asked for it: requires "
+        "confirm=true and the Marketplaces permission set to Publish, update and delist. A listing that sold "
+        "is never ended. Reports each delist the marketplace confirmed; anything still running is reported "
+        "as running, to check with get_action_status.",
+        {"conversation_id": CONV_ID_SCHEMA, "marketplaces": _MARKETPLACES_SCHEMA, "confirm": _CONFIRM_SCHEMA},
+        required=["conversation_id", "marketplaces", "confirm"],
+        annotations=_annotations(destructive=True),
+    ),
+    tool_def(
+        "get_action_status",
+        "Get marketplace action status",
+        "What each marketplace action on a listing is doing: running, published, draft saved, delisted, "
+        "failed with the marketplace's reason, or unconfirmed with what the seller should check. Also its "
+        "scheduled publish and recent jobs, with the agent that started each. Read-only.",
+        {"conversation_id": CONV_ID_SCHEMA},
+        required=["conversation_id"],
+        annotations=READ_ANNOTATIONS,
+    ),
 ]
 
 # The permission area and level each tool needs (``services/mcp_tokens.py``).

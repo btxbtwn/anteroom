@@ -853,12 +853,13 @@ async function poshmarkCommunityShares(client, account, maxShares) {
   return { ok: true, state: 'done', share_mode: 'community', recipient_count: shared };
 }
 
-function poshmarkBundlePriceCents(amount) {
+function poshmarkCents(amount) {
   const value = Number(amount?.val ?? amount);
   return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
 }
 
-function poshmarkBundleDiscountCents(priceCents, percent) {
+// Whole dollars, as Poshmark's own offer form computes them.
+function poshmarkOfferCents(priceCents, percent) {
   return Math.floor((priceCents / 100) * (100 - percent) / 100) * 100;
 }
 
@@ -928,15 +929,15 @@ async function poshmarkSendPrivateBundleOffer(client, account, payload) {
     if (String(posts[0]?.id || '') !== listingId) {
       throw marketplaceError('Anteroom could not verify a single-item bundle at the reviewed price.');
     }
-    let currentPrice = poshmarkBundlePriceCents(posts[0]?.price_amount)
-      || poshmarkBundlePriceCents(bundle?.total_price_amount);
+    let currentPrice = poshmarkCents(posts[0]?.price_amount)
+      || poshmarkCents(bundle?.total_price_amount);
     if (!currentPrice) {
       const fetched = await client.call('GET', `/vm-rest/posts/${listingId}?app_type=web`,
         undefined, { step: 'bundle-item-read', what: 'reading the bundle listing' });
       if (String(fetched?.creator_id || '') !== account.user_id) {
         throw marketplaceError('This Poshmark listing belongs to another account.');
       }
-      currentPrice = poshmarkBundlePriceCents(fetched?.price_amount);
+      currentPrice = poshmarkCents(fetched?.price_amount);
     }
     if (!currentPrice || currentPrice !== reviewedPriceCents) {
       throw marketplaceError('The reviewed Poshmark listing price changed inside the bundle. Review the bundle offer again.');
@@ -961,14 +962,14 @@ async function poshmarkSendPrivateBundleOffer(client, account, payload) {
         throw marketplaceError('Anteroom could not verify every listing ID in this multi-item bundle.');
       }
       seenIds.add(postId);
-      let itemPrice = poshmarkBundlePriceCents(item?.price_amount);
+      let itemPrice = poshmarkCents(item?.price_amount);
       if (!itemPrice) {
         const fetched = await client.call('GET', `/vm-rest/posts/${postId}?app_type=web`,
           undefined, { step: 'bundle-item-read', what: 'reading a bundle listing' });
         if (String(fetched?.creator_id || '') !== account.user_id) {
           throw marketplaceError('A listing in this bundle belongs to another account.');
         }
-        itemPrice = poshmarkBundlePriceCents(fetched?.price_amount);
+        itemPrice = poshmarkCents(fetched?.price_amount);
       }
       if (!itemPrice) {
         throw marketplaceError('Anteroom could not verify the price of every item in this multi-item bundle.');
@@ -991,7 +992,7 @@ async function poshmarkSendPrivateBundleOffer(client, account, payload) {
     }
     combinedPriceCents = totalPrice;
     combinedFloorCents = totalFloor;
-    finalOfferCents = poshmarkBundleDiscountCents(combinedPriceCents, discountPercent);
+    finalOfferCents = poshmarkOfferCents(combinedPriceCents, discountPercent);
     if (!Number.isInteger(finalOfferCents) || finalOfferCents <= 0 || finalOfferCents % 100 !== 0 || finalOfferCents < combinedFloorCents) {
       throw marketplaceError('This multi-item bundle offer is below your combined seller floor.');
     }

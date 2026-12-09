@@ -22,6 +22,7 @@ from anteroom.services import inventory_facets, profit_and_loss, sales_ledger
 from anteroom.services.business_expenses import Category, entries
 from anteroom.services.inventory_analytics import load_rows, summarize
 from anteroom.services.marketplace_delist import removed_marketplaces
+from anteroom.services.mcp_schema import prop, tool_def
 from anteroom.services.vendoo_import import parse_notes
 
 # Longest period one call reads, so a call on a large inventory answers in time.
@@ -32,99 +33,72 @@ MAX_OFFSET = 10_000
 CATEGORIES = get_args(Category)
 _P_AND_L_MODES = get_args(profit_and_loss.AccountingMode)
 
-_READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-_DATE = {"type": "string", "description": "ISO date YYYY-MM-DD, UTC."}
 _PAGE = {
-    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE, "default": 25},
-    "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET, "default": 0},
+    "limit": prop("integer", minimum=1, maximum=MAX_PAGE, default=25),
+    "offset": prop("integer", minimum=0, maximum=MAX_OFFSET, default=0),
 }
+_DEFAULT_START = prop("string", f"First day, ISO YYYY-MM-DD (default {DEFAULT_PERIOD_DAYS - 1} days before end).")
+_DEFAULT_END = prop("string", "Last day, ISO YYYY-MM-DD, today or earlier (default today, UTC).")
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "search_orders",
-        "title": "Search orders",
-        "description": (
-            "List individual sales (order lines) across eBay, Etsy, Poshmark, Mercari, Depop and sales recorded "
-            "elsewhere, as Sales records shows them: marketplace, date, item (ID, title, SKU), status, sale price, "
-            "fees, shipping, net, cost and profit, with totals for every match. Filter by date range (default the "
-            f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), marketplace, text (title, SKU or "
-            "order ID) and order status. No buyer details. For period KPIs use get_sales_analytics; for the "
-            "income statement use get_profit_and_loss."
-        ),
-        "annotations": _READ,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "start": {**_DATE, "description": f"First day, ISO YYYY-MM-DD (default {DEFAULT_PERIOD_DAYS - 1} days before end)."},
-                "end": {**_DATE, "description": "Last day, ISO YYYY-MM-DD, today or earlier (default today, UTC)."},
-                "marketplace": {"type": "string", "enum": list(sales_ledger.SALE_MARKETPLACES),
-                                "description": "Only sales on this marketplace; 'other' is a sale recorded elsewhere."},
-                "query": {"type": "string", "maxLength": 200, "description": "Text in the item title, SKU or order ID."},
-                "status": {"type": "string", "enum": list(ORDER_STATUSES), "description": "Only orders in this status."},
-                "sort": {"type": "string", "enum": ["newest", "oldest"], "default": "newest"},
-                **_PAGE,
-            },
-            "additionalProperties": False,
+    tool_def(
+        "search_orders",
+        "Search orders",
+        "List individual sales (order lines) across eBay, Etsy, Poshmark, Mercari, Depop and sales recorded "
+        "elsewhere, as Sales records shows them: marketplace, date, item (ID, title, SKU), status, sale price, "
+        "fees, shipping, net, cost and profit, with totals for every match. Filter by date range (default the "
+        f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), marketplace, text (title, SKU or "
+        "order ID) and order status. No buyer details. For period KPIs use get_sales_analytics; for the "
+        "income statement use get_profit_and_loss.",
+        {
+            "start": _DEFAULT_START,
+            "end": _DEFAULT_END,
+            "marketplace": prop("string", "Only sales on this marketplace; 'other' is a sale recorded elsewhere.", enum=sales_ledger.SALE_MARKETPLACES),
+            "query": prop("string", "Text in the item title, SKU or order ID.", max_length=200),
+            "status": prop("string", "Only orders in this status.", enum=ORDER_STATUSES),
+            "sort": prop("string", enum=["newest", "oldest"], default="newest"),
+            **_PAGE,
         },
-    },
-    {
-        "name": "get_profit_and_loss",
-        "title": "Get profit and loss",
-        "description": (
-            "Read the Profit & Loss report for a period, exactly as Anteroom's Profit & Loss screen shows it: "
-            "gross sales, collected shipping, refunds, net revenue, cost of goods (accrual) or inventory "
-            "purchases (cash), marketplace fees, shipping costs, operating expenses by category and net profit, "
-            "one report per currency, with how many sales lack figures. Default period is this month to date; "
-            f"at most {MAX_PERIOD_DAYS} days, ending today or earlier. For the individual sales use search_orders; "
-            "for the individual expenses use search_expenses."
-        ),
-        "annotations": _READ,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "start": {**_DATE, "description": "First day, ISO YYYY-MM-DD (default the 1st of this month)."},
-                "end": {**_DATE, "description": "Last day, ISO YYYY-MM-DD, today or earlier (default today, UTC)."},
-                "mode": {"type": "string", "enum": list(_P_AND_L_MODES), "default": "accrual",
-                         "description": "accrual counts cost of goods sold; cash counts inventory purchases when paid."},
-            },
-            "additionalProperties": False,
+    ),
+    tool_def(
+        "get_profit_and_loss",
+        "Get profit and loss",
+        "Read the Profit & Loss report for a period, exactly as Anteroom's Profit & Loss screen shows it: "
+        "gross sales, collected shipping, refunds, net revenue, cost of goods (accrual) or inventory "
+        "purchases (cash), marketplace fees, shipping costs, operating expenses by category and net profit, "
+        "one report per currency, with how many sales lack figures. Default period is this month to date; "
+        f"at most {MAX_PERIOD_DAYS} days, ending today or earlier. For the individual sales use search_orders; "
+        "for the individual expenses use search_expenses.",
+        {
+            "start": prop("string", "First day, ISO YYYY-MM-DD (default the 1st of this month)."),
+            "end": _DEFAULT_END,
+            "mode": prop("string", "accrual counts cost of goods sold; cash counts inventory purchases when paid.", enum=_P_AND_L_MODES, default="accrual"),
         },
-    },
-    {
-        "name": "search_expenses",
-        "title": "Search business expenses",
-        "description": (
-            "List the seller's business expenses (supplies, labels, fees, subscriptions, mileage, inventory "
-            "purchases) with totals per currency and category for every match. Filter by date range (default the "
-            f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), category, inventory label and text "
-            "in the vendor, description, notes or label. For how expenses affect profit use get_profit_and_loss."
-        ),
-        "annotations": _READ,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "start": {**_DATE, "description": f"First day, ISO YYYY-MM-DD (default {DEFAULT_PERIOD_DAYS - 1} days before end)."},
-                "end": {**_DATE, "description": "Last day, ISO YYYY-MM-DD (default today, UTC)."},
-                "category": {"type": "string", "enum": list(CATEGORIES)},
-                "label": {"type": "string", "maxLength": 100, "description": "Only inventory purchase expenses attached to this inventory label (case-insensitive)."},
-                "query": {"type": "string", "maxLength": 200, "description": "Text in the vendor, description, notes or label."},
-                **_PAGE,
-            },
-            "additionalProperties": False,
+    ),
+    tool_def(
+        "search_expenses",
+        "Search business expenses",
+        "List the seller's business expenses (supplies, labels, fees, subscriptions, mileage, inventory "
+        "purchases) with totals per currency and category for every match. Filter by date range (default the "
+        f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), category, inventory label and text "
+        "in the vendor, description, notes or label. For how expenses affect profit use get_profit_and_loss.",
+        {
+            "start": _DEFAULT_START,
+            "end": prop("string", "Last day, ISO YYYY-MM-DD (default today, UTC)."),
+            "category": prop("string", enum=CATEGORIES),
+            "label": prop("string", "Only inventory purchase expenses attached to this inventory label (case-insensitive).", max_length=100),
+            "query": prop("string", "Text in the vendor, description, notes or label.", max_length=200),
+            **_PAGE,
         },
-    },
-    {
-        "name": "get_inventory_summary",
-        "title": "Get inventory summary",
-        "description": (
-            "Snapshot of the inventory right now: item counts by status (active, draft, sold, failed, working), "
-            "live items and asking value per marketplace, total asking value and cost basis of active stock, "
-            "and how long active items have been listed (age buckets, oldest items). Takes no period. For sales "
-            "over a period use get_sales_analytics; to find specific items use search_inventory."
-        ),
-        "annotations": _READ,
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-    },
+    ),
+    tool_def(
+        "get_inventory_summary",
+        "Get inventory summary",
+        "Snapshot of the inventory right now: item counts by status (active, draft, sold, failed, working), "
+        "live items and asking value per marketplace, total asking value and cost basis of active stock, "
+        "and how long active items have been listed (age buckets, oldest items). Takes no period. For sales "
+        "over a period use get_sales_analytics; to find specific items use search_inventory.",
+    ),
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {tool["name"]: ("analytics", "read") for tool in TOOLS}

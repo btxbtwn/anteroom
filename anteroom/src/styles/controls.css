@@ -27,9 +27,7 @@
    0.35 a white label on a green button is unreadable. Filled variants drop to
    the neutral surface the rest of the app already uses instead. Inset shadow
    rather than a border so the box doesn't resize on disable. */
-.btn-primary:disabled,
-.btn-success:disabled,
-.btn-danger:disabled {
+.btn-primary:disabled {
   opacity: 1;
   background: var(--color-surface);
   color: var(--color-text-muted);
@@ -42,22 +40,6 @@
   opacity: 1;
   background: var(--color-cobalt);
   color: var(--color-accent-ink);
-  box-shadow: none;
-  cursor: wait;
-}
-
-.btn-success:disabled.is-busy {
-  opacity: 1;
-  background: var(--color-vendoo);
-  color: var(--color-accent-ink);
-  box-shadow: none;
-  cursor: wait;
-}
-
-.btn-danger:disabled.is-busy {
-  opacity: 1;
-  background: var(--color-tomato);
-  color: white;
   box-shadow: none;
   cursor: wait;
 }
@@ -86,22 +68,6 @@
 }
 .btn-ghost:hover:not(:disabled) {
   background: var(--color-border-light);
-}
-
-.btn-success {
-  background: var(--color-vendoo);
-  color: var(--color-accent-ink);
-}
-.btn-success:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.btn-danger {
-  background: var(--color-tomato);
-  color: white;
-}
-.btn-danger:hover:not(:disabled) {
-  background: var(--color-tomato-hover);
 }
 
 .btn-sm {

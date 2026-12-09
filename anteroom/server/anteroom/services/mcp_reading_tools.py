@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
+from anteroom.services.mcp_schema import IDEMPOTENT_WRITE_ANNOTATIONS, READ_ANNOTATIONS, prop, tool_def
 from anteroom.services.general_measurements import (
     GARMENT_SPECS,
     active_garment,
@@ -56,66 +57,53 @@ _SAVE_SCHEMA = {
     "default": True,
     "description": "Fill blank Item Details fields with what was read (default true). false only reports the reading.",
 }
-_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "review_draft_photos",
-        "title": "Review a saved draft against its photos",
-        "description": "Explicitly ask the photo model to check saved draft claims against this item's general photos. "
-                       "Returns the reviewed revision, field verdicts, photo IDs, consistency issues and whether "
-                       "the evidence changed. Can incur model usage. Never edits a draft or reaches a marketplace.",
-        "annotations": {**_ANNOTATIONS, "readOnlyHint": True},
-        "inputSchema": {"type": "object", "properties": {"conversation_id": _CONVERSATION_SCHEMA},
-                        "required": ["conversation_id"], "additionalProperties": False},
-    },
-    {
-        "name": "read_size_tag",
-        "title": "Read the size tag",
-        "description": (
-            "Read the clothing size off the size tag in a listing's saved photos, like Read size tags in "
-            "Item Details. Two independent reads must agree; otherwise the status is not_found, unreadable "
-            "or conflict and nothing is saved. With save (default), an agreed size fills Item Details Size "
-            "only when it is blank: a size already set stays, and the result says when the tag disagrees "
-            "with it. Generation uses Item Details Size. Run it before generating. Can take up to two "
-            "minutes. Never reaches a marketplace."
-        ),
-        "annotations": _ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {"conversation_id": _CONVERSATION_SCHEMA, "save": _SAVE_SCHEMA},
-            "required": ["conversation_id"],
-            "additionalProperties": False,
+    tool_def(
+        "review_draft_photos",
+        "Review a saved draft against its photos",
+        "Explicitly ask the photo model to check saved draft claims against this item's general photos. "
+        "Returns the reviewed revision, field verdicts, photo IDs, consistency issues and whether "
+        "the evidence changed. Can incur model usage. Never edits a draft or reaches a marketplace.",
+        {"conversation_id": _CONVERSATION_SCHEMA},
+        required=["conversation_id"],
+        annotations=READ_ANNOTATIONS,
+    ),
+    tool_def(
+        "read_size_tag",
+        "Read the size tag",
+        "Read the clothing size off the size tag in a listing's saved photos, like Read size tags in "
+        "Item Details. Two independent reads must agree; otherwise the status is not_found, unreadable "
+        "or conflict and nothing is saved. With save (default), an agreed size fills Item Details Size "
+        "only when it is blank: a size already set stays, and the result says when the tag disagrees "
+        "with it. Generation uses Item Details Size. Run it before generating. Can take up to two "
+        "minutes. Never reaches a marketplace.",
+        {"conversation_id": _CONVERSATION_SCHEMA, "save": _SAVE_SCHEMA},
+        required=["conversation_id"],
+        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
+    ),
+    tool_def(
+        "read_measurements",
+        "Read measurements",
+        "Read the measurements from the yardstick photos among a listing's saved photos, like Read "
+        "measurements in Item Details: top (pitToPit, length, sleeve), pants or shorts (waist, rise, "
+        "inseam, legOpening) or skirt (waist, hip, length), in inches. A value is accepted only when "
+        "independent reads agree. With save (default), accepted values fill only blank Item Details "
+        "measurements for that garment; the result lists the ones to measure by hand. Generation "
+        "writes Item Details measurements into the description word for word. Run it before "
+        "generating. Can take up to two minutes. Never reaches a marketplace.",
+        {
+            "conversation_id": _CONVERSATION_SCHEMA,
+            "garment": prop(
+                "string",
+                "Which measurements to read. Default: the garment Item Details shows for this listing.",
+                enum=_GARMENTS,
+            ),
+            "save": _SAVE_SCHEMA,
         },
-    },
-    {
-        "name": "read_measurements",
-        "title": "Read measurements",
-        "description": (
-            "Read the measurements from the yardstick photos among a listing's saved photos, like Read "
-            "measurements in Item Details: top (pitToPit, length, sleeve), pants or shorts (waist, rise, "
-            "inseam, legOpening) or skirt (waist, hip, length), in inches. A value is accepted only when "
-            "independent reads agree. With save (default), accepted values fill only blank Item Details "
-            "measurements for that garment; the result lists the ones to measure by hand. Generation "
-            "writes Item Details measurements into the description word for word. Run it before "
-            "generating. Can take up to two minutes. Never reaches a marketplace."
-        ),
-        "annotations": _ANNOTATIONS,
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_id": _CONVERSATION_SCHEMA,
-                "garment": {
-                    "type": "string",
-                    "enum": _GARMENTS,
-                    "description": "Which measurements to read. Default: the garment Item Details shows for this listing.",
-                },
-                "save": _SAVE_SCHEMA,
-            },
-            "required": ["conversation_id"],
-            "additionalProperties": False,
-        },
-    },
+        required=["conversation_id"],
+        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
+    ),
 ]
 
 # Saving changes the listing's Item Details, so both need Listings write access.

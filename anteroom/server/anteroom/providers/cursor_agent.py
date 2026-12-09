@@ -2,11 +2,9 @@ from __future__ import annotations
 
 from anteroom.services import model_usage
 
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, photo_analysis_content
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import re
@@ -23,9 +21,14 @@ if TYPE_CHECKING:
     from cursor_sdk import Client
     from cursor_sdk.types import ModelParameterDefinition, SDKModel
 
-from anteroom.config import user_data_root
-from anteroom.services import live_trace
+from anteroom.providers.base import (
+    BaseProvider,
+    ensure_scratch_dir,
+    normalize_api_key as normalize_cursor_api_key,
+    photo_analysis_messages,
+)
 from anteroom.providers.xiaomi_mimo import VISION_MAX_SIDE, encode_images
+from anteroom.services import live_trace
 from anteroom.services.user_settings import (
     DEFAULT_CURSOR_MODEL,
     get_cursor_reasoning,
@@ -71,17 +74,8 @@ IDLE_TIMEOUT_SEC = 300.0
 WORKER_EXIT_GRACE_SEC = 10.0
 
 
-def normalize_cursor_api_key(raw: str) -> str:
-    key = raw.strip().strip('"').strip("'")
-    if key.lower().startswith("bearer "):
-        key = key[7:].strip()
-    return key
-
-
 def listing_scratch_dir() -> Path:
-    path = user_data_root() / "cursor-listing-workspace"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return ensure_scratch_dir("cursor-listing-workspace")
 
 
 # One bridge process serves later runs. Launching a new one for every photo
@@ -392,7 +386,7 @@ def _flatten_messages(messages: list[dict], preamble: str = TEXT_ONLY_PREAMBLE) 
     return "\n\n".join(lines).strip(), images
 
 
-class CursorProvider:
+class CursorProvider(BaseProvider):
     name = "cursor"
 
     def __init__(self, api_key: str):
@@ -445,17 +439,9 @@ class CursorProvider:
         listing_rules: str = "",
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
-        system = PHOTO_ANALYSIS_SYSTEM
-        if notes:
-            system += f"\n\nUser notes: {notes}"
-        if listing_rules:
-            system += f"\n\nAdditional rules:\n{listing_rules}"
-
-        content_parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content_parts},
-        ]
+        messages = photo_analysis_messages(
+            await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+        )
         try:
             content = ""
             async for chunk in self._run(messages, stream=False, model=self.vision_model):
@@ -700,18 +686,3 @@ class CursorProvider:
                     threading.Thread(target=_abort, name="cursor-abort", daemon=True).start()
                 if not await asyncio.to_thread(worker_done.wait, WORKER_EXIT_GRACE_SEC):
                     log.warning("Cursor run did not stop after %.0fs; leaving its worker behind", WORKER_EXIT_GRACE_SEC)
-
-    def _parse_json_response(self, content: str) -> dict:
-        try:
-            return {"evidence": json.loads(content)}
-        except json.JSONDecodeError:
-            pass
-
-        match = re.search(r"\{[\s\S]*\}", content)
-        if match:
-            try:
-                return {"evidence": json.loads(match.group())}
-            except json.JSONDecodeError:
-                pass
-
-        return {"evidence": {}, "raw": content}

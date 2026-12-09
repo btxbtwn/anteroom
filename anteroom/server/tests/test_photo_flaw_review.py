@@ -70,8 +70,14 @@ def test_every_provider_reads_numbered_photos():
     from pathlib import Path
 
     providers = Path(__file__).parents[1] / "anteroom" / "providers"
+    assert "photo_analysis_content(" in (providers / "base.py").read_text()
     readers = [path.name for path in providers.glob("*.py") if "async def analyze_photos" in path.read_text()]
-    numbered = [name for name in readers if "photo_analysis_content(" in (providers / name).read_text()]
+    numbered = [
+        name
+        for name in readers
+        if "photo_analysis_content(" in (text := (providers / name).read_text())
+        or "photo_analysis_messages(" in text
+    ]
     # The sandbox and the Mac relay hand photos on without building a prompt.
     assert sorted(set(readers) - set(numbered)) == ["sandbox.py"]
     assert "Analyze these product photos:" not in "".join((providers / name).read_text() for name in readers)

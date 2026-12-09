@@ -89,33 +89,6 @@ def remember_direct_categories(db, revision, categories: dict | None) -> None:
         invalidate_revision_matches(rev_id)
 
 
-def apply_preview(found: list[dict], preview: dict | None, marketplace: str) -> list[dict]:
-    """Add the size, category, and parcel refusals Chrome found. A live parcel match wins."""
-    if not isinstance(preview, dict):
-        return found
-    gaps = preview.get("gaps")
-    if not isinstance(gaps, dict):
-        gaps = {}
-    extra = []
-    for item in gaps.get(marketplace) or []:
-        if isinstance(item, dict) and str(item.get("field") or "") and str(item.get("message") or ""):
-            extra.append({
-                "field": str(item["field"]), "message": str(item["message"]), "blocking": bool(item.get("blocking", True)),
-            })
-    if marketplace == "depop" and preview.get("parcels_checked") and not any(
-        item["field"] == "depop_specifics.parcelSize" and "does not offer" in item["message"] for item in extra
-    ):
-        found = [item for item in found if not (item["field"] == "depop_specifics.parcelSize" and "does not offer" in item["message"])]
-    seen = {(item["field"], item["message"]) for item in found}
-    for item in extra:
-        key = (item["field"], item["message"])
-        if key not in seen:
-            found.append(item)
-            seen.add(key)
-    found.sort(key=lambda item: not item["blocking"])
-    return found
-
-
 async def live_preview(listing: dict) -> dict | None:
     """Ask the connected extension. A stand-in connection answers nothing."""
     from anteroom.services.extension_connection import extension_manager

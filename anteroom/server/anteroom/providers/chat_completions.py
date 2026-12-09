@@ -20,7 +20,8 @@ import httpx
 from jsonschema import Draft202012Validator
 
 from anteroom.providers import http_retry
-from anteroom.providers.photo_analysis import PHOTO_ANALYSIS_SYSTEM, PHOTO_EVIDENCE_SCHEMA, photo_analysis_content
+from anteroom.providers.base import has_images as _has_images, iter_sse_json, photo_analysis_messages
+from anteroom.providers.photo_analysis import PHOTO_EVIDENCE_SCHEMA
 from anteroom.providers.xiaomi_mimo import (
     VISION_MAX_SIDE,
     StreamChunk,
@@ -36,16 +37,6 @@ from anteroom.version import app_version
 # OpenRouter shows the calling app on the seller's activity page.
 APP_URL = "https://myanteroom.com"
 APP_TITLE = "Anteroom"
-
-
-def _has_images(messages: list[dict]) -> bool:
-    return any(
-        isinstance(part, dict) and part.get("type") == "image_url"
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-    )
-
 
 _VALUE_FIELDS = ("brand", "size", "color", "material", "style", "graphic", "category", "department")
 
@@ -221,13 +212,9 @@ class ChatCompletionsProvider:
         listing_rules: str = "",
         max_side: int | None = VISION_MAX_SIDE,
     ) -> dict:
-        system = PHOTO_ANALYSIS_SYSTEM
-        if notes:
-            system += f"\n\nUser notes: {notes}"
-        if listing_rules:
-            system += f"\n\nAdditional rules:\n{listing_rules}"
-        parts = photo_analysis_content(await encode_images(photo_paths, max_side))
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": parts}]
+        messages = photo_analysis_messages(
+            await encode_images(photo_paths, max_side), notes=notes, listing_rules=listing_rules,
+        )
         try:
             content = await self._complete(messages, self.vision_model)
             return parse_evidence(content)
@@ -377,16 +364,7 @@ class ChatCompletionsProvider:
                     content_chars = 0
                     reasoning_chars = 0
                     finish = ""
-                    async for line in resp.aiter_lines():
-                        data = line[5:].strip() if line.startswith("data:") else line.strip()
-                        if not data or data.startswith(":"):
-                            continue
-                        if data == "[DONE]":
-                            break
-                        try:
-                            payload = json.loads(data)
-                        except json.JSONDecodeError:
-                            continue
+                    async for payload in iter_sse_json(resp):
                         if request_id is None and payload.get("id"):
                             request_id = payload.get("id")
                         call.usage(payload.get("usage"))

@@ -165,27 +165,6 @@ async def read_bounded_body(
     return data
 
 
-async def read_bounded_upload(
-    upload: UploadFile,
-    max_bytes: int,
-    *,
-    too_large_detail: str,
-    chunk_size: int = STREAM_CHUNK_BYTES,
-) -> bytearray:
-    """Read an UploadFile in fixed-size chunks, raising 413 immediately on overflow."""
-    if upload.size is not None and upload.size > max_bytes:
-        raise HTTPException(413, too_large_detail)
-    data = bytearray()
-    while True:
-        chunk = await upload.read(chunk_size)
-        if not chunk:
-            break
-        if len(data) + len(chunk) > max_bytes:
-            raise HTTPException(413, too_large_detail)
-        data.extend(chunk)
-    return data
-
-
 async def stream_upload_to_path(
     upload: UploadFile,
     dest: Path,

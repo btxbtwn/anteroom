@@ -29,7 +29,6 @@ from anteroom.services.chat_attachments import MAX_ATTACHMENTS
 from anteroom.services.hosted_limits import (
     UploadSlots,
     bounded_route_class,
-    read_bounded_upload,
     stream_upload_to_path,
 )
 from anteroom.services.service_context import use
@@ -51,15 +50,6 @@ def test_stream_upload_to_path_rejects_oversized_chunks_without_trusting_size(tm
         asyncio.run(stream_upload_to_path(upload, dest, 1024, too_large_detail="Too large", chunk_size=256))
     assert exc_info.value.status_code == 413
     assert not dest.exists()
-
-
-def test_read_bounded_upload_rejects_oversized_stream_without_trusting_size():
-    upload = UploadFile(file=io.BytesIO(b"y" * 2048), filename="big.jpg")
-    upload.size = None  # type: ignore[misc]
-
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(read_bounded_upload(upload, 1024, too_large_detail="Too large", chunk_size=256))
-    assert exc_info.value.status_code == 413
 
 
 def test_bounded_route_class_enforces_streaming_413_without_content_length():
