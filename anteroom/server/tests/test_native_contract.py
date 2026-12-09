@@ -143,6 +143,59 @@ class NativeContractTest(unittest.TestCase):
         self.assertEqual(updated["etsy_specifics"], listing["etsy_specifics"])
         self.assertFalse(any(issue["field"].startswith("etsy_specifics.") for issue in validation.errors), validation.errors)
 
+    def test_unrelated_edit_does_not_lock_auto_copied_depop_measurements(self):
+        import anteroom.models  # noqa: F401 - register all metadata tables
+        from anteroom.services.listing_editor import save_listing_edit
+
+        listing = ebay_tshirt()
+        listing["price"] = 25
+        listing["description"] = 'Measurements: Pit to pit: 22", Length: 31"'
+        listing["direct_category_ids"]["depop"] = "menswear_tshirts"
+        listing["depop_specifics"] = {"description": listing["description"]}
+        depop_form = {
+            "category_id": "menswear_tshirts",
+            "page_labels": True,
+            "fields": [{"path": "depop_specifics.description", "label": "Description", "required": True}],
+        }
+        listing[contract.KEY]["depop"] = contract.capture(listing, {"depop": depop_form}, ["depop"])["depop"]
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        try:
+            with sessionmaker(bind=engine)() as db:
+                conv = ConversationRepo(db).create(title="Tee")
+                conv.notes = '{"garment":"top","measurements":{"top":{"pitToPit":"22","length":"31"}}}'
+                db.commit()
+                listing_persistence.save_revision(db, conv.id, listing, source="native_schema")
+
+                submitted = copy.deepcopy(listing)
+                submitted["price"] = 30
+                submitted["ebay_specifics"]["Style"] = "Graphic Tee"
+                result = save_listing_edit(conv.id, submitted, db)
+                saved = result["listing"]
+
+                self.assertNotIn("depop_specifics.measurements", saved.get("seller_fields") or [])
+                self.assertEqual(
+                    [(row["id"], row["value"]) for row in saved["depop_specifics"]["measurements"]["values"]],
+                    [("pit_to_pit", "22"), ("length", "31")],
+                )
+                depop_gaps = [gap for gap in contract.gaps(saved, "depop") if gap["field"].startswith("depop_specifics.measurements")]
+                self.assertEqual(depop_gaps, [])
+                validation_issues = result["validation"]["errors"] + result["validation"]["warnings"]
+                self.assertFalse(
+                    any(issue["field"].startswith("depop_specifics.measurements") for issue in validation_issues),
+                    validation_issues,
+                )
+
+                explicit = copy.deepcopy(saved)
+                explicit["depop_specifics"]["measurements"]["values"][0]["value"] = "23"
+                explicit_result = save_listing_edit(conv.id, explicit, db)
+                explicit_saved = explicit_result["listing"]
+                self.assertIn("depop_specifics.measurements", explicit_saved.get("seller_fields") or [])
+                self.assertEqual(explicit_saved["depop_specifics"]["measurements"]["values"][0]["value"], "23")
+        finally:
+            engine.dispose()
+
     def test_marketplace_price_override_belongs_to_the_native_price_row(self):
         listing = {"price": 20, "poshmark_specifics": {"poshmarkPrice": 21}}
         form = {"category_id": "shirts", "fields": [{"path": "price", "label": "Listing Price", "required": True}]}
