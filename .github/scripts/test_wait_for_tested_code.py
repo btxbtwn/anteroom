@@ -2018,5 +2018,377 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
         self.assertIn("name: Webhook relay\n", ci_text)
 
 
+class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = _load_wait_gate()
+        self.repo = "btxbtwn/anteroom"
+        self.prod = "1" * 40
+        self.failed = "2" * 40
+        self.later = "3" * 40
+        self.trees = {
+            self.prod: "a" * 40,
+            self.failed: "b" * 40,
+            self.later: "c" * 40,
+        }
+        self.full_span = [self.failed, self.later]
+
+    def _run_payload(self, *, run_id: int, sha: str, conclusion: str, status: str = "completed", attempt: int = 1, suite_id: int = 900):
+        return {
+            "id": run_id,
+            "run_attempt": attempt,
+            "check_suite_id": suite_id,
+            "head_sha": sha,
+            "head_branch": "main",
+            "event": "push",
+            "path": ".github/workflows/ci.yml",
+            "status": status,
+            "conclusion": conclusion,
+            "repository": {"id": 1183824317, "full_name": self.repo},
+            "head_repository": {"id": 1183824317, "full_name": self.repo},
+            "head_commit": {"id": sha, "tree_id": self.trees[sha]},
+        }
+
+    def _job(
+        self,
+        *,
+        run_id: int,
+        sha: str,
+        name: str,
+        conclusion: str,
+        attempt: int = 1,
+        status: str = "completed",
+        steps: list[dict] | None = None,
+    ):
+        payload = {
+            "id": abs(hash((run_id, attempt, name))) % 10_000_000 + 1,
+            "run_id": run_id,
+            "run_attempt": attempt,
+            "head_sha": sha,
+            "name": name,
+            "status": status,
+            "conclusion": conclusion,
+        }
+        if steps is not None:
+            payload["steps"] = steps
+        return payload
+
+    def _fake_git(self, *args):
+        if args[0] == "rev-parse":
+            target = args[1]
+            if target.endswith("^{tree}"):
+                return self.trees[target[:-7]]
+            return target
+        if args[:3] == ("rev-list", "--first-parent", "--reverse"):
+            return "\n".join(self.full_span)
+        raise AssertionError(f"Unexpected git command: {args}")
+
+    def test_supersedes_when_later_passing_push_ci_passes_every_failed_job(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 4,
+                "jobs": [
+                    self._job(run_id=101, sha=self.failed, name="Changed components", conclusion="success"),
+                    self._job(run_id=101, sha=self.failed, name="Studio browser project (phone-webkit)", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="Studio browser tests (sandbox)", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+            "actions/runs/102/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 4,
+                "jobs": [
+                    self._job(run_id=102, sha=self.later, name="Changed components", conclusion="success"),
+                    self._job(run_id=102, sha=self.later, name="Studio browser project (phone-webkit)", conclusion="success"),
+                    self._job(run_id=102, sha=self.later, name="Studio browser tests (sandbox)", conclusion="success"),
+                    self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
+                ],
+            },
+            "actions/runs/102": later_run,
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.failed,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: routes[path],
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "superseded", detail)
+        self.assertIn("Studio browser project (phone-webkit)", detail)
+        self.assertIn("run 102 attempt 1", detail)
+
+    def test_refuses_when_later_passing_push_ci_skipped_a_failed_job(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 3,
+                "jobs": [
+                    self._job(run_id=101, sha=self.failed, name="Changed components", conclusion="success"),
+                    self._job(run_id=101, sha=self.failed, name="Studio browser project (phone-webkit)", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+            "actions/runs/102/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 3,
+                "jobs": [
+                    self._job(run_id=102, sha=self.later, name="Changed components", conclusion="success"),
+                    self._job(run_id=102, sha=self.later, name="Studio browser project (phone-webkit)", conclusion="skipped"),
+                    self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
+                ],
+            },
+            "actions/runs/102": later_run,
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.failed,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: routes[path],
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("Studio browser project (phone-webkit)", detail)
+
+    def test_refuses_when_changed_components_failed_on_earlier_commit(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(run_id=101, sha=self.failed, name="Changed components", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.failed,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: routes[path],
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("Changed components", detail)
+
+    def test_refuses_when_repo_checks_commit_scoped_gitleaks_step_did_not_pass(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(
+                        run_id=101,
+                        sha=self.failed,
+                        name="Repo checks",
+                        conclusion="failure",
+                        steps=[{"name": "Scan the commits this change adds", "status": "completed", "conclusion": "failure"}],
+                    ),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.failed,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: routes[path],
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("Scan the commits this change adds", detail)
+
+    def test_studio_code_health_contract_step_requires_later_contract_or_full_backend(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
+        failed_jobs_payload = {
+            "total_count": 2,
+            "jobs": [
+                self._job(
+                    run_id=101,
+                    sha=self.failed,
+                    name="Studio code health",
+                    conclusion="failure",
+                    steps=[{"name": "Cross-component backend contract tests", "status": "completed", "conclusion": "failure"}],
+                ),
+                self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+            ],
+        }
+        # Later run skipped the conditional contract step and did not run full backend: must refuse.
+        routes_skipped = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": failed_jobs_payload,
+            "actions/runs/102/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(
+                        run_id=102,
+                        sha=self.later,
+                        name="Studio code health",
+                        conclusion="success",
+                        steps=[{"name": "Cross-component backend contract tests", "status": "completed", "conclusion": "skipped"}],
+                    ),
+                    self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
+                ],
+            },
+            "actions/runs/102": later_run,
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes_skipped[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("Cross-component backend contract tests", detail)
+
+        # Later run passed both backend shards: supersedes cleanly.
+        routes_backend = dict(routes_skipped)
+        routes_backend["actions/runs/102/attempts/1/jobs?per_page=100&page=1"] = {
+            "total_count": 4,
+            "jobs": [
+                self._job(run_id=102, sha=self.later, name="Studio code health", conclusion="success", steps=[]),
+                self._job(run_id=102, sha=self.later, name="Studio backend (1/2)", conclusion="success"),
+                self._job(run_id=102, sha=self.later, name="Studio backend (2/2)", conclusion="success"),
+                self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
+            ],
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes_backend[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "superseded", detail)
+
+    def test_returns_waiting_and_defers_when_later_push_ci_is_still_running(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="", status="in_progress", suite_id=902)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(run_id=101, sha=self.failed, name="Studio browser project (phone-webkit)", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "waiting")
+        self.assertIn("still running", detail)
+
+        # In main() with --defer-pending, this defers cleanly instead of failing.
+        def ci(repo, sha):
+            return ("completed", "failure") if sha == self.failed else ("in_progress", "")
+
+        with (
+            patch.object(self.gate, "_write_github_output") as output,
+            patch.object(self.gate, "git", side_effect=self._fake_git),
+            patch.object(self.gate, "production_commit", return_value=self.prod),
+            patch.object(self.gate, "commits_to_check", return_value=(self.full_span, "span")),
+            patch.object(self.gate, "ci_state", side_effect=ci),
+            patch.object(self.gate, "verify_later_ci_supersedes_failure", return_value=("waiting", "later CI running")),
+            patch.object(sys, "argv", ["gate", "--repo", self.repo, "--head", self.later, "--defer-pending"]),
+        ):
+            self.assertEqual(self.gate.main(), 0)
+            output.assert_called_once_with("deferred", "true")
+
+    def test_refuses_when_no_later_commit_exists(self):
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.later,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: (_ for _ in ()).throw(AssertionError(f"Unexpected fetch {path}")),
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed")
+        self.assertIn("No later commit", detail)
+
+    def test_refuses_when_later_run_changed_attempt_during_toctou_reread(self):
+        failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", attempt=1, suite_id=902)
+        later_run_reread = self._run_payload(run_id=102, sha=self.later, conclusion="in_progress", status="in_progress", attempt=2, suite_id=902)
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [failed_run]},
+            f"actions/workflows/ci.yml/runs?head_sha={self.later}&event=push&per_page=1": {"workflow_runs": [later_run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(run_id=101, sha=self.failed, name="Studio browser project (phone-webkit)", conclusion="failure"),
+                    self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure"),
+                ],
+            },
+            "actions/runs/102/attempts/1/jobs?per_page=100&page=1": {
+                "total_count": 2,
+                "jobs": [
+                    self._job(run_id=102, sha=self.later, name="Studio browser project (phone-webkit)", conclusion="success"),
+                    self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
+                ],
+            },
+            "actions/runs/102": later_run_reread,
+        }
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo,
+            self.failed,
+            self.full_span,
+            self.prod,
+            self.later,
+            fetch=lambda path: routes[path],
+            git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "waiting")
+        self.assertIn("Studio browser project (phone-webkit)", detail)
+
+    def test_main_accepts_superseded_failure_and_revalidates_before_exit(self):
+        calls = []
+
+        def fake_supersede(repo, sha, all_checked, production, head_sha, cache=None):
+            calls.append(sha)
+            return "superseded", "failed jobs passed on later push CI"
+
+        def ci(repo, sha):
+            return ("completed", "failure") if sha == self.failed else ("completed", "success")
+
+        with (
+            patch.object(self.gate, "_write_github_output") as output,
+            patch.object(self.gate, "git", side_effect=self._fake_git),
+            patch.object(self.gate, "production_commit", return_value=self.prod),
+            patch.object(self.gate, "commits_to_check", return_value=(self.full_span, "span")),
+            patch.object(self.gate, "ci_state", side_effect=ci),
+            patch.object(self.gate, "verify_later_ci_supersedes_failure", side_effect=fake_supersede),
+            patch.object(sys, "argv", ["gate", "--repo", self.repo, "--head", self.later, "--timeout", "60"]),
+        ):
+            self.assertEqual(self.gate.main(), 0)
+            output.assert_called_once_with("recovery_checkpoint", "false")
+        # Checked once in the main loop and once again in final TOCTOU revalidation.
+        self.assertEqual(calls, [self.failed, self.failed])
+
+    def test_deploy_hosted_notify_deduplicates_open_alert_issues(self):
+        text = (SCRIPTS_DIR.parent / "workflows" / "deploy-hosted.yml").read_text(encoding="utf-8")
+        notify = text[text.index("\n  notify:\n"):]
+        self.assertIn("gh issue list --repo \"$GITHUB_REPOSITORY\" --state open", notify)
+        self.assertIn("gh issue comment \"$existing\" --repo \"$GITHUB_REPOSITORY\"", notify)
+        self.assertIn("gh issue create --repo \"$GITHUB_REPOSITORY\"", notify)
+
+
 if __name__ == "__main__":
     unittest.main()

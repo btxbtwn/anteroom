@@ -456,4 +456,15 @@ jobs:
 
           Check seller impact and follow the [release and rollback runbook]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/deploy/fly/README.md#hosted-release-owner).
           EOF
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "Hosted deploy failed (run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT)" --body-file "$RUNNER_TEMP/alert.md"
+          dedup_marker="Candidate: ${CANDIDATE:-not selected}."
+          if [ -z "$CANDIDATE" ]; then
+            dedup_marker="Trigger: $TRIGGER."
+          fi
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 50 --json number,title,body \
+            | jq -r --arg marker "$dedup_marker" \
+            '[.[] | select((.title | startswith("Hosted deploy failed")) and ((.body // "") | contains($marker)))][0].number // empty') || existing=""
+          if [ -n "$existing" ] && gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert.md"; then
+            echo "Appended failed deploy alert to existing issue #$existing."
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Hosted deploy failed (run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT)" --body-file "$RUNNER_TEMP/alert.md"
+          fi

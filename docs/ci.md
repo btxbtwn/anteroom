@@ -225,7 +225,11 @@ another change; the checks on `main` verify the merged result. Pushes to
 `main` never cancel each other's CI, and the hosted deploy ships only once CI
 passed on every merge since the commit production runs
 (`.github/scripts/wait-for-tested-code.py`), so a broken combination stops
-before production even when a later merge's narrower checks pass. The
+before production even when a later merge's narrower checks pass. When a later
+merge in the same `production..HEAD` span runs and passes (not skips) every job
+that failed on an earlier commit's push CI, the gate treats that earlier
+failure as superseded and re-verifies the later passing run before authorizing
+the deploy. The
 automatic branch-update workflow stays disabled.
 
 `Deploy hosted` starts for a passed CI run of a push to this repository's

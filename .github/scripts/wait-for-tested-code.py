@@ -1257,6 +1257,287 @@ def verify_push_coverage(
     return "missing", last_reason
 
 
+SOURCE_CONTRACT_STEP = "Cross-component backend contract tests"
+SOURCE_CONTRACT_TOKEN = f"Studio code health / {SOURCE_CONTRACT_STEP}"
+COMMIT_SCOPED_GITLEAKS_STEP = "Scan the commits this change adds"
+
+
+def _step_conclusion(job: dict, step_name: str) -> str | None:
+    """Return the conclusion of a named completed step in a GitHub job payload, or None if absent/incomplete."""
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None
+    for step in steps:
+        if isinstance(step, dict) and step.get("name") == step_name:
+            if step.get("status") != "completed":
+                return "incomplete"
+            conclusion = step.get("conclusion")
+            return conclusion if isinstance(conclusion, str) else "unknown"
+    return None
+
+
+def _inspect_failed_push_jobs(
+    repo: str,
+    sha: str,
+    *,
+    fetch,
+    run_git,
+) -> tuple[int, int, set[str]]:
+    """Return ``(run_id, attempt, failed_job_names)`` for a completed failed push CI run."""
+    sha_tree = verification_evidence.require_sha(run_git("rev-parse", f"{sha}^{{tree}}"))
+    runs_payload = fetch(f"actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=1")
+    if not isinstance(runs_payload, dict) or not isinstance(runs_payload.get("workflow_runs"), list):
+        raise ValueError(f"Invalid workflow_runs response for failed commit {sha[:8]}.")
+    runs = runs_payload["workflow_runs"]
+    if not runs:
+        raise ValueError(f"No push CI run found for failed commit {sha[:8]}.")
+    run_id, attempt, _, run_status, run_conclusion = _validate_push_run(
+        runs[0], repo=repo, tip=sha, expected_tree=sha_tree
+    )
+    if run_status != "completed" or run_conclusion != "failure":
+        raise ValueError(
+            f"Push CI on {sha[:8]} is status={run_status!r}, conclusion={run_conclusion!r}; expected completed/failure."
+        )
+    jobs = verification_evidence.all_jobs(fetch, str(run_id), str(attempt))
+    if not jobs:
+        raise ValueError(f"Push CI run {run_id} attempt {attempt} on {sha[:8]} reported no jobs.")
+    seen_names: set[str] = set()
+    failed_jobs: set[str] = set()
+    jobs_by_name: dict[str, dict] = {}
+    for job in jobs:
+        if (
+            not isinstance(job, dict)
+            or job.get("run_id") != run_id
+            or job.get("run_attempt") != attempt
+            or job.get("head_sha") != sha
+        ):
+            raise ValueError(f"CI job provenance mismatch for failed run {run_id} on {sha[:8]}.")
+        name = job.get("name")
+        if not isinstance(name, str) or not name or name in seen_names:
+            raise ValueError(f"CI job inventory for {sha[:8]} has a missing or duplicate job name.")
+        seen_names.add(name)
+        jobs_by_name[name] = job
+        status = job.get("status")
+        conclusion = job.get("conclusion")
+        if status != "completed" or conclusion not in ("success", "skipped"):
+            failed_jobs.add(name)
+    if not failed_jobs:
+        raise ValueError(f"Push CI run {run_id} on {sha[:8]} failed without any non-passing job.")
+    if "Changed components" in failed_jobs:
+        raise ValueError(
+            f"Changed components failed on {sha[:8]}, so required check groups cannot be determined."
+        )
+    if "Changelog" in failed_jobs:
+        raise ValueError(f"Changelog check failed on {sha[:8]} and is commit-scoped.")
+    if "Repo checks" in failed_jobs:
+        gitleaks_conclusion = _step_conclusion(jobs_by_name["Repo checks"], COMMIT_SCOPED_GITLEAKS_STEP)
+        if gitleaks_conclusion != "success":
+            raise ValueError(
+                f"Repo checks commit-scoped secret scan ({COMMIT_SCOPED_GITLEAKS_STEP!r}) did not pass on {sha[:8]}."
+            )
+    if "Studio code health" in failed_jobs:
+        contract_conclusion = _step_conclusion(jobs_by_name["Studio code health"], SOURCE_CONTRACT_STEP)
+        if contract_conclusion not in ("success", "skipped"):
+            failed_jobs.add(SOURCE_CONTRACT_TOKEN)
+    return run_id, attempt, failed_jobs
+
+
+def _inspect_passed_push_jobs(
+    repo: str,
+    later_sha: str,
+    *,
+    fetch,
+    run_git,
+) -> dict:
+    """Return verified passing job names for a later commit's push CI run."""
+    try:
+        later_tree = verification_evidence.require_sha(run_git("rev-parse", f"{later_sha}^{{tree}}"))
+        runs_payload = fetch(f"actions/workflows/ci.yml/runs?head_sha={later_sha}&event=push&per_page=1")
+        if not isinstance(runs_payload, dict) or not isinstance(runs_payload.get("workflow_runs"), list):
+            raise ValueError(f"Invalid workflow_runs response for {later_sha[:8]}.")
+        runs = runs_payload["workflow_runs"]
+        if not runs:
+            return {"status": "none"}
+        run_id, attempt, check_suite_id, run_status, run_conclusion = _validate_push_run(
+            runs[0], repo=repo, tip=later_sha, expected_tree=later_tree
+        )
+        if run_status != "completed":
+            return {"status": "waiting"}
+        if run_conclusion != "success":
+            return {"status": "not_passed"}
+        jobs = verification_evidence.all_jobs(fetch, str(run_id), str(attempt))
+        if not jobs:
+            raise ValueError(f"Push CI run {run_id} attempt {attempt} on {later_sha[:8]} reported no jobs.")
+        seen_names: set[str] = set()
+        succeeded: set[str] = set()
+        jobs_by_name: dict[str, dict] = {}
+        for job in jobs:
+            if (
+                not isinstance(job, dict)
+                or job.get("run_id") != run_id
+                or job.get("run_attempt") != attempt
+                or job.get("head_sha") != later_sha
+            ):
+                raise ValueError(f"CI job provenance mismatch for passing run {run_id} on {later_sha[:8]}.")
+            name = job.get("name")
+            if not isinstance(name, str) or not name or name in seen_names:
+                raise ValueError(f"CI job inventory for {later_sha[:8]} has a missing or duplicate job name.")
+            seen_names.add(name)
+            jobs_by_name[name] = job
+            status = job.get("status")
+            conclusion = job.get("conclusion")
+            if status != "completed" or conclusion not in ("success", "skipped"):
+                raise ValueError(
+                    f"CI job {name!r} on {later_sha[:8]} did not succeed or cleanly skip "
+                    f"(status={status!r}, conclusion={conclusion!r})."
+                )
+            if conclusion == "success":
+                succeeded.add(name)
+        if "CI" not in succeeded:
+            raise ValueError(f"Push CI run {run_id} on {later_sha[:8]} did not report a passing 'CI' job.")
+        if (
+            ("Studio code health" in succeeded
+             and _step_conclusion(jobs_by_name["Studio code health"], SOURCE_CONTRACT_STEP) == "success")
+            or {"Studio backend (1/2)", "Studio backend (2/2)"} <= succeeded
+        ):
+            succeeded.add(SOURCE_CONTRACT_TOKEN)
+        # TOCTOU re-read: ensure the passing run was not rerun or altered while reading its jobs.
+        latest_run = fetch(f"actions/runs/{run_id}")
+        _, latest_attempt, _, latest_status, latest_conclusion = _validate_push_run(
+            latest_run,
+            repo=repo,
+            tip=later_sha,
+            expected_tree=later_tree,
+            expected_run_id=run_id,
+            expected_check_suite_id=check_suite_id,
+        )
+        if latest_attempt != attempt or latest_status != "completed" or latest_conclusion != "success":
+            return {"status": "waiting"}
+        return {"status": "passed", "run_id": run_id, "attempt": attempt, "succeeded": succeeded}
+    except (
+        EvidenceReadError,
+        KeyError,
+        ValueError,
+        TypeError,
+        RuntimeError,
+        OSError,
+        subprocess.SubprocessError,
+        json.JSONDecodeError,
+    ) as error:
+        return {"status": "invalid", "reason": str(error)}
+
+
+def verify_later_ci_supersedes_failure(
+    repo: str,
+    sha: str,
+    all_checked: list[str],
+    production: str | None,
+    head_sha: str,
+    *,
+    fetch=None,
+    git_fn=None,
+    cache: dict[str, dict] | None = None,
+) -> tuple[str, str]:
+    """Fail-closed check whether every failed job on ``sha`` ran and passed on later push CI in ``production..HEAD``.
+
+    Returns ``(state, detail)`` where ``state`` is one of:
+    - ``"superseded"``: every non-passing job on ``sha`` (including conditional contract tests) ran and passed
+      on later verified passing push CI in ``all_checked``.
+    - ``"waiting"``: some failed jobs are not yet covered, and at least one later commit's push CI is still running.
+    - ``"failed"``: cannot be superseded (caller must fail closed).
+    """
+    if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+        return "failed", f"Invalid repository {repo!r}."
+    if sha not in all_checked:
+        return "failed", f"Commit {sha[:8]} is not in the deploy span."
+    later_commits = all_checked[all_checked.index(sha) + 1 :]
+    if not later_commits:
+        return "failed", f"No later commit after {sha[:8]} in the deploy span."
+    try:
+        verification_evidence.require_sha(sha)
+        verification_evidence.require_sha(head_sha)
+        if production is not None:
+            verification_evidence.require_sha(production)
+    except ValueError as error:
+        return "failed", str(error)
+
+    run_git = git_fn or _read_git
+    try:
+        if production is not None:
+            full_span = run_git("rev-list", "--first-parent", "--reverse", f"{production}..{head_sha}").splitlines()
+            if not full_span or full_span[-1] != head_sha or sha not in full_span:
+                return "failed", f"Commit {sha[:8]} is not on first-parent history {production[:8]}..{head_sha[:8]}."
+            sha_idx = full_span.index(sha)
+            later_set = set(full_span[sha_idx + 1 :])
+            if any(later_sha not in later_set for later_sha in later_commits):
+                return "failed", f"Later commits after {sha[:8]} are not on first-parent history."
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        return "failed", f"Could not inspect local deploy span: {error}"
+
+    def default_fetch(path: str):
+        limit = MAX_COMPARE_BYTES if path.startswith("compare/") else recovery_evidence.MAX_ARCHIVE
+        try:
+            raw = recovery_evidence.read_command(
+                ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"], limit=limit
+            )
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise EvidenceReadError("Could not read push CI evidence.") from error
+        return _parse_strict_json(raw)
+
+    api_fetch = fetch or default_fetch
+    try:
+        failed_run_id, failed_attempt, failed_jobs = _inspect_failed_push_jobs(
+            repo, sha, fetch=api_fetch, run_git=run_git
+        )
+    except (
+        EvidenceReadError,
+        KeyError,
+        ValueError,
+        TypeError,
+        RuntimeError,
+        OSError,
+        subprocess.SubprocessError,
+        json.JSONDecodeError,
+    ) as error:
+        return "failed", f"Could not verify failed jobs on {sha[:8]}: {error}"
+
+    passed_cache = {} if cache is None else cache
+    covered_jobs: set[str] = set()
+    sources: list[str] = []
+    waiting_shas: list[str] = []
+    for later_sha in later_commits:
+        if later_sha not in passed_cache:
+            passed_cache[later_sha] = _inspect_passed_push_jobs(
+                repo, later_sha, fetch=api_fetch, run_git=run_git
+            )
+        entry = passed_cache[later_sha]
+        if entry.get("status") == "waiting":
+            waiting_shas.append(later_sha[:8])
+            continue
+        if entry.get("status") != "passed":
+            continue
+        newly_covered = (failed_jobs - covered_jobs) & entry["succeeded"]
+        if newly_covered:
+            covered_jobs |= newly_covered
+            sources.append(f"{later_sha[:8]} (run {entry['run_id']} attempt {entry['attempt']})")
+        if failed_jobs <= covered_jobs:
+            break
+
+    missing = sorted(failed_jobs - covered_jobs)
+    if missing:
+        if waiting_shas:
+            return (
+                "waiting",
+                f"later push CI ({', '.join(waiting_shas)}) still running; awaiting: {', '.join(missing)}",
+            )
+        return "failed", f"Later passing push CI did not run and pass: {', '.join(missing)}"
+    return (
+        "superseded",
+        f"failed jobs ({', '.join(sorted(failed_jobs))}) on run {failed_run_id} attempt {failed_attempt} "
+        f"passed on later push CI: {', '.join(sources)}",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
@@ -1346,10 +1627,12 @@ def main() -> int:
     deadline = time.monotonic() + args.timeout
     missing_since: dict[str, float] = {}
     superseded_historical: list[str] = []
+    superseded_by_later_ci: set[str] = set()
     covered_commits: set[str] = set()
     while True:
         waiting = []
         coverage_cache: dict[str, dict] = {}
+        supersede_cache: dict[str, dict] = {}
         for sha in pending:
             status, conclusion = ci_state(args.repo, sha)
             if status == "completed":
@@ -1374,6 +1657,22 @@ def main() -> int:
                         "once every other commit in the deploy span passes CI."
                     )
                     continue
+                if conclusion == "failure":
+                    sup_state, sup_detail = verify_later_ci_supersedes_failure(
+                        args.repo,
+                        sha,
+                        all_checked,
+                        production,
+                        head_sha,
+                        cache=supersede_cache,
+                    )
+                    if sup_state == "superseded":
+                        superseded_by_later_ci.add(sha)
+                        print(f"CI on {sha[:8]} finished as 'failure', superseded by later passing push CI ({sup_detail}).")
+                        continue
+                    if sup_state == "waiting":
+                        waiting.append((sha, f"waiting ({sup_detail})"))
+                        continue
                 detail = f" Recovery checkpoint ineligible: {reason}" if sha in HISTORICAL_RECOVERY_FAILURES and reason else ""
                 print(
                     f"::error::CI on {sha[:8]} finished as '{conclusion}', and this deploy ships its code. "
@@ -1431,6 +1730,19 @@ def main() -> int:
                     return 1
                 if state != "covered":
                     waiting.append((covered_sha, f"awaiting fresh coverage ({detail})"))
+        if not waiting and superseded_by_later_ci:
+            final_supersede_cache: dict[str, dict] = {}
+            for superseded_sha in all_checked:
+                if superseded_sha not in superseded_by_later_ci:
+                    continue
+                sup_state, detail = verify_later_ci_supersedes_failure(
+                    args.repo, superseded_sha, all_checked, production, head_sha, cache=final_supersede_cache
+                )
+                if sup_state == "failed":
+                    print(f"::error::Final superseding CI verification failed for {superseded_sha[:8]}: {detail}")
+                    return 1
+                if sup_state != "superseded":
+                    waiting.append((superseded_sha, f"awaiting fresh superseding CI ({detail})"))
         if not waiting:
             if not superseded_historical:
                 _write_github_output("recovery_checkpoint", "false")
@@ -1479,7 +1791,11 @@ def main() -> int:
             return 0
         # Recheck accepted coverage on every poll, including the final poll.
         # Each fresh evaluation verifies the current covering run and attempt.
-        pending = [sha for sha in all_checked if sha in covered_commits or any(sha == item[0] for item in waiting)]
+        pending = [
+            sha
+            for sha in all_checked
+            if sha in covered_commits or sha in superseded_by_later_ci or any(sha == item[0] for item in waiting)
+        ]
         if time.monotonic() > deadline:
             print(f"::error::CI on {', '.join(s[:8] for s in pending)} did not finish within {args.timeout // 60} minutes.")
             return 1

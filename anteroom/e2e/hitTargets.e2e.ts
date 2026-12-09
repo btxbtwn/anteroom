@@ -24,8 +24,17 @@ async function openGeneralSettings(page: Page, phone: boolean) {
 }
 
 async function checkVisibleButtonHitTargets(page: Page, rootSelector = "body") {
-  await page.waitForFunction(() => document.getAnimations()
-    .every(animation => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
+  await page.waitForFunction((selector) => {
+    const settledAnimations = document.getAnimations()
+      .every(animation => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity);
+    if (!settledAnimations) return false;
+    if (selector === "body") return true;
+    const root = document.querySelector(selector);
+    if (!root) return false;
+    const rect = root.getBoundingClientRect();
+    // On WebKit, drawer slide-in transitions can settle a frame after getAnimations() clears.
+    return rect.width > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1;
+  }, rootSelector);
   return page.evaluate((selector) => {
     const root = document.querySelector(selector);
     if (!root) {
