@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1478 — 2026-12-09
+
+- Editing an unrelated field on a listing no longer locks auto-copied Depop measurements or triggers a false Depop measurements validation warning.
+
 ## 0.1.1477 — 2026-12-09
 
 - Keep the listing chat system prompt stable across multi-step field edits and enable OpenRouter Anthropic prompt caching so hosted edits reuse cached context faster.

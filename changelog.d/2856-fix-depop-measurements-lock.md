@@ -1,1 +1,0 @@
-- Editing an unrelated field on a listing no longer locks auto-copied Depop measurements or triggers a false Depop measurements validation warning.
