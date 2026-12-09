@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1477 — 2026-12-09
+
+- Keep the listing chat system prompt stable across multi-step field edits and enable OpenRouter Anthropic prompt caching so hosted edits reuse cached context faster.
+- Use minimal reasoning effort on quick mechanical calls (such as category selection and JSON repairs) when a higher reasoning effort is configured, and raise MiMo photo analysis output budget to 8,192 tokens.
+
 ## 0.1.1476 — 2026-12-09
 
 - Flag missing or blank Poshmark sizes (`inventoryRows`) during draft validation and in `get_marketplace_form` instead of silently passing them.

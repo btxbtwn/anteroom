@@ -1,2 +1,0 @@
-- Keep the listing chat system prompt stable across multi-step field edits and enable OpenRouter Anthropic prompt caching so hosted edits reuse cached context faster.
-- Use minimal reasoning effort on quick mechanical calls (such as category selection and JSON repairs) when a higher reasoning effort is configured, and raise MiMo photo analysis output budget to 8,192 tokens.
