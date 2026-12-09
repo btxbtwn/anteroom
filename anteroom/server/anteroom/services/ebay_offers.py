@@ -20,7 +20,7 @@ from anteroom.database import SessionLocal, claim_in_worker_session, in_worker_s
 from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferPolicy, EbayOfferRule
 from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
-from anteroom.services import ebay_api
+from anteroom.services import ebay_api, process_handoff
 from anteroom.services.keychain import get_marketplace_accounts
 from anteroom.services.marketplace_accounts import SignInRequired
 
@@ -374,27 +374,52 @@ async def send(attempt_id: str, *, automatic: bool = False, policy_approval: str
         raise OfferConflict("This listing no longer has eligible buyers. Preview again later.")
     live_price = await ebay_api.listing_price(listing_id)
     token = await ebay_api.access_token("ebay")
-    # Refresh after network waits so a sale, pause, or account switch takes effect.
-    # A request dropped while reserving sent nothing: the reservation is released and the rule's timer restored.
-    previous_attempt_at, offer_price = await claim_in_worker_session(
-        _reserve, lambda reserved: in_worker_session(_settle, attempt_id, {
-            "state": "failed", "note": "Stopped before eBay was asked. No offer was sent.", "restore": True,
-        }, reserved[0], None), attempt_id, token, live_price, automatic, policy_approval)
-    try:
-        count = await ebay_api.send_offer(listing_id, offer_price, token=token)
-    except (ebay_api.EbayError, SignInRequired) as exc:
-        outcome = {"state": "failed", "note": str(exc), "restore": True, "pause_rule": automatic}
-    except asyncio.CancelledError:
-        await asyncio.shield(in_worker_session(_settle, attempt_id, {"state": "unknown", "note": UNKNOWN_NOTE,
-                                                                     "pause_rule": True}, previous_attempt_at, policy_approval))
-        raise
-    except Exception:
-        # Any unexpected exception after reservation is ambiguous. Never retry.
-        outcome = {"state": "unknown", "note": UNKNOWN_NOTE, "pause_rule": True}
-    else:
-        outcome = {"state": "sent", "recipient_count": count,
-                   "note": f"eBay confirmed offers sent to {count} interested {'buyer' if count == 1 else 'buyers'}."}
-    return await asyncio.shield(in_worker_session(_settle, attempt_id, outcome, previous_attempt_at, policy_approval))
+    with process_handoff.marketplace_work():
+        # Refresh after network waits so a sale, pause, or account switch takes effect.
+        # A request dropped while reserving sent nothing: the reservation is released and the rule's timer restored.
+        previous_attempt_at, offer_price = await claim_in_worker_session(
+            _reserve, lambda reserved: in_worker_session(_settle, attempt_id, {
+                "state": "failed", "note": "Stopped before eBay was asked. No offer was sent.", "restore": True,
+            }, reserved[0], None), attempt_id, token, live_price, automatic, policy_approval)
+        try:
+            count = await ebay_api.send_offer(listing_id, offer_price, token=token)
+        except SignInRequired as exc:
+            outcome = {
+                "state": "failed",
+                "note": str(exc),
+                "restore": True,
+                "pause_rule": automatic,
+                "pause_policy": bool(policy_approval),
+            }
+        except ebay_api.EbayError as exc:
+            rate_limited = exc.retry_after_s is not None or "limiting requests" in str(exc).lower()
+            outcome = {
+                "state": "failed",
+                "note": str(exc),
+                # Keep the 24h cooldown on automatic per-listing rejections (including HTTP 409)
+                # so one rejected listing is not retried every 15 minutes and does not pause the whole policy.
+                "restore": (not automatic) or rate_limited,
+                "pause_rule": automatic and not policy_approval and not rate_limited,
+                "pause_policy": False,
+            }
+        except asyncio.CancelledError:
+            await asyncio.shield(in_worker_session(_settle, attempt_id, {
+                "state": "unknown", "note": UNKNOWN_NOTE,
+                "pause_rule": True, "pause_policy": bool(policy_approval),
+            }, previous_attempt_at, policy_approval))
+            raise
+        except Exception:
+            # Any unexpected exception after reservation is ambiguous. Never retry.
+            outcome = {
+                "state": "unknown",
+                "note": UNKNOWN_NOTE,
+                "pause_rule": True,
+                "pause_policy": bool(policy_approval),
+            }
+        else:
+            outcome = {"state": "sent", "recipient_count": count,
+                       "note": f"eBay confirmed offers sent to {count} interested {'buyer' if count == 1 else 'buyers'}."}
+        return await asyncio.shield(in_worker_session(_settle, attempt_id, outcome, previous_attempt_at, policy_approval))
 
 
 def _preview_listing(db: Session, attempt_id: str) -> str:
@@ -480,7 +505,7 @@ def _settle(db: Session, attempt_id: str, outcome: dict, previous_attempt_at: da
         rule.last_attempt_at = previous_attempt_at
     if outcome.get("pause_rule"):
         rule.enabled = False
-    if outcome["state"] != "sent" and policy_approval:
+    if outcome.get("pause_policy") and policy_approval:
         _pause_policy(db, rule.account_id)
     db.commit()
     return attempt_out(attempt, rule)
@@ -540,6 +565,8 @@ def _rule_target(db: Session, rule_id: str, eligible: set[str]) -> tuple[str | N
 
 async def run_automation() -> None:
     """One automatic offer sweep. Each database step uses its own short session."""
+    if process_handoff.draining():
+        return
     checked = now().isoformat() + "Z"
     _checks[_seller()] = (checked, None)
     try:
@@ -553,6 +580,8 @@ async def run_automation() -> None:
             # Discover anew each round so future imports/listings need no manual selection.
             listings = (await in_worker_session(status))["listings"]
             for item in listings:
+                if process_handoff.draining():
+                    break
                 if item["listingId"] not in eligible:
                     continue
                 current = await in_worker_session(_policy, seller)
@@ -572,11 +601,14 @@ async def run_automation() -> None:
                     waterfall_step=step_num,
                 )
                 offer = result["offers"][0]
-                if offer["state"] == "preview":
+                if offer["state"] == "preview" and not process_handoff.draining():
                     try:
-                        await send(offer["id"], automatic=True, policy_approval=approval)
+                        sent = await send(offer["id"], automatic=True, policy_approval=approval)
                     except OfferConflict:
                         pass
+                    else:
+                        if sent.get("state") == "failed" and "limiting requests" in str(sent.get("note") or "").lower():
+                            break
             return
         rule_ids = await in_worker_session(_enabled_rules, seller)
         if not rule_ids:
@@ -586,6 +618,8 @@ async def run_automation() -> None:
         if not eligible:
             return
         for rule_id in rule_ids:
+            if process_handoff.draining():
+                break
             try:
                 target = await in_worker_session(_rule_target, rule_id, eligible)
                 if target is None:
@@ -597,8 +631,10 @@ async def run_automation() -> None:
                     waterfall_step=step_num,
                 )
                 offer = result["offers"][0]
-                if offer["state"] == "preview":
-                    await send(offer["id"], automatic=True)
+                if offer["state"] == "preview" and not process_handoff.draining():
+                    sent = await send(offer["id"], automatic=True)
+                    if sent.get("state") == "failed" and "limiting requests" in str(sent.get("note") or "").lower():
+                        break
             except OfferConflict:
                 continue
     except SignInRequired as exc:

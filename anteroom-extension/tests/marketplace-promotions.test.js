@@ -266,6 +266,11 @@ test('Mercari check reads eligibility and Mercari’s own offer range, in whole 
   assert.deepEqual(reads[1].body.variables, { itemId: ITEM });
   assert.ok(reads.every(r => r.headers['x-csrf-token'] === 'csrf' && r.headers.authorization === 'Bearer token'
     && !('x-socure-device-token' in r.headers)));
+  // Repeated preview checks reuse the cached Mercari session instead of hammering /v1/initialize.
+  assert.equal(check.requests.filter(r => r.key === 'GET www.mercari.com/v1/initialize').length, 1);
+  // Sending an offer still refreshes /v1/initialize to verify the signed-in account before writing.
+  await mercariOffer(check.c, { floor_cents: 3500 });
+  assert.equal(check.requests.filter(r => r.key === 'GET www.mercari.com/v1/initialize').length, 2);
 });
 
 test('Mercari offer preflight declares the required item ID as non-null', async () => {

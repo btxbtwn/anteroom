@@ -2669,6 +2669,128 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             self.assertIsNotNone(fresh.scheduled_publish_at)
             self.assertTrue(fresh.ready_to_list)
 
+    def test_completed_price_drop_relist_advances_held_marketplaces_without_unsent_edits(self):
+        from anteroom.repositories.queries import ConversationRepo, ListingRepo
+        from anteroom.services.pending_edits import marketplace_changes, pending_edits
+        from anteroom.services.unsent_edits import unsent_edits
+
+        with self.Session() as db:
+            conv = ConversationRepo(db).create(title="Nike Sweatpants")
+            conv_id = conv.id
+            base_listing = {
+                "title": "Nike M Swoosh Jogger Sweatpants Black Tapered Fit",
+                "price": 12.0,
+                "depop_specifics": {"colour": ["black"]},
+                "poshmark_specifics": {"category": "Pants"},
+            }
+            rev1 = listing_persistence.save_revision(db, conv_id, base_listing, source="user")
+            rev1_json = dict(rev1.listing_json)
+            now = datetime(2026, 12, 8, 18, 0, tzinfo=UTC)
+            old_listed = datetime(2026, 11, 1, 12, 0)
+            db.add(MarketplaceListing(
+                conversation_id=conv_id, marketplace="depop", listing_id="depop-1",
+                listing_url="https://depop.com/products/1", state="published",
+                revision_id=rev1.id, listed_at=old_listed, listed_price=12.0,
+                created_at=old_listed, updated_at=old_listed,
+            ))
+            db.add(MarketplaceListing(
+                conversation_id=conv_id, marketplace="poshmark", listing_id="5f0000000000000000000081",
+                listing_url="https://poshmark.com/listing/5f0000000000000000000081", state="published",
+                revision_id=rev1.id, listed_at=old_listed, listed_price=12.0,
+                created_at=old_listed, updated_at=old_listed,
+            ))
+            db.add(MarketplaceRelistRule(
+                marketplace="poshmark", enabled=True, min_age_days=14, daily_cap=10,
+                price_adjust_mode="percent", price_adjust_value=10.0, price_floor=5.0,
+            ))
+            db.commit()
+
+        async def fake_delist(_cid: str, _market: str) -> dict:
+            return {"ok": True}
+
+        async def fake_list(_cid: str, _market: str, rev_id: str) -> dict:
+            with self.Session() as s:
+                s.query(MarketplaceListing).filter_by(conversation_id=_cid, marketplace="poshmark").update({
+                    "listing_id": "5f0000000000000000000082",
+                    "listing_url": "https://poshmark.com/listing/5f0000000000000000000082",
+                    "revision_id": rev_id,
+                })
+                s.commit()
+            return {"ok": True, "listing_id": "5f0000000000000000000082", "listing_url": "https://poshmark.com/listing/5f0000000000000000000082"}
+
+        with patch.object(auto_relist, "_executor_refusal", return_value=None):
+            outcomes = asyncio.run(auto_relist.run_auto_relist(
+                now=now, delister=fake_delist, lister=fake_list,
+            ))
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]["status"], "completed")
+
+        with self.Session() as verify:
+            conv_row = verify.get(Conversation, conv_id)
+            assert conv_row is not None
+            current = ListingRepo(verify).get_current(conv_id)
+            assert current is not None
+            current_rev = ListingRepo(verify).get_revision(current.current_revision_id)
+            assert current_rev is not None
+            self.assertEqual(unsent_edits(verify, [conv_row], {conv_id: current.current_revision_id}), set())
+            self.assertEqual(pending_edits(verify, conv_id), [])
+            self.assertEqual(marketplace_changes(rev1_json, current_rev.listing_json, "depop"), [])
+
+            # Minimal listing without an existing poshmark_specifics dict also stays clean in marketplace_changes.
+            minimal = {"title": "Minimal Tee", "price": 12.0}
+            minimal_relisted = auto_relist._general_with_relist_price(minimal, "depop", 10.8, {"poshmark"})
+            self.assertEqual(marketplace_changes(minimal, minimal_relisted, "poshmark"), [])
+
+            # Historical sent prices are compared directly without applying today's pricing rules.
+            sent_rule = {"title": "Coat", "price": 100.0, "ebay_specifics": {"price": 100.0}}
+            updated_rule = {"title": "Coat", "price": 100.0, "ebay_specifics": {"price": 120.0}}
+            self.assertEqual(
+                marketplace_changes(sent_rule, updated_rule, "ebay"),
+                [{"field": "price", "live": 100, "new": 120}],
+            )
+
+    def test_pre_dispatch_busy_delist_is_discarded_not_recorded_as_failed(self):
+        from anteroom.repositories.queries import ConversationRepo, ListingRepo
+        from anteroom.services.marketplace_delist import DelistError
+
+        with self.Session() as db:
+            conv = ConversationRepo(db).create(title="FIFA Graphic Tee")
+            conv_id = conv.id
+            rev = listing_persistence.save_revision(
+                db, conv_id, {"title": "FIFA Graphic Tee", "price": 20.0}, source="user",
+            )
+            now = datetime(2026, 12, 8, 18, 0, tzinfo=UTC)
+            old_listed = datetime(2026, 11, 1, 12, 0)
+            db.add(MarketplaceListing(
+                conversation_id=conv_id, marketplace="mercari", listing_id="m1234567890",
+                listing_url="https://www.mercari.com/us/item/m1234567890/", state="published",
+                revision_id=rev.id, listed_at=old_listed, listed_price=20.0,
+                created_at=old_listed, updated_at=old_listed,
+            ))
+            db.add(MarketplaceRelistRule(
+                marketplace="mercari", enabled=True, min_age_days=14, daily_cap=10,
+                price_adjust_mode="percent", price_adjust_value=10.0, price_floor=5.0,
+            ))
+            db.commit()
+
+        busy_exc = DelistError(409, "Another automation job is queued or running. Wait for it to finish.")
+        delist_mock = AsyncMock(side_effect=busy_exc)
+        with (
+            patch.object(auto_relist, "_executor_refusal", return_value=None),
+            patch("anteroom.services.marketplace_delist.delist", delist_mock),
+        ):
+            outcomes = asyncio.run(auto_relist.run_auto_relist(now=now, scheduled=True))
+
+        delist_mock.assert_awaited_once()
+        self.assertEqual(outcomes, [])
+        with self.Session() as verify:
+            self.assertEqual(verify.query(MarketplaceRelistLog).count(), 0)
+            current = ListingRepo(verify).get_current(conv_id)
+            assert current is not None
+            current_rev = ListingRepo(verify).get_revision(current.current_revision_id)
+            assert current_rev is not None
+            self.assertEqual(current_rev.listing_json.get("price"), 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

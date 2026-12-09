@@ -6,6 +6,26 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1474 — 2026-12-09
+
+- Keep automatic eBay offers enabled when a single listing is rejected (such as an eBay 409 conflict) and finish in-flight eBay offers before a server deploy restarts the worker so they are not left unconfirmed.
+- Reuse the cached Mercari session during automatic offer scans instead of re-initializing on every listing, reducing mid-round Mercari browser checks and sign-out pauses.
+
+## 0.1.1473 — 2026-12-09
+
+- Tell the sold-comps research model its actual search budget (4 sold / 2 active searches) instead of mismatched 8 / 4 estimates so searches finish cleanly without being cut off.
+
+## 0.1.1472 — 2026-12-09
+
+- Keep keyboard focus inside the bulk upload dialog when tabbing past the Labels input while label suggestions are open.
+
+## 0.1.1471 — 2026-12-09
+
+- Prevent Depop publishing failures caused by sleeve styles like "Long sleeve" being filled into Depop's numeric sleeve-length measurement field.
+- Recover Mercari delisting automatically when Mercari evicts a persisted GraphQL query hash (`UpdateItemStatusMutation`).
+- Stop flagging unchanged live marketplaces with false "unsent edits" alerts after Auto-Relist drops the price on another marketplace.
+- Defer Auto-Relist cleanly when another automation job is temporarily using the marketplace slot instead of creating a failed relist alert in Needs Attention.
+
 ## 0.1.1470 — 2026-12-09
 
 - Fixed hosted seller email alerts and test emails failing on Postgres with a temporary cloud data error when checking the daily send budget.

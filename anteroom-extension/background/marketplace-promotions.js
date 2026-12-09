@@ -305,10 +305,13 @@ async function promotionRead(step, read, priceCents) {
 }
 
 // The item, its likers and Mercari's own offer range, all read before anything is sent.
-async function mercariOfferState(requests, id, deadline) {
-  const session = await promotionRead('mercari-account', () => mercariCurrentSession(deadline, true));
+// Preview scans reuse the cached Mercari session so a 60-listing check does not hammer
+// /v1/initialize (mercariRequest still refreshes on signed_out); writes verify fresh.
+async function mercariOfferState(requests, id, deadline, { freshSession = true } = {}) {
+  await promotionRead('mercari-account', () => mercariCurrentSession(deadline, freshSession));
   const data = await promotionRead('mercari-item', () => mercariRequest({ operationName: 'sellFetchItemsDetails', variables: { itemId: id }, query: MERCARI_ITEM_DETAILS_QUERY },
     { deadline, retry: true }));
+  const session = await mercariCurrentSession(deadline);
   const item = data?.item;
   if (String(item?.itemId ?? '') !== id) throw marketplaceError('Mercari did not return this listing.', { code: 'schema_drift' });
   if (String(item.seller?.id) !== String(session.user.userId)) throw marketplaceError('This Mercari listing belongs to another account.');
@@ -333,14 +336,14 @@ async function mercariOfferState(requests, id, deadline) {
 
 async function checkMercariPromotion(payload, deadline) {
   const requests = pendingOfferRequests('mercari');
-  const state = await mercariOfferState(requests, payload.listing_id, deadline);
+  const state = await mercariOfferState(requests, payload.listing_id, deadline, { freshSession: false });
   return offerFacts(state, Number(payload.discount_percent), wholeDollarOffer);
 }
 
 async function offerMercari(payload, deadline) {
   const offer = checkedOffer(payload, true);
   const requests = pendingOfferRequests('mercari');
-  const state = await mercariOfferState(requests, payload.listing_id, deadline);
+  const state = await mercariOfferState(requests, payload.listing_id, deadline, { freshSession: true });
   if (state.price !== Number(payload.price_cents)) throw marketplaceError('The Mercari price changed since your review. Review the offer again.');
   if (!(state.likes > 0)) throw marketplaceError('This Mercari listing has no likers to send an offer to.');
   if (offer < state.lowest || offer > state.highest) {

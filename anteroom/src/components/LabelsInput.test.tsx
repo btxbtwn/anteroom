@@ -179,4 +179,41 @@ describe("LabelsInput", () => {
       root.unmount();
     });
   });
+
+  it("keeps suggestion listbox buttons out of Tab order so blurring does not drop dialog focus", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <LabelsInput
+            id="item-labels-tab"
+            value=""
+            onChange={vi.fn()}
+            history={fakeHistory(["Raghouse Tees", "Bin 4"])}
+          />
+        </QueryClientProvider>,
+      );
+    });
+
+    const input = container.querySelector<HTMLInputElement>("#item-labels-tab")!;
+    await act(async () => {
+      input.focus();
+    });
+
+    const listbox = container.querySelector('[role="listbox"]');
+    expect(listbox).not.toBeNull();
+    const buttons = Array.from(listbox!.querySelectorAll<HTMLButtonElement>("button"));
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    for (const button of buttons) {
+      expect(button.tabIndex).toBe(-1);
+    }
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
