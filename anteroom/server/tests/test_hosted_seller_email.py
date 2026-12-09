@@ -211,3 +211,30 @@ def test_postgres_email_scope_and_sale_wakeup():
         db.execute(text("SELECT set_config('request.jwt.claims', :claims, true)"), {"claims": f'{{"sub":"{other}"}}'})
         assert list(db.scalars(select(SellerEmailPreference.user_id))) == [other]
         assert db.scalar(text("SELECT anteroom_private.seller_email_address()")) is None
+
+
+def test_postgres_reserve_delivery_checks_budget_and_enforces_daily_limit():
+    from sqlalchemy import delete
+
+    from anteroom.database import engine
+    from anteroom.services.hosted_database import SellerDatabaseSession
+    from anteroom.services.seller_email_deliveries import reserve_delivery
+
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Postgres seller_email_budget_used runs on Postgres.")
+
+    other = "22222222-2222-4222-8222-222222222222"
+    try:
+        with SellerDatabaseSession(bind=engine, user_id=OWNER) as db:
+            first = reserve_delivery(db, "test", "pg-budget-1", daily_limit=2)
+            assert first is not None
+        with SellerDatabaseSession(bind=engine, user_id=other) as db:
+            second = reserve_delivery(db, "test", "pg-budget-2", daily_limit=2)
+            assert second is not None
+            # Daily limit is shared across sellers via seller_email_budget_used().
+            assert reserve_delivery(db, "test", "pg-budget-3", daily_limit=2) is None
+    finally:
+        with engine.begin() as conn:
+            conn.execute(delete(SellerEmailDelivery).where(
+                SellerEmailDelivery.dedup_key.in_(("pg-budget-1", "pg-budget-2", "pg-budget-3"))
+            ))

@@ -1620,3 +1620,34 @@ class EtsyNativeFieldFillTest(unittest.IsolatedAsyncioTestCase):
         })
         db.close()
         engine.dispose()
+
+    def test_depop_measurement_inputs_reject_sleeve_style_and_prompt_includes_unit_hint(self):
+        from anteroom.services import native_contract
+
+        row = {
+            "path": "depop_specifics.measurementInputs.sleeve-length",
+            "label": "Sleeve length",
+            "input_type": "text",
+            "selection_only": False,
+            "placeholder": "Inches or cm, e.g. 14 in",
+        }
+        for bad in ("Long sleeve", "Short Sleeve", "0", "-4 in", "abc", True):
+            self.assertIsNotNone(native_contract.value_error(row, bad), f"expected rejection for {bad!r}")
+        for good in ("24", "24.5", '24.5"', "24 in", "61 cm", "24 1/2 in", ""):
+            self.assertIsNone(native_contract.value_error(row, good), f"expected acceptance for {good!r}")
+
+        prompt = native_field_fill.forms_prompt(
+            {"depop": [row]},
+            {"depop": {"category_id": "mens_shirts"}},
+        )
+        self.assertIn("Inches or cm, e.g. 14 in", prompt)
+
+        rejected: dict[str, str] = {}
+        accepted = validated_values(
+            {"fields": {row["path"]: {"value": "Long sleeve", "evidence": "Long sleeve cotton shirt"}}},
+            {row["path"]: row},
+            evidence="Long sleeve cotton shirt",
+            rejected=rejected,
+        )
+        self.assertNotIn(row["path"], accepted)
+        self.assertIn("positive measurement", rejected.get(row["path"], ""))

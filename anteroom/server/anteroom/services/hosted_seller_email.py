@@ -81,7 +81,7 @@ def _clock(moment: datetime) -> datetime:
 def _due_owners(engine: Engine, now: datetime) -> list[str]:
     with engine.connect() as connection:
         return list(connection.scalars(
-            text("SELECT * FROM anteroom_private.due_seller_email_owners(:now)"), {"now": now},
+            text("SELECT * FROM anteroom_private.due_seller_email_owners(:now)"), {"now": _clock(now)},
         ))
 
 
