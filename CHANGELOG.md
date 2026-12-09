@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1483 — 2026-12-09
+
+- Added read-only wholesale sourcing tools (`get_sourcing_profile`, `search_sourcing_lots`, and `get_sourcing_lot`) to Anteroom MCP along with a background PaperCrane Wholesale catalog sync so connected AI agents can rank active wholesale bundles against your sourced (`COG > 0`) store performance.
+
 ## 0.1.1482 — 2026-12-09
 
 - Fixed MCP `edit_listing` silently reverting updates to marketplace fields that were already locked by a previous edit.
