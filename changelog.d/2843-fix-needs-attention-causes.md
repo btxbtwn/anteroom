@@ -1,0 +1,4 @@
+- Prevent Depop publishing failures caused by sleeve styles like "Long sleeve" being filled into Depop's numeric sleeve-length measurement field.
+- Recover Mercari delisting automatically when Mercari evicts a persisted GraphQL query hash (`UpdateItemStatusMutation`).
+- Stop flagging unchanged live marketplaces with false "unsent edits" alerts after Auto-Relist drops the price on another marketplace.
+- Defer Auto-Relist cleanly when another automation job is temporarily using the marketplace slot instead of creating a failed relist alert in Needs Attention.

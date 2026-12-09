@@ -228,6 +228,14 @@ def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict], 
             else:
                 choices = ("; ".join(row.get("options") or [])
                            or f"{row.get('input_type') or 'text'}; max length {row.get('max_length') or 'unspecified'}")
+                if not row.get("options"):
+                    hint = row.get("placeholder") or (
+                        "Inches or cm, e.g. 14 in"
+                        if _path(row).startswith("depop_specifics.measurementInputs.")
+                        else None
+                    )
+                    if hint:
+                        choices += f" ({hint})"
             line = f"- {_path(row)} | {label} | {requirement} | {mode} | {pick} | choices: " + choices
             current = get_path(listing, _path(row))
             if not _empty(current):

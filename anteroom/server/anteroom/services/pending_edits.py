@@ -21,12 +21,15 @@ from anteroom.repositories.queries import ConversationRepo, ListingRepo, Revisio
 from anteroom.services import listing_editor
 from anteroom.services.hosted_listing_contract import MARKETS, ROOTS, without_operational_keys
 from anteroom.services.price_markdown import listing_busy
+from anteroom.services.seller_overrides import CANONICAL_PRICE, get_path, price_number
 from anteroom.services.unsent_edits import normalized_listing_hash, unsent_edits
 
 # Keys whose children are named after a marketplace (``ebay``, ``ebay_path``, ``ebay_suggested``).
 _PER_MARKET_CHILDREN = ("direct_category_ids", "marketplace_photos")
 # The seller's own bookkeeping: never sent, so never behind, and kept when edits are discarded.
 _PRIVATE = ("labels", "cost")
+# Internal lock metadata is never sent to marketplaces either, though discard restores it from the sent revision.
+_IGNORED_DIFF_KEYS = frozenset((*_PRIVATE, "seller_fields"))
 
 
 class PendingEditsError(ValueError):
@@ -37,7 +40,32 @@ def _comparable(listing: dict | None) -> dict[str, Any]:
     raw = listing if isinstance(listing, dict) else {}
     # A dict in gives a dict out; the helper is typed for any JSON value.
     return cast(dict[str, Any], without_operational_keys(
-        {key: value for key, value in raw.items() if key in ROOTS and key not in _PRIVATE}))
+        {key: value for key, value in raw.items() if key in ROOTS and key not in _IGNORED_DIFF_KEYS}))
+
+
+def _comparable_for_marketplace(listing: dict | None, marketplace: str) -> dict[str, Any]:
+    """The fields ``marketplace`` actually displays, with its effective price folded into ``price``."""
+    raw = listing if isinstance(listing, dict) else {}
+    shaped = _comparable(raw)
+    price_path = CANONICAL_PRICE.get(marketplace)
+    if price_path:
+        # Read the revision's own stored price without re-evaluating today's pricing rules
+        # against historical revisions.
+        stored_market_price = price_number(get_path(raw, price_path))
+        bucket_name, _, field_name = price_path.partition(".")
+        bucket = shaped.get(bucket_name)
+        if isinstance(bucket, dict):
+            if field_name in bucket:
+                bucket = dict(bucket)
+                bucket.pop(field_name, None)
+            if bucket:
+                shaped[bucket_name] = bucket
+            else:
+                shaped.pop(bucket_name, None)
+        effective = stored_market_price if stored_market_price is not None else price_number(raw.get("price"))
+        if effective is not None:
+            shaped["price"] = effective
+    return shaped
 
 
 def _changes(live: dict, new: dict, path: tuple[str, ...] = ()) -> list[dict[str, Any]]:
@@ -60,6 +88,13 @@ def _concerns(marketplace: str, field: str) -> bool:
         child = rest.split(".", 1)[0].removesuffix("_path").removesuffix("_suggested")
         return child not in MARKETS or child == marketplace
     return True
+
+
+def marketplace_changes(live: dict | None, new: dict | None, marketplace: str) -> list[dict[str, Any]]:
+    """Fields that actually changed for ``marketplace`` between ``live`` and ``new``."""
+    before = _comparable_for_marketplace(live, marketplace)
+    after = _comparable_for_marketplace(new, marketplace)
+    return [c for c in _changes(before, after) if _concerns(marketplace, c["field"])]
 
 
 def pending_edits(db: Session, conversation_id: str | None = None) -> list[dict[str, Any]]:
@@ -88,7 +123,8 @@ def pending_edits(db: Session, conversation_id: str | None = None) -> list[dict[
         if conv.id not in unsent:
             continue
         rev_id = current[conv.id]
-        now = _comparable(bodies.get(rev_id))
+        raw_now = bodies.get(rev_id)
+        now = _comparable(raw_now)
         behind: list[dict[str, Any]] = []
         for rec in sorted((r for r in records if r.conversation_id == conv.id), key=lambda r: r.marketplace):
             sent = rec.revision_id
@@ -96,7 +132,7 @@ def pending_edits(db: Session, conversation_id: str | None = None) -> list[dict[
                 continue
             changes = None
             if sent and sent in bodies:
-                changes = [c for c in _changes(_comparable(bodies[sent]), now) if _concerns(rec.marketplace, c["field"])]
+                changes = marketplace_changes(bodies[sent], raw_now, rec.marketplace)
                 if not changes:
                     continue
             behind.append({
