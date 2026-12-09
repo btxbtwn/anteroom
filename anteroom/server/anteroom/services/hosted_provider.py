@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, overload
+
+log = logging.getLogger("anteroom.hosted_provider")
 
 DEFAULT_MANAGED_MODEL = 'google/gemini-3.5-flash-lite'
 DEFAULT_MANAGED_REASONING = 'minimal'
@@ -76,6 +79,27 @@ class ProviderUnavailable(RuntimeError):
         super().__init__('The AI provider could not complete the request. Check its connection and try again.')
 
 
+def _log_failure(provider: Any, operation: str, exc: Exception) -> None:
+    """Record sanitized failure metadata without leaking credentials or prompt data."""
+    model = (
+        getattr(provider, "vision_model", "")
+        if operation in {"analyze_photos", "vision_chat"}
+        else getattr(provider, "listing_model", "")
+    )
+    status = getattr(exc, "status", None)
+    if not isinstance(status, int):
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    log.warning(
+        "hosted provider %s failed: provider=%s model=%s error=%s status=%s",
+        operation,
+        getattr(provider, "name", "") or "unknown",
+        model or "unknown",
+        type(exc).__name__,
+        status if isinstance(status, int) else "-",
+    )
+
+
 class HostedProvider:
     # Expose only the shared provider interface, never credentials or clients.
     _operations = frozenset({
@@ -114,7 +138,8 @@ class HostedProvider:
                 try:
                     async for item in operation(*args, **kwargs):
                         yield item
-                except Exception:
+                except Exception as exc:
+                    _log_failure(self._provider, name, exc)
                     raise ProviderUnavailable() from None
             if sig is not None:
                 stream.__signature__ = sig  # type: ignore[attr-defined]
@@ -123,7 +148,8 @@ class HostedProvider:
         async def call(*args, **kwargs):
             try:
                 return await operation(*args, **kwargs)
-            except Exception:
+            except Exception as exc:
+                _log_failure(self._provider, name, exc)
                 raise ProviderUnavailable() from None
         if sig is not None:
             call.__signature__ = sig  # type: ignore[attr-defined]
