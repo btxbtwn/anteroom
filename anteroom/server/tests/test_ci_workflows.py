@@ -350,6 +350,7 @@ def test_deploy_needs_ci_on_every_merge_since_production(
     monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas[head], "--timeout", "0"])
     monkeypatch.setattr(gate, "production_commit", lambda repo: shas[production] if production else None)
     monkeypatch.setattr(gate, "ci_state", lambda repo, sha: by_sha[sha])
+    monkeypatch.setattr(gate, "verify_later_ci_supersedes_failure", lambda *args, **kwargs: ("failed", "not superseded"))
     assert gate.main() == (0 if passes else 1)
     if production is None:
         assert "nearest merge" in capsys.readouterr().out
@@ -382,6 +383,7 @@ def test_a_deploy_ci_started_defers_instead_of_waiting_for_pending_ci(
     monkeypatch.setattr(gate, "production_commit", lambda repo: shas["production"])
     monkeypatch.setattr(gate, "ci_state", lambda repo, sha: {shas[name]: state for name, state in ci.items()}[sha])
     monkeypatch.setattr(gate, "verify_push_coverage", lambda *args, **kwargs: ("unknown", "no push run"))
+    monkeypatch.setattr(gate, "verify_later_ci_supersedes_failure", lambda *args, **kwargs: ("failed", "not superseded"))
 
     def no_polling(seconds):
         raise AssertionError("a deferred deploy must not poll")
