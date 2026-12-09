@@ -52,8 +52,7 @@ def _call_tool(client: TestClient, name: str, arguments: dict | None = None, ext
     return json.loads(content_text), False
 
 
-@pytest.fixture(autouse=True)
-def _clean_mcp_tables():
+def _wipe_mcp_tables():
     from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 
     with SessionLocal() as db:
@@ -75,7 +74,13 @@ def _clean_mcp_tables():
         ):
             db.query(model).delete()
         db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _clean_mcp_tables():
+    _wipe_mcp_tables()
     yield
+    _wipe_mcp_tables()
 
 
 def test_mcp_protocol_handshake_sse_and_errors():
@@ -1946,3 +1951,90 @@ def test_mcp_edit_still_validates_native_form_options_and_unlock_clears_notes_an
                 after = changes["ebay_specifics"].get("after")
                 assert not isinstance(after, dict) or "title" not in after
                 assert isinstance(after, dict) and after.get("style") == "Basic"
+
+
+def test_mcp_edit_updates_already_locked_marketplace_fields():
+    """MCP edit_listing persists updates to fields already locked in seller_fields (#2855)."""
+    from anteroom.repositories.queries import ListingRepo
+    from anteroom.services import native_contract
+
+    client = TestClient(app)
+    created, err = _call_tool(client, "create_draft_listing", {
+        "title": "Vintage Jacket",
+        "price": 60.0,
+        "ebay_specifics": {"style": "Basic"},
+    })
+    assert not err, created
+    conv_id = created["conversation_id"]
+
+    with SessionLocal() as db:
+        repo = ListingRepo(db)
+        cur = repo.get_current(conv_id)
+        rev = repo.get_revision(cur.current_revision_id)
+        with_forms = dict(rev.listing_json)
+        with_forms[native_contract.KEY] = {
+            "ebay": {
+                "marketplace": "ebay",
+                "native": True,
+                "known": True,
+                "fields": [
+                    {"path": "ebay_specifics.description", "type": "text", "required": False},
+                    {
+                        "path": "ebay_specifics.style",
+                        "type": "select",
+                        "selection_only": True,
+                        "required": False,
+                        "options": ["Basic", "Pullover"],
+                    },
+                ],
+            },
+            "mercari": {
+                "marketplace": "mercari",
+                "native": True,
+                "known": True,
+                "fields": [
+                    {
+                        "path": "mercari_specifics.nativeSizeId",
+                        "type": "select",
+                        "selection_only": True,
+                        "required": False,
+                        "options": ["M", "L"],
+                        "option_values": {"M": "size-m", "L": "size-l"},
+                    },
+                ],
+            },
+        }
+        rev.listing_json = with_forms
+        db.commit()
+
+    # First MCP edit sets and locks both marketplace fields.
+    first, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {
+            "ebay_specifics": {"description": "First eBay description"},
+            "mercari_specifics": {"nativeSizeId": "size-m"},
+        },
+    })
+    assert not err, first
+    assert (first["listing"].get("ebay_specifics") or {}).get("description") == "First eBay description"
+    assert (first["listing"].get("mercari_specifics") or {}).get("nativeSizeId") == "size-m"
+    assert "ebay_specifics.description" in (first["listing"].get("seller_fields") or [])
+    assert "mercari_specifics.nativeSizeId" in (first["listing"].get("seller_fields") or [])
+    assert "ebay_specifics.style" in (first["listing"].get("seller_fields") or [])
+
+    # Second MCP edit updates those already-locked fields; new values must persist and stay locked,
+    # while untouched locked fields stay preserved.
+    second, err = _call_tool(client, "edit_listing", {
+        "conversation_id": conv_id,
+        "fields": {
+            "ebay_specifics": {"description": "Second eBay description"},
+            "mercari_specifics": {"nativeSizeId": "size-l"},
+        },
+    })
+    assert not err, second
+    assert (second["listing"].get("ebay_specifics") or {}).get("description") == "Second eBay description"
+    assert (second["listing"].get("mercari_specifics") or {}).get("nativeSizeId") == "size-l"
+    assert (second["listing"].get("ebay_specifics") or {}).get("style") == "Basic"
+    seller_fields = set(second["listing"].get("seller_fields") or [])
+    assert {"ebay_specifics.description", "mercari_specifics.nativeSizeId", "ebay_specifics.style"} <= seller_fields
+

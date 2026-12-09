@@ -247,10 +247,13 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
                 mcp_present_before = {
                     path for path in mcp_seller_fields if get_path(listing_json, path) is not None
                 }
-                # Drop any locks released by the MCP edit from `seed` so constrain_generated
-                # neither copies old locks back nor restores unlocked native values from `before`.
+                # Drop any locks released or changed by the MCP edit from `seed` so constrain_generated
+                # neither copies old locks back nor overwrites the new MCP value with `before`'s value.
                 if before.get(SELLER_FIELDS):
-                    kept_locks = sorted(locked_paths(before) & locked_paths(listing_json))
+                    kept_locks = sorted(
+                        path for path in (locked_paths(before) & locked_paths(listing_json))
+                        if get_path(before, path) == get_path(listing_json, path)
+                    )
                     seed = dict(before)
                     if kept_locks:
                         seed[SELLER_FIELDS] = kept_locks
