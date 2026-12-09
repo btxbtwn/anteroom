@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1467 — 2026-12-09
+
+- Speed up CI and local checks by caching Alembic schema metadata and per-revision template databases, applying non-durable Postgres test settings, scaling backend CI to 4 shards, caching Playwright browsers with 4 internal shards, splitting minimal Python extras, and running independent frontend/code-health checks in parallel.
+
 ## 0.1.1466 — 2026-12-09
 
 - Prevent transient `main` CI flakes from stalling hosted deploys when a later commit's push CI runs and passes the failed checks, harden mobile WebKit hit-target layout checks against drawer transitions, and deduplicate hosted deploy failure alert issues.
