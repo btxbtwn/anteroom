@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1481 — 2026-12-09
+
+- Keep the marketplace draft link when a direct draft save or publish ends unconfirmed, so Check can verify it and clearing the alert won't create a duplicate draft.
+
 ## 0.1.1480 — 2026-12-09
 
 - Stop injecting 8,000 characters of listing copy, pricing, and dropdown rules into the photo-analysis vision call so image readings stay focused on `PHOTO_EVIDENCE_SCHEMA`.

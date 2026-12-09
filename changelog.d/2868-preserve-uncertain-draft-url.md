@@ -1,1 +1,0 @@
-- Keep the marketplace draft link when a direct draft save or publish ends unconfirmed, so Check can verify it and clearing the alert won't create a duplicate draft.
