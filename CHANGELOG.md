@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1472 — 2026-12-09
+
+- Keep keyboard focus inside the bulk upload dialog when tabbing past the Labels input while label suggestions are open.
+
 ## 0.1.1471 — 2026-12-09
 
 - Prevent Depop publishing failures caused by sleeve styles like "Long sleeve" being filled into Depop's numeric sleeve-length measurement field.
