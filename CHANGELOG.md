@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1480 — 2026-12-09
+
+- Stop injecting 8,000 characters of listing copy, pricing, and dropdown rules into the photo-analysis vision call so image readings stay focused on `PHOTO_EVIDENCE_SCHEMA`.
+- Remove all-caps prompt boosters and the unused Extractor/Verifier persona ritual from `skills/list-this/SKILL.md` while preserving all marketplace, evidence, and formula rules.
+
 ## 0.1.1479 — 2026-12-09
 
 - Fixed Mercari waist sizes (e.g. 32–52 in.) being rewritten to smaller waist labels like "25 in." when saving or normalizing drafts.

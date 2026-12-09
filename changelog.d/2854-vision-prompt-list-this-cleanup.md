@@ -1,2 +1,0 @@
-- Stop injecting 8,000 characters of listing copy, pricing, and dropdown rules into the photo-analysis vision call so image readings stay focused on `PHOTO_EVIDENCE_SCHEMA`.
-- Remove all-caps prompt boosters and the unused Extractor/Verifier persona ritual from `skills/list-this/SKILL.md` while preserving all marketplace, evidence, and formula rules.
