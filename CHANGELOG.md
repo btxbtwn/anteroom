@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1471 — 2026-12-09
+
+- Prevent Depop publishing failures caused by sleeve styles like "Long sleeve" being filled into Depop's numeric sleeve-length measurement field.
+- Recover Mercari delisting automatically when Mercari evicts a persisted GraphQL query hash (`UpdateItemStatusMutation`).
+- Stop flagging unchanged live marketplaces with false "unsent edits" alerts after Auto-Relist drops the price on another marketplace.
+- Defer Auto-Relist cleanly when another automation job is temporarily using the marketplace slot instead of creating a failed relist alert in Needs Attention.
+
 ## 0.1.1470 — 2026-12-09
 
 - Fixed hosted seller email alerts and test emails failing on Postgres with a temporary cloud data error when checking the daily send budget.
