@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1476 — 2026-12-09
+
+- Flag missing or blank Poshmark sizes (`inventoryRows`) during draft validation and in `get_marketplace_form` instead of silently passing them.
+
+## 0.1.1475 — 2026-12-09
+
+- Log sanitized server-side error metadata (provider, model, operation, error type, and HTTP status) when a hosted AI provider call fails, without exposing credentials or prompt contents.
+
 ## 0.1.1474 — 2026-12-09
 
 - Keep automatic eBay offers enabled when a single listing is rejected (such as an eBay 409 conflict) and finish in-flight eBay offers before a server deploy restarts the worker so they are not left unconfirmed.

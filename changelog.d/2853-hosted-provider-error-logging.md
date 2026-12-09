@@ -1,1 +1,0 @@
-- Log sanitized server-side error metadata (provider, model, operation, error type, and HTTP status) when a hosted AI provider call fails, without exposing credentials or prompt contents.
