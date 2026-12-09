@@ -145,16 +145,21 @@ async def lifespan(app: FastAPI):
 
     claude_sessions.keep_warm_on_this_loop()
     shared_http.keep_connection_on_this_loop()
-    from anteroom.services import plaid_expenses
+    from anteroom.database import engine as local_engine
+    from anteroom.services import plaid_expenses, sourcing_catalog
     from anteroom.services.plaid_client import PlaidClient
 
     plaid_timer = asyncio.create_task(plaid_expenses.serve()) if not offline and PlaidClient.configured() else None
+    sourcing_timer = asyncio.create_task(sourcing_catalog.serve(local_engine)) if not offline else None
     try:
         yield
     finally:
-        if plaid_timer:
-            plaid_timer.cancel()
-            await asyncio.gather(plaid_timer, return_exceptions=True)
+        for timer in (plaid_timer, sourcing_timer):
+            if timer:
+                timer.cancel()
+        active_timers = [t for t in (plaid_timer, sourcing_timer) if t]
+        if active_timers:
+            await asyncio.gather(*active_timers, return_exceptions=True)
     await offer_service.stop()
     await promotion_automation_service.stop()
     try:

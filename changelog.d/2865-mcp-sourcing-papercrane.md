@@ -1,0 +1,1 @@
+- Added read-only wholesale sourcing tools (`get_sourcing_profile`, `search_sourcing_lots`, and `get_sourcing_lot`) to Anteroom MCP along with a background PaperCrane Wholesale catalog sync so connected AI agents can rank active wholesale bundles against your sourced (`COG > 0`) store performance.

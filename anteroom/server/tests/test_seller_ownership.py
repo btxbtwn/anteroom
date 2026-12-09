@@ -17,7 +17,7 @@ from anteroom.services import backups, schema_migrations
 
 PREVIOUS_REVISION = "3ec056c582ed"
 CURRENT_REVISION = schema_migrations.head_revision()
-SHARED_TABLES = {"category_trees", "category_tree_nodes"}
+SHARED_TABLES = {"category_trees", "category_tree_nodes", "sourcing_lots"}
 # Global operator accounting is not public taxonomy. Its migration denies
 # seller access; test_error_email_budget exercises those Postgres permissions.
 OPERATOR_TABLES = {"error_email_state", "error_email_groups", "error_email_occurrences"}

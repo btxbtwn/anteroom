@@ -50,6 +50,7 @@ from anteroom.services import (
     mcp_organize_tools,
     mcp_photo_tools,
     mcp_reading_tools,
+    mcp_sourcing_tools,
     mcp_tokens,
     native_contract,
 )
@@ -94,6 +95,9 @@ _DESKTOP_SCOPE = (
 _INSTRUCTIONS_BODY = (
     "Covers reselling inventory, analytics, sourcing ROI, Needs Attention triage, "
     "and Anteroom draft editing. "
+    "For wholesale sourcing (e.g. PaperCrane boxes), call get_sourcing_profile first for "
+    "clean COG > 0 store comps, then search_sourcing_lots to rank active drops, and "
+    "get_sourcing_lot to inspect photos/videos before recommending a purchase. "
     "create_draft_listing, edit_listing and the other listing tools change only "
     "Anteroom's own drafts and stage unsent edits in Anteroom; they never reach a marketplace. "
     "Only when the seller has allowed it for this connection, save_marketplace_draft, "
@@ -140,6 +144,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, str]] = {
     **mcp_photo_tools.PERMISSIONS,
     **mcp_reading_tools.PERMISSIONS,
     **mcp_generation_tools.PERMISSIONS,
+    **mcp_sourcing_tools.PERMISSIONS,
 }
 
 MAX_ATTENTION_KEYS = 100
@@ -444,6 +449,7 @@ def tool_definitions() -> list[dict[str, Any]]:
     tools.extend(mcp_photo_tools.TOOLS)
     tools.extend(mcp_reading_tools.TOOLS)
     tools.extend(mcp_generation_tools.TOOLS)
+    tools.extend(mcp_sourcing_tools.TOOLS)
     return [{**tool, "annotations": {**tool["annotations"], "title": tool["title"]}} for tool in tools]
 
 
@@ -709,6 +715,7 @@ def _dispatch_tool(
         **mcp_photo_tools.HANDLERS,
         **mcp_reading_tools.HANDLERS,
         **mcp_generation_tools.HANDLERS,
+        **mcp_sourcing_tools.HANDLERS,
     }
     handler = handlers.get(name)
     if handler is None:
