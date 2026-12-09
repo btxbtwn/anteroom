@@ -499,19 +499,30 @@ def settle_category_suggestions(previous: dict, submitted: dict) -> None:
             after.pop(key)
 
 
-def lock_native_edits(previous: dict, submitted: dict, markets) -> None:
+def lock_native_edits(previous: dict, submitted: dict, markets, *, edited: dict | None = None) -> None:
     """A native form keeps its own copy of each answer, so the seller's edit there stays theirs.
 
     ``reconcile_followed_fields`` unlocks a form copy that matches General
     because it expects to drop that copy. A native form's block is put back
     afterwards, so the copy survives and must keep its lock.
+
+    When ``edited`` is given, only paths the seller actually changed between
+    ``previous`` and ``edited`` (and whose value survived in ``submitted``) are
+    locked — fields auto-populated during preparation (such as Depop
+    measurements copied from Item Details) stay unlocked.
     """
     prefixes = tuple(f"{market}_specifics." for market in markets)
     if not prefixes or not isinstance(submitted, dict):
         return
-    changed = _changed_paths(previous if isinstance(previous, dict) else {}, submitted)
-    locks = locked_paths(submitted) | {path for path in changed if path.startswith(prefixes)
-                                     and get_path(submitted, path) is not None and not is_price_path(path)}
+    source = edited if isinstance(edited, dict) else submitted
+    changed = _changed_paths(previous if isinstance(previous, dict) else {}, source)
+    locks = locked_paths(submitted) | {
+        path for path in changed
+        if path.startswith(prefixes)
+        and get_path(submitted, path) is not None
+        and not is_price_path(path)
+        and (edited is None or _stable(get_path(submitted, path)) == _stable(get_path(source, path)))
+    }
     _write_locks(submitted, locks)
 
 

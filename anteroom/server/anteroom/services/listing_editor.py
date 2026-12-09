@@ -78,6 +78,7 @@ def prepared_listing(
     preserve_smart_pricing_toggle(previous, updated)
     native_blocks = {market: copy.deepcopy(updated.get(f"{market}_specifics") or {})
                      for market in updated.get("_native_forms") or {}}
+    submitted_native = {f"{market}_specifics": copy.deepcopy(block) for market, block in native_blocks.items()}
     prepare_user_listing(previous_for_prepare, updated, notes=notes)
     _drop_locks(updated, unlock)
     general_changes = {fold_key(key) for key, value in listing.items()
@@ -115,7 +116,7 @@ def prepared_listing(
     from anteroom.services.depop_fields import replace_depop_other_size
 
     replace_depop_other_size(updated)
-    lock_native_edits(previous_for_prepare, updated, native_blocks)
+    lock_native_edits(previous_for_prepare, updated, native_blocks, edited=submitted_native)
     _drop_locks(updated, unlock)
     return updated
 
