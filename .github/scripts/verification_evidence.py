@@ -40,14 +40,23 @@ BROWSER_PROJECTS = ('desktop', 'phone', 'phone-webkit')
 BROWSER_OUTCOMES = ('passed', 'failed', 'skipped', 'timedOut')
 WORKFLOW = '.github/workflows/verify-corrected-descendant.yml'
 # Names are the real expanded reusable CI jobs, not merely its aggregate result.
-CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'Studio frontend',
-          'Studio code health', 'Studio browser tests (sandbox)', 'Studio browser tests (hosted)',
-          'Studio browser project (desktop)', 'Studio browser project (phone)',
-          'Studio browser project (phone-webkit)',
-          'Studio browser execution (hosted)',
-          'Studio backend (1/2)', 'Studio backend (2/2)',
-          'Studio backend Postgres (1/2)', 'Studio backend Postgres (2/2)',
-          'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
+BASE_NON_BACKEND_CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'Studio frontend',
+                           'Studio code health', 'Studio browser tests (sandbox)', 'Studio browser tests (hosted)',
+                           'Studio browser project (desktop)', 'Studio browser project (phone)',
+                           'Studio browser project (phone-webkit)',
+                           'Studio browser execution (hosted)',
+                           'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
+BACKEND_SHARD_COUNTS = (4, 4)
+
+
+def backend_checks(sqlite_shards: int = BACKEND_SHARD_COUNTS[0], postgres_shards: int = BACKEND_SHARD_COUNTS[1]) -> set[str]:
+    return (
+        {f'Studio backend ({i}/{sqlite_shards})' for i in range(1, sqlite_shards + 1)}
+        | {f'Studio backend Postgres ({i}/{postgres_shards})' for i in range(1, postgres_shards + 1)}
+    )
+
+
+CHECKS = BASE_NON_BACKEND_CHECKS | backend_checks()
 PROJECT_CHECKS = {f'Studio browser project ({project})' for project in BROWSER_PROJECTS} | {'Studio browser execution (hosted)'}
 THREE_PROJECT_CHECKS = CHECKS
 SINGLE_VM_CHECKS = (THREE_PROJECT_CHECKS - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
@@ -383,20 +392,40 @@ def all_jobs(fetch, run_id: str, attempt: str) -> list[dict]:
     raise ValueError('Job inventory exceeds the bounded page limit.')
 
 
+def backend_shard_counts(ci_blob: str, read_git=git) -> tuple[int, int]:
+    require_sha(ci_blob)
+    if ci_blob == LEGACY_CI_BLOB:
+        return (2, 2)
+    try:
+        text = read_git('cat-file', 'blob', ci_blob)
+    except subprocess.CalledProcessError as error:
+        raise ValueError('Unknown verification workflow identity.') from error
+    sq = re.search(r'^\s+name: Studio backend \(\$\{\{ matrix\.group \}\}/(\d+)\)$', text, re.MULTILINE)
+    pg = re.search(r'^\s+name: Studio backend Postgres \(\$\{\{ matrix\.group \}\}/(\d+)\)$', text, re.MULTILINE)
+    if sq is None or pg is None:
+        return BACKEND_SHARD_COUNTS
+    return (int(sq.group(1)), int(pg.group(1)))
+
+
 def job_contract(ci_blob: str, read_git=git) -> set[str]:
     require_sha(ci_blob)
     if ci_blob == LEGACY_CI_BLOB:
-        return THREE_PROJECT_CHECKS - PROJECT_CHECKS
+        return (BASE_NON_BACKEND_CHECKS - PROJECT_CHECKS) | backend_checks(2, 2)
     try:
         text = read_git('cat-file', 'blob', ci_blob)
     except subprocess.CalledProcessError as error:
         raise ValueError('Unknown verification workflow identity.') from error
     contracts = re.findall(r'^# verification-job-contract: (\S+)$', text, re.MULTILINE)
+    sq_match = re.search(r'^\s+name: Studio backend \(\$\{\{ matrix\.group \}\}/(\d+)\)$', text, re.MULTILINE)
+    pg_match = re.search(r'^\s+name: Studio backend Postgres \(\$\{\{ matrix\.group \}\}/(\d+)\)$', text, re.MULTILINE)
+    sq = int(sq_match.group(1)) if sq_match else BACKEND_SHARD_COUNTS[0]
+    pg = int(pg_match.group(1)) if pg_match else BACKEND_SHARD_COUNTS[1]
+    base = BASE_NON_BACKEND_CHECKS | backend_checks(sq, pg)
     if contracts == ['browser-single-vm-v2']:
-        return SINGLE_VM_CHECKS
+        return (base - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
     if contracts != ['browser-projects-v1']:
         raise ValueError('Unknown verification workflow identity or job contract.')
-    return THREE_PROJECT_CHECKS
+    return base
 
 
 def validate_jobs(jobs: list[dict], ci_blob: str | None = None, read_git=git) -> list[dict]:
@@ -412,13 +441,23 @@ def validate_jobs(jobs: list[dict], ci_blob: str | None = None, read_git=git) ->
     return [{'id': j['id'], 'name': j['name'], 'conclusion': j['conclusion']} for j in checks]
 
 
-def validate_inventory(payloads: list[dict], manifest: dict) -> dict:
-    expected_slots = {(db, group) for db in ('sqlite', 'postgres') for group in (1, 2)}
+def validate_inventory(payloads: list[dict], manifest: dict, *, shard_counts: tuple[int, int] | None = None) -> dict:
     if any(type(p.get('group')) is not int for p in payloads):
         raise ValueError('Shard groups must be integers.')
     slots = [(p['database'], p['group']) for p in payloads]
-    if len(slots) != 4 or set(slots) != expected_slots:
-        raise ValueError('Both shards of each database are required exactly once.')
+    if shard_counts is not None:
+        sqlite_shards, postgres_shards = shard_counts
+    else:
+        sqlite_shards = sum(1 for db, _ in slots if db == 'sqlite')
+        postgres_shards = sum(1 for db, _ in slots if db == 'postgres')
+        if sqlite_shards not in (2, 4) or postgres_shards not in (2, 4) or sqlite_shards != postgres_shards:
+            raise ValueError('All shards of each database are required exactly once.')
+    expected_slots = (
+        {('sqlite', group) for group in range(1, sqlite_shards + 1)}
+        | {('postgres', group) for group in range(1, postgres_shards + 1)}
+    )
+    if len(slots) != len(expected_slots) or set(slots) != expected_slots:
+        raise ValueError('All shards of each database are required exactly once.')
     summary = {}
     for database in ('sqlite', 'postgres'):
         shards = [p for p in payloads if p['database'] == database]
@@ -434,9 +473,16 @@ def validate_inventory(payloads: list[dict], manifest: dict) -> dict:
             selected, passed, skipped = (set(p[k]) for k in ('selected', 'passed', 'skipped'))
             if not selected or passed & skipped or passed | skipped != selected:
                 raise ValueError('Selected tests must have a terminal passing or skipped outcome.')
-        left, right = (set(p['selected']) for p in shards)
         expected = set(shards[0]['expected'])
-        if not expected or expected != set(shards[1]['expected']) or left & right or left | right != expected:
+        if not expected or any(set(p['expected']) != expected for p in shards[1:]):
+            raise ValueError('Shard union must equal independent full collection, without overlap.')
+        union = set()
+        for p in shards:
+            selected = set(p['selected'])
+            if union & selected:
+                raise ValueError('Shard union must equal independent full collection, without overlap.')
+            union |= selected
+        if union != expected:
             raise ValueError('Shard union must equal independent full collection, without overlap.')
         passed = set().union(*(set(p['passed']) for p in shards))
         if manifest.get('schema') == 3:
@@ -611,7 +657,9 @@ def main() -> None:
         validate_run(run, result)
         result['jobs'] = validate_jobs(all_jobs(fetch, result['run_id'], result['attempt']), result['ci_blob'])
         payloads = [json.loads(p.read_text()) for p in sorted(args.inventories.glob('*.json'))]
-        result['backend_inventory'] = validate_inventory(payloads, result)
+        result['backend_inventory'] = validate_inventory(
+            payloads, result, shard_counts=backend_shard_counts(result['ci_blob'])
+        )
         browser_payload = json.loads(args.browser.read_text())
         result['browser_inventory'] = validate_browser_inventory(browser_payload, result)
         result['failure_runs'] = observe_failures(fetch, result['failures'])

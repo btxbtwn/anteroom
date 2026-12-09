@@ -18,6 +18,8 @@ Every path that changes the schema takes a snapshot first.
 from __future__ import annotations
 
 import logging
+import os
+from functools import lru_cache
 from pathlib import Path
 
 from alembic import command
@@ -58,9 +60,36 @@ def alembic_config(url: str | None = None) -> Config:
     return config
 
 
+def _versions_signature(directory: Path) -> tuple[tuple[str, int, int], ...]:
+    versions = directory / "versions"
+    try:
+        entries = []
+        with os.scandir(versions) as it:
+            for entry in it:
+                if entry.name.endswith(".py") and entry.is_file():
+                    stat = entry.stat()
+                    entries.append((entry.name, stat.st_size, stat.st_mtime_ns))
+        entries.sort()
+        return tuple(entries)
+    except OSError:
+        return ()
+
+
+@lru_cache(maxsize=8)
+def _cached_script_directory(location: str, _signature: tuple[tuple[str, int, int], ...]) -> ScriptDirectory:
+    config = Config()
+    config.set_main_option("script_location", location)
+    return ScriptDirectory.from_config(config)
+
+
+def script_directory() -> ScriptDirectory:
+    """Cached Alembic ScriptDirectory, invalidated automatically if versions/*.py changes."""
+    directory = migrations_dir()
+    return _cached_script_directory(str(directory), _versions_signature(directory))
+
+
 def head_revision() -> str:
-    script = ScriptDirectory.from_config(alembic_config())
-    head = script.get_current_head()
+    head = script_directory().get_current_head()
     if head is None:
         raise SchemaError(f"No migrations found in {migrations_dir()}")
     return head
@@ -77,9 +106,8 @@ def _has_tables(engine: Engine) -> bool:
 
 
 def _known(revision: str) -> bool:
-    script = ScriptDirectory.from_config(alembic_config())
     try:
-        script.get_revision(revision)
+        script_directory().get_revision(revision)
     except CommandError:
         return False
     return True
@@ -180,6 +208,9 @@ def ensure_schema(engine: Engine | None = None) -> str:
         command.upgrade(config, "head")
         return head
 
+    if current == head:
+        return head
+
     if not _known(current):
         raise SchemaError(
             f"This database is at revision {current}, which this build of Anteroom "
@@ -187,9 +218,6 @@ def ensure_schema(engine: Engine | None = None) -> str:
             "rather than opening it with this one, so the data is not written "
             "in a shape the newer version cannot read."
         )
-
-    if current == head:
-        return head
 
     log.info("Migrating the database from %s to %s", current, head)
     _snapshot("pre-migration", target)

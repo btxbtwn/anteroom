@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from test_service_context import runtime
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation
-from anteroom.services import background_tasks as queue, schema_migrations, service_context, task_signals
+from anteroom.services import background_tasks as queue, service_context, task_signals
 from anteroom.services.hosted_database import SellerDatabaseSession
 
 ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
@@ -22,7 +22,6 @@ ALICE, BOB = str(uuid.uuid4()), str(uuid.uuid4())
 def hosted(migrated_engine, monkeypatch):
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Task notices need Postgres')
-    schema_migrations.ensure_schema(migrated_engine)
     monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     yield migrated_engine
     task_signals.stop()

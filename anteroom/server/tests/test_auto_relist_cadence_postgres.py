@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import sqlalchemy as sa
-from alembic import command
 
 from anteroom.models.automation import (
     MarketplaceRelistRule,
@@ -15,7 +14,6 @@ from anteroom.models.automation import (
 )
 from anteroom.models.conversation import Conversation
 from anteroom.services.hosted_database import SellerDatabaseSession
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
 
 
 def _due_owners(engine) -> set[str]:
@@ -23,12 +21,10 @@ def _due_owners(engine) -> set[str]:
         return set(connection.scalars(sa.text("SELECT owner_id FROM anteroom_private.due_automation_owners()")))
 
 
-def test_due_owners_wakes_immediately_for_due_cadence_relist_slot_without_thrashing(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_due_owners_wakes_immediately_for_due_cadence_relist_slot_without_thrashing(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("due_automation_owners() exists only on the hosted Postgres database")
-    config = migration_config(engine)
-    command.upgrade(config, "head")
 
     now = datetime.now(UTC).replace(tzinfo=None)
     due_owner = str(uuid.uuid4())
@@ -69,12 +65,10 @@ def test_due_owners_wakes_immediately_for_due_cadence_relist_slot_without_thrash
     assert _due_owners(engine) == {due_owner}
 
 
-def test_relist_cadence_and_schedule_tables_are_seller_isolated_under_rls(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_relist_cadence_and_schedule_tables_are_seller_isolated_under_rls(migrated_engine):
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("RLS seller isolation is enforced on PostgreSQL")
-    config = migration_config(engine)
-    command.upgrade(config, "head")
 
     alice = str(uuid.uuid4())
     bob = str(uuid.uuid4())
@@ -100,18 +94,16 @@ def test_relist_cadence_and_schedule_tables_are_seller_isolated_under_rls(migrat
         assert db.query(MarketplaceRelistSchedule).all() == []
 
 
-def test_concurrent_skip_and_sync_serialize_without_deadlock_or_duplicate(migration_engine):  # noqa: F811
+def test_concurrent_skip_and_sync_serialize_without_deadlock_or_duplicate(migrated_engine):
     from concurrent.futures import ThreadPoolExecutor
 
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.models.marketplace_listing import MarketplaceListing
     from anteroom.services import auto_relist
 
-    engine = migration_engine
+    engine = migrated_engine
     if engine.dialect.name != "postgresql":
         pytest.skip("Advisory lock serialization is enforced on PostgreSQL")
-    config = migration_config(engine)
-    command.upgrade(config, "head")
 
     owner = str(uuid.uuid4())
     now = datetime(2026, 12, 7, 14, 0, 0)  # Monday 08:00 Chicago

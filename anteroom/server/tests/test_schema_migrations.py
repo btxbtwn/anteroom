@@ -27,6 +27,11 @@ def engine(tmp_path):
     return create_engine(f"sqlite:///{tmp_path / 'studio.db'}")
 
 
+@pytest.fixture
+def sqlite_at(engine_at_revision, snapshots):
+    return lambda revision: engine_at_revision(revision, dialect="sqlite")
+
+
 def _legacy_database(engine):
     """A database as an older build left it: real tables, never stamped."""
     from anteroom.database import Base, load_models
@@ -47,12 +52,12 @@ def test_head_revision_is_resolvable():
     assert schema_migrations.migrations_dir().is_dir()
 
 
-def test_operator_email_upgrade_preserves_previous_release_data(engine, snapshots):
+def test_operator_email_upgrade_preserves_previous_release_data(sqlite_at, snapshots):
     from alembic import command
     from anteroom.repositories.error_email import EmailStore
 
+    engine = sqlite_at('a12a51c75c22')
     config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, 'a12a51c75c22')
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO conversations (id, title) VALUES ('keep-email-test', 'Keep me')"))
     command.upgrade(config, 'head')
@@ -61,11 +66,11 @@ def test_operator_email_upgrade_preserves_previous_release_data(engine, snapshot
         assert connection.scalar(text("SELECT title FROM conversations WHERE id='keep-email-test'")) == 'Keep me'
 
 
-def test_recent_like_upgrade_preserves_rules_and_requires_faster_offer_approval(engine, snapshots):
+def test_recent_like_upgrade_preserves_rules_and_requires_faster_offer_approval(sqlite_at, snapshots):
     from alembic import command
 
+    engine = sqlite_at("4696bd599cea")
     config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "4696bd599cea")
     with engine.begin() as connection:
         for marketplace, action in (("poshmark", "offer"), ("depop", "offer"), ("mercari", "offer"), ("poshmark", "share")):
             connection.execute(text(
@@ -90,12 +95,12 @@ def test_recent_like_upgrade_preserves_rules_and_requires_faster_offer_approval(
     assert inspect_database(engine.url.database).clean
 
 
-def test_quantity_history_upgrade_backfills_without_rewriting_listings(engine, snapshots):
+def test_quantity_history_upgrade_backfills_without_rewriting_listings(sqlite_at, snapshots):
     import json
     from alembic import command
 
+    engine = sqlite_at("a4a9eee52599")
     config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "a4a9eee52599")
     bodies = {"before": {"quantity": 3, "title": "Keep saved copy"}, "after": {"quantity": "5"},
               "empty": {}, "invalid": {"quantity": "unknown"}, "zero": {"quantity": 0}}
     with engine.begin() as connection:
@@ -111,12 +116,10 @@ def test_quantity_history_upgrade_backfills_without_rewriting_listings(engine, s
     assert inspect_database(engine.url.database).clean
 
 
-def test_photo_fingerprint_upgrade_preserves_existing_messages(engine, snapshots):
-    from alembic import command
+def test_photo_fingerprint_upgrade_preserves_existing_messages(sqlite_at, snapshots):
     from sqlalchemy import text
 
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "e748219a0f6c")
+    engine = sqlite_at("e748219a0f6c")
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO conversations (id, title) VALUES ('c1', 'Keep me')"))
         connection.execute(text(
@@ -419,10 +422,8 @@ def test_the_models_match_the_migrations(engine, snapshots):
     )
 
 
-def test_listing_evidence_migrates_previous_release_without_inventing_history(engine, snapshots):
-    from alembic import command
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "47a52dece27b")
+def test_listing_evidence_migrates_previous_release_without_inventing_history(sqlite_at, snapshots):
+    engine = sqlite_at("47a52dece27b")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title) VALUES ('seller-item', 'Original listing')")
         connection.execute("INSERT INTO listing_revisions (id, conversation_id, listing_json, source) VALUES ('seller-rev', 'seller-item', '{}', 'user_form')")
@@ -436,13 +437,11 @@ def test_listing_evidence_migrates_previous_release_without_inventing_history(en
     assert [snapshot.reason for snapshot in backups.list_snapshots(snapshots)] == ["pre-migration"]
 
 
-def test_linked_listings_get_the_sync_baseline_imports_now_record(engine, snapshots):
+def test_linked_listings_get_the_sync_baseline_imports_now_record(sqlite_at, snapshots):
     """An import from before the baseline existed is level with Vendoo as imported."""
     import json
 
-    from alembic import command
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "9d4e7a2b1c60")
+    engine = sqlite_at("9d4e7a2b1c60")
     bound = json.dumps({"vendooItemId": "itm"})
     with sqlite3.connect(engine.url.database) as connection:
         for conv_id, notes in [
@@ -481,11 +480,8 @@ def test_linked_listings_get_the_sync_baseline_imports_now_record(engine, snapsh
     assert notes["unlinked"] == {}
 
 
-def test_previous_release_keeps_listing_identity_when_stock_observations_are_added(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "292cc5d3b9a5")
+def test_previous_release_keeps_listing_identity_when_stock_observations_are_added(sqlite_at, snapshots):
+    engine = sqlite_at("292cc5d3b9a5")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title) VALUES ('stock-item', 'Multi-unit coat')")
         connection.execute("INSERT INTO marketplace_listings (id, conversation_id, marketplace, state, listing_id, listing_url, created_at, updated_at) "
@@ -497,11 +493,8 @@ def test_previous_release_keeps_listing_identity_when_stock_observations_are_add
     assert inspect_database(engine.url.database).clean
 
 
-def test_existing_sale_alerts_keep_identity_and_dismissal_when_order_ledger_is_added(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "5f761d58b211")
+def test_existing_sale_alerts_keep_identity_and_dismissal_when_order_ledger_is_added(sqlite_at, snapshots):
+    engine = sqlite_at("5f761d58b211")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO marketplace_sales (id, marketplace, order_id, line_id, listing_id, state, quantity, received_at) "
                            "VALUES ('keep-sale', 'etsy', '100', '200', '555', 'dismissed', 2, '2026-10-26')")
@@ -512,11 +505,8 @@ def test_existing_sale_alerts_keep_identity_and_dismissal_when_order_ledger_is_a
     assert inspect_database(engine.url.database).clean
 
 
-def test_existing_orders_keep_identity_and_state_when_financial_records_are_added(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "6bc19d8ea678")
+def test_existing_orders_keep_identity_and_state_when_financial_records_are_added(sqlite_at, snapshots):
+    engine = sqlite_at("6bc19d8ea678")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO marketplace_sales (id, marketplace, order_id, line_id, listing_id, state, quantity, order_status, received_at) "
                            "VALUES ('keep-financial-sale', 'etsy', '100', '200', '555', 'dismissed', 2, 'refunded', '2026-10-26')")
@@ -527,11 +517,8 @@ def test_existing_orders_keep_identity_and_state_when_financial_records_are_adde
     assert inspect_database(engine.url.database).clean
 
 
-def test_copy_receipts_upgrade_keeps_existing_drafts_and_financial_records(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "9661374eb3a1")
+def test_copy_receipts_upgrade_keeps_existing_drafts_and_financial_records(sqlite_at, snapshots):
+    engine = sqlite_at("9661374eb3a1")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status) VALUES ('copy-source', 'Existing coat', 'draft')")
         connection.execute("INSERT INTO marketplace_sales (id, marketplace, order_id, line_id, state, received_at, financials, financial_revision) "
@@ -545,11 +532,8 @@ def test_copy_receipts_upgrade_keeps_existing_drafts_and_financial_records(engin
     assert inspect_database(engine.url.database).clean
 
 
-def test_template_upgrade_preserves_existing_copy_receipts_and_marks_listing_sources(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "5909d3d92ccf")
+def test_template_upgrade_preserves_existing_copy_receipts_and_marks_listing_sources(sqlite_at, snapshots):
+    engine = sqlite_at("5909d3d92ccf")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status) VALUES ('old-copy', 'Existing copy', 'draft')")
         connection.execute("INSERT INTO listing_videos (id, conversation_id, original_filename, stored_filename, mime_type, checksum, size_bytes, duration_seconds, width, height) VALUES ('old-video', 'old-copy', 'coat.mp4', 'saved.mp4', 'video/mp4', 'checksum', 100, 10, 640, 480)")
@@ -563,10 +547,8 @@ def test_template_upgrade_preserves_existing_copy_receipts_and_marks_listing_sou
     assert inspect_database(engine.url.database).clean
 
 
-def test_marketplace_review_upgrade_preserves_tasks_but_expires_unpinned_pending_cards(engine, snapshots):
-    from alembic import command
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "c4d8e2b71a05")
+def test_marketplace_review_upgrade_preserves_tasks_but_expires_unpinned_pending_cards(sqlite_at, snapshots):
+    engine = sqlite_at("c4d8e2b71a05")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id,title,status) VALUES ('approval-item','Existing coat','active')")
         connection.execute("INSERT INTO automations (id,name,status,timezone,schedule,filters,actions,marketplaces,require_approval,created_at,updated_at) VALUES ('task','Existing task','active','UTC','{}','{}','[]','[\"ebay\"]',0,'2026-10-26','2026-10-26')")
@@ -579,11 +561,8 @@ def test_marketplace_review_upgrade_preserves_tasks_but_expires_unpinned_pending
     assert inspect_database(engine.url.database).clean
 
 
-def test_ebay_variation_groups_upgrade_keeps_existing_ebay_listing_identity(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "151f7674a7c7")
+def test_ebay_variation_groups_upgrade_keeps_existing_ebay_listing_identity(sqlite_at, snapshots):
+    engine = sqlite_at("151f7674a7c7")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title) VALUES ('ebay-item', 'Existing tee')")
         connection.execute("INSERT INTO marketplace_listings (id, conversation_id, marketplace, state, ebay_sku, ebay_offer_id, ebay_listing_id, "
@@ -597,10 +576,8 @@ def test_ebay_variation_groups_upgrade_keeps_existing_ebay_listing_identity(engi
     assert recorded_revision(engine) == head_revision()
 
 
-def test_photo_edit_upgrade_keeps_every_photo_unedited(engine, snapshots):
-    from alembic import command
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "a7c3e91f5d20")
+def test_photo_edit_upgrade_keeps_every_photo_unedited(sqlite_at, snapshots):
+    engine = sqlite_at("a7c3e91f5d20")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id,title,status) VALUES ('item','Denim jacket','draft')")
         connection.execute("INSERT INTO photos (id,conversation_id,original_filename,stored_filename,mime_type,size_bytes,display_order,checksum) VALUES ('photo','item','front.jpg','saved.jpg','image/jpeg',10,0,'checksum')")
@@ -612,11 +589,8 @@ def test_photo_edit_upgrade_keeps_every_photo_unedited(engine, snapshots):
     assert inspect_database(engine.url.database).clean
 
 
-def test_seller_sales_upgrade_marks_every_existing_line_as_marketplace_reported(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "a7e3c1f09b42")
+def test_seller_sales_upgrade_marks_every_existing_line_as_marketplace_reported(sqlite_at, snapshots):
+    engine = sqlite_at("a7e3c1f09b42")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status) VALUES ('sold-coat', 'Sold coat', 'sold')")
         connection.execute("INSERT INTO marketplace_sales (id, marketplace, order_id, line_id, listing_id, state, quantity, order_status, conversation_id, received_at, financials, financial_revision) "
@@ -628,11 +602,8 @@ def test_seller_sales_upgrade_marks_every_existing_line_as_marketplace_reported(
     assert inspect_database(engine.url.database).clean
 
 
-def test_promotions_upgrade_keeps_previous_release_data_and_starts_empty(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "7d2e4c9a1b35")
+def test_promotions_upgrade_keeps_previous_release_data_and_starts_empty(sqlite_at, snapshots):
+    engine = sqlite_at("7d2e4c9a1b35")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status) VALUES ('posh-item', 'Existing coat', 'active')")
         connection.execute("INSERT INTO listing_templates (id, name, fields, revision, created_at, updated_at) "
@@ -652,11 +623,8 @@ def test_promotions_upgrade_keeps_previous_release_data_and_starts_empty(engine,
     assert inspect_database(engine.url.database).clean
 
 
-def test_promotion_automations_upgrade_keeps_seller_sends_and_starts_with_nothing_enabled(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "3ece513f8e0d")
+def test_promotion_automations_upgrade_keeps_seller_sends_and_starts_with_nothing_enabled(sqlite_at, snapshots):
+    engine = sqlite_at("3ece513f8e0d")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status) VALUES ('posh-item', 'Existing coat', 'active')")
         connection.execute("INSERT INTO listing_promotions (id, batch_id, conversation_id, marketplace, action, listing_id, state, note, created_at, expires_at, sent_at) "
@@ -673,11 +641,8 @@ def test_promotion_automations_upgrade_keeps_seller_sends_and_starts_with_nothin
     assert inspect_database(engine.url.database).clean
 
 
-def test_similar_items_upgrade_keeps_previous_release_items_and_photos(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "c5a8d3e17f42")
+def test_similar_items_upgrade_keeps_previous_release_items_and_photos(sqlite_at, snapshots):
+    engine = sqlite_at("c5a8d3e17f42")
     with sqlite3.connect(engine.url.database) as connection:
         connection.execute("INSERT INTO conversations (id, title, status, notes) VALUES ('coat', 'Wool coat', 'active', '{\"vendooLabels\": \"A19\"}')")
         connection.execute("INSERT INTO photos (id,conversation_id,original_filename,stored_filename,mime_type,size_bytes,display_order,checksum) "
@@ -699,11 +664,8 @@ def test_similar_items_upgrade_keeps_previous_release_items_and_photos(engine, s
     assert inspect_database(engine.url.database).clean
 
 
-def test_generation_usage_upgrade_preserves_existing_timings(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "f1c84a9d7b32")
+def test_generation_usage_upgrade_preserves_existing_timings(sqlite_at, snapshots):
+    engine = sqlite_at("f1c84a9d7b32")
     with engine.begin() as connection:
         connection.execute(text(
             "INSERT INTO generation_timings (id, conversation_id, outcome, stages, total_sec, created_at, updated_at) "
@@ -716,10 +678,10 @@ def test_generation_usage_upgrade_preserves_existing_timings(engine, snapshots):
         assert row[2] in ("[]", [])
 
 
-def test_hosted_preferences_upgrade_preserves_previous_release_database(engine, snapshots):
+def test_hosted_preferences_upgrade_preserves_previous_release_database(sqlite_at, snapshots):
     from alembic import command
+    engine = sqlite_at('b87e924216cb')
     config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, 'b87e924216cb')
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO conversations (id, title, notes) VALUES ('before-cloud-workspace', 'Coat', 'Keep all notes')"))
     command.upgrade(config, 'head')
@@ -730,11 +692,8 @@ def test_hosted_preferences_upgrade_preserves_previous_release_database(engine, 
     assert any(constraint['column_names'] == ['user_id', 'key'] for constraint in inspect(engine).get_unique_constraints('user_preferences'))
 
 
-def test_category_tree_content_hash_upgrade_preserves_existing_trees(engine, snapshots):
-    from alembic import command
-
-    config = schema_migrations.alembic_config(str(engine.url))
-    command.upgrade(config, "c92e35f8b041")
+def test_category_tree_content_hash_upgrade_preserves_existing_trees(sqlite_at, snapshots):
+    engine = sqlite_at("c92e35f8b041")
     with engine.begin() as connection:
         connection.execute(text(
             "INSERT INTO category_trees (marketplace, roots_loaded, status, source) "

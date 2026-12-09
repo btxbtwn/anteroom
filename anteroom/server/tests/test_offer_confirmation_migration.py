@@ -9,10 +9,9 @@ from anteroom.database import Base
 from anteroom.models.listing_promotion import ListingPromotion
 
 
-def test_upgrade_preserves_send_gates_and_marks_old_evidence_unknown(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_preserves_send_gates_and_marks_old_evidence_unknown(engine_at_revision):
+    engine = engine_at_revision("b1f4c7e2d903")
     config = migration_config(engine)
-    command.upgrade(config, "b1f4c7e2d903")
     with engine.begin() as connection:
         for state, action in [("done", "offer"), ("unknown", "offer"), ("done", "share")]:
             connection.execute(text("INSERT INTO listing_promotions "

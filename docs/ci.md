@@ -626,8 +626,12 @@ Recovery job inventories use the trusted CI workflow blob's declared contract.
 Each supported workflow identity retains its job layout. Unknown contracts,
 missing jobs and extra jobs fail closed.
 
-`check.sh` continues to run the two local shards serially; it covers the same
-unfiltered collection and is not a substitute for exercising the CI matrix.
+`check.sh` runs the two local sandbox shards in parallel against a prebuilt
+frontend (`ANTEROOM_SANDBOX_PREBUILT=1`) and runs the hosted desktop and phone
+suites concurrently on isolated ports; it covers the same unfiltered collection
+and is not a substitute for exercising the CI matrix (4 backend shards per
+database, 4 internal sandbox shards per browser project VM with Playwright
+binaries cached by locked `@playwright/test` version).
 The candidate full-verification receipt requires both expanded execution jobs
 (one sandbox and one hosted) and records all three sandbox project partitions.
 Source/tree/workflow/run/attempt and the historical WebKit regression binding

@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import uuid
 
-from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 import pytest
@@ -129,9 +128,8 @@ def test_every_model_has_explicit_seller_operator_or_public_taxonomy_ownership()
     assert shared == SHARED_TABLES | OPERATOR_TABLES
 
 
-def test_previous_release_upgrade_preserves_records_and_constraints(migration_engine):
-    engine = migration_engine
-    command.upgrade(migration_config(engine), PREVIOUS_REVISION)
+def test_previous_release_upgrade_preserves_records_and_constraints(engine_at_revision):
+    engine = engine_at_revision(PREVIOUS_REVISION)
     names = seed_previous_release(engine)
     before = read_rows(engine, names)
     inspector = sa.inspect(engine)
@@ -190,9 +188,8 @@ def test_fresh_database_supports_local_and_explicit_seller_ownership(migration_e
 
 
 @pytest.mark.sqlite_only("only Mac SQLite databases predate Alembic")
-def test_pre_alembic_database_gets_ownership_without_losing_rows(migration_engine):
-    engine = migration_engine
-    command.upgrade(migration_config(engine), PREVIOUS_REVISION)
+def test_pre_alembic_database_gets_ownership_without_losing_rows(engine_at_revision):
+    engine = engine_at_revision(PREVIOUS_REVISION)
     names = seed_previous_release(engine)
     before = read_rows(engine, names)
     with engine.begin() as connection:
@@ -216,9 +213,8 @@ def test_pre_alembic_database_gets_ownership_without_losing_rows(migration_engin
 
 
 @pytest.mark.sqlite_only("snapshots are written for local SQLite upgrades")
-def test_upgrade_snapshot_keeps_the_previous_schema(migration_engine, tmp_path):
-    engine = migration_engine
-    command.upgrade(migration_config(engine), PREVIOUS_REVISION)
+def test_upgrade_snapshot_keeps_the_previous_schema(engine_at_revision, tmp_path):
+    engine = engine_at_revision(PREVIOUS_REVISION)
     names = seed_previous_release(engine)
     before = read_rows(engine, names)
     schema_migrations.ensure_schema(engine)
@@ -232,13 +228,13 @@ def test_upgrade_snapshot_keeps_the_previous_schema(migration_engine, tmp_path):
         snapshot_engine.dispose()
 
 
-def test_hosted_due_owners_include_schedule_and_relist_only_sellers(migration_engine):
+def test_hosted_due_owners_include_schedule_and_relist_only_sellers(engine_at_revision):
     from anteroom.services.hosted_automation_scheduler import due_owners
+    from anteroom.database import engine as application_engine
 
-    engine = migration_engine
-    if engine.dialect.name != "postgresql":
+    if application_engine.dialect.name != "postgresql":
         pytest.skip("Hosted discovery requires PostgreSQL")
-    command.upgrade(migration_config(engine), "8580524be7de")
+    engine = engine_at_revision("8580524be7de")
     schema_migrations.ensure_schema(engine)
     drafts, relist, disabled = (str(uuid.uuid4()) for _ in range(3))
     with engine.begin() as db:

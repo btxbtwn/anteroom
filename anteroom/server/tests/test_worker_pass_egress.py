@@ -280,10 +280,8 @@ def test_a_sales_history_pass_reads_only_the_orders_it_was_sent(cloud, monkeypat
 def test_a_publish_date_counts_only_a_confirmed_native_result(migrated_engine):  # noqa: F811
     """Postgres reads four keys of each result; SQLite reads it whole. Both count only ``"ok": true``."""
     from anteroom.models.job import Job, JobEvent
-    from anteroom.services import schema_migrations
     from anteroom.services.automation_age import ListedIndex
 
-    schema_migrations.ensure_schema(migrated_engine)
     at = datetime(2026, 9, 1)
     payloads = {
         'confirmed': {'ok': True, 'action': 'list', 'state': 'published', 'marketplace': 'poshmark', 'log': 'x' * 999},

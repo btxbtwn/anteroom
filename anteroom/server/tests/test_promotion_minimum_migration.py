@@ -10,10 +10,9 @@ from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.promotion_automation import PromotionAutomation
 
 
-def test_upgrade_preserves_minimums_and_pauses_only_enabled_offer_rules(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_preserves_minimums_and_pauses_only_enabled_offer_rules(engine_at_revision):
+    engine = engine_at_revision("c25ff7e26196")
     config = migration_config(engine)
-    command.upgrade(config, "c25ff7e26196")
     table = PromotionAutomation.__table__
     with engine.begin() as connection:
         for name, action, enabled in [("offers", "offer", True), ("off", "offer", False), ("sharing", "share", True)]:

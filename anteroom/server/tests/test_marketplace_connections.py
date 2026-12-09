@@ -428,9 +428,8 @@ def test_ebay_account_deletion_scopes_to_deleted_connection(isolated_accounts):
         assert len(remaining_hist) == 1 and remaining_hist[0].connection_id == conn_b_id
 
 
-def test_previous_release_upgrade_backfills_connections_for_existing_listings_and_sales(migration_engine, monkeypatch):  # noqa: F811
-    engine = migration_engine
-    command.upgrade(migration_config(engine), "8afbfbc151dd")
+def test_previous_release_upgrade_backfills_connections_for_existing_listings_and_sales(engine_at_revision, monkeypatch):
+    engine = engine_at_revision("8afbfbc151dd")
     now = datetime.now(UTC).replace(tzinfo=None)
     with engine.begin() as conn:
         conn.execute(sa.text("INSERT INTO conversations (id, title) VALUES ('old-item', 'Old Coat')"))

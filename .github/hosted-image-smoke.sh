@@ -15,10 +15,27 @@ cleanup() {
 }
 trap cleanup EXIT
 # Only tracked files enter the context; no .git credentials or local data.
-git archive HEAD | docker build --platform linux/amd64 --progress plain \
-  --build-arg VITE_SUPABASE_URL=https://image-smoke.invalid \
-  --build-arg VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-public-key \
-  -t "$image" -f deploy/fly/Dockerfile -
+if [[ -n "${DOCKER_BUILDX_CACHE_DIR:-}" ]]; then
+  cache_new="${DOCKER_BUILDX_CACHE_DIR}-new"
+  rm -rf "$cache_new"
+  cache_args=()
+  if [[ -f "${DOCKER_BUILDX_CACHE_DIR}/index.json" ]]; then
+    cache_args+=(--cache-from "type=local,src=${DOCKER_BUILDX_CACHE_DIR}")
+  fi
+  git archive HEAD | docker buildx build --load --platform linux/amd64 --progress plain \
+    "${cache_args[@]}" \
+    --cache-to "type=local,dest=${cache_new},mode=max" \
+    --build-arg VITE_SUPABASE_URL=https://image-smoke.invalid \
+    --build-arg VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-public-key \
+    -t "$image" -f deploy/fly/Dockerfile -
+  rm -rf "$DOCKER_BUILDX_CACHE_DIR"
+  mv "$cache_new" "$DOCKER_BUILDX_CACHE_DIR"
+else
+  git archive HEAD | docker build --platform linux/amd64 --progress plain \
+    --build-arg VITE_SUPABASE_URL=https://image-smoke.invalid \
+    --build-arg VITE_SUPABASE_PUBLISHABLE_KEY=synthetic-public-key \
+    -t "$image" -f deploy/fly/Dockerfile -
+fi
 docker image inspect "$image" --format '{{.Id}} {{.Os}}/{{.Architecture}} user={{.Config.User}}' | tee image-validation/image.txt
 test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
 docker run --rm -i --network none --entrypoint python "$image" - <<'PY'

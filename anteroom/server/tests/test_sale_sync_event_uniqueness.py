@@ -94,10 +94,9 @@ def test_two_initial_quantity_plans_dispatch_once(migrated_engine, monkeypatch):
         assert db.scalars(select(SaleSyncEvent)).one().status == "succeeded"
 
 
-def test_upgrade_keeps_confirmed_then_oldest_tracker_row(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_keeps_confirmed_then_oldest_tracker_row(engine_at_revision):
+    engine = engine_at_revision(PREVIOUS_HEAD)
     config = migration_config(engine)
-    command.upgrade(config, PREVIOUS_HEAD)
     events = Table("sale_sync_events", MetaData(), autoload_with=engine)
     early = datetime(2026, 11, 1)
     late = early + timedelta(minutes=1)
@@ -147,12 +146,13 @@ def test_upgrade_keeps_confirmed_then_oldest_tracker_row(migration_engine):  # n
         connection.execute(events.insert(), {**base, "id": "duplicate"})
 
 
-def test_upgrade_waits_out_a_busy_tracker_table(migration_engine, monkeypatch):  # noqa: F811
-    engine = migration_engine
-    if engine.dialect.name != "postgresql":
+def test_upgrade_waits_out_a_busy_tracker_table(engine_at_revision, monkeypatch):
+    from anteroom.database import engine as application_engine
+
+    if application_engine.dialect.name != "postgresql":
         pytest.skip("Table locks and lock timeouts are Postgres behavior")
+    engine = engine_at_revision(PREVIOUS_HEAD)
     config = migration_config(engine)
-    command.upgrade(config, PREVIOUS_HEAD)
     waits = []
     with engine.connect() as writer, engine.connect() as migration:
         # A live writer holds a lock that conflicts with the cleanup's fence.

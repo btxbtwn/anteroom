@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pg_inventory_contract import validate_profile, validate_workers
+from pg_inventory_contract import SHARD_COUNT, validate_profile, validate_workers
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -18,10 +18,10 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def record(selected):
+def record(selected, total=4):
     return {'provenance': {'commit': 'a' * 40, 'lock_sha256': 'b' * 64, 'run_id': '1', 'attempt': '1',
                            'worker_count': '2', 'python': '3.12.16', 'pytest': '9.2.0', 'pytest-xdist': '3.8.0', 'pytest-split': '0.11.0'},
-            'full': [digest(str(i)) for i in range(4)], 'selected': [digest(str(i)) for i in selected]}
+            'full': [digest(str(i)) for i in range(total)], 'selected': [digest(str(i)) for i in selected]}
 
 
 class InventoryTests(unittest.TestCase):
@@ -41,33 +41,33 @@ class InventoryTests(unittest.TestCase):
                 validate_workers([bad])
 
     def test_cross_shard_union_and_observations_fail_closed(self):
-        first, second = record([0, 1]), record([2, 3])
-        profiles = [{key: .1 for key in item['selected']} for item in (first, second)]
-        self.assertEqual(validate_profile([first, second], profiles, first['provenance']), 4)
-        for case, inventories in [('overlap', [record([0, 1, 2]), second]),
-                                  ('incomplete', [first, record([3])])]:
+        shards = [record([i]) for i in range(4)]
+        profiles = [{key: .1 for key in item['selected']} for item in shards]
+        self.assertEqual(validate_profile(shards, profiles, shards[0]['provenance']), 4)
+        for case, inventories in [('overlap', [record([0, 1]), *shards[1:]]),
+                                  ('incomplete', [record([0]), record([1]), record([2]), record([2])])]:
             observations = [dict.fromkeys(item['selected'], .1) for item in inventories]
             with self.subTest(coverage=case), self.assertRaisesRegex(ValueError, '^Shard union is incomplete or overlaps$'):
-                validate_profile(inventories, observations, first['provenance'])
-        for inventories, observations in [([first], profiles), ([first, second], []),
-                                         ([first, second], [{}, profiles[1]]),
-                                         ([first, second], [{digest('unknown'): .1}, profiles[1]])]:
+                validate_profile(inventories, observations, shards[0]['provenance'])
+        for inventories, observations in [(shards[:3], profiles), (shards, []),
+                                         (shards, [{}, *profiles[1:]]),
+                                         (shards, [{digest('unknown'): .1}, *profiles[1:]])]:
             with self.assertRaises(ValueError):
-                validate_profile(inventories, observations, first['provenance'])
+                validate_profile(inventories, observations, shards[0]['provenance'])
         for value in (float('nan'), float('inf'), -1, True, 'PRIVATE_SENTINEL'):
             bad = copy.deepcopy(profiles)
-            bad[0][first['selected'][0]] = value
+            bad[0][shards[0]['selected'][0]] = value
             with self.assertRaises(ValueError):
-                validate_profile([first, second], bad, first['provenance'])
-        for field in first['provenance']:
-            bad = copy.deepcopy(second)
+                validate_profile(shards, bad, shards[0]['provenance'])
+        for field in shards[0]['provenance']:
+            bad = copy.deepcopy(shards[1])
             bad['provenance'][field] = 'different'
             with self.assertRaises(ValueError):
-                validate_profile([first, bad], profiles, first['provenance'])
+                validate_profile([shards[0], bad, shards[2], shards[3]], profiles, shards[0]['provenance'])
 
     def test_reused_successful_shards_allow_only_same_run_head_lock_and_bounded_attempts(self):
-        for attempts in ((2, 2), (1, 2), (1, 1)):
-            inventories = [record([0, 1]), record([2, 3])]
+        for attempts in ((2, 2, 2, 2), (1, 2, 1, 2), (1, 1, 1, 1)):
+            inventories = [record([i]) for i in range(4)]
             for item, attempt in zip(inventories, attempts, strict=True):
                 item['provenance']['attempt'] = str(attempt)
             profiles = [dict.fromkeys(item['selected'], .1) for item in inventories]
@@ -89,7 +89,7 @@ class InventoryTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(root), '-c', 'user.name=Probe', '-c', 'user.email=probe@example.com',
                             'commit', '--allow-empty', '-qm', 'probe'], check=True)
             inventories, profiles = [], []
-            for group in (1, 2):
+            for group in range(1, SHARD_COUNT + 1):
                 inventory, durations = root / f'inventory-{group}.json', root / f'durations-{group}.json'
                 result = self.probe(root, inventory, durations, group, verification=True)
                 self.assertEqual(result.returncode, 0, result.stdout)
@@ -98,7 +98,7 @@ class InventoryTests(unittest.TestCase):
                 raw = json.loads(durations.read_text())
                 hashed = {digest(key): value for key, value in raw.items()}
                 self.assertEqual(item['selected'], [digest(f'test_sample.py::test_sample[PRIVATE_SENTINEL{i}]')
-                                                   for i in range((group - 1) * 4, group * 4)])
+                                                   for i in range((group - 1) * 2, group * 2)])
                 verification = json.loads((root / f'verification-{group}.json').read_text())
                 self.assertEqual(verification['expected'], sorted(item['full']))
                 self.assertEqual(verification['selected'], sorted(item['selected']))
@@ -131,7 +131,7 @@ class InventoryTests(unittest.TestCase):
             root = Path(folder)
             lock = root / 'uv.lock'
             lock.write_text('synthetic lock')
-            items = [record([0, 1]), record([2, 3])]
+            items = [record([i]) for i in range(SHARD_COUNT)]
             for group, item in enumerate(items, 1):
                 item['provenance']['lock_sha256'] = hashlib.sha256(lock.read_bytes()).hexdigest()
                 directory = root / str(group)
@@ -160,9 +160,9 @@ class InventoryTests(unittest.TestCase):
         text = (SCRIPTS.parent / 'workflows/ci.yml').read_text()
         aggregate = text.split('\n  ci:\n', 1)[1]
         self.assertLess(aggregate.index('run: python3 .github/scripts/required-checks.py'), aggregate.index('actions/download-artifact@'))
-        self.assertEqual(aggregate.count('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'), 2)
-        self.assertEqual(aggregate.count("if: needs.changes.outputs.backend == 'true'"), 3)
-        for shard in (1, 2):
+        self.assertEqual(aggregate.count('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'), SHARD_COUNT)
+        self.assertEqual(aggregate.count("if: needs.changes.outputs.backend == 'true'"), SHARD_COUNT + 1)
+        for shard in range(1, SHARD_COUNT + 1):
             self.assertIn('name: pg-duration-observations-${{ github.run_id }}-' + str(shard), aggregate)
         postgres = text.split('  studio-backend-postgres:', 1)[1].split('  extension:', 1)[0]
         self.assertIn('overwrite: true', postgres)
@@ -186,7 +186,7 @@ class InventoryTests(unittest.TestCase):
                'VERIFICATION_DATABASE': 'postgres', 'VERIFICATION_GROUP': str(group),
                'VERIFICATION_INVENTORY_PATH': str(root / f'verification-{group}.json')}
         return subprocess.run([sys.executable, '-m', 'pytest', '-q', '-n', str(workers), '--max-worker-restart=1', '-p', 'xdist.plugin',
-                               '-p', 'pytest_split.plugin', '-p', 'pg_inventory', '--splits', '2', '--group', str(group),
+                               '-p', 'pytest_split.plugin', '-p', 'pg_inventory', '--splits', str(SHARD_COUNT), '--group', str(group),
                                '--store-durations', '--clean-durations', '--durations-path', str(durations)],
                               cwd=root, env=env, check=False, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=30)

@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
-from alembic import command
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
@@ -185,11 +184,12 @@ def test_a_task_queued_by_another_process_wakes_the_worker(hosted, monkeypatch, 
     assert woke < 1
 
 
-def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(migration_engine, monkeypatch):  # noqa: F811
-    engine = migration_engine
-    if engine.dialect.name != 'postgresql':
+def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(engine_at_revision, monkeypatch):
+    from anteroom.database import engine as application_engine
+
+    if application_engine.dialect.name != 'postgresql':
         pytest.skip('Task notices need Postgres')
-    command.upgrade(migration_config(engine), 'b4e2d9c71a05')
+    engine = engine_at_revision('b4e2d9c71a05')
     interrupted_id, _ = running_task(engine, BOB)
     listings_changed = select(SellerChange.changed_at).where(
         SellerChange.user_id == BOB, SellerChange.topic == 'listings',

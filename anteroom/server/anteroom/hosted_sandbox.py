@@ -401,6 +401,20 @@ async def serve(port: int):
             try:
                 if server.should_exit:
                     return
+                # Non-durable GUCs speed up disposable sandbox Postgres startup and E2E writes.
+                if (root / 'postgres' / 'PG_VERSION').exists() and postgres.get_uri().startswith('postgresql'):
+                    import psycopg
+                    from sqlalchemy.engine import make_url
+
+                    admin_uri = make_url(postgres.get_uri()).set(drivername='postgresql').render_as_string(hide_password=False)
+                    with psycopg.connect(admin_uri, autocommit=True, connect_timeout=5) as conn:
+                        conn.execute('ALTER SYSTEM SET fsync = off')
+                        conn.execute('ALTER SYSTEM SET synchronous_commit = off')
+                        conn.execute('ALTER SYSTEM SET full_page_writes = off')
+                        conn.execute('ALTER SYSTEM SET autovacuum = off')
+                        conn.execute("ALTER SYSTEM SET checkpoint_timeout = '1h'")
+                        conn.execute("ALTER SYSTEM SET max_wal_size = '4GB'")
+                        conn.execute('SELECT pg_reload_conf()')
                 url, proxy = database_url(postgres)
                 os.environ.update(ANTEROOM_DATABASE_URL=url, ANTEROOM_DATA_DIR=str(root / 'data'),
                                   ANTEROOM_SANDBOX='1', ANTEROOM_BACKGROUND_WORKER='1',

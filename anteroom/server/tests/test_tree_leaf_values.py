@@ -2,12 +2,10 @@ from sqlalchemy import event, insert
 from sqlalchemy.orm import Session
 
 from anteroom.models.catalog import CategoryTree, CategoryTreeNode
-from anteroom.services import schema_migrations
 from anteroom.services.agent_categories import tree_leaves
 
 
 def test_tree_leaves_returns_terminal_values_without_hydrating_the_tree(migrated_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         db.add_all([CategoryTree(marketplace=market) for market in ('ebay', 'etsy', 'depop')])
         db.execute(insert(CategoryTreeNode), [
@@ -74,7 +72,6 @@ def _tree(db, marketplace, content_hash, leaves):
 
 
 def test_a_stamped_tree_is_read_once_until_its_version_changes(migrated_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         _tree(db, 'ebay', 'version-1', [('1', 'Clothing > Shirts'), ('2', 'Clothing > Jeans')])
     reads, stop = _node_reads(migrated_engine)
@@ -106,7 +103,6 @@ def test_a_stamped_tree_is_read_once_until_its_version_changes(migrated_engine):
 
 
 def test_each_marketplace_keeps_its_own_leaves(migrated_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         # The same version text on two trees must not share rows.
         _tree(db, 'ebay', 'same', [('1', 'Clothing > Shirts')])
@@ -120,7 +116,6 @@ def test_each_marketplace_keeps_its_own_leaves(migrated_engine):  # noqa: F811
 def test_a_tree_with_no_version_is_read_every_time(migrated_engine):  # noqa: F811
     from anteroom.services import agent_categories
 
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         _tree(db, 'ebay', None, [('1', 'Clothing > Shirts')])
     reads, stop = _node_reads(migrated_engine)
@@ -142,7 +137,6 @@ def test_a_tree_with_no_version_is_read_every_time(migrated_engine):  # noqa: F8
 
 def test_a_seed_restored_after_a_straddled_read_does_not_bring_back_the_wrong_leaves(migrated_engine):  # noqa: F811
     """A tree replaced between the version read and the leaf read must not be kept under the old version."""
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         _tree(db, 'ebay', 'seed-a', [('a', 'Clothing > Shirts')])
 
@@ -179,7 +173,6 @@ def test_a_seed_restored_after_a_straddled_read_does_not_bring_back_the_wrong_le
 
 
 def test_a_tree_that_is_removed_stops_answering_from_what_was_kept(migrated_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         _tree(db, 'ebay', 'seed-a', [('a', 'Clothing > Shirts')])
     with Session(migrated_engine) as db:
@@ -193,7 +186,6 @@ def test_a_tree_that_is_removed_stops_answering_from_what_was_kept(migrated_engi
 
 
 def test_a_tree_with_no_leaves_and_a_missing_tree_are_both_empty(migrated_engine):  # noqa: F811
-    schema_migrations.ensure_schema(migrated_engine)
     with Session(migrated_engine) as db:
         db.add(CategoryTree(marketplace='depop', content_hash='empty-tree'))
         db.commit()

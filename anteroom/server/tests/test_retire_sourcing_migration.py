@@ -9,10 +9,9 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 SELLER = "11111111-1111-4111-8111-111111111111"
 
 
-def test_upgrade_retires_sourcing_artifacts_and_preserves_bought_boxes(migration_engine):  # noqa: F811
-    engine = migration_engine
+def test_upgrade_retires_sourcing_artifacts_and_preserves_bought_boxes(engine_at_revision):
+    engine = engine_at_revision("c7a3e9f41b28-1")
     config = migration_config(engine)
-    command.upgrade(config, "c7a3e9f41b28-1")
     postgres = engine.dialect.name == "postgresql"
 
     previous = MetaData()

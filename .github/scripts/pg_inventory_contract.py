@@ -3,6 +3,7 @@ import math
 import re
 
 PROVENANCE = {'commit', 'lock_sha256', 'run_id', 'attempt', 'python', 'pytest', 'pytest-xdist', 'pytest-split', 'worker_count'}
+SHARD_COUNT = 4
 
 
 def validate_record(record):
@@ -41,22 +42,28 @@ def validate_workers(records):
     return records[0]
 
 
-def validate_profile(inventories, observations, expected):
-    if len(inventories) != 2 or len(observations) != 2:
-        raise ValueError('Both shard inventories and observations are required')
+def validate_profile(inventories, observations, expected, *, expected_shards=SHARD_COUNT):
+    if len(inventories) != expected_shards or len(observations) != expected_shards:
+        raise ValueError('All shard inventories and observations are required')
     for inventory in inventories:
         validate_record(inventory)
         if not 1 <= int(inventory['provenance']['attempt']) <= int(expected['attempt']):
             raise ValueError('Unexpected producing attempt')
         if any(inventory['provenance'].get(key) != value for key, value in expected.items() if key != 'attempt'):
             raise ValueError('Unexpected provenance')
-    first, second = inventories
+    first = inventories[0]
     first_source = {key: value for key, value in first['provenance'].items() if key != 'attempt'}
-    second_source = {key: value for key, value in second['provenance'].items() if key != 'attempt'}
-    if first_source != second_source or first['full'] != second['full']:
-        raise ValueError('Shard provenance or full collection differs')
-    left, right = set(first['selected']), set(second['selected'])
-    if left & right or left | right != set(first['full']):
+    for other in inventories[1:]:
+        other_source = {key: value for key, value in other['provenance'].items() if key != 'attempt'}
+        if other_source != first_source or other['full'] != first['full']:
+            raise ValueError('Shard provenance or full collection differs')
+    union = set()
+    for inventory in inventories:
+        selected = set(inventory['selected'])
+        if union & selected:
+            raise ValueError('Shard union is incomplete or overlaps')
+        union |= selected
+    if union != set(first['full']):
         raise ValueError('Shard union is incomplete or overlaps')
     for inventory, payload in zip(inventories, observations, strict=True):
         if not isinstance(payload, dict) or set(payload) != set(inventory['selected']):

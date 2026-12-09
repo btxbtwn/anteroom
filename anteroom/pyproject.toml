@@ -33,21 +33,47 @@ dependencies = [
 hosted = [
     "psycopg[binary]>=3.2",
 ]
-dev = [
+# Minimal extras so CI jobs only unpack the tools they actually run.
+lint = [
     # Pinned: a new release can find new errors and break the recorded baseline.
     "basedpyright==1.40.2",
     "hypothesis>=6.100",
     "import-linter>=2.15",
-    "pip-audit>=2.9",
-    "psycopg[binary]>=3.2",
+    "pgserver==0.1.4",
+    "pytest>=8.3",
+    "ruff>=0.15",
+    "vulture>=2.16",
+    "anteroom[hosted]",
+    "anteroom[desktop]",
+]
+test = [
+    # test_pyobjc_typing.py invokes basedpyright directly on Linux and macOS.
+    "basedpyright==1.40.2",
+    "hypothesis>=6.100",
     "pgserver==0.1.4",
     "pytest>=8.3",
     "pytest-xdist>=3.6",
     # CI divides the backend suite between shards with it.
     "pytest-split==0.11.0",
-    "ruff>=0.15",
-    "vulture>=2.16",
+    "anteroom[hosted]",
     "anteroom[desktop]",
+]
+sandbox = [
+    "keyring>=25.0.0",
+]
+hosted-sandbox = [
+    "anteroom[hosted]",
+    "anteroom[sandbox]",
+    "pgserver==0.1.4",
+]
+audit = [
+    "pip-audit>=2.9",
+]
+dev = [
+    "anteroom[lint]",
+    "anteroom[test]",
+    "anteroom[hosted-sandbox]",
+    "anteroom[audit]",
 ]
 # The Mac app only: the hosted API keeps secrets in Vault and never starts a
 # Cursor or Claude sign-in, so its image leaves these out.

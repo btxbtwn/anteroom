@@ -76,11 +76,9 @@ def _worker_client(migrated_engine, monkeypatch):  # noqa: F811
     from fastapi.testclient import TestClient
     from test_seller_sessions import PROJECT_URL
     from anteroom.hosted import create_app
-    from anteroom.services import schema_migrations
 
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
-    schema_migrations.ensure_schema(migrated_engine)
     monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     return TestClient(create_app(PROJECT_URL))

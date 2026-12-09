@@ -897,61 +897,41 @@ def test_resolved_duplicates_do_not_crowd_out_the_pair_limit():
     assert len(inbox["resolved"]) == 20
 
 
-def test_resolve_migration_keeps_snoozes_and_row_security(tmp_path, monkeypatch):
+def test_resolve_migration_keeps_snoozes_and_row_security(engine_at_revision):
     """Upgrade a database at the previous release's revision with a snooze in it."""
     import sqlalchemy as sa
     from alembic import command
     from test_seller_ownership import migration_config
 
-    from anteroom.database import engine as application_engine
-    from anteroom.database import make_engine
-    from anteroom.services import backups
-
-    monkeypatch.setattr(backups, "BACKUPS_DIR", str(tmp_path / "backups"))
-    if application_engine.dialect.name == "sqlite":
-        engine = make_engine(f"sqlite:///{tmp_path / 'previous.db'}")
-        admin = name = None
-    else:
-        name = "resolve_migration_" + uuid.uuid4().hex
-        admin = application_engine.execution_options(isolation_level="AUTOCOMMIT")
-        with admin.connect() as connection:
-            connection.execute(sa.text(f'CREATE DATABASE "{name}"'))
-        engine = make_engine(application_engine.url.set(database=name).render_as_string(hide_password=False))
-    try:
-        command.upgrade(migration_config(engine), "d7e2a9c4b815")
-        expires = datetime(2026, 12, 1, 12, 0)
-        owner = str(uuid.uuid4())
-        with engine.begin() as db:
+    engine = engine_at_revision("d7e2a9c4b815")
+    expires = datetime(2026, 12, 1, 12, 0)
+    owner = str(uuid.uuid4())
+    with engine.begin() as db:
+        db.execute(sa.text("""
+            INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at, expires_at)
+            VALUES ('kept', :owner, 'duplicate:a:b', 'duplicate_listing', :now, :expires)
+        """), {"owner": owner, "now": datetime(2026, 11, 24, 12, 0), "expires": expires})
+    command.upgrade(migration_config(engine), "head")
+    with engine.begin() as db:
+        kept = db.execute(sa.text(
+            "SELECT item_key, expires_at, fingerprint FROM attention_dismissals WHERE id = 'kept'"
+        )).one()
+        db.execute(sa.text("""
+            INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at, expires_at, fingerprint)
+            VALUES ('resolved', :owner, 'failed-job:c:j', 'failed_job', :now, NULL, 'fp')
+        """), {"owner": owner, "now": datetime(2026, 11, 24, 12, 0)})
+        # The same seller cannot hold two rows for one item.
+        with pytest.raises(sa.exc.IntegrityError), db.begin_nested():
             db.execute(sa.text("""
-                INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at, expires_at)
-                VALUES ('kept', :owner, 'duplicate:a:b', 'duplicate_listing', :now, :expires)
-            """), {"owner": owner, "now": datetime(2026, 11, 24, 12, 0), "expires": expires})
-        command.upgrade(migration_config(engine), "head")
-        with engine.begin() as db:
-            kept = db.execute(sa.text(
-                "SELECT item_key, expires_at, fingerprint FROM attention_dismissals WHERE id = 'kept'"
-            )).one()
-            db.execute(sa.text("""
-                INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at, expires_at, fingerprint)
-                VALUES ('resolved', :owner, 'failed-job:c:j', 'failed_job', :now, NULL, 'fp')
+                INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at)
+                VALUES ('again', :owner, 'failed-job:c:j', 'failed_job', :now)
             """), {"owner": owner, "now": datetime(2026, 11, 24, 12, 0)})
-            # The same seller cannot hold two rows for one item.
-            with pytest.raises(sa.exc.IntegrityError), db.begin_nested():
-                db.execute(sa.text("""
-                    INSERT INTO attention_dismissals (id, user_id, item_key, kind, dismissed_at)
-                    VALUES ('again', :owner, 'failed-job:c:j', 'failed_job', :now)
-                """), {"owner": owner, "now": datetime(2026, 11, 24, 12, 0)})
-            if engine.dialect.name == "postgresql":
-                assert db.execute(sa.text(
-                    "SELECT relrowsecurity FROM pg_class WHERE oid = 'attention_dismissals'::regclass"
-                )).scalar_one()
-        assert kept.item_key == "duplicate:a:b" and kept.fingerprint is None
-        assert str(kept.expires_at).startswith("2026-12-01 12:00")
-    finally:
-        engine.dispose()
-        if admin is not None:
-            with admin.connect() as connection:
-                connection.execute(sa.text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+        if engine.dialect.name == "postgresql":
+            assert db.execute(sa.text(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = 'attention_dismissals'::regclass"
+            )).scalar_one()
+    assert kept.item_key == "duplicate:a:b" and kept.fingerprint is None
+    assert str(kept.expires_at).startswith("2026-12-01 12:00")
 
 
 def _sales_goal_progress(sold: float, *, now_utc: datetime) -> dict:
