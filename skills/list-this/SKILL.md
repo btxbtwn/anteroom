@@ -17,44 +17,44 @@ Generate accurate, formula-compliant marketplace listings from product photos. R
 - **Photos (required):** Front view, close-up of brand/size tags, and any visible flaws or damage (plus optional detail shots or a local folder/image path).
 - **Measurements (optional):** Anteroom passes seller measurements in inches by garment type — tops (`Pit to pit`, `Length`, `Sleeve`), pants/shorts (`Waist`, `Rise`, `Inseam`, `Leg opening`), skirts (`Waist`, `Hip`, `Length`). Use these exact values in the description; never modify or estimate them.
 
-## Workflow (MANDATORY)
+## Workflow
 
-### Step 1: Extractor (Image Analysis & Flaw Pass)
+### 1. Evidence & Flaw Analysis
 Extract brand, size, color, material, style, fit, closures, pockets, visible measurements, condition, and flaws. Mark uncertain details clearly.
 
 - **Flaw pass (every photo):** Inspect every photo individually in order before summarizing condition: back views, inside/lining, collar and neck-tag shots, care/size tags, placket/buttons, cuffs, pockets, seams, and hem. Damage seen only on the back, inside, or by a tag is still a flaw. Record each distinct flaw with what it is, where it is, how many marks appear, and which photos show it. Never merge flaws in different locations or shrink multiple marks into "one spot"; list faint/uncertain marks as possible.
 - **Evidence before copy:** Confidence is not verification. Support every claim with visible photo evidence, verbatim label text, seller notes, or verified exact-model research. Keep inference distinct from observation. Never add an era (e.g. Y2K), fiber composition, tactile claim (e.g. soft), fit, or overall condition just to fill a formula. Label/detail shots alone cannot establish overall condition, and clean appearance does not establish new condition. Preserve printed label errors verbatim. A brand tab or product code is not a size tag. Keep seller-provided measurements and tag sizes distinct.
 
-### Step 2: Verifier & Cross-Check
-Confirm **brand + size** from the clearest tag/label photo using visible text only. Extractor and Verifier must agree when a readable size tag exists. If they disagree, prefer the clearer tag/logo evidence; if still unresolved, use measurement fallback for size and leave unsupported brand empty. Never ask the seller clarifying questions.
+### 2. Brand & Size Verification
+Confirm **brand + size** from the clearest tag/label photo using visible text only. If photos conflict, prefer the clearer tag/logo evidence; if still unresolved, use measurement fallback for size and leave unsupported brand empty. Never ask the seller clarifying questions.
 
-### Step 3: Comp Checker
+### 3. Comp Research
 In Anteroom, comps during generation are opt-in (Settings → Listings → Comps, off by default). When Anteroom supplies no sold comps, do not search: price from seller sales history or the conservative estimated baseline. When comps are requested (or Regenerate → **Search sold comps**), follow `references/comp-research.md`, search `"{brand} {item type} sold comps"` and active listings separately via `web_search` (falling back to Brave Search if configured), and apply the PRICING Formula.
 
-### Step 4: Synthesis & Native Form Authority
+### 4. Synthesis & Native Form Authority
 - Enforce the exact title, description, and pricing formulas below and populate all applicable marketplace fields (`references/anteroom_listing_template.md`, exact JSON key names such as `unitQuantity`, not `qty`).
 - **Category & native form rules:** Set a terminal General category (e.g., `Women > Women's Clothing > Tops`, `Men > Men's Clothing > Shirts > T-Shirts`, not marketplace aliases). Choose and save the most specific category on every enabled marketplace form (Etsy only when eligible); never leave category selection to the seller. When Anteroom supplies a native marketplace form, generate only its provided paths and exact choices, respecting types/limits and re-reading dependent choices after a controlling selection changes. An available option is not evidence: omit unsupported optional facts and leave unsupported required facts as blockers.
 - **Local save (when `path` is provided):** Overwrite `<resolved folder>/listing.json` (physical) or `<resolved folder>/listing.md` (Etsy digital) and verify it matches your output.
 
-**Men's Bottoms Sizing (MANDATORY):**
+**Men's Bottoms Sizing:**
 - Men's pants, jeans, shorts, and other bottoms use the waist alone — `34`, never `34x34` or `34x32`.
 - Marketplace size dropdowns use waist or letter sizes; waist x inseam does not match and leaves the field blank.
 - Put that waist in `size`, every marketplace size field, and the title.
 - Put a real, verified inseam (never a copy of the waist) only in Measurements and eBay Inseam.
 - Women's bottoms keep their own sizing (`8`, `M`, `30`).
 
-**Petite Size Normalization (MANDATORY):**
+**Petite Size Normalization:**
 - Keep verified petite tag codes (`PS`, `PM`, `PL`, `PXL`) in the listing copy and select the exact petite code offered by the category dropdown rather than improvising aliases or flattening `PL` to plain `L`.
 - For marketplaces that split base size + grouping: map `PS` to Depop `Size = S` and `Size grouping = Petite`; on eBay keep `Size Type = Petites` with the category's petite size (`PS`, `PM`, `PL`, `PXL`, `12P`). Verify live platform options when unclear rather than flattening to plain `S`/`Small`.
 
-**Measurement-Derived Size Fallback (MANDATORY when no size tag is visible):**
+**Measurement-Derived Size Fallback (when no size tag is visible):**
 - A readable size tag or seller-confirmed size always takes precedence over measurements.
 - When no readable size tag exists, derive one defensible standard size for the garment's department/category from seller measurements (or photo measurements) — waist for bottoms, pit-to-pit/chest for tops.
 - Put a clean dropdown value only (`10`, `M`, `30`) in General `size` and the title's size slot — never waist x inseam (`30x29`), and never prefix with `approx`, `about`, `around`, `est`, or `~`. Map every marketplace size to the category's equivalent dropdown label/ID (or leave blank if unsupported).
 - Use `sizeType = Regular` unless measurements or styling clearly indicate Petite, Tall, Plus, or Maternity.
 - Include the verified flat measurements on the `Measurements:` line.
 
-**Valid Depop Values (MUST use only these from `references/anteroom-dropdown-options.json`):**
+**Valid Depop Values (use only these from `references/anteroom-dropdown-options.json`):**
 - **Style (choose exactly 3):** Streetwear, Sportswear, Loungewear, Goth, Retro, Boho, Western, Indie, Skater, Rave, Costume, Cosplay, Grunge, Emo, Minimalist, Preppy, Avant Garde, Punk, Glam, Regency, Casual, Utility, Futuristic, Cottage, Fairy, Kidcore, Y2K, Biker, Gorpcore, Twee, Coquette, Whimsygoth
 - **Occasion (choose exactly 3):** Casual, Festival, Gifting, Going out, Outdoors, Party, Relaxation, School, Ski, Special Occasion, Summer, Vacation, Winter, Work, Workout
 - **Material (tag evidence only):** Acrylic, Canvas, Cashmere, Corduroy, Cotton, Cotton - Organic, Cotton - Recycled, Crochet, Denim, Elastane / Lycra / Spandex, Embellished, Faux fur, Faux leather, Fleece, Hemp, Jersey, Knitted, Lace, Leather, Linen, Lyocell, Modal, Nylon, Polyester, Polyester - Recycled, Rayon, Rubber, Silk, Suede, Tweed, Velvet, Viscose, Wool
@@ -69,16 +69,16 @@ In Anteroom, comps during generation are opt-in (Settings → Listings → Comps
 - **Show Optional Fields are non-negotiable:** Fill every applicable optional field on eBay, Etsy (Clothing style, Sleeve length, Neckline, Closure, Fabric pattern; omit Graphic, Collar style, Holiday, Occasion, Sustainability only when they do not apply), and Depop (Source, Age, 3 Styles, 3 Occasions, Parcel Size, Material from tag). Leave `Fabric Weight` blank unless a numeric oz/gsm value is evidenced (never `"Lightweight"`).
 - **Never write `"Does Not Apply"`:** Omit non-applicable fields completely so eBay does not render `"Does Not Apply"` verbatim.
 
-## Formula Reference (NON-NEGOTIABLE)
+## Formula Reference
 
 ### TITLE Formula
 ```
 {BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}
 ```
-- EXACT order, max 80 characters. `{SIZE}` must match `size` verbatim (men's bottoms: `34`, never `34x34`).
+- Exact order, max 80 characters. `{SIZE}` must match `size` verbatim (men's bottoms: `34`, never `34x34`).
 - Example: `Levi's 33 Y2K 511 Slim Shorts Black Denim` / `Levi's 34 Y2K 501 Straight Jeans Blue Denim`.
 
-### DESCRIPTION Formula (Line breaks MANDATORY)
+### DESCRIPTION Formula (preserve line breaks)
 ```
 {trendy vibe/style keyword sentence with period}
 
@@ -143,10 +143,10 @@ Anteroom sets Auto-accept/Minimum on eBay Best Offer and Minimum on Poshmark Sma
 - Honor current-item seller form corrections (including deliberate clears) when consistent with the latest instructions and photos; newer instructions and chosen prices take precedence. Treat related edits as examples only; Never transfer another item's facts or infer permanent rules from one correction.
 - `vendoo_first_observed_sold` snapshots freeze text at observation time (not necessarily sale time) and `current_listing_not_verified_at_sale` is weaker; neither proves winning keywords. Keep all correction examples and snapshots out of buyer-facing listing copy.
 
-## Rules (VIOLATION = INCORRECT LISTING)
+## Rules
 
-1. **NEVER invent brand names** — use brand only when readable from tags/logos or stated in seller notes; otherwise leave brand empty.
-2. **Confirm brand + size from tags** via Verifier and Cross-check; if no readable size tag exists, apply Measurement-Derived Size Fallback.
+1. **Never invent brand names** — use brand only when readable from tags/logos or stated in seller notes; otherwise leave brand empty.
+2. **Confirm brand + size from tags** using visible label text; if no readable size tag exists, apply Measurement-Derived Size Fallback.
 3. **Never ask clarifying questions** — infer supportable facts from photos and initial notes, leave unsupported facts empty, and note open questions only in your reply to the seller (never in buyer-facing copy).
 4. **Enforce formulas verbatim** — Title (`{BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}`), Description (physical template or Etsy digital override), and Pricing (`comp × 1.35`, whole dollars).
 5. **Reference `references/anteroom_listing_template.md` and `references/anteroom-dropdown-options.json`** for exact JSON keys, general conditions (`Pre-Owned - Good`, `New With Tags/Box`, etc.), and marketplace option strings.

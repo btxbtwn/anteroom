@@ -121,7 +121,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
         if provider:
             paths = [str(path) for path in photo_store().local_paths([p.stored_filename for p in photos])]
             try:
-                result = await analyze_photos_with_tag_retry(provider, paths, notes="", listing_rules=skill_rules[:8000])
+                result = await analyze_photos_with_tag_retry(provider, paths, notes="")
             except Exception as exc:
                 raise photo_analysis_failure(exc) from exc
             evidence, analysis_note = require_photo_analysis(result)

@@ -39,7 +39,7 @@ def test_cancelled_generation_keeps_cancellation_when_status_write_is_rejected(e
     with (
         patch("anteroom.database.SessionLocal", return_value=db),
         patch.object(listing_generation, "ConversationRepo", return_value=repo),
-        patch.object(listing_generation, "load_skill_rules", side_effect=asyncio.CancelledError()),
+        patch.object(listing_generation, "generation_reading", side_effect=asyncio.CancelledError()),
         patch.object(listing_generation, "comps_search_available", return_value=False),
         patch.object(generation_timing, "record_run", return_value=None),
         pytest.raises(asyncio.CancelledError),
@@ -50,7 +50,8 @@ def test_cancelled_generation_keeps_cancellation_when_status_write_is_rejected(e
             seller_answers="", paths=[], photo_count=0, analysis_fingerprint="",
         ))
     repo.update_status.assert_called_once_with("draft", "draft")
-    # The status write ran in its own short session, which closed.
-    db.__exit__.assert_called_once()
+    # Every short DB session closed, including the status write's own session.
+    assert db.__enter__.call_count == db.__exit__.call_count == 2
+    assert db.__exit__.call_args.args[0] is error
     errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert bool(errors) is (error is RuntimeError)

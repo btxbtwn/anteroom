@@ -206,3 +206,12 @@ def test_a_review_flaw_sent_as_one_string_is_kept():
     lines = [line for line in format_photo_analysis(evidence(flaws=[], review=review)).splitlines()
              if line.startswith("  - ")]
     assert lines == ["  - ink mark (photo 3)", "  - small hole (photo 4)"]
+
+
+def test_photo_analysis_callers_do_not_inject_listing_copy_rules():
+    from pathlib import Path
+
+    services = Path(__file__).parents[1] / "anteroom" / "services"
+    for filename in ("listing_generation.py", "chat_prompts.py"):
+        source = (services / filename).read_text(encoding="utf-8")
+        assert "listing_rules=" not in source, f"{filename} should not append listing copy rules to photo analysis"

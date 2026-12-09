@@ -1295,11 +1295,12 @@ def _ranked_sections(query: str, *, budget: int, top_k: int = 8) -> str:
                 continue
             # Formula children and mandatory policies are already pinned from
             # their canonical source. Do not spend retrieval slots on them.
-            if str(title).casefold() in {
-                "formula reference (non-negotiable)", "title formula",
-                "description formula (line breaks mandatory)", "pricing formula",
-                "etsy when made estimation", "input requirements", "rules (violation = incorrect listing)",
-            }:
+            normalized_title = str(title).casefold()
+            if normalized_title in {
+                "formula reference", "title formula",
+                "description formula (preserve line breaks)", "pricing formula",
+                "etsy when made estimation", "input requirements", "rules",
+            } or normalized_title.startswith("description formula"):
                 continue
             seen.add(body)
             documents.append((title, body))
