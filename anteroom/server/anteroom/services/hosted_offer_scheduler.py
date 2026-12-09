@@ -14,7 +14,7 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from anteroom.services import ebay_offers
+from anteroom.services import ebay_offers, process_handoff
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.service_context import use
 
@@ -44,9 +44,11 @@ async def serve(engine) -> None:
                     await asyncio.to_thread(ebay_offers.recover_interrupted)
             except Exception:  # noqa: BLE001 - one seller's failure must not stop the others
                 log.exception('Could not pause one seller\'s interrupted eBay offers')
-    while True:
+    while not process_handoff.draining():
         await asyncio.sleep(ebay_offers.CHECK_INTERVAL_S)
         for owner, _interrupted in await _owners(engine):
+            if process_handoff.draining():
+                break
             try:
                 with use(for_seller(owner)):
                     await ebay_offers.run_automation()
