@@ -191,6 +191,7 @@ describe("Agent settings", () => {
     expect(html).toContain("No access");
     expect(html).toContain("Claude Desktop");
     expect(html).toContain("arm_abc12345");
+    expect(html).not.toContain(">Active<");
     expect(html).toContain("ChatGPT");
     expect(html).toContain("Copy setup prompt for Google Antigravity");
     expect(html).toContain("Copy setup prompt for Other MCP clients");

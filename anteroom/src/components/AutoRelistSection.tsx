@@ -30,7 +30,7 @@ import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
-import { EmptyRow, FormField, PageError, PageSection, Panel, RowList } from "./WorkspacePage";
+import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspacePage";
 
 const KEY = autoRelistRulesQuery.queryKey;
 const SCHEDULED_KEY = autoRelistScheduledQuery.queryKey;
@@ -671,7 +671,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
           <div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-2.5 text-xs font-medium text-muted-foreground">
             <span>Scheduled relists ({scheduled.length})</span>
           </div>
-          <RowList>
+          <ul className="divide-y divide-border/50">
             {scheduled.map((item) => (
               <li key={item.id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -702,7 +702,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
                 </div>
               </li>
             ))}
-          </RowList>
+          </ul>
         </Panel>
       ) : cadenceEnabled && anyCadenceRuleEnabled ? (
         <EmptyRow>

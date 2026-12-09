@@ -8,6 +8,7 @@ describe("DatabaseUnreachableBanner", () => {
   it("says the data can't be reached while /api/ready fails", () => {
     const html = renderToStaticMarkup(<DatabaseUnreachableBanner store={store("unreachable")}/>);
     expect(html).toContain("Can&#x27;t reach your data right now — retrying");
+    expect(html).not.toContain("database");
     expect(html).toContain('role="alert"');
     expect(UNREACHABLE_TITLE).toMatch(/^Can't reach your data right now/);
   });

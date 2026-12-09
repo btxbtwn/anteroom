@@ -35,7 +35,7 @@ LOGO_FILES = {
 # Colours a seller paints into a photo (annotations, a frame, an AI Studio backdrop)
 # are image content, not interface chrome.
 PHOTO_CONTENT_COLOR_FILES = {"src/photoColors.ts"}
-# Seller-assigned inventory label dots intentionally include a blue swatch.
+# Seller-assigned inventory label dots intentionally include blue and purple swatches.
 LABEL_COLOR_FILES = {"src/labelColors.ts"}
 # NativeSelect: the one native <select>, kept on purpose for long marketplace option
 # lists so phones show their own picker. Other code uses it instead of a raw <select>.
@@ -50,6 +50,11 @@ RULES: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
     "brand-blue-accent": (
         "a blue/sky/indigo Tailwind accent; primary actions and chrome stay neutral (bg-primary, bg-accent, var(--ring))",
         re.compile(r"(?<![\w-])(?:bg|text|border|ring|outline|accent|fill|stroke|from|via|to)-(?:blue|sky|indigo)-\d{2,3}\b"),
+        (".css", ".tsx", ".ts"),
+    ),
+    "purple-accent": (
+        "a purple/violet/fuchsia Tailwind accent; primary actions and chrome stay neutral (bg-primary, bg-accent, var(--ring))",
+        re.compile(r"(?<![\w-])(?:bg|text|border|ring|outline|accent|fill|stroke|from|via|to)-(?:purple|violet|fuchsia)-\d{2,3}\b"),
         (".css", ".tsx", ".ts"),
     ),
     "uppercase-label": (
@@ -75,6 +80,19 @@ RULES: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
     "arbitrary-text-size": (
         "an arbitrary text size; use the type scale (text-2xs, text-xs, text-sm, …)",
         re.compile(r"(?<![\w-])text-\[\d+(?:\.\d+)?px\]"),
+        (".tsx",),
+    ),
+    "ui-emoji": (
+        "an emoji in UI markup; use lucide-react icons at 16px instead",
+        re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2728]"),
+        (".tsx",),
+    ),
+    "hype-copy": (
+        "performative marketing copy; use plain, literal words in the seller's voice",
+        re.compile(
+            r"\b(?:elevate|supercharge|unleash|streamline|empower|cutting-edge|next-generation|command center|game-changer|superpower)\b",
+            re.IGNORECASE,
+        ),
         (".tsx",),
     ),
 }
@@ -104,7 +122,7 @@ def measure() -> dict[str, dict[str, int]]:
                 continue
             if rel in PHOTO_CONTENT_COLOR_FILES and rule == "hardcoded-color":
                 continue
-            if rel in LABEL_COLOR_FILES and rule == "brand-blue-accent":
+            if rel in LABEL_COLOR_FILES and rule in {"brand-blue-accent", "purple-accent"}:
                 continue
             if rel in NATIVE_SELECT_FILES and rule == "native-control":
                 continue

@@ -141,6 +141,7 @@ describe("ScheduledDraftsSection", () => {
 
     const allOpenButtons = buttonsByText("Open listing");
     expect(allOpenButtons).toHaveLength(3);
+    expect(container?.textContent).toContain("Failed · Mercari didn't list: Session expired.");
     act(() => {
       allOpenButtons[2].click();
     });

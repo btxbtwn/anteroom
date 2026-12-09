@@ -121,7 +121,7 @@ function MarketplacesSection() {
             </div>
             {available.some((item) => !item.fillable) ? (
               <SettingsNote>
-                {"Direct means Anteroom lists there when you confirm it. The others are not sent from here. Live status still shows on the thread."}
+                {"Direct means Anteroom lists there when you confirm it. The others are not sent from here. Live status still shows on the listing."}
               </SettingsNote>
             ) : null}
           </>

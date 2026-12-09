@@ -18,7 +18,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { confirmDialog } from "../ui/confirmDialog";
-import { EmptyRow, FormError, FormField, PageHeader, PageSection, PageSkeleton, Panel } from "./WorkspacePage";
+import { EmptyRow, FormError, FormField, PageHeader, PageSection, PageSkeleton, Panel, RowList } from "./WorkspacePage";
 
 const CATEGORIES: Record<ExpenseInput["category"], string> = {
   inventory_purchases: "Inventory purchases",
@@ -154,15 +154,16 @@ export function BusinessExpenses({ report, mode, setMode }: {
           </div>)}</dl>
       </div>
     </Panel>) : <>
-      {expenses.data?.map((expense) => {
-        const pool = expense.label ? poolsByKey.get(expense.label.trim().toLowerCase()) : undefined;
-        const dotColor = expense.label ? labelColor(uiPrefs.data?.label_colors, expense.label) : null;
-        return <Panel key={expense.id}>
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 sm:p-4">
+      {expenses.data?.length ? <RowList>
+        {expenses.data.map((expense) => {
+          const pool = expense.label ? poolsByKey.get(expense.label.trim().toLowerCase()) : undefined;
+          const dotColor = expense.label ? labelColor(uiPrefs.data?.label_colors, expense.label) : null;
+          const sourceLabel = ({ manual: "Manual", csv: "CSV", plaid: "Plaid" })[expense.import_source];
+          return <li key={expense.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-4">
             <div className="min-w-0 break-words text-sm">
               <p>{expense.description || expense.vendor || CATEGORIES[expense.category]}</p>
               <p className="text-xs text-muted-foreground tabular-nums">
-                {expense.incurred_date} · {CATEGORIES[expense.category]}
+                {expense.incurred_date} · {CATEGORIES[expense.category]} · {sourceLabel}
                 {pool ? ` · ${pool.item_count} ${pool.item_count === 1 ? "item" : "items"}${pool.cost_per_unit != null ? ` · ${formatPoolAmount(pool.cost_per_unit, pool.currency)}/item` : ""}` : ""}
               </p>
             </div>
@@ -172,13 +173,12 @@ export function BusinessExpenses({ report, mode, setMode }: {
                 <span>{expense.label}</span>
               </Badge>}
               {expense.accounting_type === "needs_review" && <Badge variant="outline">Needs review</Badge>}
-              <Badge variant="secondary">{({ manual: "Manual", csv: "CSV", plaid: "Plaid" })[expense.import_source]}</Badge>
               <span className="tabular-nums">{expenseMoney(expense.amount_cents, expense.currency ?? "USD")}</span>
               <Button variant="ghost" onClick={() => setEditing(expense)}>Edit</Button>
             </div>
-          </div>
-        </Panel>;
-      })}
+          </li>;
+        })}
+      </RowList> : null}
       {(page > 1 || expenses.data?.length === 50) && <div className="flex gap-2">
         <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
         <Button variant="outline" disabled={expenses.data?.length !== 50} onClick={() => setPage(page + 1)}>Next</Button>

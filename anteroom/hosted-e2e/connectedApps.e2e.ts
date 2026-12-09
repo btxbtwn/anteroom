@@ -65,7 +65,8 @@ test("an app signs in, gets only the access the seller chose, and stops working 
   }
   const row = page.locator("#agent-mcp-connections");
   await expect(row.getByText("Claude", { exact: true })).toBeVisible();
-  await expect(row.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(row.locator("span", { hasText: /^Connected / })).toBeVisible();
+  await expect(row.getByText("Disconnected", { exact: true })).toBeHidden();
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `e2e/results/hosted/connected-apps-${info.project.name}.png` });
   await row.getByRole("button", { name: "Disconnect Claude" }).click();

@@ -360,7 +360,7 @@ export function PlanSettings() {
           })}
           <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
             Every paid plan includes unlimited manual and bulk cross-listing across all 5 marketplaces, native listing
-            forms, auto-delist, and quantity sync. Pro and Business unlock sharing, auto-offers, auto-relist, Plaid
+            forms, auto-delist, and quantity sync. Pro and Business include sharing, auto-offers, auto-relist, Plaid
             P&amp;L, and MCP. Paid Smart Credits reset on the 1st of each UTC month.
             {!limitsEnforced
               ? " Self-serve plan upgrades aren’t open yet; plan limits stay off until upgrades are available."

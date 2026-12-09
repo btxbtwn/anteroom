@@ -1,0 +1,1 @@
+- Cleaned up nested borders, redundant status badges, uppercase headers, and technical jargon across Today, Expenses, Automations, and Settings.

@@ -18,7 +18,7 @@ const LOG_TABLE =
   + "max-[900px]:[&_tr]:flex-wrap max-[900px]:[&_tr]:items-baseline max-[900px]:[&_td]:py-1 max-[900px]:[&_td.w-full]:basis-full "
   + "max-[900px]:[&_td[colspan]]:basis-full max-[900px]:[&_tr]:py-1";
 const LOG_HEAD =
-  "sticky top-0 z-10 bg-background/95 text-3xs font-medium uppercase tracking-wider text-muted-foreground backdrop-blur-sm [&_th]:border-b [&_th]:border-border/60 [&_th]:font-medium";
+  "sticky top-0 z-10 bg-background/95 text-xs font-medium text-muted-foreground backdrop-blur-sm [&_th]:border-b [&_th]:border-border/60 [&_th]:font-medium";
 const LOG_ROW = "border-b border-border/40 tabular-nums text-muted-foreground last:border-b-0";
 const LOG_PRE =
   "max-h-80 overflow-auto rounded-md border border-border/60 bg-muted/40 p-2.5 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]";
