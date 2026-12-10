@@ -144,6 +144,7 @@ struct MarketplaceActionsView: View {
     @Environment(\.openURL) private var openURL
     @State private var model: MarketplaceActionsModel
     @State private var confirming: SellerConfirmationRequest?
+    @State private var browserLink: InAppBrowserURL?
     @State private var markingSold = false
     /// Counts recorded sales; a sale can unschedule the draft, so the schedule reads again.
     @State private var salesRecorded = 0
@@ -246,6 +247,9 @@ struct MarketplaceActionsView: View {
                 }
             }
         }
+        .sheet(item: $browserLink) { item in
+            SafariView(url: item.url).ignoresSafeArea()
+        }
     }
 
     @ViewBuilder
@@ -286,8 +290,14 @@ struct MarketplaceActionsView: View {
             }
             HStack(spacing: 8) {
                 if let link = row.link {
-                    Button(row.linkLabel ?? "View") { openURL(link) }
-                        .buttonStyle(.bordered)
+                    Button(row.linkLabel ?? "View") {
+                        if MarketplaceActions.opensInAppBrowser(link, marketplace: row.marketplace) {
+                            browserLink = InAppBrowserURL(url: link)
+                        } else {
+                            openURL(link)
+                        }
+                    }
+                    .buttonStyle(.bordered)
                 }
                 Spacer()
                 if row.running && row.tone == .busy && row.label != "Delisting…" {

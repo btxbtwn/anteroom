@@ -118,6 +118,15 @@ struct MarketplaceActionsTests {
         precondition(delist.title == "Delist “Blue shirt” from 2 marketplaces?" && delist.button == "Delist from 2")
         precondition(delist.message.contains("• eBay: ended\n• Mercari: deleted"))
         precondition(delist.message.contains("Keep Anteroom open in desktop Chrome for Mercari."))
+
+        // Mercari HTTP(S) links open in-app Safari so Universal Links do not drop to Mercari's home screen.
+        precondition(MarketplaceActions.opensInAppBrowser(URL(string: "https://www.mercari.com/us/item/m1")!, marketplace: "mercari"))
+        precondition(MarketplaceActions.opensInAppBrowser(URL(string: "https://mercari.com/us/item/m1/")!, marketplace: "ebay"))
+        precondition(!MarketplaceActions.opensInAppBrowser(URL(string: "mercari://item/m1")!, marketplace: "mercari"))
+        precondition(!MarketplaceActions.opensInAppBrowser(URL(string: "https://www.ebay.com/itm/1")!, marketplace: "ebay"))
+        precondition(!MarketplaceActions.opensInAppBrowser(URL(string: "https://poshmark.com/listing/1")!, marketplace: "poshmark"))
+        precondition(!MarketplaceActions.opensInAppBrowser(URL(string: "https://www.depop.com/products/1")!, marketplace: "depop"))
+        precondition(!MarketplaceActions.opensInAppBrowser(URL(string: "https://www.etsy.com/listing/1")!, marketplace: "etsy"))
         let everywhere = MarketplaceActions.listEverywhereQuestion(title: "Blue shirt", marketplaces: ["ebay", "etsy", "depop"])
         precondition(everywhere.title == "List “Blue shirt” on 3 marketplaces?" && everywhere.button == "List on 3 marketplaces")
         precondition(everywhere.message.contains("eBay, Etsy and Depop") && everywhere.message.contains("desktop Chrome for Depop"))

@@ -206,6 +206,16 @@ enum MarketplaceActions {
                 names.count == 1 ? "Delist from \(names[0])" : "Delist from \(names.count)")
     }
 
+    /// Mercari's iOS app intercepts `/us/item/*` Universal Links and lands on its home screen
+    /// instead of the listing; open HTTP(S) Mercari links in an in-app browser so they load
+    /// directly just like web.
+    static func opensInAppBrowser(_ url: URL, marketplace: String) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        if marketplace == "mercari" { return true }
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "mercari.com" || host.hasSuffix(".mercari.com")
+    }
+
     private static func sessionNote(_ marketplaces: [String]) -> String {
         let chromeMarkets = marketplaces.filter(chromeOnlyMarketplaces.contains).map(Marketplaces.name)
         let poshmark = marketplaces.contains("poshmark") ? "\nPoshmark uses Cloud when connected. Otherwise, it uses desktop Chrome." : ""

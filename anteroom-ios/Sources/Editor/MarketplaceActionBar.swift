@@ -31,6 +31,7 @@ struct MarketplaceActionBar: View {
     @Environment(\.openURL) private var openURL
     @State private var model: MarketplaceActionsModel
     @State private var confirming: SellerConfirmationRequest?
+    @State private var browserLink: InAppBrowserURL?
 
     init(editor: ListingEditorModel, marketplace: String, onFill: @escaping (String) -> Void,
          onManage: @escaping () -> Void, onChange: @escaping () -> Void) {
@@ -95,6 +96,9 @@ struct MarketplaceActionBar: View {
                 await model.refreshStatus()
             }
             if followed { onChange() }
+        }
+        .sheet(item: $browserLink) { item in
+            SafariView(url: item.url).ignoresSafeArea()
         }
     }
 
@@ -177,8 +181,14 @@ struct MarketplaceActionBar: View {
             .disabled(busy || unsaved)
         }
         if let link = row.link {
-            Button(row.linkLabel ?? "View") { openURL(link) }
-                .buttonStyle(.bordered).frame(minHeight: 44)
+            Button(row.linkLabel ?? "View") {
+                if MarketplaceActions.opensInAppBrowser(link, marketplace: row.marketplace) {
+                    browserLink = InAppBrowserURL(url: link)
+                } else {
+                    openURL(link)
+                }
+            }
+            .buttonStyle(.bordered).frame(minHeight: 44)
         }
         Button("More actions…", action: onManage)
             .buttonStyle(.borderless).frame(minHeight: 44)
