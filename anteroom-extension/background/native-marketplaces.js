@@ -44,6 +44,9 @@ async function claimNativeOperationReady(scope, id) {
 
 function releaseNativeOperation(operation) {
   if (operation && nativeOperations.get(operation.scope) === operation) nativeOperations.delete(operation.scope);
+  if (!nativeOperationsRunning() && typeof schedulePendingExtensionUpdateReload === 'function') {
+    schedulePendingExtensionUpdateReload();
+  }
 }
 
 function nativeDraftUrl(platform, raw) {

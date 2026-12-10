@@ -79,3 +79,105 @@ test('a refused duplicate copy stands down until the reconnect alarm', async () 
   assert.equal(vm.runInContext('duplicateBridge', worker), false);
   assert.ok(vm.runInContext('ws', worker));
 });
+
+test('onUpdateAvailable reloads immediately when no native operation is running', () => {
+  const vm = require('node:vm');
+  const w = loadWorker();
+  let reloads = 0;
+  w.chrome.runtime.reload = () => { reloads += 1; };
+
+  assert.equal(w.__updateAvailableListeners.length, 1);
+  w.__updateAvailableListeners[0]({ version: '0.2.123' });
+
+  assert.equal(reloads, 1);
+  assert.equal(vm.runInContext('pendingExtensionUpdateVersion', w), null);
+});
+
+test('onUpdateAvailable defers reload while a native operation is running and reloads once idle', () => {
+  const vm = require('node:vm');
+  const w = loadWorker();
+  let reloads = 0;
+  const scheduled = [];
+  w.chrome.runtime.reload = () => { reloads += 1; };
+  w.setTimeout = (fn, ms) => {
+    scheduled.push({ fn, ms });
+    return scheduled.length;
+  };
+
+  const op = vm.runInContext("claimNativeOperation('mercari', 'op-1')", w);
+  assert.ok(op);
+
+  w.__updateAvailableListeners[0]({ version: '0.2.123' });
+  assert.equal(reloads, 0);
+  assert.equal(vm.runInContext('pendingExtensionUpdateVersion', w), '0.2.123');
+  assert.equal(scheduled.length, 0);
+
+  // Releasing the operation schedules a short grace delay so replies flush before reload.
+  vm.runInContext("releaseNativeOperation(nativeOperations.get('mercari'))", w);
+  assert.equal(reloads, 0);
+  assert.equal(scheduled.length, 1);
+
+  // If another operation starts before the grace timer fires, reload stays deferred.
+  vm.runInContext("claimNativeOperation('poshmark', 'op-2')", w);
+  scheduled[0].fn();
+  assert.equal(reloads, 0);
+  assert.equal(vm.runInContext('pendingExtensionUpdateVersion', w), '0.2.123');
+
+  // Releasing the second operation and letting the grace timer fire reloads the extension.
+  vm.runInContext("releaseNativeOperation(nativeOperations.get('poshmark'))", w);
+  assert.equal(scheduled.length, 2);
+  scheduled[1].fn();
+  assert.equal(reloads, 1);
+  assert.equal(vm.runInContext('pendingExtensionUpdateVersion', w), null);
+});
+
+test('reconnect alarm applies a deferred extension update when idle', () => {
+  const vm = require('node:vm');
+  const w = loadWorker();
+  let reloads = 0;
+  w.chrome.runtime.reload = () => { reloads += 1; };
+
+  vm.runInContext("claimNativeOperation('mercari', 'op-3')", w);
+  w.__updateAvailableListeners[0]({ version: '0.2.123' });
+  assert.equal(reloads, 0);
+
+  // Still busy when the alarm fires: stays deferred.
+  w.__alarmListeners.forEach((fn) => fn({ name: 'studio-reconnect' }));
+  assert.equal(reloads, 0);
+
+  // Once idle, the next reconnect alarm applies the pending update.
+  vm.runInContext("nativeOperations.clear()", w);
+  w.__alarmListeners.forEach((fn) => fn({ name: 'studio-reconnect' }));
+  assert.equal(reloads, 1);
+});
+
+test('onUpdateAvailable defers during in-flight bridge requests and alarm respects the grace timer', () => {
+  const vm = require('node:vm');
+  const w = loadWorker();
+  let reloads = 0;
+  const scheduled = [];
+  w.chrome.runtime.reload = () => { reloads += 1; };
+  w.setTimeout = (fn, ms) => {
+    scheduled.push({ fn, ms });
+    return scheduled.length;
+  };
+
+  vm.runInContext('beginBridgeRequest()', w);
+  w.__updateAvailableListeners[0]({ version: '0.2.123' });
+  assert.equal(reloads, 0);
+  assert.equal(scheduled.length, 0);
+
+  // Finishing the request schedules the grace timer so replies can flush.
+  vm.runInContext('endBridgeRequest()', w);
+  assert.equal(reloads, 0);
+  assert.equal(scheduled.length, 1);
+
+  // Reconnect alarm firing during the grace window must not preempt the timer.
+  w.__alarmListeners.forEach((fn) => fn({ name: 'studio-reconnect' }));
+  assert.equal(reloads, 0);
+
+  // Letting the grace timer fire applies the update.
+  scheduled[0].fn();
+  assert.equal(reloads, 1);
+  assert.equal(vm.runInContext('pendingExtensionUpdateVersion', w), null);
+});
