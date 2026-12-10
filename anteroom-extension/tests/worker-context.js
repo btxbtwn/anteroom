@@ -17,6 +17,7 @@ function loadWorker({ apiOrigin } = {}) {
   const alarms = [];
   const alarmListeners = [];
   const messageListeners = [];
+  const updateAvailableListeners = [];
   const storageAccess = [];
   const context = {
     ...(apiOrigin ? { STUDIO_API_ORIGIN: apiOrigin } : {}),
@@ -36,6 +37,7 @@ function loadWorker({ apiOrigin } = {}) {
         id: 'test-extension-id',
         onInstalled: { addListener() {} },
         onStartup: { addListener() {} },
+        onUpdateAvailable: { addListener(fn) { updateAvailableListeners.push(fn); } },
         onMessage: { addListener(fn) { messageListeners.push(fn); } },
         getManifest: () => ({ version: '0.0.0' }),
         reload() {},
@@ -91,6 +93,7 @@ function loadWorker({ apiOrigin } = {}) {
     }
   };
   context.__messageListeners = messageListeners;
+  context.__updateAvailableListeners = updateAvailableListeners;
   context.__alarms = alarms;
   context.__alarmListeners = alarmListeners;
   context.__storageAccess = storageAccess;

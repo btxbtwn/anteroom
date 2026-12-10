@@ -189,8 +189,12 @@ function connect() {
         });
         return;
       }
+      const tracked = msg.type !== 'ping' && msg.type !== 'connection.accepted';
+      if (tracked) beginBridgeRequest();
       Promise.resolve(handleStudioMessage(msg)).catch((err) => {
         error(`Failed to handle message: ${err.message}`);
+      }).finally(() => {
+        if (tracked) endBridgeRequest();
       });
     } catch (e) {
       error(`Failed to parse message: ${e.message}`);
@@ -254,6 +258,46 @@ async function handleExtensionReload(generation) {
   chrome.runtime.reload();
 }
 
+const EXTENSION_UPDATE_RELOAD_DELAY_MS = 2000;
+let pendingExtensionUpdateVersion = null;
+let pendingExtensionUpdateTimer = null;
+let activeBridgeRequests = 0;
+
+function beginBridgeRequest() {
+  activeBridgeRequests += 1;
+}
+
+function endBridgeRequest() {
+  activeBridgeRequests = Math.max(0, activeBridgeRequests - 1);
+  if (extensionUpdateCanReload()) schedulePendingExtensionUpdateReload();
+}
+
+function extensionUpdateCanReload() {
+  return activeBridgeRequests === 0
+    && !(typeof nativeOperationsRunning === 'function' && nativeOperationsRunning());
+}
+
+function maybeReloadForExtensionUpdate() {
+  if (!pendingExtensionUpdateVersion || !extensionUpdateCanReload()) return false;
+  const version = pendingExtensionUpdateVersion;
+  pendingExtensionUpdateVersion = null;
+  if (pendingExtensionUpdateTimer) {
+    clearTimeout(pendingExtensionUpdateTimer);
+    pendingExtensionUpdateTimer = null;
+  }
+  log(`Reloading extension to apply Chrome Web Store update (${version})`);
+  chrome.runtime.reload();
+  return true;
+}
+
+function schedulePendingExtensionUpdateReload() {
+  if (!pendingExtensionUpdateVersion || pendingExtensionUpdateTimer) return;
+  pendingExtensionUpdateTimer = setTimeout(() => {
+    pendingExtensionUpdateTimer = null;
+    maybeReloadForExtensionUpdate();
+  }, EXTENSION_UPDATE_RELOAD_DELAY_MS);
+}
+
 /** Studio said a different copy of this bridge already holds the socket. */
 function isDuplicateCopyError(msg) {
   if (!msg || msg.type !== 'error') return false;
@@ -302,7 +346,14 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     return;
   }
   if (alarm.name !== RECONNECT_ALARM) return;
+  if (!pendingExtensionUpdateTimer && maybeReloadForExtensionUpdate()) return;
   ensureStudioConnection({ fromAlarm: true });
+});
+
+chrome.runtime.onUpdateAvailable?.addListener?.((details) => {
+  pendingExtensionUpdateVersion = String(details?.version || 'pending');
+  log(`Chrome Web Store update ready (${pendingExtensionUpdateVersion})`);
+  maybeReloadForExtensionUpdate();
 });
 
 chrome.runtime.onInstalled.addListener(() => {

@@ -496,7 +496,10 @@
       verifyApproval: CloudApprovals.createApprovalVerifier(chrome).verify });
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message?.type !== 'cloud.connection') return;
-      bridge.handle(message, sender).then(reply).catch(() => reply({ ok: false }));
+      if (typeof beginBridgeRequest === 'function') beginBridgeRequest();
+      bridge.handle(message, sender).then(reply, () => reply({ ok: false })).finally(() => {
+        if (typeof endBridgeRequest === 'function') endBridgeRequest();
+      });
       return true;
     });
     chrome.runtime.onInstalled?.addListener?.(details => {
