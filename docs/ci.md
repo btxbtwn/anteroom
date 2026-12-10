@@ -680,3 +680,24 @@ expected failures, retries and missing cases. Measure time to green from run
 creation including queue, and sum job start-to-finish seconds across all
 executed jobs and attempts, including setup and validation. Report any rounded
 runner minutes as estimates. Billing data is needed for monetary claims.
+
+## Merge quality outer loop
+
+`.github/workflows/outcome-loop.yml` runs `.github/scripts/outcome_tracker.py`
+every Monday (`13:23 UTC`) and on manual `workflow_dispatch` (configurable
+`days`, default `7`) with strictly read-only permissions. It measures real
+post-merge outcomes on `main` without requiring manual code review:
+
+- merged changes (excluding automated `Release Anteroom` commits);
+- reverts (and reverts per 1,000 merged changes);
+- fix-forward / regression-recovery merges (including `fix-main` PRs);
+- failed `CI` push runs on `main` (excluding passing release commits from the denominator);
+- failed `Deploy hosted` runs on `main`, grouped by commit SHA so repeated scheduled sweeps do not flood the report;
+- `production-hold` issues opened in the window;
+- hotspot areas where regressions clustered.
+
+Each run writes a plain-English Markdown summary to `$GITHUB_STEP_SUMMARY` and
+uploads `outcome-loop-report` (`report.md` and structured `report.json`) for 90
+days. You can also run `python3 .github/scripts/outcome_tracker.py --days 14`
+locally at any time. Its offline stdlib tests live in
+`.github/scripts/test_outcome_tracker.py` and run in `Repo checks`.
