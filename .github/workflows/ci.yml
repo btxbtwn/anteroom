@@ -137,6 +137,8 @@ jobs:
         run: python3 .github/scripts/test-required-checks.py
       - name: Test the protected handoff dry run
         run: python3 .github/scripts/test-merge-handoff.py
+      - name: Test the merge-quality outer loop
+        run: python3 .github/scripts/test_outcome_tracker.py
       - name: Test sandbox browser evidence validation
         run: node --test .github/scripts/test-browser-evidence.mjs
       - name: Version sync
