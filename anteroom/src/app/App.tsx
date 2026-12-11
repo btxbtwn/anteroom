@@ -39,8 +39,9 @@ import { toastManager } from "../components/ui/toast";
 import { clearComposerDraft } from "../components/chat/composerDrafts";
 import { takeMarketplaceSignIn } from "../lib/marketplaceSignIn";
 import { Button } from "../components/ui/button";
-import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "../components/ui/dialog";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "../components/ui/empty";
+import { Spinner } from "../components/ui/spinner";
 import {
   groupImageFilesByFolder,
   listingTitleForFolder,
@@ -831,8 +832,49 @@ export function App() {
     ? <MarketplaceActivity jobs={queue.data?.jobs} checkedAt={queue.dataUpdatedAt} onOpen={openListing} />
     : null;
 
+  const bulkDraftEntries = Object.entries(bulkDrafts);
+  const hasBulkDrafts = bulkDraftEntries.length > 0;
+  const bulkDraftsRunning = bulkDraftEntries.some(([id]) => bulk.pendingIds.includes(id));
+  const bulkDraftsSaved = bulkDraftEntries.filter(([, row]) => row.status === "Draft saved").length;
+  const bulkGenerationButton = hasBulkDrafts ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="[-webkit-app-region:no-drag]"
+      onMouseDown={stopTitlebarDrag}
+      onClick={() => setBulkProgressOpen(true)}
+    >
+      {bulkDraftsRunning ? <Spinner size="xs" tone="muted" aria-hidden="true" role="presentation" aria-label={undefined} /> : null}
+      Bulk generation
+    </Button>
+  ) : null;
+  const desktopActivity = (activity || bulkGenerationButton) ? (
+    <>
+      {bulkGenerationButton}
+      {activity}
+    </>
+  ) : null;
+
   const sidebarBulkBarHidden = isMobile ? !mobileListOpen : sidebarHidden || activeView === "settings";
   const bulkBanner = bulk.running && sidebarBulkBarHidden ? <BulkRunBanner bulk={bulk} /> : null;
+  const bulkDraftsStrip = isMobile && hasBulkDrafts && !mobileListOpen ? (
+    <div
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/40 px-3 py-2"
+      role="region"
+      aria-label="Bulk generation progress"
+    >
+      <span className="flex min-w-0 items-center gap-2 truncate text-xs font-medium text-foreground tabular-nums">
+        {bulkDraftsRunning ? <Spinner size="xs" tone="muted" aria-hidden="true" role="presentation" aria-label={undefined} className="shrink-0" /> : null}
+        {bulkDraftsRunning
+          ? `Generating ${bulkDraftEntries.length} drafts`
+          : `${bulkDraftsSaved} of ${bulkDraftEntries.length} drafts saved`}
+      </span>
+      <Button type="button" variant="outline" size="xs" onClick={() => setBulkProgressOpen(true)}>
+        Bulk generation
+      </Button>
+    </div>
+  ) : null;
 
   const listingSchedule = activeView === "listings" && !mobileListOpen && selectedListing?.scheduled_publish_at ? (
     <div role="status" aria-label="Draft schedule" className="shrink-0 border-b border-border px-3 py-2">
@@ -845,7 +887,7 @@ export function App() {
       {runtime.features.has("marketplace_sessions") && <MarketplaceSessionNotice />}
       <WorkspaceTopbar
         accountControls={isMobile ? undefined : runtime.accountControls}
-        activity={isMobile ? undefined : activity}
+        activity={isMobile ? undefined : desktopActivity}
         navigation={
           !isMobile && activeView === "listings" && selectedConvId ? (
             <ListingItemPager
@@ -1012,6 +1054,7 @@ export function App() {
             ) : null}
           </header>
           {isMobile && bulkBanner}
+          {isMobile && bulkDraftsStrip}
           {isMobile && listingSchedule}
           <div className="workspace-body">
             <main className="panel main-panel" ref={mainPanelRef}>
@@ -1241,16 +1284,13 @@ export function App() {
           }}
         />
       ) : null}
-      {Object.keys(bulkDrafts).length > 0 && (
+      {hasBulkDrafts && (
         <Dialog open={bulkProgressOpen} onOpenChange={setBulkProgressOpen}>
-          <DialogTrigger render={<Button className="fixed bottom-16 right-4 z-20" variant="outline" />}>
-            Bulk generation
-          </DialogTrigger>
           <DialogPopup>
             <DialogHeader><DialogTitle>Bulk generation</DialogTitle></DialogHeader>
             <DialogPanel>
             <ul className="space-y-3">
-              {Object.entries(bulkDrafts).map(([id, row]) => {
+              {bulkDraftEntries.map(([id, row]) => {
                 const progress = bulk.run?.active.get(id);
                 const phase = progress?.phase;
                 const running = bulk.pendingIds.includes(id);

@@ -138,7 +138,7 @@ export function WorkspaceTopbar({ crumbs, sidebarOpen, onToggleSidebar, rightPan
           </PanelToggle>
         </div>
       )}
-      {activity && <div className="relative flex shrink-0 items-center [-webkit-app-region:no-drag]">{activity}</div>}
+      {activity && <div className="relative flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">{activity}</div>}
       {accountControls && <div className="relative flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]">{accountControls}</div>}
     </header>
   );
