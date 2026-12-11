@@ -1034,6 +1034,10 @@ def validate_listing(
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is not a current dropdown value")
         elif not parcel:
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is required")
+        from anteroom.services.depop_measurements import invalid_measurements
+
+        for row in invalid_measurements(payload):
+            add_issue(result, row["field"], row["message"])
         tag_size = text_value(payload.get("size"))
         if (text_value(depop.get("size")).casefold() == "other" and tag_size
                 and tag_size.casefold() not in {"other", "one size", "os"} and depop_offers_sizes(payload)):
