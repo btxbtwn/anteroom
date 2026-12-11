@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1495 — 2026-12-11
+
+- Gemini-based assistants (such as Antigravity) can connect to the Anteroom MCP again; they failed every request with an "enum cannot be empty" error. To turn off the Auto-Relist price drop, assistants now send "none".
+
 ## 0.1.1494 — 2026-12-11
 
 - Poshmark One Size clothing drafts now automatically use Poshmark's custom `One Size` option when a category has no built-in One Size choice instead of failing validation.
