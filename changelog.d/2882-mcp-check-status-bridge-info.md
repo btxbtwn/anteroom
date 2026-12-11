@@ -1,2 +1,0 @@
-- Added a read-only `check_marketplace_status` MCP tool so AI assistants can check and settle uncertain marketplace listings before publishing, matching Anteroom's Check button.
-- Included Chrome Bridge connection status and running extension version in `get_account_settings` over MCP so outdated or disconnected Bridge extensions are visible immediately.

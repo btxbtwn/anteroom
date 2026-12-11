@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1485 — 2026-12-11
+
+- Added a read-only `check_marketplace_status` MCP tool so AI assistants can check and settle uncertain marketplace listings before publishing, matching Anteroom's Check button.
+- Included Chrome Bridge connection status and running extension version in `get_account_settings` over MCP so outdated or disconnected Bridge extensions are visible immediately.
+
 ## 0.1.1484 — 2026-12-09
 
 - Show per-marketplace listing history (listed, relisted, delisted, and sold dates) on each marketplace form in the listing editor.
