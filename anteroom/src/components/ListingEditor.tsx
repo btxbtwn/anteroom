@@ -50,7 +50,7 @@ import { cn } from "../lib/utils";
 import { pathCategoryChoices } from "./categoryTree";
 import { CategoryTreeSelect, DependentSelectPair, EbayCategorySelect, FieldLabel, GeneralCategorySelect, InspectorSection, SearchableSelect, SearchableMultiSelect, SegmentedTabs, type CascadeDepartment } from "./ListingFormControls";
 import { GENERAL_FOLDED_SECTION, generalFormSections, groupFieldsIntoSections } from "./listingFieldSections";
-import { categorySpecificFieldsStale, nativeFieldVisible, nativeFormCategoryKey, nativeFormNotes, presentNativeField, resolvedEditorValue } from "./nativeFormStability";
+import { categorySpecificFieldsStale, marketplaceFormStatus, nativeFieldVisible, nativeFormCategoryKey, nativeFormNotes, presentNativeField, resolvedEditorValue } from "./nativeFormStability";
 import { gapsByField, rowForField } from "./nativeFieldWarnings";
 import type { NativeMarketplace } from "../api/nativeMarketplaces";
 import { Button, InlineButton } from "./ui/button";
@@ -1087,25 +1087,22 @@ export function StructuredEditor({
     || (!nativeQuery.isPlaceholderData && nativeQuery.data?.reload_recommended === true)
     || (nativeQuery.isError && !nativeQuery.data)
     || (staleHere && autoReloadTried && autoReloadingMarket === null));
-  const formStatus = reloadingThisTab
-    ? "Reloading fields…"
-    : nativeTab && !nativeQuery.data && (nativeQuery.isFetching || autoReloadingMarket !== null)
-      ? "Loading the marketplace’s category fields and choices…"
-      : activeReloadError
-        ? activeReloadError.message
-        : nativeTab && nativeQuery.isError && !nativeQuery.data
-          ? formLoadError
-          : categoryStale
-            ? "Updating this category’s fields…"
-            : nativeTab && nativeQuery.isFetching
-              ? "Refreshing choices…"
-              : !nativeTab && formsQuery.isFetching
-                ? "Refreshing category fields and choices…"
-                : !nativeTab && (formsQuery.isError || dropdownQuery.isError)
-                  ? "Some choices could not be refreshed. Check each field's choices before listing."
-                  : categoryForm?.known === false
-                    ? EDITOR_COPY.categoryFormMissing(marketplaceName(tab))
-                    : null;
+  const formStatus = marketplaceFormStatus({
+    nativeTab,
+    reloadingThisTab,
+    autoReloading: autoReloadingMarket !== null,
+    hasNativeData: Boolean(nativeQuery.data),
+    nativeFetching: nativeQuery.isFetching,
+    nativeError: nativeQuery.isError,
+    formLoadError,
+    activeReloadError: activeReloadError?.message,
+    categoryStale,
+    hasLegacyForms: Boolean(formsQuery.data),
+    legacyFetching: formsQuery.isFetching,
+    legacyError: formsQuery.isError || dropdownQuery.isError,
+    categoryFormUnknown: categoryForm?.known === false,
+    categoryFormMissingMessage: EDITOR_COPY.categoryFormMissing(marketplaceName(tab)),
+  });
   // Renders its own hint beside the selected count.
   const multiSelectControl = (f: EditorField) => Boolean(f.multi)
     && !["inventory", "variations", "boolean", "textarea"].includes(String(f.type))

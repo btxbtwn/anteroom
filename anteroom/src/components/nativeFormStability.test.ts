@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   categorySpecificFieldsStale,
   listingCategorySignature,
+  marketplaceFormStatus,
   nativeFieldVisible,
   nativeFormCategoryKey,
   nativeFormNotes,
   nativeFormStructureKey,
   presentNativeField,
   resolvedEditorValue,
+  type MarketplaceFormStatusInput,
   type NativeFieldContext,
   type NativeFormRow,
 } from "./nativeFormStability";
@@ -273,5 +275,41 @@ describe("native form values", () => {
     expect(presentNativeField(fields[5], context).defaultValue).toBe("$16.00");
     expect(presentNativeField(fields[5], { ...context, local: { price: "20", "poshmark_specifics.shippingDiscountId": "Free" } }).defaultValue).toBe("$9.51");
     expect(presentNativeField(fields[5], { ...context, local: { price: "10" } }).defaultValue).toBe("$7.05");
+  });
+
+  it("stays silent during background choice refreshes so the form does not jitter", () => {
+    const base: MarketplaceFormStatusInput = {
+      nativeTab: true,
+      reloadingThisTab: false,
+      autoReloading: false,
+      hasNativeData: true,
+      nativeFetching: false,
+      nativeError: false,
+      formLoadError: "Load failed",
+      categoryStale: false,
+      hasLegacyForms: true,
+      legacyFetching: false,
+      legacyError: false,
+      categoryFormUnknown: false,
+      categoryFormMissingMessage: "Missing category form",
+    };
+
+    // Background refetch / choices_loading poll while form is already rendered: no banner.
+    expect(marketplaceFormStatus({ ...base, nativeFetching: true })).toBeNull();
+    expect(marketplaceFormStatus({ ...base, nativeTab: false, legacyFetching: true })).toBeNull();
+
+    // Initial load before form data exists still shows loading status.
+    expect(marketplaceFormStatus({ ...base, hasNativeData: false, nativeFetching: true }))
+      .toBe("Loading the marketplace’s category fields and choices…");
+    expect(marketplaceFormStatus({ ...base, nativeTab: false, hasLegacyForms: false, legacyFetching: true }))
+      .toBe("Loading category fields and choices…");
+
+    // Explicit reloads, category changes, and errors still surface.
+    expect(marketplaceFormStatus({ ...base, reloadingThisTab: true })).toBe("Reloading fields…");
+    expect(marketplaceFormStatus({ ...base, categoryStale: true, nativeFetching: true }))
+      .toBe("Updating this category’s fields…");
+    expect(marketplaceFormStatus({ ...base, activeReloadError: "Reload failed" })).toBe("Reload failed");
+    expect(marketplaceFormStatus({ ...base, hasNativeData: false, nativeError: true })).toBe("Load failed");
+    expect(marketplaceFormStatus({ ...base, categoryFormUnknown: true })).toBe("Missing category form");
   });
 });
