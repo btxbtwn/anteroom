@@ -1,4 +1,4 @@
-"""Background wholesale sourcing catalog sync (PaperCrane Wholesale).
+"""Background wholesale sourcing catalog sync (PaperCrane Wholesale & Raghouse).
 
 Fetches public active lot metadata over plain ``httpx`` in the background worker
 (never on web request paths and never using a headless browser), computes
@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -25,16 +25,40 @@ from anteroom.models.sourcing_lot import SourcingLot
 logger = logging.getLogger(__name__)
 
 SUPPLIER_PAPERCRANE = "papercrane"
-KNOWN_SUPPLIERS = (SUPPLIER_PAPERCRANE,)
+SUPPLIER_RAGHOUSE = "raghouse"
+KNOWN_SUPPLIERS = (SUPPLIER_PAPERCRANE, SUPPLIER_RAGHOUSE)
+FIXED_PRICE_SUPPLIERS = frozenset({SUPPLIER_RAGHOUSE})
 PAPERCRANE_URL = "https://papercranewholesale.com/"
+RAGHOUSE_BASE_URL = "https://raghouse.com"
+RAGHOUSE_COLLECTION_URL = (
+    "https://raghouse.com/collections/all?filter.v.availability=1&sort_by=created-descending&page={page}"
+)
 SYNC_INTERVAL_SECONDS = 20 * 60
 STARTUP_DELAY_SECONDS = 45
 FETCH_TIMEOUT_SECONDS = 25.0
 CARD_FEE_RATE = 0.03
+RAGHOUSE_CARD_FEE_RATE = 0.0
+RAGHOUSE_PAGE_DELAY_SECONDS = 1.5
+RAGHOUSE_MAX_PAGES = 100
+RAGHOUSE_RETRY_ATTEMPTS = 2
+RAGHOUSE_SWEEP_TIMEOUT_SECONDS = 300.0
 _USER_AGENT = "AnteroomSourcingBot/1.0 (+https://myanteroom.com)"
 _LISTING_START_RE = re.compile(
     r'\{\s*"id"\s*:\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"\s*,\s*"title"\s*:'
 )
+_RAGHOUSE_COLLECTION_VIEWED_RE = re.compile(
+    r'"collection_viewed"\s*,\s*\{"collection"\s*:\s*\{.*?"productVariants"\s*:\s*(\[.*?\])\}\}',
+    re.DOTALL,
+)
+_RAGHOUSE_META_RE = re.compile(r"var\s+meta\s*=\s*(\{.*?\});", re.DOTALL)
+_RAGHOUSE_PAGE_RE = re.compile(r"[?&]page=(\d+)")
+_RAGHOUSE_QTY_RE = re.compile(r"\b(\d{1,4})\s*(?:pcs?|pieces?|pairs?)\b", re.IGNORECASE)
+_RAGHOUSE_SKU_RE = re.compile(r"^(\d{1,3})-(\d{6})-\d+$")
+
+
+def supplier_card_fee_rate(supplier: str) -> float:
+    """Return the buyer payment card surcharge rate for ``supplier``."""
+    return RAGHOUSE_CARD_FEE_RATE if supplier == SUPPLIER_RAGHOUSE else CARD_FEE_RATE
 
 
 def estimate_shipping_cents(
@@ -56,10 +80,12 @@ def estimate_landed_cents(
     weight_oz: int | None,
     box_count: int | None,
     shipping_cents: int | None,
+    *,
+    card_fee_rate: float = CARD_FEE_RATE,
 ) -> tuple[int, int]:
-    """Return ``(est_landed_cents, est_shipping_cents)`` including card fee."""
+    """Return ``(est_landed_cents, est_shipping_cents)`` including buyer card fee."""
     ship_cents = estimate_shipping_cents(weight_oz, box_count, shipping_cents)
-    card_cents = round((price_cents + ship_cents) * CARD_FEE_RATE)
+    card_cents = round((price_cents + ship_cents) * card_fee_rate)
     return price_cents + ship_cents + card_cents, ship_cents
 
 
@@ -144,14 +170,214 @@ def parse_papercrane_html(html: str) -> list[dict[str, Any]]:
     return lots
 
 
+def parse_raghouse_sku(sku: str) -> tuple[int | None, str | None]:
+    """Parse Raghouse's ``<lbs>-<MMDDYY>-<seq>`` SKU into ``(weight_oz, posted_at_iso)``."""
+    match = _RAGHOUSE_SKU_RE.match((sku or "").strip())
+    if not match:
+        return None, None
+    lbs = int(match.group(1))
+    weight_oz = lbs * 16 if 1 <= lbs <= 200 else None
+    date_part = match.group(2)
+    posted_at: str | None = None
+    try:
+        mm, dd, yy = int(date_part[0:2]), int(date_part[2:4]), int(date_part[4:6])
+        posted_at = datetime(2000 + yy, mm, dd, tzinfo=UTC).isoformat()
+    except ValueError:
+        posted_at = None
+    return weight_oz, posted_at
+
+
+def _parse_raghouse_qty(title: str) -> int | None:
+    match = _RAGHOUSE_QTY_RE.search(title or "")
+    if not match:
+        return None
+    qty = int(match.group(1))
+    return qty if qty > 0 else None
+
+
+def _infer_raghouse_grade(title: str, category: str) -> str:
+    haystack = f"{title} {category}".lower()
+    has_recycle = "recycle" in haystack
+    has_good = "good" in haystack
+    if has_recycle and has_good:
+        return "b"
+    if has_recycle:
+        return "c"
+    if "unsorted" in haystack:
+        return "b"
+    return ""
+
+
+def _normalize_raghouse_image(raw_url: str | None) -> str | None:
+    src = (raw_url or "").strip()
+    if not src:
+        return None
+    if src.startswith("//"):
+        return f"https:{src}"
+    if src.startswith("https://"):
+        return src
+    return None
+
+
+def _build_raghouse_lot(
+    *,
+    external_id: str,
+    title: str,
+    handle: str,
+    category: str,
+    vendor: str,
+    price_cents: int,
+    sku: str,
+    image_src: str | None,
+) -> dict[str, Any] | None:
+    if not external_id or price_cents <= 0:
+        return None
+    qty = _parse_raghouse_qty(title)
+    if qty is None or qty <= 0:
+        return None
+
+    weight_oz, posted_at = parse_raghouse_sku(sku)
+    box_count = max(1, (weight_oz // (30 * 16)) + 1) if weight_oz and weight_oz > 30 * 16 else 1
+    est_landed, est_ship = estimate_landed_cents(
+        price_cents,
+        weight_oz,
+        box_count,
+        None,
+        card_fee_rate=RAGHOUSE_CARD_FEE_RATE,
+    )
+    est_landed_per_pc = round(est_landed / qty)
+    slug = (handle or external_id).strip().lstrip("/")
+    if slug.startswith("products/"):
+        slug = slug[len("products/"):]
+    slug = slug[:255]
+    img = _normalize_raghouse_image(image_src)
+    images = [img] if img else []
+
+    return {
+        "supplier": SUPPLIER_RAGHOUSE,
+        "external_id": external_id[:80],
+        "slug": slug,
+        "url": f"{RAGHOUSE_BASE_URL}/products/{slug}"[:500],
+        "title": title.strip()[:300],
+        "status": "active",
+        "category": category.strip()[:80],
+        "department": "",
+        "grade": _infer_raghouse_grade(title, category),
+        "seller_handle": (vendor or "Raghouse").strip()[:120],
+        "seller_state": "AZ",
+        "size_range": "",
+        "price_cents": price_cents,
+        "qty": qty,
+        "weight_oz": weight_oz,
+        "box_count": box_count,
+        "est_shipping_cents": est_ship,
+        "est_landed_cents": est_landed,
+        "est_landed_per_pc_cents": est_landed_per_pc,
+        "saves_count": 0,
+        "posted_at": posted_at,
+        "description": f"SKU: {sku.strip()}" if sku.strip() else "",
+        "images_json": images,
+        "videos_json": [],
+    }
+
+
+def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int]:
+    """Extract active Raghouse lots, max page number, and raw product count from one collection page."""
+    page_nums = [int(m) for m in _RAGHOUSE_PAGE_RE.findall(html)]
+    max_page = max(page_nums) if page_nums else 1
+
+    lots: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    raw_count = 0
+
+    unescaped = html.replace('\\"', '"').replace("\\/", "/")
+    cv_match = _RAGHOUSE_COLLECTION_VIEWED_RE.search(unescaped)
+    if cv_match:
+        try:
+            variants = json.loads(cv_match.group(1))
+        except json.JSONDecodeError:
+            variants = []
+        if isinstance(variants, list) and variants:
+            raw_count = len(variants)
+            for item in variants:
+                if not isinstance(item, dict):
+                    continue
+                raw_product = item.get("product")
+                product: dict[str, Any] = raw_product if isinstance(raw_product, dict) else {}
+                ext_id = str(product.get("id") or "").strip()
+                if not ext_id or ext_id in seen_ids:
+                    continue
+                seen_ids.add(ext_id)
+                raw_price = item.get("price")
+                price_obj: dict[str, Any] = raw_price if isinstance(raw_price, dict) else {}
+                try:
+                    price_cents = round(float(price_obj.get("amount") or 0) * 100)
+                except (TypeError, ValueError):
+                    continue
+                raw_image = item.get("image")
+                image_obj: dict[str, Any] = raw_image if isinstance(raw_image, dict) else {}
+                raw_image_src = image_obj.get("src")
+                lot = _build_raghouse_lot(
+                    external_id=ext_id,
+                    title=str(product.get("title") or ""),
+                    handle=str(product.get("url") or ""),
+                    category=str(product.get("type") or ""),
+                    vendor=str(product.get("vendor") or "Raghouse"),
+                    price_cents=price_cents,
+                    sku=str(item.get("sku") or ""),
+                    image_src=raw_image_src if isinstance(raw_image_src, str) else None,
+                )
+                if lot is not None:
+                    lots.append(lot)
+            return lots, max_page, raw_count
+
+    meta_match = _RAGHOUSE_META_RE.search(html)
+    if meta_match:
+        try:
+            meta = json.loads(meta_match.group(1))
+        except json.JSONDecodeError:
+            meta = {}
+        products = meta.get("products") if isinstance(meta, dict) else None
+        if isinstance(products, list):
+            raw_count = len(products)
+            for product in products:
+                if not isinstance(product, dict):
+                    continue
+                ext_id = str(product.get("id") or "").strip()
+                if not ext_id or ext_id in seen_ids:
+                    continue
+                seen_ids.add(ext_id)
+                variants = product.get("variants") if isinstance(product.get("variants"), list) else []
+                first_variant = variants[0] if variants and isinstance(variants[0], dict) else {}
+                try:
+                    price_cents = int(first_variant.get("price") or 0)
+                except (TypeError, ValueError):
+                    continue
+                lot = _build_raghouse_lot(
+                    external_id=ext_id,
+                    title=str(first_variant.get("name") or ""),
+                    handle=str(product.get("handle") or ""),
+                    category=str(product.get("type") or ""),
+                    vendor=str(product.get("vendor") or "Raghouse"),
+                    price_cents=price_cents,
+                    sku=str(first_variant.get("sku") or ""),
+                    image_src=None,
+                )
+                if lot is not None:
+                    lots.append(lot)
+
+    return lots, max_page, raw_count
+
+
 def upsert_catalog_lots(
     db: Session,
     supplier: str,
     lots: list[dict[str, Any]],
     *,
     now: datetime | None = None,
+    mark_missing_inactive: bool = True,
 ) -> dict[str, int]:
-    """Upsert active lots for ``supplier`` and mark absent previously-active rows inactive."""
+    """Upsert active lots for ``supplier`` and optionally mark absent previously-active rows inactive."""
     if not lots:
         return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
 
@@ -184,10 +410,11 @@ def upsert_catalog_lots(
             updated_count += 1
 
     inactive_count = 0
-    for ext_id, row in existing_rows.items():
-        if ext_id not in seen_external_ids and row.status == "active":
-            row.status = "inactive"
-            inactive_count += 1
+    if mark_missing_inactive:
+        for ext_id, row in existing_rows.items():
+            if ext_id not in seen_external_ids and row.status == "active":
+                row.status = "inactive"
+                inactive_count += 1
 
     return {
         "active": len(seen_external_ids),
@@ -209,9 +436,38 @@ async def fetch_papercrane_html(*, timeout: float = FETCH_TIMEOUT_SECONDS) -> st
         return response.text
 
 
-def _save_lots(engine: Engine, supplier: str, lots: list[dict[str, Any]]) -> dict[str, int]:
+async def _fetch_raghouse_page(
+    client: httpx.AsyncClient,
+    page: int,
+    *,
+    timeout: float = FETCH_TIMEOUT_SECONDS,
+) -> str:
+    """Fetch one Raghouse in-stock collection page with bounded retry on HTTP 429."""
+    url = RAGHOUSE_COLLECTION_URL.format(page=page)
+    for attempt in range(RAGHOUSE_RETRY_ATTEMPTS + 1):
+        response = await asyncio.wait_for(client.get(url), timeout=timeout)
+        if response.status_code == 429 and attempt < RAGHOUSE_RETRY_ATTEMPTS:
+            raw_retry = response.headers.get("Retry-After", "")
+            try:
+                delay = float(raw_retry)
+            except ValueError:
+                delay = 4.0 * (attempt + 1)
+            await asyncio.sleep(min(max(delay, 2.0), 15.0))
+            continue
+        response.raise_for_status()
+        return response.text
+    raise httpx.HTTPError(f"Raghouse page {page} exceeded retry budget")
+
+
+def _save_lots(
+    engine: Engine,
+    supplier: str,
+    lots: list[dict[str, Any]],
+    *,
+    mark_missing_inactive: bool = True,
+) -> dict[str, int]:
     with Session(engine) as db:
-        result = upsert_catalog_lots(db, supplier, lots)
+        result = upsert_catalog_lots(db, supplier, lots, mark_missing_inactive=mark_missing_inactive)
         db.commit()
         return result
 
@@ -226,21 +482,98 @@ async def sync_papercrane(engine: Engine) -> dict[str, int]:
     return await asyncio.to_thread(_save_lots, engine, SUPPLIER_PAPERCRANE, lots)
 
 
+async def sync_raghouse(
+    engine: Engine,
+    *,
+    page_delay: float = RAGHOUSE_PAGE_DELAY_SECONDS,
+    max_pages: int = RAGHOUSE_MAX_PAGES,
+    sweep_timeout: float = RAGHOUSE_SWEEP_TIMEOUT_SECONDS,
+) -> dict[str, int]:
+    """Sweep all in-stock Raghouse collection pages outside any DB session, then upsert."""
+    deduped: dict[str, dict[str, Any]] = {}
+    complete = True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + sweep_timeout
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(FETCH_TIMEOUT_SECONDS),
+        follow_redirects=True,
+        headers={"User-Agent": _USER_AGENT},
+    ) as client:
+        page = 1
+        target_pages = 1
+        while page <= min(target_pages, max_pages):
+            remaining = deadline - loop.time()
+            if remaining <= 1.0:
+                logger.warning("Raghouse sweep reached %.0fs deadline at page %d/%d", sweep_timeout, page, target_pages)
+                complete = False
+                break
+            try:
+                html = await _fetch_raghouse_page(client, page, timeout=min(FETCH_TIMEOUT_SECONDS, remaining))
+            except (httpx.HTTPError, TimeoutError) as exc:
+                logger.warning("Raghouse sweep stopped at page %d/%d: %s", page, target_pages, exc)
+                complete = False
+                break
+
+            page_lots, discovered_max, raw_count = parse_raghouse_page_html(html)
+            if page == 1 and raw_count == 0:
+                logger.warning("Raghouse sync parsed 0 products on page 1; keeping existing catalog")
+                return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
+            if raw_count == 0:
+                if page < target_pages:
+                    logger.warning(
+                        "Raghouse sweep parsed 0 products on page %d/%d; keeping existing catalog active",
+                        page,
+                        target_pages,
+                    )
+                    complete = False
+                break
+            if discovered_max > target_pages:
+                target_pages = discovered_max
+            for lot in page_lots:
+                deduped[lot["external_id"]] = lot
+
+            page += 1
+            if page <= min(target_pages, max_pages) and page_delay > 0:
+                await asyncio.sleep(page_delay)
+
+        if target_pages > max_pages:
+            complete = False
+
+    lots = list(deduped.values())
+    if not lots:
+        logger.warning("Raghouse sync parsed 0 active lots; keeping existing catalog")
+        return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
+    return await asyncio.to_thread(
+        _save_lots,
+        engine,
+        SUPPLIER_RAGHOUSE,
+        lots,
+        mark_missing_inactive=complete,
+    )
+
+
 async def serve(engine: Engine) -> None:
     """Periodic worker loop that refreshes the shared wholesale sourcing catalog."""
     await asyncio.sleep(STARTUP_DELAY_SECONDS)
+    sync_jobs = (
+        ("PaperCrane", sync_papercrane),
+        ("Raghouse", sync_raghouse),
+    )
     while True:
-        try:
-            stats = await sync_papercrane(engine)
-            logger.info(
-                "PaperCrane sourcing sync finished: active=%d new=%d updated=%d inactive=%d",
-                stats["active"],
-                stats["new"],
-                stats["updated"],
-                stats["marked_inactive"],
-            )
-        except (httpx.HTTPError, TimeoutError, SQLAlchemyError) as exc:
-            logger.warning("PaperCrane sourcing sync failed; will retry: %s", exc)
-        except Exception:  # noqa: BLE001 - isolate background sync errors
-            logger.warning("PaperCrane sourcing sync failed unexpectedly", exc_info=True)
+        for label, sync_fn in sync_jobs:
+            try:
+                stats = await sync_fn(engine)
+                logger.info(
+                    "%s sourcing sync finished: active=%d new=%d updated=%d inactive=%d",
+                    label,
+                    stats["active"],
+                    stats["new"],
+                    stats["updated"],
+                    stats["marked_inactive"],
+                )
+            except (httpx.HTTPError, TimeoutError, SQLAlchemyError) as exc:
+                logger.warning("%s sourcing sync failed; will retry: %s", label, exc)
+            except Exception:  # noqa: BLE001 - isolate background sync errors
+                logger.warning("%s sourcing sync failed unexpectedly", label, exc_info=True)
         await asyncio.sleep(SYNC_INTERVAL_SECONDS)

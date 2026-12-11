@@ -16,7 +16,11 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.sourcing_lot import SourcingLot
 from anteroom.services.inventory_analytics import AnalyticsItem, load_rows
-from anteroom.services.sourcing_catalog import CARD_FEE_RATE, KNOWN_SUPPLIERS, SUPPLIER_PAPERCRANE
+from anteroom.services.sourcing_catalog import (
+    FIXED_PRICE_SUPPLIERS,
+    KNOWN_SUPPLIERS,
+    supplier_card_fee_rate,
+)
 
 DEFAULT_PROFILE_DAYS = 90
 MAX_PROFILE_DAYS = 366
@@ -29,6 +33,7 @@ BUY_OUTRIGHT_MAX_DAYS_LISTED = 7
 TARGET_OFFER_ROI_PCT = 80.0
 WALK_AWAY_OFFER_ROI_PCT = 50.0
 MIN_VIABLE_OFFER_ROI_PCT = 35.0
+SUPPLIER_ALL = "all"
 
 # Keyword hints to map wholesale bundle categories/titles onto seller inventory categories.
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -37,8 +42,10 @@ _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("hoodies", ("hoodie", "sweatshirt", "crewneck")),
     ("flannels", ("flannel", "button", "long sleeve", "shirt", "chamois")),
     ("tees", ("tee", "t-shirt", "tshirt", "graphic")),
+    ("dresses", ("dress", "skirt", "romper", "jumpsuit")),
     ("bottoms", ("pant", "jean", "denim", "short", "sweatpant", "trouser")),
     ("tops", ("top", "blouse", "polo", "tank")),
+    ("shoes", ("shoe", "boot", "sneaker", "loafer", "heel", "sandal")),
     ("accessories", ("hat", "cap", "beanie", "bag", "belt", "scarf")),
 )
 
@@ -278,9 +285,10 @@ def _build_offer_guidance(
     ask_usd = lot.price_cents / 100.0
     ship_usd = lot.est_shipping_cents / 100.0
     grade = (lot.grade or "").lower()
+    card_fee_rate = supplier_card_fee_rate(lot.supplier)
 
     def landed_for(offer_usd: float) -> float:
-        return (offer_usd + ship_usd) * (1.0 + CARD_FEE_RATE)
+        return (offer_usd + ship_usd) * (1.0 + card_fee_rate)
 
     def roi_for(offer_usd: float) -> float:
         landed = landed_for(offer_usd)
@@ -289,9 +297,23 @@ def _build_offer_guidance(
         total_profit = comp_nbc * lot.qty - landed
         return (total_profit / landed) * 100.0
 
+    if lot.supplier in FIXED_PRICE_SUPPLIERS:
+        est_landed = landed_for(ask_usd)
+        est_landed_per_pc = est_landed / lot.qty
+        action = "buy_outright" if roi_at_ask >= WALK_AWAY_OFFER_ROI_PCT and grade in ("a", "b", "") else "pass"
+        return {
+            "recommended_action": action,
+            "days_listed": days_listed,
+            "suggested_offer_usd": None,
+            "walk_away_offer_usd": round(ask_usd, 2) if action == "buy_outright" else None,
+            "est_landed_at_offer_usd": round(est_landed, 2),
+            "est_landed_per_pc_at_offer_usd": round(est_landed_per_pc, 2),
+            "projected_roi_at_offer_pct": round(roi_at_ask, 1),
+        }
+
     def offer_for_roi(target_roi_pct: float) -> float:
         max_landed = (comp_nbc * lot.qty) / (1.0 + target_roi_pct / 100.0)
-        return max_landed / (1.0 + CARD_FEE_RATE) - ship_usd
+        return max_landed / (1.0 + card_fee_rate) - ship_usd
 
     if days_listed is not None and days_listed < BUY_OUTRIGHT_MAX_DAYS_LISTED:
         polite_factor, floor_factor = 0.90, 0.85
@@ -401,7 +423,7 @@ def score_lot_for_profile(
 def search_sourcing_lots(
     db: Session,
     *,
-    supplier: str = SUPPLIER_PAPERCRANE,
+    supplier: str = SUPPLIER_ALL,
     max_landed_per_pc: float | None = None,
     max_total: float | None = None,
     min_qty: int | None = None,
@@ -414,10 +436,14 @@ def search_sourcing_lots(
 ) -> dict[str, Any]:
     """Filter active synced wholesale lots and rank them against the seller's store profile."""
     sup = supplier.strip().lower()
-    if sup not in KNOWN_SUPPLIERS:
-        raise ValueError(f"supplier must be one of: {', '.join(KNOWN_SUPPLIERS)}.")
+    valid_suppliers = (SUPPLIER_ALL, *KNOWN_SUPPLIERS)
+    if sup not in valid_suppliers:
+        raise ValueError(f"supplier must be one of: {', '.join(valid_suppliers)}.")
 
-    stmt = select(SourcingLot).where(SourcingLot.supplier == sup, SourcingLot.status == "active")
+    supplier_clause = (
+        SourcingLot.supplier.in_(KNOWN_SUPPLIERS) if sup == SUPPLIER_ALL else (SourcingLot.supplier == sup)
+    )
+    stmt = select(SourcingLot).where(supplier_clause, SourcingLot.status == "active")
     if max_landed_per_pc is not None:
         stmt = stmt.where(SourcingLot.est_landed_per_pc_cents <= round(max_landed_per_pc * 100))
     if max_total is not None:
@@ -434,10 +460,10 @@ def search_sourcing_lots(
 
     lots = list(db.scalars(stmt).all())
     total_active = db.scalar(
-        select(func.count(SourcingLot.id)).where(SourcingLot.supplier == sup, SourcingLot.status == "active")
+        select(func.count(SourcingLot.id)).where(supplier_clause, SourcingLot.status == "active")
     ) or 0
     last_synced = db.scalar(
-        select(func.max(SourcingLot.last_seen_at)).where(SourcingLot.supplier == sup)
+        select(func.max(SourcingLot.last_seen_at)).where(supplier_clause)
     )
 
     cat_filter = category.strip().lower() if category else None

@@ -1,0 +1,1 @@
+- Added Raghouse Wholesale (`raghouse.com`) full-catalog sweeps to the background sourcing scraper and MCP sourcing tools (`search_sourcing_lots` now supports `raghouse`, `papercrane`, or `all`).
