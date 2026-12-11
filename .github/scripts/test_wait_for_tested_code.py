@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -2026,6 +2027,15 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
         self.assertIn("name: Audit locked Python dependencies\n", audit_text)
         self.assertIn("name: Extension\n", ci_text)
         self.assertIn("name: Webhook relay\n", ci_text)
+
+    def test_dependency_audit_ignores_match_check_sh(self):
+        audit_text = (SCRIPTS_DIR.parent / "workflows" / "dependency-audit.yml").read_text(encoding="utf-8")
+        check_sh_text = (SCRIPTS_DIR.parent.parent / "check.sh").read_text(encoding="utf-8")
+        ignore_re = re.compile(r"--ignore-vuln\s+([A-Za-z0-9_-]+)")
+        audit_ignores = ignore_re.findall(audit_text)
+        check_sh_ignores = ignore_re.findall(check_sh_text)
+        self.assertEqual(audit_ignores, check_sh_ignores)
+        self.assertEqual(len(audit_ignores), len(set(audit_ignores)))
 
 
 class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
