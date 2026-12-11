@@ -1,5 +1,0 @@
-- Poshmark One Size clothing drafts now automatically use Poshmark's custom `One Size` option when a category has no built-in One Size choice instead of failing validation.
-- EU women's numeric sizes (such as `36`) now map to their US equivalents on eBay, Poshmark, and Mercari and validate cleanly alongside the tagged EU size.
-- Apparel generation no longer places hoodies and other clothing garments into Accessories categories.
-- Tagless generated drafts now default empty brand fields to `Unbranded` (`Other` on Depop), and lowercase `one size` tags are capitalized to `One Size`.
-- MCP `search_inventory` now includes `scheduled_status` and `scheduled_publish_at` with an `unscheduled_only` filter, and brand-only edits no longer force unnecessary marketplace form reloads.
