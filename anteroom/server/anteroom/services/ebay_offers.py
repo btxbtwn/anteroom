@@ -28,7 +28,7 @@ log = logging.getLogger("anteroom.ebay_offers")
 CHECK_INTERVAL_S = 15 * 60
 PREVIEW_TTL = timedelta(minutes=15)
 SEND_COOLDOWN = timedelta(hours=24)
-UNKNOWN_NOTE = "Send result unknown. Check offers in Seller Hub, then mark this checked. Automation is paused."
+UNKNOWN_NOTE = "Send result unknown. Check offers in Seller Hub, then mark this checked. Offers for this listing are paused."
 _task: asyncio.Task | None = None
 # The last automatic check and its error, per seller on the web ("" on the Mac).
 _checks: dict[str, tuple[str, str | None]] = {}
@@ -405,16 +405,17 @@ async def send(attempt_id: str, *, automatic: bool = False, policy_approval: str
         except asyncio.CancelledError:
             await asyncio.shield(in_worker_session(_settle, attempt_id, {
                 "state": "unknown", "note": UNKNOWN_NOTE,
-                "pause_rule": True, "pause_policy": bool(policy_approval),
+                "pause_rule": True, "pause_policy": False,
             }, previous_attempt_at, policy_approval))
             raise
         except Exception:
-            # Any unexpected exception after reservation is ambiguous. Never retry.
+            # Any unexpected exception after reservation is ambiguous. Never retry
+            # this listing, but keep the store-wide all-listings policy enabled.
             outcome = {
                 "state": "unknown",
                 "note": UNKNOWN_NOTE,
                 "pause_rule": True,
-                "pause_policy": bool(policy_approval),
+                "pause_policy": False,
             }
         else:
             outcome = {"state": "sent", "recipient_count": count,
@@ -607,7 +608,10 @@ async def run_automation() -> None:
                     except OfferConflict:
                         pass
                     else:
-                        if sent.get("state") == "failed" and "limiting requests" in str(sent.get("note") or "").lower():
+                        if sent.get("state") == "unknown" or (
+                            sent.get("state") == "failed"
+                            and "limiting requests" in str(sent.get("note") or "").lower()
+                        ):
                             break
             return
         rule_ids = await in_worker_session(_enabled_rules, seller)
@@ -633,7 +637,10 @@ async def run_automation() -> None:
                 offer = result["offers"][0]
                 if offer["state"] == "preview" and not process_handoff.draining():
                     sent = await send(offer["id"], automatic=True)
-                    if sent.get("state") == "failed" and "limiting requests" in str(sent.get("note") or "").lower():
+                    if sent.get("state") == "unknown" or (
+                        sent.get("state") == "failed"
+                        and "limiting requests" in str(sent.get("note") or "").lower()
+                    ):
                         break
             except OfferConflict:
                 continue
@@ -657,7 +664,7 @@ async def _timer() -> None:
 
 def recover_interrupted() -> None:
     """A send still marked sending when the process starts was cut off: its
-    result is unknown, so pause automation until the seller checks Seller Hub."""
+    result is unknown, so block that listing until the seller checks Seller Hub."""
     with SessionLocal() as db:
         interrupted = db.query(EbayOfferAttempt).filter_by(state="sending").all()
         for attempt in interrupted:
@@ -666,7 +673,6 @@ def recover_interrupted() -> None:
             rule = db.get(EbayOfferRule, attempt.rule_id)
             assert rule is not None  # The attempt has a required rule foreign key.
             rule.enabled = False
-            _pause_policy(db, rule.account_id)
         db.commit()
 
 
