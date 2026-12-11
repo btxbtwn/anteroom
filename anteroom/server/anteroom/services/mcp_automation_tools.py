@@ -127,7 +127,8 @@ TOOLS: list[dict[str, Any]] = [
             "min_age_days": prop("integer", "Minimum days listed before relisting (30–365 for Poshmark/Mercari/Depop; 1–365 for eBay).", minimum=1, maximum=365),
             "ebay_recreate_before_gtc_minutes": prop("integer", "eBay only: minutes before 30-day GTC renewal to recreate (5–1440).", minimum=5, maximum=1440),
             "daily_cap": prop("integer", "Maximum listings to relist per day for this marketplace (1–100).", minimum=1, maximum=100),
-            "price_adjust_mode": prop("string", "Optional price drop mode on relist: 'percent', 'amount', or '' to keep the same price.", enum=["percent", "amount", ""]),
+            # No empty-string enum value: Gemini refuses the whole tool list over one (#2911).
+            "price_adjust_mode": prop("string", "Optional price drop mode on relist: 'percent', 'amount', or 'none' to keep the same price.", enum=["percent", "amount", "none"]),
             "price_adjust_value": prop("number", "Positive price drop step (percentage or dollar amount). Required when price_adjust_mode is percent or amount."),
             "price_floor": prop("number", "Minimum price floor in dollars (or null to clear). Protects margin during price drops.", minimum=0),
             "clear_price_floor": prop("boolean", "Set true to clear the saved price floor."),
@@ -446,7 +447,8 @@ def _tool_set_auto_relist_rule(db: Session, args: dict[str, Any], **_kw: Any) ->
         body["daily_cap"] = _opt_int(args, "daily_cap")
     if "price_adjust_mode" in args:
         mode = args["price_adjust_mode"]
-        if mode is None or mode == "":
+        # "" stays accepted from clients still holding the schema from before "none" (#2911).
+        if mode is None or str(mode).strip().lower() in ("", "none"):
             body["price_adjust_mode"] = None
             body["price_adjust_value"] = None
         else:
