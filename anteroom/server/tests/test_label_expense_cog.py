@@ -9,20 +9,19 @@ from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
-from anteroom.database import SessionLocal, get_db
+from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
-from anteroom.models.sourcing import SourceBox
 from anteroom.routes.business_expenses import router as expenses_router
 from anteroom.services import (
     inventory_analytics,
@@ -519,12 +518,10 @@ def test_rename_label_updates_business_expenses_atomically(isolated_app):
         assert snapshot.pools["springbins"].cost_per_unit == 40.0
 
 
-def test_mcp_tools_expose_label_expenses_and_derived_cog():
-    with SessionLocal() as db:
-        for model in (MarketplaceSale, MarketplaceListing, Listing, ListingRevision, Conversation, SourceBox, BusinessExpense):
-            db.query(model).delete()
-        db.commit()
-
+def test_mcp_tools_expose_label_expenses_and_derived_cog(migrated_engine, monkeypatch):
+    sessions = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", sessions)
+    with sessions() as db:
         db.add(BusinessExpense(
             incurred_date=date.today(),
             amount_cents=3200,
@@ -541,39 +538,33 @@ def test_mcp_tools_expose_label_expenses_and_derived_cog():
         _seed_item(db, "mcp-2", "Denim Jacket", labels="EstateHaul")
         db.commit()
 
-    try:
-        client = TestClient(app)
+    client = TestClient(app)
 
-        # search_expenses returns label and filters by label case-insensitively.
-        found, err = _call_mcp(client, "search_expenses", {"label": "estatehaul"})
-        assert not err, found
-        assert found["total"] == 1
-        assert found["expenses"][0]["label"] == "EstateHaul"
+    # search_expenses returns label and filters by label case-insensitively.
+    found, err = _call_mcp(client, "search_expenses", {"label": "estatehaul"})
+    assert not err, found
+    assert found["total"] == 1
+    assert found["expenses"][0]["label"] == "EstateHaul"
 
-        none_found, err = _call_mcp(client, "search_expenses", {"label": "OtherLabel"})
-        assert not err and none_found["total"] == 0
+    none_found, err = _call_mcp(client, "search_expenses", {"label": "OtherLabel"})
+    assert not err and none_found["total"] == 0
 
-        # get_listing returns cost_of_goods with derived amount & source="label".
-        listing, err = _call_mcp(client, "get_listing", {"conversation_id": "mcp-1"})
-        assert not err, listing
-        assert listing["cost_of_goods"]["amount"] == 16.0
-        assert listing["cost_of_goods"]["source"] == "label"
-        assert listing["cost_of_goods"]["label"] == "EstateHaul"
+    # get_listing returns cost_of_goods with derived amount & source="label".
+    listing, err = _call_mcp(client, "get_listing", {"conversation_id": "mcp-1"})
+    assert not err, listing
+    assert listing["cost_of_goods"]["amount"] == 16.0
+    assert listing["cost_of_goods"]["source"] == "label"
+    assert listing["cost_of_goods"]["label"] == "EstateHaul"
 
-        # get_labels enriches EstateHaul with spent/cost_per_unit while keeping Plain minimal.
-        labels_resp, err = _call_mcp(client, "get_labels")
-        assert not err, labels_resp
-        by_label = {row["label"]: row for row in labels_resp["labels"]}
-        assert by_label["Plain"] == {"label": "Plain", "items": 1}
-        assert by_label["EstateHaul"]["items"] == 2
-        assert by_label["EstateHaul"]["spent"] == 32.0
-        assert by_label["EstateHaul"]["cost_per_unit"] == 16.0
-        assert by_label["EstateHaul"]["expense_count"] == 1
-    finally:
-        with SessionLocal() as db:
-            for model in (MarketplaceSale, MarketplaceListing, Listing, ListingRevision, Conversation, SourceBox, BusinessExpense):
-                db.query(model).delete()
-            db.commit()
+    # get_labels enriches EstateHaul with spent/cost_per_unit while keeping Plain minimal.
+    labels_resp, err = _call_mcp(client, "get_labels")
+    assert not err, labels_resp
+    by_label = {row["label"]: row for row in labels_resp["labels"]}
+    assert by_label["Plain"] == {"label": "Plain", "items": 1}
+    assert by_label["EstateHaul"]["items"] == 2
+    assert by_label["EstateHaul"]["spent"] == 32.0
+    assert by_label["EstateHaul"]["cost_per_unit"] == 16.0
+    assert by_label["EstateHaul"]["expense_count"] == 1
 
 
 def test_hosted_postgres_rls_isolates_label_expenses_between_sellers(cloud, signing_keys):  # noqa: F811

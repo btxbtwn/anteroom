@@ -95,6 +95,8 @@ def _current_sales(conv_id: str, rows, notes: dict, native: dict) -> list[tuple[
                                        _notes_dict(notes, "vendooListingUrls").get(row.marketplace), mark,
                                        deleted if isinstance(deleted, dict) else {})
         current_id = listing_id(row.marketplace, url)
+        if not current_id and isinstance(deleted, dict) and deleted.get("state") == "deleted":
+            current_id = deleted.get("listing_id")
         if current_id and row.listing_id and current_id != row.listing_id:
             continue
         current.append((row, (conv_id, row.marketplace, row.listing_id)))
@@ -138,7 +140,11 @@ def _notes_dict(notes: dict, key: str) -> dict:
 
 def current_listing(marketplace: str, anteroom_url, vendoo_url, mark: dict, deleted: dict) -> tuple[str | None, str | None]:
     """The listing link that names this marketplace's listing now, and who reported it."""
-    candidates = [(anteroom_url, "anteroom"), (vendoo_url, "vendoo")]
+    candidates = [(anteroom_url, "anteroom")]
+    # The imported snapshot predates Anteroom's removal. Clearing a direct
+    # listing must not bring its superseded import back as a live listing.
+    if deleted.get("state") != "deleted" or listing_id(marketplace, vendoo_url) == deleted.get("listing_id"):
+        candidates.append((vendoo_url, "vendoo"))
     if mark.get("state") == "listed":
         marked_id = listing_id(marketplace, mark.get("url"))
         direct_id = listing_id(marketplace, anteroom_url)

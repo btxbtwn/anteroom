@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -15,10 +16,12 @@ from sqlalchemy.orm import sessionmaker
 from anteroom.database import get_db
 from anteroom.main import app
 from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo
 from anteroom.services.marketplace_delist import _delete_ebay as REAL_DELETE_EBAY
 from anteroom.services.marketplace_delist import _delete_etsy as REAL_DELETE_ETSY
 from anteroom.services.marketplace_delist import listing_id
+from anteroom.services.sale_delist_followup import still_listed
 from anteroom.services.vendoo_import import merge_notes, parse_notes
 
 URLS = {
@@ -180,11 +183,34 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.client.post(f"{self.base}/delist", json={"marketplaces": ["mercari"], "confirm": True})
         self.db.expire_all()  # the delist wrote through its own session
         self.assertEqual(self.client.get(self.base).json()["mercari"]["state"], "deleted")
-        notes = parse_notes(self.conv.notes)
-        self.conv.notes = merge_notes(self.conv.notes, {"vendooListingUrls": {**notes["vendooListingUrls"],
-                                                                              "mercari": "https://www.mercari.com/us/item/m99999999999"}})
+        MarketplaceListingRepo(self.db).save(self.conv.id, "mercari", {
+            "state": "published", "listing_url": "https://www.mercari.com/us/item/m99999999999",
+        })
         self.db.commit()
         self.assertEqual(self.client.get(self.base).json()["mercari"]["state"], "live")
+
+    def test_delist_does_not_revive_an_older_imported_link(self):
+        current_url = "https://www.depop.com/products/shop-classic-tee-relisted/"
+        MarketplaceListingRepo(self.db).save(self.conv.id, "depop", {
+            "state": "published", "listing_url": current_url,
+        })
+        self.db.add(MarketplaceSale(marketplace="ebay", order_id="sold", line_id="sold-line",
+                                    conversation_id=self.conv.id, listing_id=listing_id("ebay", URLS["ebay"])))
+        self.db.add(MarketplaceSale(marketplace="depop", order_id="old-sale", line_id="old-line",
+                                    conversation_id=self.conv.id, listing_id="shop-classic-tee-previous",
+                                    received_at=datetime(2020, 1, 1)))
+        self.db.commit()
+        self.assertIn("depop", {entry["marketplace"] for entry in still_listed(self.db)[0]["stillListed"]})
+
+        response = self.client.post(f"{self.base}/delist", json={"marketplaces": ["depop"], "confirm": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.bridge.await_args.args[2]["listing_id"], listing_id("depop", current_url))
+        self.db.expire_all()
+        entry = self.client.get(self.base).json()["depop"]
+        self.assertEqual((entry["state"], entry["url"]), ("deleted", current_url))
+        self.assertFalse(entry["sold_here"])
+        self.assertIn("depop", self._row()["removed_marketplaces"])
+        self.assertNotIn("depop", {entry["marketplace"] for entry in still_listed(self.db)[0]["stillListed"]})
 
     def test_marking_listed_links_the_pasted_listing_without_touching_the_marketplace(self):
         self.conv.notes = merge_notes(self.conv.notes, {"vendooListingUrls": {"ebay": URLS["ebay"]}})
