@@ -1,1 +1,0 @@
-- Stopped showing the temporary "Refreshing choices…" banner during background marketplace form refreshes so listing fields no longer jump up and down.

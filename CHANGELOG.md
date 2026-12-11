@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1487 — 2026-12-11
+
+- Stopped showing the temporary "Refreshing choices…" banner during background marketplace form refreshes so listing fields no longer jump up and down.
+
 ## 0.1.1486 — 2026-12-11
 
 - Add age- and margin-adjusted offer guidance (buy outright vs. target offer, walk-away max, and estimated landed ROI at offer) to MCP wholesale sourcing lot projections and the PaperCrane sourcing skill.
