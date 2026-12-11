@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import threading
+from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,13 @@ _REVISIONS_LOCK = threading.Lock()
 _REVISIONS_MATCH: dict[tuple[str, str], bool] = {}
 _REVISIONS_GENERATION = 0
 _REVISIONS_MATCH_MAX = 20_000
+_INVALIDATION_HOOKS: list[Callable[[str], None]] = []
+
+
+def register_invalidation_hook(hook: Callable[[str], None]) -> None:
+    """Register a callback invoked when a revision's JSON is rewritten in place."""
+    if hook not in _INVALIDATION_HOOKS:
+        _INVALIDATION_HOOKS.append(hook)
 
 
 def invalidate_revision_matches(revision_id: str) -> None:
@@ -28,6 +36,8 @@ def invalidate_revision_matches(revision_id: str) -> None:
         stale = [pair for pair in _REVISIONS_MATCH if revision_id in pair]
         for pair in stale:
             _REVISIONS_MATCH.pop(pair, None)
+    for hook in list(_INVALIDATION_HOOKS):
+        hook(revision_id)
 
 
 def _canonicalize_numbers(value):

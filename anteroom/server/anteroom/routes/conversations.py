@@ -18,7 +18,7 @@ from anteroom.routes.api_contract import (
     FavoriteResult,
     ListingPhoto,
 )
-from anteroom.services.unsent_edits import unsent_edits
+from anteroom.services.pending_edits import pending_edit_ids
 from anteroom.services import inventory_facets
 from anteroom.services import listing_persistence
 from anteroom.database import get_db, in_worker_session
@@ -73,7 +73,7 @@ def list_conversations(db: Session = Depends(get_db)):
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     direct, live_revs = MarketplaceListingRepo(db).summaries_and_live_revisions()
-    unsent = unsent_edits(db, conversations, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
+    unsent = pending_edit_ids(db, conversations, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
     from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
     from anteroom.services.sales_records import missing_from_paid_lines
 
@@ -564,7 +564,7 @@ def _extras_for(db: Session, conv_id: str) -> dict:
     repo = ConversationRepo(db)
     conv = repo.get(conv_id)
     revision_id = repo.current_revision_id(conv_id)
-    unsent = unsent_edits(db, [conv] if conv else [], {conv_id: revision_id} if revision_id else {}, commit_backfill=True)
+    unsent = pending_edit_ids(db, [conv] if conv else [], {conv_id: revision_id} if revision_id else {}, commit_backfill=True)
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     from anteroom.services.item_status import sold_units

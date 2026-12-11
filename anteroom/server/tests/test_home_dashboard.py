@@ -1333,3 +1333,76 @@ def test_failed_automation_run_surfaces_and_clears_after_later_success():
     assert failed["target"]["view"] == "automations"
     assert f"automation-run:{recovered_id}" not in by_key
     assert f"automation-run:{waiting_id}" not in by_key
+
+
+def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
+    """Needs Attention only flags unsent_edits when a live marketplace actually has changed fields."""
+    client = TestClient(app)
+    with SessionLocal() as db:
+        # 1) Live on eBay + Poshmark, then later published to Depop with Depop specifics,
+        #    private bookkeeping (labels/cost), and seller_fields changes.
+        c_noop = Conversation(id="conv-noop-unsent", title="Camp Shirt", status="active")
+        # 2) Live on eBay, with a real title change that has not been sent to eBay.
+        c_real = Conversation(id="conv-real-unsent", title="Wool Sweater", status="active")
+        db.add_all([c_noop, c_real])
+        db.flush()
+
+        base = {
+            "title": "Camp Shirt",
+            "price": 24.0,
+            "ebay_specifics": {"Material": "Cotton"},
+            "poshmark_specifics": {"colors": ["Gray"]},
+        }
+        rev_sent = ListingRevision(id="rev-noop-1", conversation_id=c_noop.id, listing_json=base, source="user_form")
+        rev_later = ListingRevision(
+            id="rev-noop-2",
+            conversation_id=c_noop.id,
+            listing_json={
+                **base,
+                "labels": ["A17"],
+                "cost": 4.5,
+                "seller_fields": ["depop_specifics.age", "mercari_specifics.shippingPayerId"],
+                "depop_specifics": {"age": ["Modern"], "source": ["Preloved"]},
+                "direct_category_ids": {"depop": "menswear_shirts"},
+            },
+            source="user_form",
+        )
+        db.add_all([rev_sent, rev_later])
+        db.flush()
+        db.add(Listing(conversation_id=c_noop.id, current_revision_id=rev_later.id))
+        db.add_all([
+            MarketplaceListing(
+                conversation_id=c_noop.id, marketplace="ebay", state="published",
+                listing_id="ebay-noop", listing_url="https://www.ebay.com/itm/111", revision_id=rev_sent.id,
+            ),
+            MarketplaceListing(
+                conversation_id=c_noop.id, marketplace="poshmark", state="published",
+                listing_id="posh-noop", listing_url="https://poshmark.com/listing/111", revision_id=rev_sent.id,
+            ),
+            MarketplaceListing(
+                conversation_id=c_noop.id, marketplace="depop", state="published",
+                listing_id="depop-noop", listing_url="https://www.depop.com/products/111/", revision_id=rev_later.id,
+            ),
+        ])
+
+        real_sent = ListingRevision(
+            id="rev-real-1", conversation_id=c_real.id,
+            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
+        )
+        real_now = ListingRevision(
+            id="rev-real-2", conversation_id=c_real.id,
+            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
+        )
+        db.add_all([real_sent, real_now])
+        db.flush()
+        db.add(Listing(conversation_id=c_real.id, current_revision_id=real_now.id))
+        db.add(MarketplaceListing(
+            conversation_id=c_real.id, marketplace="ebay", state="published",
+            listing_id="ebay-real", listing_url="https://www.ebay.com/itm/222", revision_id=real_sent.id,
+        ))
+        db.commit()
+
+    by_key = {item["key"]: item for item in _attention(client)["needs_attention"]}
+    assert "unsent:conv-noop-unsent" not in by_key
+    assert "unsent:conv-real-unsent" in by_key
+

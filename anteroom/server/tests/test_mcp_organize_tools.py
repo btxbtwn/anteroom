@@ -146,6 +146,55 @@ def test_pending_edits_name_the_marketplaces_behind_and_each_changed_field():
     assert not is_error and one["items"] == []
 
 
+def test_unsent_edits_flags_match_pending_edits_when_only_private_or_other_marketplace_fields_change():
+    client = TestClient(app)
+    noop_current = {
+        **SENT,
+        "labels": ["Bin-A17"],
+        "cost": 3.5,
+        "seller_fields": ["depop_specifics.age"],
+        "depop_specifics": {"age": ["Modern"], "source": ["Preloved"]},
+        "direct_category_ids": {"depop": "menswear_shirts"},
+    }
+    with SessionLocal() as db:
+        _seed_item(db, "noop-item", current=noop_current, live_on=("ebay", "poshmark"))
+        _seed_item(db, "real-item", current=EDITED, live_on=("ebay", "poshmark"))
+        db.commit()
+
+    pending, is_error = _call_tool(client, "get_pending_edits")
+    assert not is_error
+    assert [item["conversation_id"] for item in pending["items"]] == ["real-item"]
+
+    search, is_error = _call_tool(client, "search_inventory", {"unsent_edits_only": True})
+    assert not is_error
+    assert [item["conversation_id"] for item in search["items"]] == ["real-item"]
+
+    noop_listing, is_error = _call_tool(client, "get_listing", {"conversation_id": "noop-item"})
+    assert not is_error and noop_listing["unsent_edits"] is False
+
+    real_listing, is_error = _call_tool(client, "get_listing", {"conversation_id": "real-item"})
+    assert not is_error and real_listing["unsent_edits"] is True
+
+    convs = {row["id"]: row for row in client.get("/api/conversations").json()}
+    assert convs["noop-item"]["unsent_edits"] is False
+    assert convs["real-item"]["unsent_edits"] is True
+
+    # In-place revision rewrites (chrome_catalog) invalidate the per-marketplace diff cache.
+    from anteroom.services.unsent_edits import invalidate_revision_matches
+
+    with SessionLocal() as db:
+        rev = db.get(ListingRevision, "noop-item-new")
+        assert rev is not None
+        rev.listing_json = {**noop_current, "title": "Updated Camp Shirt"}
+        db.commit()
+    invalidate_revision_matches("noop-item-new")
+
+    updated_listing, is_error = _call_tool(client, "get_listing", {"conversation_id": "noop-item"})
+    assert not is_error and updated_listing["unsent_edits"] is True
+
+
+
+
 def test_discard_puts_the_item_back_to_what_is_live_without_touching_marketplaces():
     client = TestClient(app)
     with SessionLocal() as db:
