@@ -11,6 +11,8 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog";
 import { Skeleton } from "./ui/skeleton";
+import { GlassButton } from "./liquid-glass/glass-button";
+import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator, GlassButtonGroupText } from "./liquid-glass/glass-button-group";
 
 const QUARTER_TURN_CLASS = ["", "rotate-90", "rotate-180", "-rotate-90"] as const;
 
@@ -227,7 +229,7 @@ export function PhotoLightbox({
   const step = (delta: number) => onStep((index + delta + urls.length) % urls.length);
   const quarter = ((turns % 4) + 4) % 4;
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (urls.length < 2) return;
+    if (event.defaultPrevented || urls.length < 2) return;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
@@ -252,65 +254,76 @@ export function PhotoLightbox({
         }}
       >
         <DialogTitle className="sr-only">Photo {index + 1} of {urls.length}</DialogTitle>
-        <Button
-          size="icon-sm"
-          variant="media-close"
-          className="absolute top-0 right-0 z-20"
+        <GlassButton
+          size="md"
+          material="tinted"
+          className="absolute top-0 right-0 z-20 w-10 !px-0 bg-zinc-900/80 text-white"
           aria-label="Close"
+          icon={<XIcon />}
           onClick={onClose}
-        >
-          <XIcon />
-        </Button>
+        />
         {urls.length > 1 && (
-          <Button
-            size="icon"
-            variant="media-navigation"
-            className="left-0"
+          <GlassButton
+            size="md"
+            material="tinted"
+            className="absolute top-1/2 left-0 z-20 w-10 -translate-y-1/2 !px-0 bg-zinc-900/80 text-white"
             aria-label="Previous photo"
+            icon={<ChevronLeftIcon />}
             onClick={() => step(-1)}
-          >
-            <ChevronLeftIcon className="size-5" />
-          </Button>
+          />
         )}
         <div className="relative isolate z-10 flex max-h-full max-w-[calc(92vw-96px)] flex-col items-center">
           <StudioImage
             src={urls[index]}
             alt={`Photo ${index + 1}`}
             className={cn(
-              "max-h-[80vh] w-auto max-w-full rounded-lg border border-border/70 object-contain shadow-2xl transition-transform",
+              "max-h-[76vh] w-auto max-w-full rounded-xl border border-border/70 object-contain shadow-2xl transition-transform",
               QUARTER_TURN_CLASS[quarter],
-              quarter % 2 === 1 && "max-h-[calc(92vw-96px)] max-w-[80vh]",
+              quarter % 2 === 1 && "max-h-[calc(92vw-96px)] max-w-[76vh]",
             )}
             onClick={onClose}
             renderError={(failure) => <PhotoLoadFailure {...failure} />}
           />
-          <div className="mt-2 flex items-center gap-1.5 text-white/80 text-xs">
-            {onRotate && <Button variant="overlay" size="icon-micro" onClick={() => onRotate(-90)} disabled={rotating} aria-label="Rotate left" title="Rotate left">
-              <RotateCcwIcon />
-            </Button>}
-            <span className="font-mono tabular-nums" aria-live="polite">
-              {String(index + 1).padStart(2, "0")} / {String(urls.length).padStart(2, "0")}
-            </span>
-            {onRotate && <Button variant="overlay" size="icon-micro" onClick={() => onRotate(90)} disabled={rotating} aria-label="Rotate right" title="Rotate right">
-              <RotateCwIcon />
-            </Button>}
-            {onEdit && (
-              <Button variant="overlay" size="icon-micro" className="ms-2" onClick={onEdit} disabled={rotating}
-                aria-label="Edit photo" title="Edit photo">
-                <SlidersHorizontalIcon />
-              </Button>
-            )}
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+            <GlassButtonGroup material="tinted" size="md" aria-label="Photo actions" className="bg-zinc-900/80 text-white">
+              {onRotate && (
+                <GlassButtonGroupItem onClick={() => onRotate(-90)} disabled={rotating} aria-label="Rotate left" title="Rotate left">
+                  <RotateCcwIcon />
+                </GlassButtonGroupItem>
+              )}
+              <GlassButtonGroupText className="font-mono text-xs tabular-nums" aria-live="polite">
+                {String(index + 1).padStart(2, "0")} / {String(urls.length).padStart(2, "0")}
+              </GlassButtonGroupText>
+              {onRotate && (
+                <GlassButtonGroupItem onClick={() => onRotate(90)} disabled={rotating} aria-label="Rotate right" title="Rotate right">
+                  <RotateCwIcon />
+                </GlassButtonGroupItem>
+              )}
+              {(onEdit || onRevert) && <GlassButtonGroupSeparator />}
+              {onEdit && (
+                <GlassButtonGroupItem onClick={onEdit} disabled={rotating} aria-label="Edit photo" title="Edit photo">
+                  <SlidersHorizontalIcon />
+                </GlassButtonGroupItem>
+              )}
+              {onRevert && (
+                <GlassButtonGroupItem onClick={onRevert} disabled={rotating} aria-label="Revert to original" title="Revert to original">
+                  <Undo2Icon />
+                </GlassButtonGroupItem>
+              )}
+            </GlassButtonGroup>
             {onStudio && (
-              <Button variant="overlay" size="icon-micro" className="ms-2" onClick={onStudio} disabled={rotating}
-                aria-label="AI Studio" title="AI Studio">
-                <SparklesIcon />
-              </Button>
-            )}
-            {onRevert && (
-              <Button variant="overlay" size="icon-micro" className="ms-2" onClick={onRevert} disabled={rotating}
-                aria-label="Revert to original" title="Revert to original">
-                <Undo2Icon />
-              </Button>
+              <GlassButton
+                material="tinted"
+                size="md"
+                className="bg-zinc-900 text-white"
+                icon={<SparklesIcon />}
+                onClick={onStudio}
+                disabled={rotating}
+                aria-label="AI Studio"
+                title="AI Studio"
+              >
+                AI Studio
+              </GlassButton>
             )}
           </div>
           {error && <p role="alert" className="mt-2 max-w-full rounded-lg bg-background px-3 py-2 text-center text-destructive-foreground text-sm">{error}</p>}
@@ -340,15 +353,14 @@ export function PhotoLightbox({
           ) : null}
         </div>
         {urls.length > 1 && (
-          <Button
-            size="icon"
-            variant="media-navigation"
-            className="right-0"
+          <GlassButton
+            size="md"
+            material="tinted"
+            className="absolute top-1/2 right-0 z-20 w-10 -translate-y-1/2 !px-0 bg-zinc-900/80 text-white"
             aria-label="Next photo"
+            icon={<ChevronRightIcon />}
             onClick={() => step(1)}
-          >
-            <ChevronRightIcon className="size-5" />
-          </Button>
+          />
         )}
       </DialogPopup>
     </Dialog>

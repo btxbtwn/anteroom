@@ -54,6 +54,7 @@ import { categorySpecificFieldsStale, nativeFieldVisible, nativeFormCategoryKey,
 import { gapsByField, rowForField } from "./nativeFieldWarnings";
 import type { NativeMarketplace } from "../api/nativeMarketplaces";
 import { Button, InlineButton } from "./ui/button";
+import { GlassButton } from "./liquid-glass/glass-button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
@@ -326,20 +327,21 @@ export function ListingEditor({
         />}
         railActions={runtime.features.has("generation") ? (
           !data?.current_revision_id ? (
-            <Button
+            <GlassButton
               type="button"
-              variant={hasPhotos ? "default" : "outline"}
+              material={hasPhotos ? "tinted" : "clear"}
               size="sm"
+              className={hasPhotos ? "bg-primary text-primary-foreground" : undefined}
               disabled={!hasPhotos || generating}
               title={hasPhotos ? "Let Ant draft this listing from your photos" : "Add product photos first so Ant can draft your listing"}
+              icon={<SparklesIcon />}
               onClick={() => {
                 queueChatGenerate(convId);
                 onOpenChat?.();
               }}
             >
-              <SparklesIcon />
               {generating ? "Generating…" : "Generate with Ant"}
-            </Button>
+            </GlassButton>
           ) : (
             <RegenerateListingButton convId={convId} variant="outline" size="sm" onRegenerated={onCleared} />
           )

@@ -39,7 +39,7 @@ import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { toastManager } from "./ui/toast";
-import { ToggleGroup, Toggle } from "./ui/toggle-group";
+import { GlassLens } from "./liquid-glass/glass-lens";
 import { defaultStudioChoice, studioRequest, StudioOptionsFields, Swatches, ToolGroup } from "./PhotoStudioOptions";
 
 const FULL_FRAME: CropBox = { x: 0, y: 0, width: 1, height: 1 };
@@ -255,21 +255,38 @@ export function PhotoEditorDialog({ convId, photo, index, photos, onSaved, onClo
             ) : null}
           </div>
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto border-t p-4 md:border-t-0 md:border-l">
-            <ToggleGroup
+            <div
+              data-glass-host
+              role="group"
               aria-label="Editing tools"
-              className="w-full"
-              value={[tab]}
-              onValueChange={(next) => {
-                const value = next[0] as Tab | undefined;
-                if (value && !studioRunning) setTab(value);
-              }}
+              className="relative isolate flex w-full gap-0.5 rounded-[var(--control-radius)] bg-muted p-0.5 ring-1 ring-border ring-inset"
             >
-              {TABS.map((option) => (
-                <Toggle key={option.id} value={option.id} className="flex-1" aria-label={option.label}>
-                  {option.label}
-                </Toggle>
-              ))}
-            </ToggleGroup>
+              <GlassLens value={tab} />
+              {TABS.map((option) => {
+                const selected = tab === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-glass-option
+                    aria-pressed={selected}
+                    aria-label={option.label}
+                    disabled={studioRunning && !selected}
+                    className="relative flex h-7 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:text-foreground"
+                    onClick={() => { if (!studioRunning) setTab(option.id); }}
+                  >
+                    {selected ? (
+                      <span
+                        data-glass-highlight
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-md bg-background shadow-xs/5 [[data-glass-moving]_&]:opacity-0"
+                      />
+                    ) : null}
+                    <span className="relative z-20 truncate">{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
             {tab === "crop" ? (
               <CropTools
                 aspectId={aspectId}
