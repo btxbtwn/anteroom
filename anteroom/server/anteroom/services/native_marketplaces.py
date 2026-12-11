@@ -1076,8 +1076,8 @@ def mercari_replacement_is_current(db: Session, conv_id: str, job_id: str) -> bo
                     for photo, saved in zip(current, approved, strict=True)))
 
 
-async def check_depop_relist_shipping(conv_id: str, revision_id: str, proposed_price: float | None) -> None:
-    """Check the replacement's shipping through the same transport as publication."""
+async def check_depop_relist_size_and_shipping(conv_id: str, revision_id: str, proposed_price: float | None) -> None:
+    """Check the replacement's size and shipping through the same transport as publication."""
     from types import SimpleNamespace
 
     from anteroom.services import hosted_browser_relay, native_editor, service_context
@@ -1088,19 +1088,24 @@ async def check_depop_relist_shipping(conv_id: str, revision_id: str, proposed_p
             snapshot = native_editor.form_snapshot(db, conv_id, "depop", revision_id, preload=False).snapshot
             snapshot[SNAPSHOT_RULES] = rules
         listing = _for_chrome(snapshot, "depop")
-        shipping = {key: listing[key] for key in (
-            "_seller_region", "direct_category_ids", "price", "seller_fields",
+        replacement = {key: listing[key] for key in (
+            "_seller_region", "direct_category_ids", "price", "seller_fields", "size",
         ) if key in listing}
         specifics = listing.get("depop_specifics") or {}
-        shipping["depop_specifics"] = {key: specifics[key] for key in (
-            "parcelSize", "parcel_size", "price", "domesticShippingPrice",
+        replacement["depop_specifics"] = {key: specifics[key] for key in (
+            "parcelSize", "parcel_size", "price", "domesticShippingPrice", "size", "nativeSizeId",
         ) if key in specifics}
         if proposed_price is not None:
             # Quote the price the relist will lock on the replacement revision.
-            shipping["price"] = proposed_price
-            shipping["depop_specifics"]["price"] = proposed_price
-        shipping["form"] = {"ships_from_zip": (listing.get("form") or {}).get("ships_from_zip")}
-        return shipping
+            replacement["price"] = proposed_price
+            replacement["depop_specifics"]["price"] = proposed_price
+        form = listing.get("form") or {}
+        size_key = f"{(listing.get('direct_category_ids') or {}).get('depop', '')}_size"
+        replacement["form"] = {
+            "ships_from_zip": form.get("ships_from_zip"),
+            "aspects": {size_key: (form.get("aspects") or {}).get(size_key)},
+        }
+        return replacement
 
     listing = await in_worker_session(prepare)
     payload = {"marketplace": "depop", "listing": listing, "refresh": True, "check_relist_shipping": True}
@@ -1110,18 +1115,18 @@ async def check_depop_relist_shipping(conv_id: str, revision_id: str, proposed_p
         else:
             result = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.form", payload, timeout=25)
     except (browser_bridge.BrowserBridgeError, hosted_browser_relay.ChromeReadError) as exc:
-        raise NativeMarketplaceError(409, "Could not check Depop shipping. Check the Chrome connection.",
+        raise NativeMarketplaceError(409, "Could not check Depop size and shipping. Check the Chrome connection.",
                                      reason="chrome_unavailable") from exc
-    if result.get("ok") is True and result.get("relist_shipping_checked") is True:
+    if result.get("ok") is True and result.get("relist_size_and_shipping_checked") is True:
         return
     if result.get("ok") is True or result.get("error_code") == "invalid_input":
-        raise NativeMarketplaceError(409, "Update Anteroom Bridge so Auto-Relist can check Depop shipping.",
+        raise NativeMarketplaceError(409, "Update Anteroom Bridge so Auto-Relist can check Depop size and shipping.",
                                      reason="chrome_unavailable")
     code = result.get("error_code")
     message = result.get("error") if code == "missing_fields" else None
     if code == "signed_out":
         message = "Reconnect Depop before relisting."
-    raise NativeMarketplaceError(409, message or "Depop did not confirm the replacement's shipping options.", reason=code)
+    raise NativeMarketplaceError(409, message or "Depop did not confirm the replacement's size and shipping options.", reason=code)
 
 
 def _active(db: Session, job_id: str, conv_id: str, marketplace: str) -> bool:
