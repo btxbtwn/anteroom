@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1490 — 2026-12-11
+
+- Added subtle optical glass motion to the photo lightbox controls, minimized Ask Ant launcher, Generate with Ant and landing CTAs, and segmented view switchers (Draft/Active/Sold, Photo Editor tools, and Analytics chart metrics).
+
 ## 0.1.1489 — 2026-12-11
 
 - Connected AI assistants with Marketplaces access can now inspect and configure Anteroom automations (Auto-Relist rules and cadence, Scheduled Draft Publishing cadence, promotion automations, eBay auto-offers, and post-sale delist / auto-adjust quantity settings) and schedule drafts onto your daily publishing cadence queue.

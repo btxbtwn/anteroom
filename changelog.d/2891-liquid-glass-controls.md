@@ -1,1 +1,0 @@
-- Added subtle optical glass motion to the photo lightbox controls, minimized Ask Ant launcher, Generate with Ant and landing CTAs, and segmented view switchers (Draft/Active/Sold, Photo Editor tools, and Analytics chart metrics).
