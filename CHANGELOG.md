@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1491 — 2026-12-11
+
+- Added Raghouse Wholesale (`raghouse.com`) full-catalog sweeps to the background sourcing scraper and MCP sourcing tools (`search_sourcing_lots` now supports `raghouse`, `papercrane`, or `all`).
+
 ## 0.1.1490 — 2026-12-11
 
 - Added subtle optical glass motion to the photo lightbox controls, minimized Ask Ant launcher, Generate with Ant and landing CTAs, and segmented view switchers (Draft/Active/Sold, Photo Editor tools, and Analytics chart metrics).
