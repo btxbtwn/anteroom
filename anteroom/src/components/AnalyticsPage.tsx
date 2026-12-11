@@ -22,7 +22,7 @@ import { EtsyNotAllowed } from "./EtsyNotAllowed";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
-import { Toggle, ToggleGroup } from "./ui/toggle-group";
+import { GlassLens } from "./liquid-glass/glass-lens";
 import {
   EmptyRow,
   ListRow,
@@ -375,20 +375,38 @@ function SalesChart({ periods }: { periods: InventoryAnalytics["periods"] }) {
     <Panel divided={false} className="flex flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">{metricName} over time</span>
-        <ToggleGroup
+        <div
+          data-glass-host
+          role="group"
           aria-label="Chart metric"
-          value={[metric]}
-          onValueChange={(next) => {
-            const value = next[0] as ChartMetric | undefined;
-            if (value) setMetric(value);
-          }}
+          className="relative isolate inline-flex gap-0.5 rounded-[var(--control-radius)] bg-muted p-0.5 ring-1 ring-border ring-inset"
         >
-          {(["revenue", "count", "profit"] as const).map((value) => (
-            <Toggle key={value} value={value}>
-              {value === "revenue" ? "Revenue" : value === "profit" ? "Profit" : "Items sold"}
-            </Toggle>
-          ))}
-        </ToggleGroup>
+          <GlassLens value={metric} />
+          {(["revenue", "count", "profit"] as const).map((value) => {
+            const selected = metric === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                data-glass-option
+                aria-pressed={selected}
+                className="relative flex h-7 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:text-foreground"
+                onClick={() => setMetric(value)}
+              >
+                {selected ? (
+                  <span
+                    data-glass-highlight
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-md bg-background shadow-xs/5 [[data-glass-moving]_&]:opacity-0"
+                  />
+                ) : null}
+                <span className="relative z-20 whitespace-nowrap">
+                  {value === "revenue" ? "Revenue" : value === "profit" ? "Profit" : "Items sold"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
       {metric === "profit" ? <PageNote>Counts sales with a recorded cost; losses go below the line.</PageNote> : null}
       <div className="flex items-end gap-1 overflow-x-auto pb-1" role="list" aria-label={`${metricName} over time`}>

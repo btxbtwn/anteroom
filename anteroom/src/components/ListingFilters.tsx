@@ -10,6 +10,7 @@ import { marketplaceLabel } from "./fillLog/marketplaces";
 import { SIDEBAR_ROW } from "./sidebar/sidebarStyles";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { GlassLens } from "./liquid-glass/glass-lens";
 import {
   Menu,
   MenuCheckboxItem,
@@ -382,10 +383,12 @@ export function ListingFilters({
           Each tab starts at its own text's width, so a long label is not cut
           while a short one has room to spare. */}
       <div
-        className="@container/tabs flex gap-0.5 rounded-[var(--control-radius)] bg-sidebar-control-surface p-0.5 ring-1 ring-sidebar-border ring-inset"
+        data-glass-host
+        className="@container/tabs relative isolate flex gap-0.5 rounded-[var(--control-radius)] bg-sidebar-control-surface p-0.5 ring-1 ring-sidebar-border ring-inset"
         role="tablist"
         aria-label="Listing status"
       >
+        <GlassLens value={filters.status} />
         {LISTING_STATUS_TABS.map((status) => {
           const selected = filters.status === status;
           return (
@@ -395,12 +398,19 @@ export function ListingFilters({
               role="tab"
               aria-selected={selected}
               data-active={selected}
-              className="group/tab relative flex h-6 max-[900px]:h-9 max-[900px]:after:absolute max-[900px]:after:inset-x-0 max-[900px]:after:-inset-y-1 min-w-0 flex-auto cursor-pointer items-center justify-center overflow-hidden rounded-md px-1 text-xs font-medium text-sidebar-muted-foreground outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[active=true]:bg-sidebar-row-selected data-[active=true]:text-sidebar-foreground data-[active=true]:shadow-xs/5"
+              className="group/tab relative flex h-6 max-[900px]:h-9 max-[900px]:after:absolute max-[900px]:after:inset-x-0 max-[900px]:after:-inset-y-1 min-w-0 flex-auto cursor-pointer items-center justify-center overflow-hidden rounded-md px-1 text-xs font-medium text-sidebar-muted-foreground outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[active=true]:text-sidebar-foreground"
               // A narrow sidebar drops the counts, so the tab itself carries one.
               title={counts ? `${LISTING_STATUS_LABELS[status]} · ${counts[status] || 0}` : LISTING_STATUS_LABELS[status]}
               onClick={() => onChange({ ...filters, status })}
             >
-              <span className="flex min-w-0 items-baseline gap-1">
+              {selected ? (
+                <span
+                  data-glass-highlight
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-md bg-background shadow-xs/5 [[data-glass-moving]_&]:opacity-0"
+                />
+              ) : null}
+              <span className="relative z-20 flex min-w-0 items-baseline gap-1">
                 <span className="min-w-0 truncate">{LISTING_STATUS_LABELS[status]}</span>
                 {/* The space keeps the accessible name "Draft 4", not "Draft4"; flex layout hides it. */}
                 {counts ? " " : null}

@@ -5,6 +5,7 @@ import { isMacPlatform } from "./chat/ModelPickerContent";
 import { PanelResizeHandle, usePanelCollapsed, usePanelWidth, type PanelWidthLimits } from "./PanelResizeHandle";
 import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
+import { GlassButton } from "./liquid-glass/glass-button";
 import { cn } from "../lib/utils";
 
 /** What the listing's chat reports up, so the minimized pill can show it. */
@@ -146,22 +147,23 @@ export function ListingChatPopup({
         {children}
       </section>
       {open ? null : (
-        <button
+        <GlassButton
           type="button"
-          className={cn(
-            "listing-chat-pill inline-flex max-w-80 items-center gap-2 rounded-full bg-foreground py-2 ps-3 pe-2 font-medium text-background text-sm shadow-lg",
-            "hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          )}
+          material="tinted"
+          size="md"
+          className="listing-chat-pill max-w-80 bg-foreground ps-3 pe-2.5 font-medium text-background shadow-lg"
           aria-controls="listing-chat"
           aria-expanded={false}
           title={`Open Ant, the AI listing assistant (${shortcut})`}
           onClick={() => onOpenChange(true)}
         >
-          <AntAvatar convId={convId} working={busy} />
-          <span className="min-w-0 truncate">{busy ? label || "Working…" : "Ask Ant"}</span>
-          {unread ? <span aria-label="New reply" className="size-2 shrink-0 rounded-full bg-primary" /> : null}
-          <Kbd className="bg-background/15 text-background/70">{shortcut}</Kbd>
-        </button>
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <AntAvatar convId={convId} working={busy} />
+            <span className="min-w-0 truncate">{busy ? label || "Working…" : "Ask Ant"}</span>
+            {unread ? <span aria-label="New reply" className="size-2 shrink-0 rounded-full bg-primary" /> : null}
+            <Kbd className="bg-background/15 text-background/70">{shortcut}</Kbd>
+          </span>
+        </GlassButton>
       )}
     </div>
   );
