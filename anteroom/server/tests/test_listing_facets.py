@@ -170,7 +170,7 @@ class ListingFacetsTest(unittest.TestCase):
             "marketplaceDelists": {
                 "ebay": {"state": "deleted", "listing_id": "123456789012"},
                 "depop": {"state": "deleted", "listing_id": "seller-columbia-jacket"},
-                # Relisted on Mercari since: a newer listing is live again.
+                # The imported Mercari URL predates the listing Anteroom removed.
                 "mercari": {"state": "deleted", "listing_id": "m99999999999"},
             },
             "marketplaceMarks": {"poshmark": {"state": "not_listed"}},
@@ -181,7 +181,7 @@ class ListingFacetsTest(unittest.TestCase):
         records.save(conv.id, "depop", {"state": "published",
                                         "listing_url": "https://www.depop.com/products/seller-columbia-jacket-2/"})
         response = _conv_response(conv, _extras(None, None, None, False, records.summaries()[conv.id]))
-        self.assertEqual(response.removed_marketplaces, ["ebay", "poshmark"])
+        self.assertEqual(response.removed_marketplaces, ["ebay", "poshmark", "mercari"])
         self.assertEqual(response.status, "active")
 
 
