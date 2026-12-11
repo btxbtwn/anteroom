@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1489 — 2026-12-11
+
+- Connected AI assistants with Marketplaces access can now inspect and configure Anteroom automations (Auto-Relist rules and cadence, Scheduled Draft Publishing cadence, promotion automations, eBay auto-offers, and post-sale delist / auto-adjust quantity settings) and schedule drafts onto your daily publishing cadence queue.
+
 ## 0.1.1488 — 2026-12-11
 
 - Keep eBay all-listings automatic offers enabled when a single listing gets an unconfirmed send result or an interrupted send on restart, blocking only that listing until checked in Seller Hub.
