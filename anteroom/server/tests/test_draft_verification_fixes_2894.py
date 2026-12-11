@@ -65,7 +65,8 @@ def test_eu_women_size_36_maps_to_us_on_us_marketplaces_and_validates():
     # eBay Women's Tops choices (with women_apparel=True or US women's numeric+letter list)
     assert size_choice("36", ["XXS", "XS", "S", "M", "L", "XL"], women_apparel=True) == "S"
     assert size_choice("EU 36", ["XXS", "XS", "S", "M", "L", "XL"], women_apparel=True) == "S"
-    assert size_choice("36", ["0", "2", "4", "6", "8", "XS", "S", "M", "L"]) == "S"
+    assert size_choice("36", ["0", "2", "4", "6", "8", "XS", "S", "M", "L"]) == "4"
+    assert size_choice("46", ["XS (0-2)", "S (4-6)", "M (8-10)", "L (12-14)", "XL (16-18)"]) == "L (12-14)"
     # Depop Women's Tops (has 36) keeps 36
     assert size_choice("36", ["34", "36", "38", "40", "S", "M"]) == "36"
     # Men's bare/EU numeric sizes on generic letter lists & shoe dropdowns must NOT be converted as EU women's
@@ -77,7 +78,7 @@ def test_eu_women_size_36_maps_to_us_on_us_marketplaces_and_validates():
     assert size_choice("36", ["30", "32", "34", "38"]) is None
     assert size_choice("36", ["XS (30-32)", "S (34-36)", "M (38-40)"]) is None
 
-    # Mercari Women's Tops (category 165) maps 36 -> S (4-6) id "3"
+    # Mercari Women's Tops (category 165) maps 36 -> S (4-6) id "3" and 46 -> L (12-14) id "5"
     mercari_listing = {
         "size": "36",
         "department": "Women",
@@ -86,6 +87,16 @@ def test_eu_women_size_36_maps_to_us_on_us_marketplaces_and_validates():
         "mercari_specifics": {},
     }
     assert mercari_form.match_size_id(mercari_listing, "165") == "3"
+    assert mercari_form.match_size_id({**mercari_listing, "size": "46"}, "165") == "5"
+    # Mercari Men's Hoodies (category 307) must NOT convert EU 46 as women's apparel
+    mens_mercari_listing = {
+        "size": "EU 46",
+        "department": "Men",
+        "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Activewear > Hoodies & Sweatshirts",
+        "direct_category_ids": {"mercari": "307"},
+        "mercari_specifics": {},
+    }
+    assert mercari_form.match_size_id(mens_mercari_listing, "307") == ""
 
     # Cross-marketplace validation accepts General=36, Depop=36, eBay=S, Poshmark=S, Mercari=S (4-6)
     listing = {

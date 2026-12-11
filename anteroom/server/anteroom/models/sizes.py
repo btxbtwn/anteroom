@@ -64,7 +64,7 @@ _EU_WOMEN_US_EQUIVALENTS: dict[int, tuple[str, str]] = {
     40: ("8", "M"),
     42: ("10", "M"),
     44: ("12", "L"),
-    46: ("14", "XL"),
+    46: ("14", "L"),
     48: ("16", "XL"),
 }
 _EU_WOMEN_PREFIX_RE = re.compile(r"^(?:eu|eur)\s*(\d{2})$", re.IGNORECASE)
@@ -137,9 +137,28 @@ def size_choice(size: Any, choices: Iterable[Any], *, women_apparel: bool = Fals
         eu_equiv = eu_women_size_equivalents(text, allow_bare=True)
         if eu_equiv is not None:
             us_num, us_letter = eu_equiv
+            num_spec = parse_size(us_num)
+            if num_spec is not None and num_spec.numbers:
+                range_matches = [
+                    label for label in labels
+                    if (cand := parse_size(label)) is not None
+                    and cand.numbers
+                    and _ranges_overlap(num_spec.numbers, cand.numbers)
+                ]
+                if len(range_matches) == 1:
+                    return range_matches[0]
             for candidate in (us_letter, us_num):
                 found_choice = size_choice(candidate, labels)
                 if found_choice is not None:
+                    cand_spec = parse_size(found_choice)
+                    if (
+                        num_spec is not None
+                        and num_spec.numbers
+                        and cand_spec is not None
+                        and cand_spec.numbers
+                        and not _ranges_overlap(num_spec.numbers, cand_spec.numbers)
+                    ):
+                        continue
                     return found_choice
     return None
 

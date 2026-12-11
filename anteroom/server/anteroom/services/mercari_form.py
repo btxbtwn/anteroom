@@ -293,13 +293,28 @@ def match_size_id(listing: dict, category_or_sizes: str | dict | list[dict] | No
     from anteroom.models.sizes import eu_women_size_equivalents
 
     is_women_apparel = any("4-6" in row["name"] or "8-10" in row["name"] for row in sizes)
-    eu_equiv = eu_women_size_equivalents(wanted, allow_bare=is_women_apparel)
-    if eu_equiv is not None:
-        _, us_letter = eu_equiv
-        eu_candidates = [row for row in sizes if _size_token(row["name"]) == us_letter]
-        picked = narrow(eu_candidates)
-        if len(picked) == 1:
-            return picked[0]["id"]
+    if is_women_apparel:
+        eu_equiv = eu_women_size_equivalents(wanted, allow_bare=True)
+        if eu_equiv is not None:
+            us_num, us_letter = eu_equiv
+            num_spec = parse_size(us_num)
+            eu_numeric = [
+                row for row in sizes
+                if num_spec is not None
+                and num_spec.numbers
+                and (cand := parse_size(row["name"])) is not None
+                and cand.numbers
+                and any(a <= d and c <= b for a, b in num_spec.numbers for c, d in cand.numbers)
+            ]
+            for eu_candidates in (
+                eu_numeric,
+                [row for row in sizes if _size_token(row["name"]) == us_letter],
+            ):
+                if not eu_candidates:
+                    continue
+                picked = narrow(eu_candidates)
+                if len(picked) == 1:
+                    return picked[0]["id"]
     return ""
 
 
