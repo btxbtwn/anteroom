@@ -1,0 +1,1 @@
+- Gemini-based assistants (such as Antigravity) can connect to the Anteroom MCP again; they failed every request with an "enum cannot be empty" error. To turn off the Auto-Relist price drop, assistants now send "none".

@@ -222,6 +222,18 @@ def test_auto_relist_rule_and_cadence_partial_updates_and_confirm():
     assert data["rule"]["price_adjust_value"] == 10.0
     assert data["rule"]["price_floor"] == 8.5
 
+    # "none" turns the price drop off (Gemini refuses an empty-string enum value, #2911).
+    data, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {"marketplace": "poshmark", "price_adjust_mode": "none", "confirm": True},
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["price_adjust_mode"] is None
+    assert data["rule"]["price_adjust_value"] is None
+    assert data["rule"]["daily_cap"] == 20
+
     # Update Auto-Relist cadence.
     data, err = _call(
         client,

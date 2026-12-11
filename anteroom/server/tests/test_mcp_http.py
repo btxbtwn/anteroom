@@ -143,6 +143,27 @@ def test_mcp_every_tool_has_a_human_readable_title():
     assert len(set(titles)) == len(titles)
 
 
+def test_mcp_tool_schemas_have_no_empty_enum_values():
+    """Gemini refuses the whole tool list when any enum value is an empty string (#2911)."""
+
+    def empty_enums(node, path):
+        if isinstance(node, dict):
+            for value in node.get("enum") or []:
+                if value == "":
+                    yield path
+            for key, child in node.items():
+                yield from empty_enums(child, f"{path}.{key}")
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                yield from empty_enums(child, f"{path}[{index}]")
+
+    # The whole catalog: tools/list without a token hides the permission-gated tools.
+    tools = mcp_http.tool_definitions()
+    assert any(tool["name"] == "set_auto_relist_rule" for tool in tools)
+    offenders = [hit for tool in tools for hit in empty_enums(tool["inputSchema"], tool["name"])]
+    assert offenders == []
+
+
 def test_hosted_mcp_instructions_say_hosted_only(cloud, signing_keys):  # noqa: F811
     """Hosted clients are told this MCP targets the hosted myanteroom.com account only."""
     client, _ = cloud
