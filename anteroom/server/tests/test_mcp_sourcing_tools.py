@@ -514,7 +514,10 @@ def test_score_lot_offer_guidance_actions():
 def _sample_raghouse_collection_html(variants: list[dict], *, max_page: int = 1) -> str:
     payload = json.dumps({"collection": {"id": "all", "productVariants": variants}})
     escaped = payload.replace('"', '\\"').replace("/", "\\/")
-    pager = "".join(f'<a href="/collections/all?page={p}">{p}</a>' for p in range(2, max_page + 1))
+    pager = "".join(
+        f'<a href="/collections/all?filter.v.availability=1&amp;sort_by=created-descending&amp;page={p}">{p}</a>'
+        for p in range(2, max_page + 1)
+    )
     return (
         f'<html><body><script>webPixelsManagerAPI.publish("collection_viewed", {escaped});</script>'
         f'<nav class="pagination">{pager}</nav></body></html>'
@@ -568,11 +571,12 @@ def test_parse_raghouse_page_html_collection_viewed_and_meta_fallback():
             },
         },
     ]
-    lots, max_page, raw_count = sourcing_catalog.parse_raghouse_page_html(
+    lots, max_page, raw_count, parsed_catalog = sourcing_catalog.parse_raghouse_page_html(
         _sample_raghouse_collection_html(variants, max_page=46)
     )
     assert max_page == 46
     assert raw_count == 3
+    assert parsed_catalog is True
     assert len(lots) == 2  # weight-only bale without piece count is skipped
 
     by_ext = {lot["external_id"]: lot for lot in lots}
@@ -592,7 +596,7 @@ def test_parse_raghouse_page_html_collection_viewed_and_meta_fallback():
     assert rain["grade"] == "c"
 
     # Fallback to `var meta` when `collection_viewed` is absent.
-    meta_lots, meta_max, meta_raw = sourcing_catalog.parse_raghouse_page_html(
+    meta_lots, meta_max, meta_raw, meta_parsed = sourcing_catalog.parse_raghouse_page_html(
         _sample_raghouse_meta_html(
             [
                 {
@@ -608,6 +612,7 @@ def test_parse_raghouse_page_html_collection_viewed_and_meta_fallback():
     )
     assert meta_max == 2
     assert meta_raw == 1
+    assert meta_parsed is True
     assert len(meta_lots) == 1
     assert meta_lots[0]["external_id"] == "10872333009189"
     assert meta_lots[0]["grade"] == ""
@@ -694,6 +699,16 @@ def test_sync_raghouse_full_sweep_and_incomplete_sweep_safety(monkeypatch):
     with SessionLocal() as db:
         assert db.get(SourcingLot, "raghouse:rh-2").status == "active"
 
+    # Unparseable HTTP 200 challenge HTML on the FINAL advertised page (2/2) must also keep existing lots active.
+    async def fake_fetch_challenge_final(client, page: int, *, timeout: float = 25.0) -> str:
+        return page1_html if page == 1 else "<html><body>Attention Required! | Cloudflare</body></html>"
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_raghouse_page", fake_fetch_challenge_final)
+    final_challenge = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert final_challenge == {"active": 1, "new": 0, "updated": 1, "marked_inactive": 0}
+    with SessionLocal() as db:
+        assert db.get(SourcingLot, "raghouse:rh-2").status == "active"
+
     # Complete sweep where page 2 no longer exists DOES mark rh-2 inactive.
     page1_only = _sample_raghouse_collection_html(
         [
@@ -734,7 +749,7 @@ def test_mcp_search_supports_raghouse_and_all_with_fixed_price_guidance():
             )
         pc_lots = sourcing_catalog.parse_papercrane_html(_sample_papercrane_html())
         sourcing_catalog.upsert_catalog_lots(db, "papercrane", pc_lots, now=NOW)
-        rh_lots, _, _ = sourcing_catalog.parse_raghouse_page_html(
+        rh_lots, _, _, _ = sourcing_catalog.parse_raghouse_page_html(
             _sample_raghouse_collection_html(
                 [
                     {

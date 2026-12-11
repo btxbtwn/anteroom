@@ -7,6 +7,7 @@ estimated landed costs, and upserts into the shared ``sourcing_lots`` table.
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import json
 import logging
 import re
@@ -281,9 +282,9 @@ def _build_raghouse_lot(
     }
 
 
-def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int]:
-    """Extract active Raghouse lots, max page number, and raw product count from one collection page."""
-    page_nums = [int(m) for m in _RAGHOUSE_PAGE_RE.findall(html)]
+def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int, bool]:
+    """Extract active Raghouse lots, max page, raw count, and whether catalog markup parsed."""
+    page_nums = [int(m) for m in _RAGHOUSE_PAGE_RE.findall(html_lib.unescape(html))]
     max_page = max(page_nums) if page_nums else 1
 
     lots: list[dict[str, Any]] = []
@@ -296,8 +297,8 @@ def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int]
         try:
             variants = json.loads(cv_match.group(1))
         except json.JSONDecodeError:
-            variants = []
-        if isinstance(variants, list) and variants:
+            variants = None
+        if isinstance(variants, list):
             raw_count = len(variants)
             for item in variants:
                 if not isinstance(item, dict):
@@ -329,14 +330,14 @@ def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int]
                 )
                 if lot is not None:
                     lots.append(lot)
-            return lots, max_page, raw_count
+            return lots, max_page, raw_count, True
 
     meta_match = _RAGHOUSE_META_RE.search(html)
     if meta_match:
         try:
             meta = json.loads(meta_match.group(1))
         except json.JSONDecodeError:
-            meta = {}
+            meta = None
         products = meta.get("products") if isinstance(meta, dict) else None
         if isinstance(products, list):
             raw_count = len(products)
@@ -365,8 +366,9 @@ def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int]
                 )
                 if lot is not None:
                     lots.append(lot)
+            return lots, max_page, raw_count, True
 
-    return lots, max_page, raw_count
+    return lots, max_page, raw_count, False
 
 
 def upsert_catalog_lots(
@@ -515,10 +517,18 @@ async def sync_raghouse(
                 complete = False
                 break
 
-            page_lots, discovered_max, raw_count = parse_raghouse_page_html(html)
-            if page == 1 and raw_count == 0:
+            page_lots, discovered_max, raw_count, parsed_catalog = parse_raghouse_page_html(html)
+            if page == 1 and (not parsed_catalog or raw_count == 0):
                 logger.warning("Raghouse sync parsed 0 products on page 1; keeping existing catalog")
                 return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
+            if not parsed_catalog:
+                logger.warning(
+                    "Raghouse sweep received unparseable HTML on page %d/%d; keeping existing catalog active",
+                    page,
+                    target_pages,
+                )
+                complete = False
+                break
             if raw_count == 0:
                 if page < target_pages:
                     logger.warning(
