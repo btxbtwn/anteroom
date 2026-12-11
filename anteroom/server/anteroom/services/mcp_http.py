@@ -40,6 +40,7 @@ from anteroom.services import (
     inventory_labels,
     item_status,
     listing_editor,
+    mcp_automation_tools,
     mcp_catalog_tools,
     mcp_favorite_tools,
     mcp_feedback_tools,
@@ -145,6 +146,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, str]] = {
     **mcp_reading_tools.PERMISSIONS,
     **mcp_generation_tools.PERMISSIONS,
     **mcp_sourcing_tools.PERMISSIONS,
+    **mcp_automation_tools.PERMISSIONS,
 }
 
 MAX_ATTENTION_KEYS = 100
@@ -450,6 +452,7 @@ def tool_definitions() -> list[dict[str, Any]]:
     tools.extend(mcp_reading_tools.TOOLS)
     tools.extend(mcp_generation_tools.TOOLS)
     tools.extend(mcp_sourcing_tools.TOOLS)
+    tools.extend(mcp_automation_tools.TOOLS)
     return [{**tool, "annotations": {**tool["annotations"], "title": tool["title"]}} for tool in tools]
 
 
@@ -716,6 +719,7 @@ def _dispatch_tool(
         **mcp_reading_tools.HANDLERS,
         **mcp_generation_tools.HANDLERS,
         **mcp_sourcing_tools.HANDLERS,
+        **mcp_automation_tools.HANDLERS,
     }
     handler = handlers.get(name)
     if handler is None:

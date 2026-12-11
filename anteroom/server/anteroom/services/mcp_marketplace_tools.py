@@ -78,11 +78,12 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "publish_listing",
         "Publish listing",
-        "List the saved listing on each named marketplace, now or at publish_at. Only when the seller "
-        "asked for it: requires confirm=true and the Marketplaces permission set to Publish, update and "
-        "delist. Publishing now returns once each listing has started; it is not live until "
-        "get_action_status reports it published. publish_at schedules it with Scheduled Draft Publishing "
-        "instead (marks it Ready to list); editing the listing later unschedules it. "
+        "List the saved listing on each named marketplace, now, at publish_at, or onto the seller's "
+        "daily cadence queue (schedule_mode='cadence'). Only when the seller asked for it: requires "
+        "confirm=true and the Marketplaces permission set to Publish, update and delist. Publishing "
+        "now returns once each listing has started; it is not live until get_action_status reports "
+        "it published. publish_at or schedule_mode='cadence' schedules it with Scheduled Draft "
+        "Publishing instead (marks it Ready to list); editing the listing later unschedules it. "
         "For enabled eBay promotion, show the saved rate to the seller and pass confirmed_ebay_ad_rate.",
         {
             "conversation_id": CONV_ID_SCHEMA,
@@ -90,7 +91,9 @@ TOOLS: list[dict[str, Any]] = [
             "expected_revision_id": _REVISION_SCHEMA,
             "confirm": _CONFIRM_SCHEMA,
             "confirmed_ebay_ad_rate": _AD_RATE_SCHEMA,
-            "publish_at": prop("string", "Optional future time (ISO 8601 with a time zone) to publish instead of now.", fmt="date-time"),
+            "publish_at": prop("string", "Optional future time (ISO 8601 with a time zone) to publish instead of now. Mutually exclusive with schedule_mode='cadence'.", fmt="date-time"),
+            "schedule_mode": prop("string", "Optional: 'cadence' appends the draft to the seller's daily publishing cadence queue (mutually exclusive with publish_at).", enum=["specific", "cadence"]),
+            "timezone": prop("string", "Optional IANA timezone fallback when schedule_mode='cadence' and no cadence is configured yet."),
         },
         required=["conversation_id", "marketplaces", "expected_revision_id", "confirm"],
         annotations=_annotations(destructive=True),
@@ -287,25 +290,43 @@ def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None) ->
     revision_id = _require_revision(db, conv_id, args)
     rate = _ebay_confirmation(db, names, revision_id, args)
     publish_at = args.get("publish_at")
-    if publish_at is None:
+    raw_mode = args.get("schedule_mode")
+    schedule_mode = str(raw_mode).strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else None
+    if raw_mode is not None and not isinstance(raw_mode, str):
+        raise MarketplaceToolError("schedule_mode must be 'specific' or 'cadence'.")
+    if schedule_mode is not None and schedule_mode not in {"specific", "cadence"}:
+        raise MarketplaceToolError("schedule_mode must be 'specific' or 'cadence'.")
+    if schedule_mode == "cadence" and publish_at is not None:
+        raise MarketplaceToolError("Pass either schedule_mode='cadence' or publish_at, not both.")
+    if schedule_mode == "specific" and publish_at is None:
+        raise MarketplaceToolError("publish_at is required when schedule_mode='specific'.")
+    if publish_at is None and schedule_mode is None:
         _refuse_in_sandbox()
         pending = _pending("list", conv_id, names, agent, revision_id)
         pending[PENDING_KEY]["confirmed_ebay_ad_rate"] = rate
         return pending
-    if not isinstance(publish_at, str) or not publish_at.strip():
-        raise MarketplaceToolError("publish_at must be an ISO 8601 date and time, e.g. 2026-12-01T09:00:00-05:00.")
     from anteroom.services import draft_scheduling
 
-    try:
-        when = datetime.fromisoformat(publish_at.strip().replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise MarketplaceToolError("publish_at must be an ISO 8601 date and time, e.g. 2026-12-01T09:00:00-05:00.") from exc
-    if when.tzinfo is None:
-        raise MarketplaceToolError("publish_at needs a time zone, e.g. 2026-12-01T09:00:00-05:00 or ...Z for UTC.")
+    when: datetime | None = None
+    tz_arg: str | None = None
+    if schedule_mode == "cadence":
+        raw_tz = args.get("timezone")
+        if raw_tz is not None and not isinstance(raw_tz, str):
+            raise MarketplaceToolError("timezone must be an IANA timezone string.")
+        tz_arg = raw_tz.strip() if isinstance(raw_tz, str) and raw_tz.strip() else None
+    else:
+        if not isinstance(publish_at, str) or not publish_at.strip():
+            raise MarketplaceToolError("publish_at must be an ISO 8601 date and time, e.g. 2026-12-01T09:00:00-05:00.")
+        try:
+            when = datetime.fromisoformat(publish_at.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise MarketplaceToolError("publish_at must be an ISO 8601 date and time, e.g. 2026-12-01T09:00:00-05:00.") from exc
+        if when.tzinfo is None:
+            raise MarketplaceToolError("publish_at needs a time zone, e.g. 2026-12-01T09:00:00-05:00 or ...Z for UTC.")
     try:
         view = draft_scheduling.schedule_draft(
             db, conv_id, publish_at=when, marketplaces=names, confirm=True, requested_by=agent,
-            confirmed_ebay_ad_rate=rate,
+            confirmed_ebay_ad_rate=rate, mode=schedule_mode or "specific", timezone=tz_arg,
         )
     except draft_scheduling.SchedulePublishError as exc:
         raise MarketplaceToolError(f"{exc.detail} Nothing was scheduled.") from exc

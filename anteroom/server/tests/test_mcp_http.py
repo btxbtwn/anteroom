@@ -747,6 +747,8 @@ LISTING_WRITE_TOOLS |= {"generate_listings"}
 ATTENTION_WRITE_TOOLS |= {"mark_not_duplicate"}
 # Wholesale sourcing tools (services/mcp_sourcing_tools.py).
 READ_TOOLS |= {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot"}
+# Automation read tools (services/mcp_automation_tools.py).
+READ_TOOLS |= {"get_draft_schedule", "get_automations"}
 # Reaches any token or app with some access to at least one area.
 FEEDBACK_TOOLS = {"send_feedback"}
 ALL_TOOLS = READ_TOOLS | LISTING_WRITE_TOOLS | ATTENTION_WRITE_TOOLS | FEEDBACK_TOOLS
