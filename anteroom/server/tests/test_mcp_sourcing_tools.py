@@ -18,7 +18,7 @@ from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.models.sourcing_lot import SourcingLot
-from anteroom.services import sales_ledger, sourcing_catalog
+from anteroom.services import sales_ledger, sourcing, sourcing_catalog
 
 SOURCING_TOOLS = {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot"}
 NOW = datetime.now(UTC)
@@ -319,6 +319,7 @@ def test_mcp_sourcing_tools_profile_excludes_zero_cog_and_ranks_lots():
     assert search["lots"][0]["external_id"] == "87b000c9-7797-4c5f-9e49-93e285d872c1"
     assert search["lots"][0]["projection"]["fit_tier"] == "strong"
     assert search["lots"][0]["projection"]["projected_roi_pct"] > 100.0
+    assert search["lots"][0]["projection"]["offer_guidance"]["recommended_action"] in ("buy_outright", "make_offer")
 
     # Grade filter restricts to Grade A only
     grade_a, is_err = _call(client, "search_sourcing_lots", {"grades": ["a"]})
@@ -331,6 +332,7 @@ def test_mcp_sourcing_tools_profile_excludes_zero_cog_and_ranks_lots():
     assert detail["images"] == ["https://cdn.example.com/sweater-1.jpg", "https://cdn.example.com/sweater-2.jpg"]
     assert detail["videos"] == ["https://cdn.example.com/sweater.mp4"]
     assert "Grade A vintage sweaters" in detail["description"]
+    assert detail["projection"]["offer_guidance"]["suggested_offer_usd"] is not None
 
     # Missing lot returns clean MCP tool error
     missing, is_err = _call(client, "get_sourcing_lot", {"lot_id": "papercrane:does-not-exist"})
@@ -420,4 +422,92 @@ def test_sourcing_profile_normalizes_multi_quantity_orders_to_per_piece():
     assert profile["avg_net_before_cog_usd"] == 16.0
     assert profile["avg_cog_usd"] == 4.0
     assert profile["avg_profit_usd"] == 12.0
+
+
+def test_score_lot_offer_guidance_actions():
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    profile = {
+        "sourced_orders_count": 20,
+        "avg_net_before_cog_usd": 10.0,
+        "median_days_to_sell": 14,
+        "categories": [
+            {"category": "outerwear", "sold_count": 10, "avg_net_before_cog_usd": 12.0, "median_days_to_sell": 12},
+        ],
+    }
+
+    def _lot(*, price_cents: int, qty: int, ship_cents: int, days_ago: int, grade: str = "a") -> SourcingLot:
+        landed = price_cents + ship_cents + round((price_cents + ship_cents) * 0.03)
+        return SourcingLot(
+            id="papercrane:test",
+            supplier="papercrane",
+            external_id="test",
+            slug="test",
+            url="https://papercranewholesale.com/shop/test",
+            title="Vintage Jacket Bundle",
+            status="active",
+            category="Outerwear",
+            department="unisex",
+            grade=grade,
+            seller_handle="tester",
+            seller_state="TX",
+            size_range="M-XL",
+            price_cents=price_cents,
+            qty=qty,
+            est_shipping_cents=ship_cents,
+            est_landed_cents=landed,
+            est_landed_per_pc_cents=round(landed / qty),
+            saves_count=4,
+            posted_at=(now - timedelta(days=days_ago)).isoformat(),
+            description="",
+            images_json=[],
+            videos_json=[],
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+
+    # 1. Fresh (<7d) + >90% ROI at ask -> buy_outright with light 10% offer and walk-away at ask.
+    fresh_high_roi = sourcing.score_lot_for_profile(
+        _lot(price_cents=6000, qty=15, ship_cents=1800, days_ago=2, grade="a"),
+        profile,
+        now=now,
+    )["offer_guidance"]
+    assert fresh_high_roi["recommended_action"] == "buy_outright"
+    assert fresh_high_roi["days_listed"] == 2
+    assert fresh_high_roi["suggested_offer_usd"] == 54.0
+    assert fresh_high_roi["walk_away_offer_usd"] == 60.0
+    assert fresh_high_roi["projected_roi_at_offer_pct"] > 100.0
+
+    # 2. Stale (45d) + tight at ask -> make_offer within 20-35% discount reaching viable ROI.
+    stale_tight = sourcing.score_lot_for_profile(
+        _lot(price_cents=18000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
+        profile,
+        now=now,
+    )["offer_guidance"]
+    assert stale_tight["recommended_action"] == "make_offer"
+    assert stale_tight["days_listed"] == 45
+    assert 117.0 <= stale_tight["suggested_offer_usd"] <= 144.0
+    assert stale_tight["walk_away_offer_usd"] >= stale_tight["suggested_offer_usd"]
+    assert stale_tight["walk_away_offer_usd"] <= 180.0
+    assert stale_tight["projected_roi_at_offer_pct"] >= 35.0
+
+    # 3. Overpriced even at max realistic age discount -> pass with no walk-away.
+    overpriced = sourcing.score_lot_for_profile(
+        _lot(price_cents=40000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
+        profile,
+        now=now,
+    )["offer_guidance"]
+    assert overpriced["recommended_action"] == "pass"
+    assert overpriced["walk_away_offer_usd"] is None
+    assert overpriced["projected_roi_at_offer_pct"] < 35.0
+
+    # 4. Insufficient seller history -> unknown with days_listed preserved.
+    unknown = sourcing.score_lot_for_profile(
+        _lot(price_cents=6000, qty=15, ship_cents=1800, days_ago=10),
+        {"sourced_orders_count": 0, "avg_net_before_cog_usd": None, "categories": []},
+        now=now,
+    )["offer_guidance"]
+    assert unknown["recommended_action"] == "unknown"
+    assert unknown["days_listed"] == 10
+    assert unknown["suggested_offer_usd"] is None
+
 

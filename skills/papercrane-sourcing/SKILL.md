@@ -36,10 +36,15 @@ End-to-end workflow to find high-ROI wholesale boxes on `papercranewholesale.com
        --out /tmp/papercrane-media
      ```
 
-4. **Visual piece-by-piece audit:**
+4. **Visual piece-by-piece audit & offer strategy:**
    - Inspect every finalist's photos and videos (`*_480p.mp4` when downloaded locally).
    - Verify actual condition vs. listed grade, count real standouts vs. mall/corporate/seasonal filler, and flag stains, heavy pilling, or misleading titles.
-   - Estimate realistic gross revenue grounded in the seller's sourced (`COG > 0`) Anteroom comps, subtract marketplace fees (~23%) and estimated landed cost (base + shipping + ~3% card fee), and assign a clear verdict: **BUY**, **CONDITIONAL**, or **PASS**.
+   - Estimate realistic gross revenue grounded in the seller's sourced (`COG > 0`) Anteroom comps, subtract marketplace fees (~23%) and estimated landed cost (base + shipping + ~3% processing fee—note PaperCrane's cart can say "Domestic shipping: Included" before checkout adds shipping + processing), and assign a clear verdict: **BUY**, **CONDITIONAL**, or **PASS**.
+   - Build a concrete **Offer Strategy** for every **BUY** and **CONDITIONAL** lot (grounded in `projection.offer_guidance` and adjusted for what you saw in the photos/videos):
+     - **Fresh (<7d) & already ~90–100%+ ROI at ask** (especially Grade A / low outlay): recommend **Buy outright** (or a light ~10% offer only if willing to risk savers grabbing it).
+     - **Sitting 7–29d**: suggest a **Target Offer** ~15–20% off ask (with est. landed `$/pc` at that offer and a **Walk-Away Max**).
+     - **Sitting 30d+ or tight margin at ask**: suggest a **Target Offer** ~20–35% off ask that brings landed cost into ~80–100%+ ROI territory (turning **CONDITIONAL** lots into profitable buys).
+     - **Same-seller bundles**: flag when 2+ finalists share a PaperCrane seller and suggest a combined offer / combined shipping.
 
 5. **Report:**
-   - Present a ranked table (Box link, Base → Est. Landed, Visual Grade, Est. Gross, Est. Net Profit / ROI, Verdict) followed by concise piece-by-piece highlights for the top picks and major red flags for any passes.
+   - Present a ranked table (Box link, Base → Est. Landed, Visual Grade, Est. Gross, Est. Net Profit / ROI, **Offer Strategy** [Buy outright vs. Target Offer / Walk-Away + est. landed at offer], Verdict) followed by concise piece-by-piece highlights for the top picks and major red flags for any passes.

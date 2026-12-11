@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.models.sourcing_lot import SourcingLot
 from anteroom.services.inventory_analytics import AnalyticsItem, load_rows
-from anteroom.services.sourcing_catalog import KNOWN_SUPPLIERS, SUPPLIER_PAPERCRANE
+from anteroom.services.sourcing_catalog import CARD_FEE_RATE, KNOWN_SUPPLIERS, SUPPLIER_PAPERCRANE
 
 DEFAULT_PROFILE_DAYS = 90
 MAX_PROFILE_DAYS = 366
@@ -24,6 +24,11 @@ MIN_SOURCED_SAMPLE_FOR_WINDOW = 5
 MIN_CATEGORY_COMP_SAMPLE = 3
 DEFAULT_FEE_RATE = 0.23
 TARGET_LANDED_SHARE_OF_NET = 0.55
+BUY_OUTRIGHT_MIN_ROI_PCT = 90.0
+BUY_OUTRIGHT_MAX_DAYS_LISTED = 7
+TARGET_OFFER_ROI_PCT = 80.0
+WALK_AWAY_OFFER_ROI_PCT = 50.0
+MIN_VIABLE_OFFER_ROI_PCT = 35.0
 
 # Keyword hints to map wholesale bundle categories/titles onto seller inventory categories.
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -233,8 +238,114 @@ def build_sourcing_profile(
     }
 
 
-def score_lot_for_profile(lot: SourcingLot, profile: dict[str, Any]) -> dict[str, Any]:
-    """Project net profit and ROI for a wholesale lot against a seller's sourcing profile."""
+def _days_listed(posted_at: str | None, now: datetime) -> int | None:
+    if not posted_at:
+        return None
+    try:
+        parsed = datetime.fromisoformat(posted_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0, (now - parsed).days)
+
+
+def _round_offer(amount: float) -> float:
+    clamped = max(1.0, amount)
+    return float(round(clamped)) if clamped >= 25.0 else round(clamped, 2)
+
+
+def _build_offer_guidance(
+    lot: SourcingLot,
+    *,
+    comp_nbc: float | None,
+    roi_at_ask: float | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Compute age- and margin-adjusted offer guidance for a wholesale lot."""
+    days_listed = _days_listed(lot.posted_at, now)
+    if comp_nbc is None or roi_at_ask is None or lot.price_cents <= 0 or lot.qty <= 0:
+        return {
+            "recommended_action": "unknown",
+            "days_listed": days_listed,
+            "suggested_offer_usd": None,
+            "walk_away_offer_usd": None,
+            "est_landed_at_offer_usd": None,
+            "est_landed_per_pc_at_offer_usd": None,
+            "projected_roi_at_offer_pct": None,
+        }
+
+    ask_usd = lot.price_cents / 100.0
+    ship_usd = lot.est_shipping_cents / 100.0
+    grade = (lot.grade or "").lower()
+
+    def landed_for(offer_usd: float) -> float:
+        return (offer_usd + ship_usd) * (1.0 + CARD_FEE_RATE)
+
+    def roi_for(offer_usd: float) -> float:
+        landed = landed_for(offer_usd)
+        if landed <= 0:
+            return 0.0
+        total_profit = comp_nbc * lot.qty - landed
+        return (total_profit / landed) * 100.0
+
+    def offer_for_roi(target_roi_pct: float) -> float:
+        max_landed = (comp_nbc * lot.qty) / (1.0 + target_roi_pct / 100.0)
+        return max_landed / (1.0 + CARD_FEE_RATE) - ship_usd
+
+    if days_listed is not None and days_listed < BUY_OUTRIGHT_MAX_DAYS_LISTED:
+        polite_factor, floor_factor = 0.90, 0.85
+    elif days_listed is not None and days_listed >= 30:
+        polite_factor, floor_factor = 0.80, 0.65
+    else:
+        polite_factor, floor_factor = 0.85, 0.75
+
+    polite_offer = ask_usd * polite_factor
+    floor_offer = ask_usd * floor_factor
+
+    if (
+        roi_at_ask >= BUY_OUTRIGHT_MIN_ROI_PCT
+        and days_listed is not None
+        and days_listed < BUY_OUTRIGHT_MAX_DAYS_LISTED
+        and grade in ("a", "b", "")
+    ):
+        suggested = min(ask_usd, _round_offer(polite_offer))
+        walk_away = round(ask_usd, 2)
+        action = "buy_outright"
+    else:
+        target_offer = offer_for_roi(TARGET_OFFER_ROI_PCT)
+        raw_suggested = min(polite_offer, max(floor_offer, target_offer))
+        suggested = min(ask_usd, _round_offer(raw_suggested))
+        if roi_for(suggested) >= MIN_VIABLE_OFFER_ROI_PCT:
+            action = "make_offer"
+            walk_away_raw = min(ask_usd, max(suggested, offer_for_roi(WALK_AWAY_OFFER_ROI_PCT)))
+            walk_away = min(round(ask_usd, 2), max(suggested, _round_offer(walk_away_raw)))
+        else:
+            action = "pass"
+            walk_away = None
+
+    est_landed = landed_for(suggested)
+    est_landed_per_pc = est_landed / lot.qty
+    roi_at_offer = roi_for(suggested)
+    return {
+        "recommended_action": action,
+        "days_listed": days_listed,
+        "suggested_offer_usd": round(suggested, 2),
+        "walk_away_offer_usd": round(walk_away, 2) if walk_away is not None else None,
+        "est_landed_at_offer_usd": round(est_landed, 2),
+        "est_landed_per_pc_at_offer_usd": round(est_landed_per_pc, 2),
+        "projected_roi_at_offer_pct": round(roi_at_offer, 1),
+    }
+
+
+def score_lot_for_profile(
+    lot: SourcingLot,
+    profile: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Project net profit, ROI, and offer guidance for a wholesale lot against a seller's sourcing profile."""
+    stamp = now or datetime.now(UTC)
     bucket = _bucket_name(lot.category, lot.title)
     cat_map = {c["category"]: c for c in profile.get("categories", [])}
     comp = cat_map.get(bucket)
@@ -257,6 +368,7 @@ def score_lot_for_profile(lot: SourcingLot, profile: dict[str, Any]) -> dict[str
             "projected_roi_pct": None,
             "comp_median_days_to_sell": None,
             "fit_tier": "unknown",
+            "offer_guidance": _build_offer_guidance(lot, comp_nbc=None, roi_at_ask=None, now=stamp),
         }
 
     landed_per_pc = lot.est_landed_per_pc_cents / 100.0
@@ -282,6 +394,7 @@ def score_lot_for_profile(lot: SourcingLot, profile: dict[str, Any]) -> dict[str
         "projected_roi_pct": round(roi_pct, 1),
         "comp_median_days_to_sell": comp_median_days,
         "fit_tier": fit_tier,
+        "offer_guidance": _build_offer_guidance(lot, comp_nbc=comp_nbc, roi_at_ask=roi_pct, now=stamp),
     }
 
 
