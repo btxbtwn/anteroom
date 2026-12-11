@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1493 — 2026-12-11
+
+- Moved the Bulk generation progress button out of the bottom-right corner into the top bar on desktop and a top strip on phone so it no longer overlaps Ant's chat controls.
+
 ## 0.1.1492 — 2026-12-11
 
 - Stopped Needs Attention, inventory badges, and MCP listing reads from flagging unsent edits when only private fields (labels, cost), internal field locks, or another marketplace's specifics changed.
