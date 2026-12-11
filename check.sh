@@ -199,7 +199,14 @@ if component audit; then
       cd anteroom && uv lock --check
       locked=\$(mktemp)
       uv export --frozen --no-emit-project --all-extras --all-groups --format requirements-txt --hashes --quiet --output-file \"\$locked\"
-      '$PY' -m pip_audit --disable-pip --require-hashes -r \"\$locked\"
+      # Temporary ignores for unpatched orjson==3.13.0 advisories (no upstream fix yet;
+      # transitive dep of semble/vicinity used only for local catalog index files).
+      # Remove once fixed — tracked in #2899.
+      '$PY' -m pip_audit --disable-pip --require-hashes -r \"\$locked\" \
+        --ignore-vuln PYSEC-2026-4403 \
+        --ignore-vuln PYSEC-2026-4404 \
+        --ignore-vuln PYSEC-2026-4405 \
+        --ignore-vuln PYSEC-2026-4406
     "
   else
     skip "Anteroom Python lock and audit" "uv is not installed: https://docs.astral.sh/uv/getting-started/installation/"
