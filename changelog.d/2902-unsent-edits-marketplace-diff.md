@@ -1,1 +1,0 @@
-- Stopped Needs Attention, inventory badges, and MCP listing reads from flagging unsent edits when only private fields (labels, cost), internal field locks, or another marketplace's specifics changed.

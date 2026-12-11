@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1492 — 2026-12-11
+
+- Stopped Needs Attention, inventory badges, and MCP listing reads from flagging unsent edits when only private fields (labels, cost), internal field locks, or another marketplace's specifics changed.
+
 ## 0.1.1491 — 2026-12-11
 
 - Added Raghouse Wholesale (`raghouse.com`) full-catalog sweeps to the background sourcing scraper and MCP sourcing tools (`search_sourcing_lots` now supports `raghouse`, `papercrane`, or `all`).
