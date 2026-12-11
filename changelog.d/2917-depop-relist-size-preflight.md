@@ -1,0 +1,1 @@
+- Depop Auto-Relist keeps the original listing live if Depop no longer offers the replacement’s saved size.

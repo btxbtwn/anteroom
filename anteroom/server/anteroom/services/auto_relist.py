@@ -2775,7 +2775,7 @@ async def run_auto_relist(
         }
 
     from anteroom.services import process_handoff
-    from anteroom.services.native_marketplaces import NativeMarketplaceError, check_depop_relist_shipping
+    from anteroom.services.native_marketplaces import NativeMarketplaceError, check_depop_relist_size_and_shipping
 
     outcomes: list[dict[str, Any]] = []
     blocked_markets: set[str] = set()
@@ -2884,8 +2884,8 @@ async def run_auto_relist(
         rule_id = entry["rule_id"]
         step_now = moment if now is not None else _now()
 
-        # A shipping read can be cancelled without leaving a pending delete or new price.
-        shipping_error = None
+        # A preflight read can be cancelled without leaving a pending delete or new price.
+        readiness_error = None
         if delister is None and market == "depop" and entry["revision_id"]:
             skip = await in_worker_session(_shipping_check_skip, rule_id, conv_id, step_now)
             if skip is not None:
@@ -2893,18 +2893,18 @@ async def run_auto_relist(
                     blocked_markets.add(market)
                 continue
             try:
-                await check_depop_relist_shipping(conv_id, entry["revision_id"], entry["new_price"])
+                await check_depop_relist_size_and_shipping(conv_id, entry["revision_id"], entry["new_price"])
             except NativeMarketplaceError as exc:
-                shipping_error = str(exc)
+                readiness_error = str(exc)
                 if exc.reason in DELIST_BLOCKERS:
                     blocked_markets.add(market)
-                if scheduled and exc.reason == "chrome_unavailable" and not shipping_error.startswith("Update Anteroom Bridge"):
+                if scheduled and exc.reason == "chrome_unavailable" and not readiness_error.startswith("Update Anteroom Bridge"):
                     # Chrome disconnected before any reservation or delete: leave for reconnect.
                     continue
 
         # Atomically lock the rule, re-check rule.enabled, daily cap and freshness, prepare revision,
         # and commit a relist_pending row before dispatching either external write.
-        reservation = await in_worker_session(_reserve_relist_attempt, entry, step_now, shipping_error)
+        reservation = await in_worker_session(_reserve_relist_attempt, entry, step_now, readiness_error)
         if not reservation["reserved"]:
             if reservation.get("outcome") is not None:
                 outcomes.append(reservation["outcome"])

@@ -571,16 +571,22 @@ async function handleNativeMarketplaceForm(msg, respond = result => sendBrowserR
     if (marketplace === 'poshmark') {
       reply({ ok: true, refreshed: refresh, form: await readPoshmarkEditorForm(listing, deadline, refresh) });
     } else if (marketplace === 'depop' && checkRelistShipping === true) {
-      const category = depopCategory(listing, await depopAttributes(deadline));
+      const attributes = await depopAttributes(deadline, refresh);
+      const category = depopCategory(listing, attributes);
       if (!category) {
         reply({ ok: false, error_code: 'missing_fields', error: 'Depop needs a category from its own list.' });
+        return;
+      }
+      const size = depopSize(listing, category, attributes);
+      if (size.problem) {
+        reply({ ok: false, error_code: 'missing_fields', error: `Depop needs ${size.problem}.` });
         return;
       }
       const shipping = await depopShippingFields(listing, category, deadline);
       const problem = shipping.problem;
       reply(problem
         ? { ok: false, error_code: 'missing_fields', error: problem.message || `Depop needs ${problem.needs}.` }
-        : { ok: true, relist_shipping_checked: true });
+        : { ok: true, relist_size_and_shipping_checked: true });
     } else if (marketplace === 'depop') {
       // Address does not depend on taxonomy; parcel rates do. Start independent
       // reads together and bound optional account reads so they cannot consume

@@ -176,12 +176,16 @@ test('jeans carry flat measurements in centimeters and use the estimated USPS pa
   await assert.rejects(c.depopResolvedFields({ listing: item }), /waist/);
 });
 
-test('Depop relist checks replacement shipping with the same quote as publish', async () => {
+test('Depop relist checks replacement size and shipping before deletion', async () => {
   const { c } = newDraft();
-  withCatalog(c, { providers: [200, [{ id: 'USPS', parcel_sizes: [
+  const attributes = structuredClone(ATTRIBUTES);
+  attributes.size_sets[0].sizes.push({ id: 8, name_i18n: { 'en-US': 'Retired size' } });
+  withCatalog(c, { attributes: [200, attributes], providers: [200, [{ id: 'USPS', parcel_sizes: [
     { id: 'under_4oz', title: 'Extra-extra small' },
     { id: 'under_1lb', title: 'Medium', suggested: true },
   ] }]] });
+  await c.depopAttributes(Date.now() + 20000);
+  attributes.size_sets[0].sizes.pop();
   const original = c.fetch;
   c.fetch = async (url, options = {}) => {
     assert.equal(options.method, 'GET');
@@ -192,15 +196,19 @@ test('Depop relist checks replacement shipping with the same quote as publish', 
     }
     return original(url, options);
   };
-  const check = async parcelSize => {
-    const listing = { ...FULL, price: 10.8, depop_specifics: { parcelSize } };
+  const check = async (parcelSize, size = 'XXL') => {
+    const listing = { ...FULL, price: 10.8, depop_specifics: { ...FULL.depop_specifics, parcelSize, size } };
     const result = await new Promise(resolve => c.handleNativeMarketplaceForm({ payload: {
-      marketplace: 'depop', listing, check_relist_shipping: true,
+      marketplace: 'depop', listing, refresh: true, check_relist_shipping: true,
     } }, resolve));
     return { listing, result };
   };
+  const invalidSize = await check('Extra extra small', 'Retired size');
+  assert.equal(invalidSize.result.ok, false);
+  assert.equal(invalidSize.result.error_code, 'missing_fields');
+  assert.match(invalidSize.result.error, /needs a size Depop offers for this category/);
   const equivalent = await check('Extra extra small');
-  assert.equal(equivalent.result.relist_shipping_checked, true);
+  assert.equal(equivalent.result.relist_size_and_shipping_checked, true);
   assert.equal(equivalent.result.ok, true);
   const fields = await c.depopResolvedFields({ listing: equivalent.listing, deadline: Date.now() + 30000 });
   assert.equal(fields.shipping_methods[0].parcel_size, 'under_4oz');

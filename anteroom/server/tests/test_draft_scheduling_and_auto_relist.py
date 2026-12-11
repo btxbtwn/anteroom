@@ -484,7 +484,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         async def chrome(_job, kind, payload, **_kwargs):
             self.assertEqual(payload["marketplace"], "depop")
             if kind == "marketplace.form":
-                return {"ok": True, "relist_shipping_checked": True}
+                return {"ok": True, "relist_size_and_shipping_checked": True}
             self.assertEqual((kind, payload["action"], payload["confirm"]), ("marketplace.delete", "relist", True))
             return {"ok": True, "state": "deleted"}
 
@@ -517,8 +517,28 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
                 self.assertEqual(current.current_revision_id, revision_id)
 
     def test_depop_relist_refuses_unavailable_shipping_before_delisting(self):
+        reason = "Depop needs a package size it offers for this item (it does not offer Extra extra small)."
+        self._assert_depop_relist_preflight_refusal(
+            {"ok": False, "error_code": "missing_fields", "error": reason}, reason,
+        )
+
+    def test_depop_relist_refuses_unavailable_size_before_delisting(self):
+        reason = "Depop needs a size Depop offers for this category."
+        self._assert_depop_relist_preflight_refusal(
+            {"ok": False, "error_code": "missing_fields", "error": reason}, reason,
+        )
+
+    def test_depop_relist_requires_bridge_to_confirm_the_size_check(self):
+        self._assert_depop_relist_preflight_refusal(
+            {"ok": True, "relist_shipping_checked": True},
+            "Update Anteroom Bridge so Auto-Relist can check Depop size and shipping.",
+        )
+
+    def _assert_depop_relist_preflight_refusal(self, response: dict[str, object], reason: str):
         now = _now()
-        conv, _, original = self._create_draft("Jeans", price=12, depop_specifics={"parcelSize": "Extra extra small"})
+        conv, _, original = self._create_draft(
+            "Jeans", price=12, depop_specifics={"parcelSize": "Extra extra small", "size": "Retired size"},
+        )
         original_id = original.id
         old_id = "seller-jeans"
         self.db.add_all([
@@ -531,12 +551,9 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
                                   price_adjust_mode="percent", price_adjust_value=10),
         ])
         self.db.commit()
-        reason = "Depop needs a package size it offers for this item (it does not offer Extra extra small)."
         with (
             patch("anteroom.services.cloud_sessions.has_active_session", return_value=True),
-            patch("anteroom.services.browser_bridge.request", AsyncMock(return_value={
-                "ok": False, "error_code": "missing_fields", "error": reason,
-            })) as request,
+            patch("anteroom.services.browser_bridge.request", AsyncMock(return_value=response)) as request,
             patch("anteroom.services.marketplace_delist.delist", AsyncMock(return_value={
                 "depop": {"state": "deleted"},
             })) as delete,
@@ -552,6 +569,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertTrue(payload["check_relist_shipping"])
         self.assertEqual(payload["listing"]["price"], 10.80)
         self.assertEqual(payload["listing"]["depop_specifics"]["parcelSize"], "Extra extra small")
+        self.assertEqual(payload["listing"]["depop_specifics"]["size"], "Retired size")
         delete.assert_not_awaited()
         publish.assert_not_awaited()
         self.assertEqual([(row["status"], row["reason"]) for row in outcomes], [("failed", reason)])
@@ -582,7 +600,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             patch("anteroom.services.browser_bridge.request", new_callable=AsyncMock) as chrome,
         ):
             extension.return_value.connected = False
-            chrome.return_value = {"ok": True, "relist_shipping_checked": True}
+            chrome.return_value = {"ok": True, "relist_size_and_shipping_checked": True}
             outcomes = asyncio.run(auto_relist.run_auto_relist(now=now, marketplace="depop"))
 
         chrome.assert_awaited_once()
@@ -623,7 +641,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             patch.object(auto_relist, "_load_enabled_rules_and_candidates", side_effect=load_before_concurrent_relist),
             patch("anteroom.services.cloud_sessions.has_active_session", return_value=True),
             patch("anteroom.services.cloud_marketplace.execute", AsyncMock(return_value={
-                "ok": True, "relist_shipping_checked": True,
+                "ok": True, "relist_size_and_shipping_checked": True,
             })) as execute,
         ):
             outcomes = asyncio.run(auto_relist.run_auto_relist(now=now, marketplace="depop"))
@@ -697,7 +715,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             patch("anteroom.services.cloud_sessions.has_active_session", return_value=False),
             patch("anteroom.services.extension_connection.current_extension", return_value=SimpleNamespace(connected=True)),
             patch("anteroom.services.browser_bridge.request", AsyncMock(side_effect=[
-                {"ok": True, "relist_shipping_checked": True},
+                {"ok": True, "relist_size_and_shipping_checked": True},
                 {"ok": True, "state": "deleted"},
             ])) as bridge,
             patch("anteroom.services.native_marketplaces.list_now", side_effect=publish) as list_now,
