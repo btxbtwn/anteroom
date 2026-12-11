@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1497 — 2026-12-11
+
+- Keep confirmed delists from showing up as listed or triggering sold-item alerts because of an old imported link.
+
 ## 0.1.1496 — 2026-12-11
 
 - Depop now flags a measurement that isn't a number, such as "Short sleeve" in Sleeve length, before you mark a draft Ready to list or schedule it, instead of failing when the scheduled publish reaches Depop.
