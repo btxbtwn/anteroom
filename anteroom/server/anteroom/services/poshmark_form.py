@@ -150,6 +150,12 @@ def initial_inventory(listing: dict, groups: list) -> list:
         if matches:
             break
     selected = matches[0] if len(matches) == 1 else ("", "")
+    if selected == ("", "") and native_id is None and wanted:
+        from anteroom.models.sizes import parse_size
+
+        spec = parse_size(wanted)
+        if spec is not None and spec.one_size and any(str(group.get("id") or "") == "custom" for group in groups):
+            selected = ("custom", "One Size")
     return [{"sizeSetId": selected[0], "sizeId": selected[1], "quantity": listing.get("quantity", 1), "sku": ""}]
 
 

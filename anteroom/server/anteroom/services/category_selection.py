@@ -117,6 +117,20 @@ def _apparel_intent(*texts: str) -> bool:
     return bool(_APPAREL_INTENT_RE.search(joined)) and not is_non_apparel_path(joined)
 
 
+_GARMENT_NOT_ACCESSORY_RE = re.compile(
+    r"\b(hoodies?|sweatshirts?|jackets?|coats?|sweaters?|cardigans?|pullovers?|shirts?|t-?shirts?|tees?|"
+    r"blouses?|tops?|polos?|pants?|trousers?|jeans?|shorts?|skirts?|dresses?|rompers?|jumpsuits?|leggings?|"
+    r"vests?|blazers?)\b",
+    re.I,
+)
+_ACCESSORY_CONTEXT_RE = re.compile(
+    r"\b(hats?|caps?|beanies?|scarf|scarves|belts?|ties?|bow\s*ties?|gloves?|mittens?|socks?|bags?|purses?|"
+    r"wallets?|backpacks?|sunglasses|glasses|jewelry|necklaces?|bracelets?|earrings?|rings?|watches?|"
+    r"suspenders?|handkerchiefs?|bandanas?|hair\s*clips?|headbands?|keychains?|umbrellas?|accessory\s+sets?)\b",
+    re.I,
+)
+
+
 def _usable_search_node(
     node: CategoryTreeNode,
     *,
@@ -127,6 +141,16 @@ def _usable_search_node(
 ) -> bool:
     path = node.path or ""
     if apparel and is_non_apparel_path(path):
+        return False
+    if (
+        apparel
+        and any(
+            re.search(r"\baccessor(?:y|ies)\b", seg, re.I) and not re.search(r"\bclothing\b", seg, re.I)
+            for seg in path.split(">")
+        )
+        and _GARMENT_NOT_ACCESSORY_RE.search(context)
+        and not _ACCESSORY_CONTEXT_RE.search(context)
+    ):
         return False
     path_department = category_department(path)
     if department and path_department and path_department != department:
