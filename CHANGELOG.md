@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1486 — 2026-12-11
+
+- Add age- and margin-adjusted offer guidance (buy outright vs. target offer, walk-away max, and estimated landed ROI at offer) to MCP wholesale sourcing lot projections and the PaperCrane sourcing skill.
+
 ## 0.1.1485 — 2026-12-11
 
 - Added a read-only `check_marketplace_status` MCP tool so AI assistants can check and settle uncertain marketplace listings before publishing, matching Anteroom's Check button.
