@@ -1,1 +1,0 @@
-- Depop now flags a measurement that isn't a number, such as "Short sleeve" in Sleeve length, before you mark a draft Ready to list or schedule it, instead of failing when the scheduled publish reaches Depop.

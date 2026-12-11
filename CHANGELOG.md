@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1496 — 2026-12-11
+
+- Depop now flags a measurement that isn't a number, such as "Short sleeve" in Sleeve length, before you mark a draft Ready to list or schedule it, instead of failing when the scheduled publish reaches Depop.
+
 ## 0.1.1495 — 2026-12-11
 
 - Gemini-based assistants (such as Antigravity) can connect to the Anteroom MCP again; they failed every request with an "enum cannot be empty" error. To turn off the Auto-Relist price drop, assistants now send "none".
