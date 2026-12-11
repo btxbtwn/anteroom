@@ -139,9 +139,9 @@ TOOLS: list[dict[str, Any]] = [
         "get_account_settings",
         "Get account settings",
         "Read the seller's region, currency and eBay site, which marketplaces Anteroom offers in "
-        "that region, and each marketplace's publishing connection and any separate Cloud session. "
-        "Check Chrome sign-in in Settings → Connections. Never returns tokens, cookies or account names. "
-        "Read-only.",
+        "that region, Chrome Bridge connection and version status, and each marketplace's publishing "
+        "connection and any separate Cloud session. Check per-marketplace Chrome sign-in in Settings → "
+        "Connections. Never returns tokens, cookies or account names. Read-only.",
     ),
 ]
 
@@ -860,6 +860,48 @@ def _tool_get_auto_relist_status(db: Session, args: dict[str, Any], **_kw: Any) 
     return auto_relist.preview_status(db, marketplace=market, limit=_limit(args, default=25, maximum=100))
 
 
+def _parse_version_tuple(version: str) -> tuple[int, ...] | None:
+    parts = version.strip().split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _chrome_bridge_summary() -> dict[str, Any]:
+    from anteroom.services.chrome_bridge import bundled_extension_version
+    from anteroom.services.extension_connection import current_extension
+
+    ext = current_extension()
+    connected = bool(ext.connected)
+    reported = getattr(ext, "version", None) if connected else None
+    version = str(reported).strip() or None if isinstance(reported, str) else None
+    expected = bundled_extension_version()
+    update_needed: bool | None = None
+    if connected and version and expected:
+        rep_tuple = _parse_version_tuple(version)
+        exp_tuple = _parse_version_tuple(expected)
+        update_needed = rep_tuple < exp_tuple if (rep_tuple is not None and exp_tuple is not None) else version != expected
+    summary: dict[str, Any] = {
+        "connected": connected,
+        "version": version,
+        "expected_version": expected,
+        "update_needed": update_needed,
+    }
+    if getattr(ext, "duplicate_bridge", False):
+        summary["duplicate_bridge"] = True
+    refusal_fn = getattr(ext, "refusal", None)
+    if callable(refusal_fn):
+        reason = refusal_fn()
+        if isinstance(reason, str) and reason:
+            summary["note"] = reason
+    if "note" not in summary and update_needed:
+        summary["note"] = (
+            f"Chrome is running Anteroom Bridge {version} (expected {expected}). "
+            "Reload Anteroom Bridge in chrome://extensions or restart Chrome to update."
+        )
+    return summary
+
+
 def _tool_get_account_settings(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     from anteroom.services import cloud_sessions, marketplace_accounts
     from anteroom.services.seller_region import seller_region
@@ -925,6 +967,7 @@ def _tool_get_account_settings(db: Session, _args: dict[str, Any], **_kw: Any) -
         "region": region.country,
         "currency": region.currency,
         "ebay_site": region.ebay_marketplace,
+        "chrome_bridge": _chrome_bridge_summary(),
         "marketplaces": markets,
     }
     if unreadable:

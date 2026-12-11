@@ -105,8 +105,8 @@ _INSTRUCTIONS_BODY = (
     "name: use them only for the item and marketplaces the seller asked for, with "
     "confirm=true only after the seller confirmed. They return once the action has "
     "started; never tell the seller something is live, updated or delisted until "
-    "get_action_status reports it. If it reports uncertain, pass on what to check "
-    "and do not try again."
+    "get_action_status reports it. If it reports uncertain, call check_marketplace_status "
+    "first; if it stays uncertain, pass on what to check and do not try again."
 )
 
 
