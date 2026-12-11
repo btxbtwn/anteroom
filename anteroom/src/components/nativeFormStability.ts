@@ -320,3 +320,43 @@ export function nativeFormNotes(tab: string, listing: ListingData | undefined): 
   }
   return [];
 }
+
+export interface MarketplaceFormStatusInput {
+  nativeTab: boolean;
+  reloadingThisTab: boolean;
+  autoReloading: boolean;
+  hasNativeData: boolean;
+  nativeFetching: boolean;
+  nativeError: boolean;
+  formLoadError: string;
+  activeReloadError?: string;
+  categoryStale: boolean;
+  hasLegacyForms: boolean;
+  legacyFetching: boolean;
+  legacyError: boolean;
+  categoryFormUnknown: boolean;
+  categoryFormMissingMessage: string;
+}
+
+/**
+ * Status line above a marketplace tab's fields. Background refetches while the
+ * form is already on screen stay silent so polling or revalidating choices
+ * never inserts a banner that shifts the form up and down.
+ */
+export function marketplaceFormStatus(input: MarketplaceFormStatusInput): string | null {
+  if (input.reloadingThisTab) return "Reloading fields…";
+  if (input.nativeTab && !input.hasNativeData && (input.nativeFetching || input.autoReloading)) {
+    return "Loading the marketplace’s category fields and choices…";
+  }
+  if (input.activeReloadError) return input.activeReloadError;
+  if (input.nativeTab && input.nativeError && !input.hasNativeData) return input.formLoadError;
+  if (input.categoryStale) return "Updating this category’s fields…";
+  if (!input.nativeTab && !input.hasLegacyForms && input.legacyFetching) {
+    return "Loading category fields and choices…";
+  }
+  if (!input.nativeTab && input.legacyError) {
+    return "Some choices could not be refreshed. Check each field's choices before listing.";
+  }
+  if (input.categoryFormUnknown) return input.categoryFormMissingMessage;
+  return null;
+}
