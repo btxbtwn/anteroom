@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -19,6 +20,60 @@ DEPOP_MEASUREMENT_FIELDS: tuple[dict[str, Any], ...] = (
     {"id": "hip", "keys": ("hip",), "labels": ("Hip", "Hips")},
 )
 _PATH = "depop_specifics.measurements"
+INPUTS_PATH = "depop_specifics.measurementInputs"
+# The amounts depop-native.js accepts: a decimal or a mixed fraction, optionally in inches or cm.
+_AMOUNT_RE = re.compile(
+    r'^(?:(?:([0-9]+)[ -])?([0-9]+)/([0-9]+)|([0-9]+(?:\.[0-9]+)?|\.[0-9]+))'
+    r'\s*(?:cm|inches|inch|in\.?|["″])?$',
+    re.IGNORECASE,
+)
+
+
+def is_positive_measurement(value: object) -> bool:
+    """Whether Depop's sender reads this as a positive length (``24.5"``, ``61 cm``, ``24 1/2 in``)."""
+    if isinstance(value, bool):
+        return False
+    match = _AMOUNT_RE.match(str(value).strip())
+    if not match:
+        return False
+    if match.group(4) is not None:
+        amount = float(match.group(4))
+    else:
+        denom = int(match.group(3))
+        if denom <= 0:
+            return False
+        amount = int(match.group(1) or 0) + int(match.group(2)) / denom
+    return math.isfinite(amount) and amount > 0
+
+
+def invalid_measurements(listing: dict) -> list[dict[str, str]]:
+    """Filled measurement rows of the listing's Depop category that Depop's sender would refuse.
+
+    Mirrors ``depopMeasurementFields``: only the category's own measurements are
+    sent, and an empty row is left out rather than refused.
+    """
+    from anteroom.services.depop_form import catalog
+
+    specifics = listing.get("depop_specifics")
+    direct = listing.get("direct_category_ids")
+    category = str(direct.get("depop") or "").strip() if isinstance(direct, dict) else ""
+    if not isinstance(specifics, dict) or not category:
+        return []
+    inputs = measurement_inputs(specifics)
+    if not inputs:
+        return []
+    form_catalog = catalog()
+    labels = form_catalog["measurement_labels"]
+    found = []
+    for measurement in form_catalog["product_measurements"].get(category.partition("_")[2], []):
+        value = inputs.get(measurement)
+        text = "" if value is None else str(value).strip()
+        if text and not is_positive_measurement(text):
+            label = labels.get(measurement, measurement)
+            found.append({"field": f"{INPUTS_PATH}.{measurement}", "label": label,
+                          "message": f"Depop {label}: “{text}” is not a measurement. "
+                                     "Enter a positive length in inches or cm, or clear it."})
+    return found
 
 
 def depop_measurements_from_notes(notes: dict | None, listing: dict | None = None) -> dict[str, Any]:
