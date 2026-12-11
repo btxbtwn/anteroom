@@ -88,7 +88,7 @@ def _category_path(path, listing: dict):
 
 def _input_paths(market: str, fields: list[dict]) -> set[str]:
     """Paths whose value can change the fields or options the native builder returns."""
-    paths = {"category_path", "brand", "condition"}
+    paths = {"category_path", "condition"}
     paths.update(path_of(row) for row in fields if row.get("clears"))
     parents = {rule.get("parentName") for row in fields for rules in (row.get("value_constraints") or {}).values()
                for rule in rules}
@@ -258,6 +258,8 @@ def inputs_match(listing: dict, market: str, fields: list[dict], stored) -> bool
     saved = _stored_inputs(listing, stored)
     if saved is None:
         return False
+    if "brand" not in _input_paths(market, fields):
+        saved.pop("brand", None)
     saved = _condition_inputs(saved, market, fields)
     return any(_same_answers(_condition_inputs(candidate, market, fields), saved)
                for candidate in (inputs(listing, market, fields), _raw_inputs(listing, market, fields)))
@@ -266,7 +268,10 @@ def inputs_match(listing: dict, market: str, fields: list[dict], stored) -> bool
 def changed_inputs(listing: dict, market: str, fields: list[dict], stored) -> set[str]:
     """Controlling choices that differ from the saved contract's, in current terms."""
     current = _condition_inputs(inputs(listing, market, fields), market, fields)
-    saved = _condition_inputs(_stored_inputs(listing, stored) or {}, market, fields)
+    saved_raw = _stored_inputs(listing, stored) or {}
+    if "brand" not in _input_paths(market, fields):
+        saved_raw.pop("brand", None)
+    saved = _condition_inputs(saved_raw, market, fields)
     if _same_answers(current, saved) or _same_answers(_condition_inputs(_raw_inputs(listing, market, fields), market, fields), saved):
         return set()
     return {path for path in set(current) | set(saved)

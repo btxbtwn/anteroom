@@ -669,6 +669,38 @@ def _poshmark_size_info(payload: dict, poshmark: dict) -> tuple[str, str, bool]:
     return size, size, False
 
 
+def _is_women_apparel(payload: dict) -> bool:
+    """True when the listing is women's clothing (not shoes or bras)."""
+    dept = text_value(payload.get("department")).casefold()
+    category = text_value(payload.get("category_path")).casefold()
+    ebay = as_mapping(payload.get("ebay_specifics")) or {}
+    ebay_dept = text_value(ebay.get("Department")).casefold()
+    if not (dept.startswith("women") or ebay_dept.startswith("women") or "women" in category):
+        return False
+    non_root_segments = [seg.strip() for seg in category.split(">") if "clothing" not in seg]
+    if any(
+        word in seg
+        for seg in non_root_segments
+        for word in ("shoe", "sneaker", "boot", "sandal", "heel", "bra", "intimates")
+    ):
+        return False
+    return True
+
+
+def _eu_women_sizes_compatible(raw_a: str, spec_a: SizeSpec, raw_b: str, spec_b: SizeSpec) -> bool:
+    """True when one side is an EU women's numeric size (32-48) and the other is its US equivalent."""
+    from anteroom.models.sizes import eu_women_size_equivalents
+
+    for raw, other_spec in ((raw_a, spec_b), (raw_b, spec_a)):
+        equiv = eu_women_size_equivalents(raw, allow_bare=True)
+        if equiv is None:
+            continue
+        us_num, us_letter = equiv
+        if sizes_compatible(parse_size(us_num), other_spec) and sizes_compatible(parse_size(us_letter), other_spec):
+            return True
+    return False
+
+
 def _check_cross_marketplace_sizes(
     result: ValidationResult,
     payload: dict,
@@ -739,6 +771,7 @@ def _check_cross_marketplace_sizes(
         return
 
     kids_depop = depop_is_kids(payload)
+    women_apparel = _is_women_apparel(payload)
     conflict = False
     for i in range(len(entries)):
         label_i, raw_i, spec_i = entries[i]
@@ -752,6 +785,8 @@ def _check_cross_marketplace_sizes(
             ):
                 continue
             if sizes_compatible(spec_i, spec_j):
+                continue
+            if women_apparel and _eu_women_sizes_compatible(raw_i, spec_i, raw_j, spec_j):
                 continue
             if general_spec is not None and i > 0 and size_subsumes_both(general_spec, spec_i, spec_j):
                 continue

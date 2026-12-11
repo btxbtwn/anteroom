@@ -213,12 +213,13 @@ def tool_definitions() -> list[dict[str, Any]]:
             "Search inventory",
             "Search and filter the seller's Anteroom inventory by keyword "
             "(title, SKU, brand, labels, private notes), status, marketplace, "
-            "unsent edits, or favorites.",
+            "unsent edits, schedule state, or favorites.",
             {
                 "query": prop("string", "Optional text search across title, SKU, brand, labels, and notes."),
                 "status": prop("string", "Filter by inventory status.", enum=["draft", "active", "sold"]),
                 "marketplace": prop("string", "Filter to items currently listed on this marketplace.", enum=sorted(MARKETS)),
                 "unsent_edits_only": prop("boolean", "If true, return only items with Anteroom edits not yet sent to live marketplaces."),
+                "unscheduled_only": prop("boolean", "If true, return only items that are not currently scheduled to publish."),
                 "favorites_only": prop("boolean", "If true, return only items the seller starred."),
                 "limit": prop("integer", minimum=1, maximum=100, default=25),
                 "offset": prop("integer", minimum=0, default=0),
@@ -741,6 +742,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     if marketplace_filter and marketplace_filter not in MARKETS:
         raise McpToolError(f"marketplace must be one of: {', '.join(sorted(MARKETS))}.")
     unsent_only = bool(args.get("unsent_edits_only"))
+    unscheduled_only = bool(args.get("unscheduled_only"))
     favorites_only = bool(args.get("favorites_only"))
     limit = _bounded_int(args.get("limit"), default=25, minimum=1, maximum=100)
     offset = _bounded_int(args.get("offset"), default=0, minimum=0, maximum=10000)
@@ -761,10 +763,13 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     # uses (condition and revision-only labels), avoiding ~35 KB full listing_json blobs.
     revisions_by_conv: dict[str, str] = {}
     fields_by_conv: dict[str, dict[str, Any]] = {}
+    schedule_by_conv: dict[str, tuple[str | None, Any]] = {}
     listing_query = (
         select(
             Listing.conversation_id,
             Listing.current_revision_id,
+            Listing.scheduled_status,
+            Listing.scheduled_publish_at,
             ListingRevision.inventory_fields,
             json_value(ListingRevision.listing_json, "condition"),
             json_value(ListingRevision.listing_json, "labels"),
@@ -778,9 +783,10 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             listing_rows.extend(db.execute(listing_query.where(Listing.conversation_id.in_(batch))).all())
     else:
         listing_rows = db.execute(listing_query).all()
-    for conv_id, rev_id, inv_fields, condition, doc_labels in listing_rows:
+    for conv_id, rev_id, sched_status, sched_at, inv_fields, condition, doc_labels in listing_rows:
         if rev_id:
             revisions_by_conv[conv_id] = rev_id
+        schedule_by_conv[conv_id] = (sched_status, sched_at)
         if isinstance(inv_fields, dict):
             doc = dict(inv_fields)
             if condition is not None:
@@ -838,6 +844,9 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             continue
         if unsent_only and not has_unsent:
             continue
+        sched_status, sched_at = schedule_by_conv.get(conv.id, (None, None))
+        if unscheduled_only and sched_status == "scheduled":
+            continue
 
         title = str(doc.get("title") or conv.title or "Untitled")
         sku = str(doc.get("sku") or notes.get("sku") or "")
@@ -862,6 +871,8 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             "live_marketplaces": live_markets,
             "sold_marketplaces": sold_markets,
             "unsent_edits": has_unsent,
+            "scheduled_status": sched_status,
+            "scheduled_publish_at": sched_at.isoformat() if sched_at else None,
             "photo_count": photo_counts.get(conv.id, 0),
             "favorite": bool(conv.favorite),
             "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,

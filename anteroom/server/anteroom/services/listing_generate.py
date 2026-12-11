@@ -1353,7 +1353,9 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
                     block[key] = native_id
                     continue
             options = [str(option) for option in row.get("options") or []]
-            label = size_choice(wanted, options) if options else wanted
+            from anteroom.services.validation import _is_women_apparel
+
+            label = size_choice(wanted, options, women_apparel=_is_women_apparel(listing)) if options else wanted
             if label:
                 block[key] = (row.get("option_values") or {}).get(label, label)
             elif generation_owns_size_field(listing, path):
@@ -1485,6 +1487,27 @@ def apply_send_readiness_fixes(listing: dict) -> bool:
     changed = clear_not_applicable_values(listing)
     if normalize_listing_dropdowns(listing):
         changed = True
+    if not str(listing.get("brand") or "").strip():
+        from anteroom.services.seller_overrides import is_locked
+
+        mercari = listing.get("mercari_specifics")
+        if not is_locked(listing, "brand") and isinstance(mercari, dict) and mercari.get("noBrand") is True:
+            listing["brand"] = "Unbranded"
+            changed = True
+            ebay = listing.get("ebay_specifics")
+            if (
+                isinstance(ebay, dict)
+                and not str(ebay.get("Brand") or ebay.get("brand") or "").strip()
+                and not is_locked(listing, "ebay_specifics.Brand")
+            ):
+                ebay["Brand"] = "Unbranded"
+            depop = listing.get("depop_specifics")
+            if (
+                isinstance(depop, dict)
+                and not str(depop.get("brand") or "").strip()
+                and not is_locked(listing, "depop_specifics.brand")
+            ):
+                depop["brand"] = "Other"
     if sanitize_listing_sizes(listing):
         changed = True
     if align_size_fields(listing):

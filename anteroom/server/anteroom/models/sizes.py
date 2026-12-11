@@ -17,11 +17,14 @@ def canonical_size(size: Any) -> str:
     """Shorten spelled-out US letter sizes (``XLARGE`` -> ``XL``, ``XXLARGE`` -> ``XXL``).
 
     Leaves ranges (``XL (18/20)``), numeric/waist/shoe sizes (``34x32``, ``10.5``, ``0``),
-    petite/tall codes (``PS``, ``XLT``), and ``One Size`` unchanged.
+    petite/tall codes (``PS``, ``XLT``), and ``OS`` unchanged, and normalizes ``one size``
+    casing to ``One Size``.
     """
     text = "" if size is None else str(size).strip()
     if not text or "(" in text:
         return text
+    if text.casefold() in {"one size", "one-size", "onesize"}:
+        return "One Size"
     compact = re.sub(r"[\s.\-]+", "", text.upper())
     short = _abbreviate_words(compact)
     if short != compact:
@@ -53,7 +56,58 @@ def letter_size(size: Any) -> str | None:
     return key if _LETTER_SIZE.fullmatch(key) else None
 
 
-def size_choice(size: Any, choices: Iterable[Any]) -> str | None:
+_EU_WOMEN_US_EQUIVALENTS: dict[int, tuple[str, str]] = {
+    32: ("0", "XXS"),
+    34: ("2", "XS"),
+    36: ("4", "S"),
+    38: ("6", "S"),
+    40: ("8", "M"),
+    42: ("10", "M"),
+    44: ("12", "L"),
+    46: ("14", "L"),
+    48: ("16", "XL"),
+}
+_EU_WOMEN_PREFIX_RE = re.compile(r"^(?:eu|eur)\s*(\d{2})$", re.IGNORECASE)
+_MENS_CHEST_OR_WAIST_CHOICE_RE = re.compile(
+    r"(?:3[0-9]\s*-\s*4[0-9]|34-36|38-40|42-44|^(?:3[02468]|4[02468])(?:\"|R|L|S)?$)",
+    re.IGNORECASE,
+)
+_SHOE_HALF_CHOICE_RE = re.compile(r"\b\d{1,2}\.5\b")
+
+
+def eu_women_size_equivalents(size: Any, *, allow_bare: bool = False) -> tuple[str, str] | None:
+    """Map EU women's apparel sizes (32-48) to ``(us_numeric, us_letter)``."""
+    text = str(size or "").strip()
+    if not text:
+        return None
+    if m := _EU_WOMEN_PREFIX_RE.fullmatch(text):
+        return _EU_WOMEN_US_EQUIVALENTS.get(int(m.group(1)))
+    if allow_bare and re.fullmatch(r"\d{2}", text):
+        return _EU_WOMEN_US_EQUIVALENTS.get(int(text))
+    return None
+
+
+def _looks_like_apparel_letter_choices(labels: list[str]) -> bool:
+    """True when choices look like letter-sized apparel (not shoes or men's waist/chest)."""
+    if not labels:
+        return False
+    if any(_SHOE_HALF_CHOICE_RE.search(label) or _MENS_CHEST_OR_WAIST_CHOICE_RE.search(label) for label in labels):
+        return False
+    letters = {letter_size(label) or _letters_without_range(label) for label in labels}
+    return {"XS", "S", "M"}.issubset(letters)
+
+
+def _looks_like_us_women_apparel_choices(labels: list[str]) -> bool:
+    """True when choices unmistakably identify US women's apparel (women's numeric sizes + letters)."""
+    if not _looks_like_apparel_letter_choices(labels):
+        return False
+    if any("4-6" in label or "8-10" in label for label in labels):
+        return True
+    trimmed = {label.strip() for label in labels}
+    return {"2", "4", "6"}.issubset(trimmed)
+
+
+def size_choice(size: Any, choices: Iterable[Any], *, women_apparel: bool = False) -> str | None:
     """The one choice that is ``size`` as the marketplace spells it, or None.
 
     Tried in order, each only when the earlier ones find nothing: the same
@@ -79,6 +133,33 @@ def size_choice(size: Any, choices: Iterable[Any]) -> str | None:
         found = [label for label in labels if read_choice(label) == wanted]
         if found:
             return found[0] if len(found) == 1 else None
+    if _looks_like_apparel_letter_choices(labels) and (women_apparel or _looks_like_us_women_apparel_choices(labels)):
+        eu_equiv = eu_women_size_equivalents(text, allow_bare=True)
+        if eu_equiv is not None:
+            us_num, us_letter = eu_equiv
+            num_spec = parse_size(us_num)
+            if num_spec is not None and num_spec.numbers:
+                range_matches = [
+                    label for label in labels
+                    if (cand := parse_size(label)) is not None
+                    and cand.numbers
+                    and _ranges_overlap(num_spec.numbers, cand.numbers)
+                ]
+                if len(range_matches) == 1:
+                    return range_matches[0]
+            for candidate in (us_letter, us_num):
+                found_choice = size_choice(candidate, labels)
+                if found_choice is not None:
+                    cand_spec = parse_size(found_choice)
+                    if (
+                        num_spec is not None
+                        and num_spec.numbers
+                        and cand_spec is not None
+                        and cand_spec.numbers
+                        and not _ranges_overlap(num_spec.numbers, cand_spec.numbers)
+                    ):
+                        continue
+                    return found_choice
     return None
 
 

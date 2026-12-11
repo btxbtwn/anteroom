@@ -406,6 +406,8 @@ def _poshmark_size(listing: dict) -> tuple[str | None, list[str]]:
         return None, labels
     if value_error(row, row["value"]):
         return f"invalid {item}", labels
+    if item["sizeSetId"] == "custom":
+        return item["sizeId"], labels
     group = next(group for group in row["inventory_groups"] if group["id"] == item["sizeSetId"])
     return next(size["label"] for size in group["sizes"] if size["id"] == item["sizeId"]), labels
 
