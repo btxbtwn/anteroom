@@ -22,8 +22,14 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
   // The capabilities the relay carries; empty while it is stopped.
   const [relayed, setRelayed] = useState("");
   const relay = useRef({ relayed: "", missed: 0 });
+  const versionRef = useRef<string | undefined>(undefined);
   const apply = useCallback((status: CloudConnection) => {
     setConnection(status);
+    if (status.ok && status.state === "connected" && status.extensionVersion) {
+      versionRef.current = status.extensionVersion;
+    } else if (!status.ok && status.state !== "unavailable") {
+      versionRef.current = undefined;
+    }
     relay.current = relayAfterCheck(status, relay.current.relayed, relay.current.missed);
     setRelayed(relay.current.relayed);
   }, []);
@@ -50,7 +56,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
     return () => { active = false; window.clearInterval(interval); };
   }, [bridge, apply, connection?.state]);
   // While this tab is connected, it carries the seller's approved marketplace commands and reads to Chrome.
-  useEffect(() => relayed ? startChromeRelay(bridge, relayed.split(",")) : undefined, [bridge, relayed]);
+  useEffect(() => relayed ? startChromeRelay(bridge, relayed.split(","), () => versionRef.current) : undefined, [bridge, relayed]);
   const connect = useCallback(async () => {
     setBusy(true); setAttempted(true);
     try { apply(await bridge.connect()); } finally { setBusy(false); }

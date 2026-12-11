@@ -69,15 +69,24 @@ export async function relayOnce(bridge: RelayBridge, capabilities: readonly stri
 export const MAX_RUNNING_COMMANDS = 8;
 
 /** Relay until stopped. A failed request waits a few seconds before asking again. */
-export function startChromeRelay(bridge: RelayBridge, capabilities: readonly string[]): () => void {
+export function startChromeRelay(
+  bridge: RelayBridge,
+  capabilities: readonly string[],
+  extensionVersion?: string | (() => string | undefined),
+): () => void {
   let active = true;
   let beating = false;
   const heartbeat = async () => {
     if (!active || beating) return;
     beating = true;
     try {
+      const payload: { capabilities: string[]; version?: string } = {
+        capabilities: RELAY_CAPABILITIES.filter(capability => capabilities.includes(capability)),
+      };
+      const version = typeof extensionVersion === "function" ? extensionVersion() : extensionVersion;
+      if (version) payload.version = version;
       await studioFetch("/api/browser-relay/heartbeat", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capabilities: RELAY_CAPABILITIES.filter(capability => capabilities.includes(capability)) }) });
+        body: JSON.stringify(payload) });
     } catch { /* The relay loop retries network failures; presence expires without another beat. */ }
     finally { beating = false; }
   };

@@ -134,6 +134,20 @@ TOOLS: list[dict[str, Any]] = [
         required=["conversation_id"],
         annotations=READ_ANNOTATIONS,
     ),
+    tool_def(
+        "check_marketplace_status",
+        "Check marketplace status",
+        "Read-only check of an uncertain marketplace action: asks the named marketplace (via Chrome Bridge, "
+        "Cloud, or API) what the last action did and settles Anteroom's status to draft, published, or not "
+        "saved. Never lists, updates, saves a draft, or delists. Call this before asking the seller to check "
+        "manually when get_action_status reports uncertain.",
+        {
+            "conversation_id": CONV_ID_SCHEMA,
+            "marketplace": prop("string", "The marketplace to check.", enum=MARKETPLACES),
+        },
+        required=["conversation_id", "marketplace"],
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
 ]
 
 # The permission area and level each tool needs (``services/mcp_tokens.py``).
@@ -143,6 +157,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "send_unsent_edits": ("marketplaces", "publish"),
     "delist_listing": ("marketplaces", "publish"),
     "get_action_status": ("listings", "read"),
+    "check_marketplace_status": ("listings", "read"),
 }
 
 
@@ -369,12 +384,24 @@ def _schedule(db: Session, conv) -> dict[str, Any]:
     return {**view, "scheduled_by": agent_name(scheduled_by) or ("seller" if view["scheduled_status"] else None)}
 
 
+def _check_marketplace_status(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+    conv_id = _require_str(args, "conversation_id")
+    raw = args.get("marketplace")
+    marketplace = raw.strip().lower() if isinstance(raw, str) else ""
+    if marketplace not in MARKETPLACES:
+        raise MarketplaceToolError(f"Choose one marketplace to check: {', '.join(MARKETPLACES)}.")
+    _conversation(db, conv_id)
+    _refuse_in_sandbox()
+    return _pending("check", conv_id, [marketplace], agent)
+
+
 HANDLERS = {
     "save_marketplace_draft": _save_marketplace_draft,
     "publish_listing": _publish_listing,
     "send_unsent_edits": _send_unsent_edits,
     "delist_listing": _delist_listing,
     "get_action_status": _get_action_status,
+    "check_marketplace_status": _check_marketplace_status,
 }
 
 
@@ -393,8 +420,9 @@ def _job_label(step: str | None) -> str:
 
 
 def _check_text(name: str) -> str:
-    return (f"Anteroom could not confirm what happened on {name}. Ask the seller to look for this item in their "
-            f"{name} listings and drafts, then press Check on the {name} row in Anteroom. Do not try again before that.")
+    return (f"Anteroom could not confirm what happened on {name}. Call check_marketplace_status for {name} "
+            f"first; if it stays uncertain, ask the seller to look for this item in their {name} listings and "
+            f"drafts, then press Check on the {name} row in Anteroom. Do not try again before that.")
 
 
 def marketplace_status(marketplace: str, record: dict, live: dict | None) -> dict[str, Any] | None:
@@ -491,7 +519,40 @@ async def _wait(tasks: list[asyncio.Task], deadline: float) -> None:
 async def _run(spec: dict[str, Any], deadline: float) -> tuple[dict[str, Any], bool]:
     if spec["kind"] == "delist":
         return await _run_delist(spec, deadline)
+    if spec["kind"] == "check":
+        return await _run_check(spec, deadline)
     return await _run_native(spec, deadline)
+
+
+async def _run_check(spec: dict[str, Any], deadline: float) -> tuple[dict[str, Any], bool]:
+    from anteroom.services import native_marketplaces as native
+    from anteroom.services.streaming import spawn
+
+    conv_id = spec["conversation_id"]
+    name = spec["marketplaces"][0]
+    marketplace = cast(native.Marketplace, name)
+    task = spawn(native.check_result(conv_id, marketplace, requested_by=spec["agent"]))
+    await _wait([task], deadline)
+    if not task.done():
+        task.add_done_callback(_consume)
+        return {
+            "ok": True, "conversation_id": conv_id, "marketplace": name, "status": "running",
+            "message": f"Checking {NAMES[name]} is still running. Call get_action_status for the result.",
+        }, True
+    if (exc := task.exception()) is not None:
+        reason = _refusal(exc)
+        if reason is None:
+            log.error("MCP check on %s failed: %r", name, exc)
+            reason = f"Anteroom hit an error checking {NAMES[name]}. Call get_action_status before trying again."
+        return {
+            "ok": False, "conversation_id": conv_id, "marketplace": name, "status": "refused",
+            "error": reason, "message": f"Could not check {NAMES[name]}.",
+        }, False
+    record = task.result()
+    settled = marketplace_status(name, record, None) or {
+        "status": "not_saved", "message": f"Nothing is saved on {NAMES[name]}.",
+    }
+    return {"ok": True, "conversation_id": conv_id, "marketplace": name, **settled}, True
 
 
 _STARTED = {

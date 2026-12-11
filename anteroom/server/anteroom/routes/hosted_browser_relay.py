@@ -61,7 +61,7 @@ def _maybe_schedule_reconnect(relay, capabilities: set[str]) -> None:
 
 
 @router.get('/next')
-async def next_command(capabilities: str = Query('', max_length=400)):
+async def next_command(capabilities: str = Query('', max_length=400), version: str | None = Query(None, max_length=32)):
     """The next command for this seller's Chrome. Waits up to 20 seconds; 204 when there is none."""
     if pinned := await asyncio.to_thread(_pinned, claim_route=True):
         return pinned
@@ -69,7 +69,8 @@ async def next_command(capabilities: str = Query('', max_length=400)):
         return Response(status_code=204)
     caps = {item for item in capabilities.split(',') if item}
     relay = _relay()
-    message = await relay.next_message(caps, WAIT_S, on_reconnect=lambda: _maybe_schedule_reconnect(relay, caps))
+    message = await relay.next_message(caps, WAIT_S, on_reconnect=lambda: _maybe_schedule_reconnect(relay, caps),
+                                       version=version)
     return message if message is not None else Response(status_code=204)
 
 
@@ -81,6 +82,7 @@ class Heartbeat(BaseModel):
                                'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts',
                                'marketplace.signed_approvals', 'marketplace.signed_commands',
                                'marketplace.cloud_connect']] = Field(max_length=12)
+    version: str | None = Field(default=None, max_length=32)
 
 
 @router.post('/heartbeat')
@@ -90,7 +92,7 @@ async def heartbeat(body: Heartbeat):
         return pinned
     caps: set[str] = {str(item) for item in body.capabilities}
     relay = _relay()
-    if relay.note_seen(caps):
+    if relay.note_seen(caps, version=body.version):
         _maybe_schedule_reconnect(relay, caps)
     return {'ok': True}
 

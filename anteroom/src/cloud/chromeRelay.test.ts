@@ -162,6 +162,34 @@ describe("Chrome relay with several marketplaces", () => {
       vi.useRealTimers();
     }
   });
+
+  it("includes the Bridge extension version in heartbeats when available", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    const heartbeats: unknown[] = [];
+    const fetch = vi.mocked(studioFetch);
+    const previous = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (String(url).endsWith("/heartbeat")) {
+        heartbeats.push(JSON.parse(String(options?.body)));
+        return Response.json({ ok: true });
+      }
+      await new Promise(resolve => setTimeout(resolve, 20000));
+      return new Response(null, { status: 204 });
+    });
+    const bridge = { runMarketplaceCommand: vi.fn(async () => ({})) };
+    let stop: (() => void) | undefined;
+    try {
+      stop = startChromeRelay(bridge, ["marketplace.actions"], "0.2.123");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(heartbeats[0]).toEqual({ capabilities: ["marketplace.actions"], version: "0.2.123" });
+    } finally {
+      stop?.();
+      fetch.mockImplementation(previous!);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("relayAfterCheck", () => {

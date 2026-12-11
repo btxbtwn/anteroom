@@ -1623,7 +1623,7 @@ async def _read_result(marketplace: str, record: dict, snapshot: dict, candidate
 
 
 async def check_result(conv_id: str, marketplace: Marketplace, body: CheckRequest | None = None, *,
-                       expected_job: str | None = None) -> dict:
+                       expected_job: str | None = None, requested_by: str | None = None) -> dict:
     """Read-only: ask the marketplace what the last action did, and record it.
 
     The database steps run on worker threads; none holds a connection while the marketplace answers.
@@ -1637,8 +1637,13 @@ async def check_result(conv_id: str, marketplace: Marketplace, body: CheckReques
         finally:
             release_api_job(check_id)
 
+    claim_args = (
+        (conv_id, marketplace, body, expected_job, requested_by)
+        if requested_by is not None
+        else (conv_id, marketplace, body, expected_job)
+    )
     record, snapshot, candidate, context, check_job_id, mark_before = await claim_in_worker_session(
-        _open_check, undo_open_check, conv_id, marketplace, body, expected_job)
+        _open_check, undo_open_check, *claim_args)
     remembered: list[dict] = []
     try:
         result = await _read_result(marketplace, record, snapshot, candidate, _JobRef(check_job_id),
@@ -1652,7 +1657,8 @@ async def check_result(conv_id: str, marketplace: Marketplace, body: CheckReques
         release_api_job(check_job_id)
 
 
-def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest | None, expected_job: str | None):
+def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest | None, expected_job: str | None,
+                requested_by: str | None = None):
     from anteroom.services.extension_connection import current_extension
 
     _conversation(db, conv_id)
@@ -1693,7 +1699,7 @@ def _open_check(db: Session, conv_id: str, marketplace: str, body: CheckRequest 
             raise NativeMarketplaceError(409, "Another automation job is running. Check again when it finishes.")
         # Reading Chrome's journal can open the marketplace tab: hold the slot like any other job.
         check_job = repo.create(conv_id, record.get("revision_id") or "", snapshot, status="dispatched",
-                                current_step=f"native_{marketplace}_check")
+                                current_step=f"native_{marketplace}_check", requested_by=requested_by)
         claim_api_job(db, check_job.id)
     return record, snapshot, candidate, context, check_job.id, mark_before
 

@@ -112,6 +112,7 @@ class BrowserRelay(ReplyWaits):
         self._ready = asyncio.Event()
         self._seen_at = NEVER_SEEN
         self._capabilities: frozenset[str] = frozenset()
+        self._version: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_reconnect_at: float | None = None
         # When each job's command was queued and handed to the page, by message id.
@@ -125,6 +126,10 @@ class BrowserRelay(ReplyWaits):
         return self._capabilities
 
     @property
+    def version(self) -> str | None:
+        return self._version if time.monotonic() - self._seen_at < SEEN_FOR_S else None
+
+    @property
     def connected(self) -> bool:
         if self._can(MARKETPLACE_ACTIONS):
             return True
@@ -136,7 +141,7 @@ class BrowserRelay(ReplyWaits):
         actionable = (MARKETPLACE_ACTIONS, MARKETPLACE_PROMOTIONS, SALES_HISTORY)
         return (time.monotonic() - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
 
-    def note_seen(self, capabilities: set[str]) -> bool:
+    def note_seen(self, capabilities: set[str], version: str | None = None) -> bool:
         """Record that this seller's Chrome tab is active.
 
         Returns True when the tab transitioned from disconnected to connected
@@ -147,6 +152,9 @@ class BrowserRelay(ReplyWaits):
         was_connected = (now - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
         self._seen_at = now
         self._capabilities = frozenset(capabilities)
+        if version is not None:
+            cleaned = version.strip()
+            self._version = cleaned or None
         now_connected = any(cap in self._capabilities for cap in actionable)
         return not was_connected and now_connected
 
@@ -240,9 +248,10 @@ class BrowserRelay(ReplyWaits):
             return False
         return payload.get('sent') is True
 
-    async def next_message(self, capabilities: set[str], timeout: float, *, on_reconnect=None) -> dict | None:
+    async def next_message(self, capabilities: set[str], timeout: float, *, on_reconnect=None,
+                           version: str | None = None) -> dict | None:
         """The next command for this seller's Chrome, waiting up to ``timeout`` seconds."""
-        if self.note_seen(capabilities) and on_reconnect is not None:
+        if self.note_seen(capabilities, version=version) and on_reconnect is not None:
             on_reconnect()
         self._loop = asyncio.get_running_loop()
         deadline = time.monotonic() + timeout

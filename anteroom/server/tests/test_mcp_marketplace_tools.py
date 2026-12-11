@@ -21,7 +21,7 @@ from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.database import SessionLocal
 from anteroom.main import app
 from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job
+from anteroom.models.job import Job, JobEvent
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
@@ -43,7 +43,7 @@ PUBLISH_TOOLS = MARKETPLACE_TOOLS - {"save_marketplace_draft"}
 @pytest.fixture(autouse=True)
 def _clean_tables():
     with SessionLocal() as db:
-        for model in (McpAccessToken, McpOAuthConnection, Message, Job, MarketplaceListing, Photo, Listing,
+        for model in (McpAccessToken, McpOAuthConnection, Message, JobEvent, Job, MarketplaceListing, Photo, Listing,
                       ListingRevision, Conversation):
             db.query(model).delete()
         db.commit()
@@ -79,9 +79,12 @@ def services(monkeypatch):
         "list_now": Recorder(_started),
         "update_live": Recorder(lambda conv_id, marketplace, *_a, **_k: {"state": "updating", "job_id": f"job-{marketplace}"}),
         "save_draft": Recorder(lambda conv_id, marketplace, *_a, **_k: {"state": "saving", "job_id": f"job-{marketplace}"}),
+        "check_result": Recorder(lambda conv_id, marketplace, *_a, **_k: {
+            "state": "draft", "draft_url": f"https://www.mercari.com/sell/draft/{conv_id}/",
+        }),
         "delist": Recorder(lambda conv_id, names, *_a, **_k: {name: {"state": "deleted"} for name in names}),
     }
-    for name in ("list_now", "update_live", "save_draft"):
+    for name in ("list_now", "update_live", "save_draft", "check_result"):
         monkeypatch.setattr(native_marketplaces, name, recorders[name])
     monkeypatch.setattr(marketplace_delist, "delist", recorders["delist"])
     return recorders
@@ -155,6 +158,9 @@ def test_tools_need_the_grant_and_are_annotated_for_client_approval():
         assert "confirm" in tools[name]["inputSchema"]["required"]
     assert tools["save_marketplace_draft"]["annotations"]["openWorldHint"] is True
     assert tools["get_action_status"]["annotations"]["readOnlyHint"] is True
+    assert tools["check_marketplace_status"]["annotations"]["readOnlyHint"] is True
+    assert tools["check_marketplace_status"]["annotations"]["destructiveHint"] is False
+    assert "all" not in tools["check_marketplace_status"]["inputSchema"]["properties"]["marketplace"]["enum"]
     for name in MARKETPLACE_TOOLS:
         schema = tools[name]["inputSchema"]["properties"]["marketplaces"]
         assert schema["minItems"] == 1 and "all" not in schema["items"]["enum"]
@@ -551,6 +557,97 @@ def test_marketplace_status_vocabulary_for_delists_and_running_work():
     assert status("ebay", {"state": "not_saved"}, None) is None
 
 
+def test_check_marketplace_status_settles_uncertain_and_records_agent(services, monkeypatch):
+    from anteroom import sandbox
+
+    client = TestClient(app)
+    conv_id, _ = _listing()
+    token, bearer = _token(client, name="Claude")
+    assert "check_marketplace_status" in _tool_names(client, bearer)
+
+    checked, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "mercari",
+    }, bearer)
+    assert not is_error, checked
+    assert checked["ok"] is True
+    assert checked["marketplace"] == "mercari"
+    assert checked["status"] == "draft_saved"
+    assert checked["draft_url"] == f"https://www.mercari.com/sell/draft/{conv_id}/"
+    assert len(services["check_result"].calls) == 1
+    args, kwargs = services["check_result"].calls[0]
+    assert args == (conv_id, "mercari")
+    assert kwargs["requested_by"] == "mcp:Claude"
+
+    # Rejects "all" or unknown marketplace.
+    bad, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "all",
+    }, bearer)
+    assert is_error and "Choose one marketplace" in bad["error"]
+
+    # Refusal from check_result surfaces cleanly.
+    async def refused(*_a, **_k):
+        raise native_marketplaces.NativeMarketplaceError(409, "Connect Chrome to check the result.")
+
+    monkeypatch.setattr(native_marketplaces, "check_result", refused)
+    denied, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "mercari",
+    }, bearer)
+    assert is_error and denied["status"] == "refused" and "Connect Chrome" in denied["error"]
+
+    # Sandbox refuses marketplace checks.
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    blocked, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "mercari",
+    }, bearer)
+    assert is_error and blocked["error"] == sandbox.LISTING_DETAIL
+    monkeypatch.delenv(sandbox.ENV_VAR)
+
+    # Requires listings read permission.
+    client.patch(f"/api/settings/mcp-tokens/{token['id']}", json={"permissions": {"listings": "none"}})
+    _, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "mercari",
+    }, bearer)
+    assert is_error
+
+
+def test_check_marketplace_status_runs_real_check_result_and_records_requested_by(monkeypatch):
+    from types import SimpleNamespace
+    from anteroom.services import extension_connection
+
+    client = TestClient(app)
+    conv_id, revision_id = _listing()
+    with SessionLocal() as db:
+        prior = JobRepo(db).create(conv_id, revision_id, {"title": "Wool coat"}, status="failed",
+                                   current_step="native_mercari_save_draft")
+        db.add(MarketplaceListing(
+            conversation_id=conv_id, marketplace="mercari", state="unknown", action="save_draft",
+            revision_id=revision_id, job_id=prior.id,
+            draft_url="https://www.mercari.com/sell/draft/d-1/",
+        ))
+        db.commit()
+
+    monkeypatch.setattr(extension_connection, "current_extension", lambda: SimpleNamespace(connected=True))
+
+    async def fake_read_result(*_a, **_k):
+        return {"ok": True, "state": "draft", "draft_url": "https://www.mercari.com/sell/draft/d-1/"}
+
+    monkeypatch.setattr(native_marketplaces, "_read_result", fake_read_result)
+    _, bearer = _token(client, name="Claude")
+    checked, is_error = _call(client, "check_marketplace_status", {
+        "conversation_id": conv_id, "marketplace": "mercari",
+    }, bearer)
+    assert not is_error, checked
+    assert checked["ok"] is True
+    assert checked["status"] == "draft_saved"
+    assert checked["draft_url"] == "https://www.mercari.com/sell/draft/d-1/"
+    with SessionLocal() as db:
+        jobs = db.query(Job).filter(
+            Job.conversation_id == conv_id, Job.current_step == "native_mercari_check",
+        ).all()
+        assert len(jobs) == 1
+        assert jobs[0].requested_by == "mcp:Claude"
+
+
 # --- hosted ---------------------------------------------------------------------------
 
 def _hosted_listing(client: TestClient, bearer: dict) -> tuple[str, str]:
@@ -660,3 +757,62 @@ def test_get_listing_and_scheduling_give_one_answer_naming_the_marketplace(monke
     assert is_error
     assert refused["error"] == f"Draft is not valid yet: {validation['errors'][0]['message']} Nothing was scheduled."
     assert services["list_now"].calls == []
+
+
+def test_account_settings_reports_chrome_bridge_connection_and_version(monkeypatch):
+    from types import SimpleNamespace
+    from anteroom.services import chrome_bridge, extension_connection
+
+    monkeypatch.setattr(chrome_bridge, "bundled_extension_version", lambda: "0.2.123")
+    client = TestClient(app)
+
+    monkeypatch.setattr(extension_connection, "current_extension",
+                        lambda: SimpleNamespace(connected=False, version=None, duplicate_bridge=False))
+    disconnected, is_error = _call(client, "get_account_settings", {})
+    assert not is_error, disconnected
+    assert disconnected["chrome_bridge"] == {
+        "connected": False, "version": None, "expected_version": "0.2.123", "update_needed": None,
+    }
+
+    monkeypatch.setattr(extension_connection, "current_extension",
+                        lambda: SimpleNamespace(connected=True, version="0.2.114", duplicate_bridge=False))
+    outdated, is_error = _call(client, "get_account_settings", {})
+    assert not is_error, outdated
+    assert outdated["chrome_bridge"]["connected"] is True
+    assert outdated["chrome_bridge"]["version"] == "0.2.114"
+    assert outdated["chrome_bridge"]["expected_version"] == "0.2.123"
+    assert outdated["chrome_bridge"]["update_needed"] is True
+    assert "chrome://extensions" in outdated["chrome_bridge"]["note"]
+
+    monkeypatch.setattr(extension_connection, "current_extension",
+                        lambda: SimpleNamespace(connected=True, version="0.2.123", duplicate_bridge=False))
+    current, is_error = _call(client, "get_account_settings", {})
+    assert not is_error, current
+    assert current["chrome_bridge"] == {
+        "connected": True, "version": "0.2.123", "expected_version": "0.2.123", "update_needed": False,
+    }
+
+
+def test_hosted_account_settings_reports_relay_bridge_version(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from anteroom.services import chrome_bridge
+
+    monkeypatch.setattr(chrome_bridge, "bundled_extension_version", lambda: "0.2.123")
+    client, _ = cloud
+    alice = headers(signing_keys, USER_ID)
+    token = client.post("/api/settings/mcp-tokens", headers=alice, json={"name": "Reader"}).json()
+    bearer = {"Authorization": f"Bearer {token['token']}"}
+
+    beat = client.post("/api/browser-relay/heartbeat", headers=alice, json={
+        "capabilities": ["marketplace.actions"],
+        "version": "0.2.114",
+    })
+    assert beat.status_code == 200, beat.text
+
+    settings, is_error = _call(client, "get_account_settings", {}, bearer)
+    assert not is_error, settings
+    bridge = settings["chrome_bridge"]
+    assert bridge["connected"] is True
+    assert bridge["version"] == "0.2.114"
+    assert bridge["expected_version"] == "0.2.123"
+    assert bridge["update_needed"] is True
+    assert "chrome://extensions" in bridge["note"]
