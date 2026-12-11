@@ -1,0 +1,1 @@
+- Add age- and margin-adjusted offer guidance (buy outright vs. target offer, walk-away max, and estimated landed ROI at offer) to MCP wholesale sourcing lot projections and the PaperCrane sourcing skill.

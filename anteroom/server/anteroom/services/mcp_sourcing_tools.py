@@ -42,9 +42,10 @@ TOOLS: list[dict[str, Any]] = [
         "Search wholesale sourcing lots",
         "Search active wholesale bundles synced from supported open suppliers (currently PaperCrane "
         "Wholesale), pre-scored and ranked by projected ROI against this seller's COG > 0 Anteroom "
-        "sales profile. Filter by max landed $/pc, max total landed cost, grade, category, keyword, "
-        "or newly-seen drops. Follow up on top picks with get_sourcing_lot to inspect their photos "
-        "and videos before recommending a buy. Read-only.",
+        "sales profile, with age- and margin-adjusted offer guidance (buy outright vs. target offer "
+        "and walk-away ceiling). Filter by max landed $/pc, max total landed cost, grade, category, "
+        "keyword, or newly-seen drops. Follow up on top picks with get_sourcing_lot to inspect their "
+        "photos and videos before recommending a buy. Read-only.",
         {
             "supplier": prop(
                 "string",
@@ -87,8 +88,9 @@ TOOLS: list[dict[str, Any]] = [
         "get_sourcing_lot",
         "Get wholesale sourcing lot details",
         "Inspect one synced wholesale lot's full description, landed-cost breakdown, store-matched "
-        "profit projection, and direct photo/video URLs so you can visually audit condition and "
-        "brand mix before recommending a purchase. Read-only.",
+        "profit projection with offer guidance (buy outright vs. target offer and walk-away max), "
+        "and direct photo/video URLs so you can visually audit condition and brand mix before "
+        "recommending a purchase. Read-only.",
         {
             "lot_id": prop("string", "Lot ID (e.g. 'papercrane:<uuid>') or supplier external UUID from search_sourcing_lots.", max_length=128),
             "range_days": prop(
