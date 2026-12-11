@@ -600,29 +600,46 @@ def test_all_listings_obeys_floor_sales_and_account_isolation(offers):
     assert not offers.remote.sends
 
 
-def test_all_listings_replaces_individual_rules_and_unknown_result_pauses_policy(offers):
+def test_all_listings_replaces_individual_rules_and_unknown_result_blocks_only_that_listing(offers):
     row = preview(offers)
     approve(offers, "enable", row["id"])
     assert enable_all(offers).status_code == 200
     offers.db.expire_all()
     assert not offers.db.query(EbayOfferRule).one().enabled
     assert approve(offers, "enable", preview(offers)["id"]).status_code == 409
+
+    # Add a second eligible listing that sorts after "Vintage wool coat".
+    offers.db.add(Conversation(id="second", title="ZZZ second coat", status="active", notes=merge_notes(None, {
+        "vendooListingUrls": {"ebay": "https://www.ebay.com/itm/222222222222"},
+    })))
+    offers.db.commit()
+    offers.remote.eligible_ids.append("222222222222")
+
     offers.remote.send_status = 500
     asyncio.run(ebay_offers.run_automation())
-    assert not offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
-    assert enable_all(offers).status_code == 200
+    # The store-wide policy stays enabled, the sweep stops after the unknown result,
+    # and the failed listing is blocked from future retries.
+    assert offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
+    assert [s["offeredItems"][0]["listingId"] for s in offers.remote.sends] == [ITEM_ID]
+
+    offers.remote.send_status = 200
     offers.db.query(EbayOfferRule).update({"last_attempt_at": ebay_offers.now() - timedelta(days=2)})
     offers.db.commit()
     asyncio.run(ebay_offers.run_automation())
-    assert len(offers.remote.sends) == 1  # Unresolved sends cannot be retried by a new policy.
+    # The next sweep sends to the other listing while keeping the unresolved listing blocked.
+    assert [s["offeredItems"][0]["listingId"] for s in offers.remote.sends] == [ITEM_ID, "222222222222"]
 
 
-def test_all_listings_recovery_pauses_interrupted_sends_without_replaying(offers):
+def test_all_listings_recovery_blocks_interrupted_listing_without_pausing_policy(offers):
     enable_all(offers)
     row = preview(offers, floor="0.01")
     attempt = offers.db.get(EbayOfferAttempt, row["id"])
     attempt.state = "sending"
+    offers.db.add(Conversation(id="second", title="ZZZ second coat", status="active", notes=merge_notes(None, {
+        "vendooListingUrls": {"ebay": "https://www.ebay.com/itm/222222222222"},
+    })))
     offers.db.commit()
+    offers.remote.eligible_ids.append("222222222222")
 
     async def restart():
         ebay_offers.start()
@@ -632,9 +649,10 @@ def test_all_listings_recovery_pauses_interrupted_sends_without_replaying(offers
     asyncio.run(restart())
     offers.db.expire_all()
     assert attempt.state == "unknown"
-    assert not offers.db.query(EbayOfferPolicy).filter_by(account_id="seller-1").one().enabled
+    assert offers.db.query(EbayOfferPolicy).filter_by(account_id="seller-1").one().enabled
     asyncio.run(ebay_offers.run_automation())
-    assert not offers.remote.sends
+    # The interrupted listing is never replayed, while other listings continue receiving offers.
+    assert [s["offeredItems"][0]["listingId"] for s in offers.remote.sends] == ["222222222222"]
 
 
 @pytest.mark.parametrize("change", ["pause", "edit"])
