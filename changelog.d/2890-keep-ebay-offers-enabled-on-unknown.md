@@ -1,1 +1,0 @@
-- Keep eBay all-listings automatic offers enabled when a single listing gets an unconfirmed send result or an interrupted send on restart, blocking only that listing until checked in Seller Hub.
