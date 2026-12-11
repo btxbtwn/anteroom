@@ -1,0 +1,1 @@
+- Moved the Bulk generation progress button out of the bottom-right corner into the top bar on desktop and a top strip on phone so it no longer overlaps Ant's chat controls.

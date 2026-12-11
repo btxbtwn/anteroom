@@ -78,6 +78,28 @@ test("cancels one bulk item, retries it, and rates a generated draft", async ({ 
     await expect(progress.getByText("Draft saved")).toHaveCount(2, { timeout: 45_000 });
     await page.screenshot({ path: info.outputPath("bulk-generation.png") });
     await progress.getByRole("button", { name: "Coat" }).click();
+    await expect(progress).toBeHidden();
+    if (phone) await page.getByRole("tab", { name: "Ant" }).click();
+    const bulkTrigger = page.getByRole("button", { name: "Bulk generation", exact: true });
+    await expect(bulkTrigger).toBeVisible();
+    const sendButton = page.getByRole("button", { name: "Send message" });
+    await expect(sendButton).toBeVisible();
+    const triggerBox = await bulkTrigger.boundingBox();
+    const sendBox = await sendButton.boundingBox();
+    expect(triggerBox && sendBox).toBeTruthy();
+    if (triggerBox && sendBox) {
+      const overlaps = triggerBox.x < sendBox.x + sendBox.width
+        && triggerBox.x + triggerBox.width > sendBox.x
+        && triggerBox.y < sendBox.y + sendBox.height
+        && triggerBox.y + triggerBox.height > sendBox.y;
+      expect(overlaps, "Bulk generation button must not overlap the Ant chat send button").toBe(false);
+    }
+    await page.screenshot({ path: info.outputPath("bulk-generation-ant-chat.png") });
+    await bulkTrigger.click();
+    await expect(progress).toBeVisible();
+    await progress.getByRole("button", { name: "Coat" }).click();
+    await expect(progress).toBeHidden();
+    if (phone) await page.getByRole("tab", { name: "Listing" }).click();
     await page.getByRole("button", { name: "Thumbs down" }).click();
     const feedback = page.getByRole("dialog", { name: "What needs improvement?" });
     await feedback.getByRole("button", { name: "Missed flaw" }).click();
