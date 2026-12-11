@@ -228,10 +228,10 @@ def inventory_response(db):
 
     with snapshot_step(db, 'direct'):
         direct, live_revs = MarketplaceListingRepo(db).summaries_and_live_revisions()
-    from anteroom.services.unsent_edits import unsent_edits
+    from anteroom.services.pending_edits import pending_edit_ids
 
     with snapshot_step(db, 'unsent'):
-        unsent = unsent_edits(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
+        unsent = pending_edit_ids(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
     from anteroom.services.price_consistency import DriftReader
 
     with snapshot_step(db, 'prices'):

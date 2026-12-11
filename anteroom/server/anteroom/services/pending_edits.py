@@ -8,6 +8,7 @@ item back to that sent revision. Nothing here contacts a marketplace.
 from __future__ import annotations
 
 import copy
+import threading
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -18,11 +19,11 @@ from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
-from anteroom.services import listing_editor
+from anteroom.services import listing_editor, unsent_edits as unsent_edits_module
 from anteroom.services.hosted_listing_contract import MARKETS, ROOTS, without_operational_keys
 from anteroom.services.price_markdown import listing_busy
 from anteroom.services.seller_overrides import CANONICAL_PRICE, get_path, price_number
-from anteroom.services.unsent_edits import normalized_listing_hash, unsent_edits
+from anteroom.services.unsent_edits import normalized_listing_hash, register_invalidation_hook, unsent_edits
 
 # Keys whose children are named after a marketplace (``ebay``, ``ebay_path``, ``ebay_suggested``).
 _PER_MARKET_CHILDREN = ("direct_category_ids", "marketplace_photos")
@@ -30,6 +31,23 @@ _PER_MARKET_CHILDREN = ("direct_category_ids", "marketplace_photos")
 _PRIVATE = ("labels", "cost")
 # Internal lock metadata is never sent to marketplaces either, though discard restores it from the sent revision.
 _IGNORED_DIFF_KEYS = frozenset((*_PRIVATE, "seller_fields"))
+
+_MARKET_DIFF_LOCK = threading.Lock()
+_MARKET_DIFF_CACHE: dict[tuple[str, str, str], bool] = {}
+_MARKET_DIFF_GENERATION = 0
+_MARKET_DIFF_MAX = 20_000
+
+
+def _invalidate_marketplace_diffs(revision_id: str) -> None:
+    global _MARKET_DIFF_GENERATION
+    with _MARKET_DIFF_LOCK:
+        _MARKET_DIFF_GENERATION += 1
+        stale = [key for key in _MARKET_DIFF_CACHE if revision_id in (key[0], key[1])]
+        for key in stale:
+            _MARKET_DIFF_CACHE.pop(key, None)
+
+
+register_invalidation_hook(_invalidate_marketplace_diffs)
 
 
 class PendingEditsError(ValueError):
@@ -72,8 +90,10 @@ def _changes(live: dict, new: dict, path: tuple[str, ...] = ()) -> list[dict[str
     out: list[dict[str, Any]] = []
     for key in sorted(set(live) | set(new), key=str):
         before, after = live.get(key), new.get(key)
-        if isinstance(before, dict) and isinstance(after, dict):
-            out.extend(_changes(before, after, (*path, key)))
+        if (isinstance(before, dict) and (isinstance(after, dict) or after is None)) or (
+            isinstance(after, dict) and before is None
+        ):
+            out.extend(_changes(before or {}, after or {}, (*path, key)))
         elif before != after and not (before in (None, "") and after in (None, "")):
             out.append({"field": ".".join((*path, key)), "live": copy.deepcopy(before), "new": copy.deepcopy(after)})
     return out
@@ -95,6 +115,88 @@ def marketplace_changes(live: dict | None, new: dict | None, marketplace: str) -
     before = _comparable_for_marketplace(live, marketplace)
     after = _comparable_for_marketplace(new, marketplace)
     return [c for c in _changes(before, after) if _concerns(marketplace, c["field"])]
+
+
+def pending_edit_ids(
+    db: Session,
+    conversations: list,
+    revisions: dict[str, str],
+    *,
+    commit_backfill: bool = False,
+    preloaded_live_revisions: dict[str, set[str]] | None = None,
+) -> set[str]:
+    """Conversation IDs that actually have unsent field changes for at least one live marketplace.
+
+    Uses ``unsent_edits`` as a fast stored-hash pre-filter, then checks
+    ``marketplace_changes`` per live marketplace (cached by revision pair +
+    marketplace) so private edits (labels, cost, seller_fields) or changes to
+    another marketplace's specifics do not trigger false-positive unsent alerts.
+    """
+    candidates = unsent_edits_module.unsent_edits(
+        db,
+        conversations,
+        revisions,
+        commit_backfill=commit_backfill,
+        preloaded_live_revisions=preloaded_live_revisions,
+    )
+    if not candidates:
+        return set()
+
+    records = MarketplaceListingRepo(db).live_records(conv_ids=candidates)
+    triples_by_conv: dict[str, list[tuple[str, str, str]]] = {}
+    unknown_sent: set[str] = set()
+    for rec in records:
+        conv_id = rec.conversation_id
+        current_rev = revisions.get(conv_id)
+        if not current_rev:
+            continue
+        sent = rec.revision_id
+        if sent is None:
+            unknown_sent.add(conv_id)
+            continue
+        if sent == current_rev:
+            continue
+        triples_by_conv.setdefault(conv_id, []).append((current_rev, sent, rec.marketplace))
+
+    wanted = {
+        triple
+        for conv_id, group in triples_by_conv.items()
+        if conv_id not in unknown_sent
+        for triple in group
+    }
+    with _MARKET_DIFF_LOCK:
+        generation = _MARKET_DIFF_GENERATION
+        cached = {triple: _MARKET_DIFF_CACHE[triple] for triple in wanted if triple in _MARKET_DIFF_CACHE}
+        uncached = wanted - cached.keys()
+        if len(_MARKET_DIFF_CACHE) + len(uncached) > _MARKET_DIFF_MAX:
+            _MARKET_DIFF_CACHE.clear()
+            cached.clear()
+            uncached = wanted
+
+    if uncached:
+        needed_revs = {rev for current_rev, sent_rev, _ in uncached for rev in (current_rev, sent_rev)}
+        bodies = ListingRepo(db).revision_bodies(needed_revs)
+        resolved: dict[tuple[str, str, str], bool] = {}
+        for current_rev, sent_rev, marketplace in uncached:
+            if sent_rev not in bodies:
+                changed = True
+            else:
+                changed = bool(marketplace_changes(bodies[sent_rev], bodies.get(current_rev), marketplace))
+            resolved[(current_rev, sent_rev, marketplace)] = changed
+            cached[(current_rev, sent_rev, marketplace)] = changed
+        with _MARKET_DIFF_LOCK:
+            if _MARKET_DIFF_GENERATION == generation:
+                if len(_MARKET_DIFF_CACHE) + len(resolved) > _MARKET_DIFF_MAX:
+                    _MARKET_DIFF_CACHE.clear()
+                _MARKET_DIFF_CACHE.update(resolved)
+
+    behind = set(unknown_sent)
+    for conv_id, group in triples_by_conv.items():
+        if conv_id in behind:
+            continue
+        if any(cached.get(triple, False) for triple in group):
+            behind.add(conv_id)
+    return behind
 
 
 def pending_edits(db: Session, conversation_id: str | None = None) -> list[dict[str, Any]]:

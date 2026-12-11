@@ -76,7 +76,7 @@ from anteroom.services.mcp_schema import (
     tool_def,
 )
 from anteroom.services.photos import cover_thumb_url
-from anteroom.services.unsent_edits import unsent_edits
+from anteroom.services.pending_edits import pending_edit_ids
 from anteroom.services.marketplaces import KNOWN_MARKETPLACES, get_selected_marketplaces
 from anteroom.services.vendoo_import import merge_notes, parse_notes
 from anteroom.version import app_version
@@ -787,7 +787,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
     ledger_statuses = item_status.sold_units(db, convs)
-    unsent_ids = unsent_edits(db, convs, revisions_by_conv, commit_backfill=False)
+    unsent_ids = pending_edit_ids(db, convs, revisions_by_conv, commit_backfill=False)
 
     photo_count_query = (
         select(Photo.conversation_id, func.count(Photo.id))
@@ -922,7 +922,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
     labels = inventory_labels.item_labels(notes, editable)
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     revisions_map = {conv_id: revision.id} if revision else {}
-    has_unsent = conv_id in unsent_edits(db, [conv], revisions_map, commit_backfill=False)
+    has_unsent = conv_id in pending_edit_ids(db, [conv], revisions_map, commit_backfill=False)
     from anteroom.services import label_costs
 
     cost_of_goods = label_costs.describe_item_cost(db, conv, editable, notes)

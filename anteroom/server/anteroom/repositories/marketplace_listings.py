@@ -325,11 +325,15 @@ class MarketplaceListingRepo:
                 revisions.add(revision_id)
         return grouped
 
-    def live_records(self, conv_id: str | None = None) -> list[MarketplaceListing]:
+    def live_records(self, conv_id: str | None = None, *, conv_ids: set[str] | list[str] | None = None) -> list[MarketplaceListing]:
         """The live direct listings ``live_revisions`` reads, one row per item and marketplace."""
         query = select(MarketplaceListing).where(*_LIVE)
         if conv_id:
             query = query.where(MarketplaceListing.conversation_id == conv_id)
+        elif conv_ids is not None:
+            if not conv_ids:
+                return []
+            query = query.where(MarketplaceListing.conversation_id.in_(conv_ids))
         return list(self.db.scalars(query).all())
 
     def listing_urls(self, conv_id: str | None = None) -> dict[str, dict[str, str]]:

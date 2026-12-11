@@ -785,7 +785,7 @@ def _collect_attention_items(
 ) -> list[dict[str, Any]]:
     from anteroom.repositories.note_fields import note_fields
     from anteroom.services import similar_items
-    from anteroom.services.unsent_edits import unsent_edits
+    from anteroom.services.pending_edits import pending_edit_ids
 
     items: list[dict[str, Any]] = []
 
@@ -912,7 +912,7 @@ def _collect_attention_items(
                 for conv_id, rev_id in db.query(Listing.conversation_id, Listing.current_revision_id).all()
                 if rev_id
             }
-            unsent_ids = unsent_edits(db, conversations, revisions, commit_backfill=False)
+            unsent_ids = pending_edit_ids(db, conversations, revisions, commit_backfill=False)
         for conv_id in sorted(unsent_ids):
             conv = conv_by_id.get(conv_id)
             if conv is None:
