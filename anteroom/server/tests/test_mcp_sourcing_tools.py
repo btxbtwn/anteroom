@@ -511,3 +511,304 @@ def test_score_lot_offer_guidance_actions():
     assert unknown["suggested_offer_usd"] is None
 
 
+def _sample_raghouse_collection_html(variants: list[dict], *, max_page: int = 1) -> str:
+    payload = json.dumps({"collection": {"id": "all", "productVariants": variants}})
+    escaped = payload.replace('"', '\\"').replace("/", "\\/")
+    pager = "".join(
+        f'<a href="/collections/all?filter.v.availability=1&amp;sort_by=created-descending&amp;page={p}">{p}</a>'
+        for p in range(2, max_page + 1)
+    )
+    return (
+        f'<html><body><script>webPixelsManagerAPI.publish("collection_viewed", {escaped});</script>'
+        f'<nav class="pagination">{pager}</nav></body></html>'
+    )
+
+
+def _sample_raghouse_meta_html(products: list[dict], *, max_page: int = 1) -> str:
+    pager = "".join(f'<a href="/collections/all?page={p}">{p}</a>' for p in range(2, max_page + 1))
+    return f'<html><body><script>var meta = {json.dumps({"products": products})};</script>{pager}</body></html>'
+
+
+def test_parse_raghouse_page_html_collection_viewed_and_meta_fallback():
+    variants = [
+        {
+            "id": "54882469675301",
+            "sku": "18-120926-010788",
+            "price": {"amount": 105.0, "currencyCode": "USD"},
+            "image": {"src": "//raghouse.com/cdn/shop/files/vests-poster.jpg?v=1"},
+            "product": {
+                "id": "10872451957029",
+                "title": "Vests Unsorted 53 pcs",
+                "vendor": "Raghouse",
+                "type": "Jackets",
+                "url": "/products/vests-unsorted-53-pcs-2",
+            },
+        },
+        {
+            "id": "54882382840101",
+            "sku": "10-120926-010702",
+            "price": {"amount": 29.0, "currencyCode": "USD"},
+            "image": {"src": "//raghouse.com/cdn/shop/files/rain-coats.jpg?v=1"},
+            "product": {
+                "id": "10872442814757",
+                "title": "Recycle Vintage Rain Coats 11 pcs",
+                "vendor": "Raghouse",
+                "type": "Recycled",
+                "url": "/products/recycle-vintage-rain-coats-11-pcs-1",
+            },
+        },
+        {
+            "id": "54882382840199",
+            "sku": "45-120926-010999",
+            "price": {"amount": 90.0, "currencyCode": "USD"},
+            "image": {"src": "//raghouse.com/cdn/shop/files/weight-only.jpg?v=1"},
+            "product": {
+                "id": "10872442814999",
+                "title": "Unsorted Denim Bale 45 lbs",
+                "vendor": "Raghouse",
+                "type": "Pants",
+                "url": "/products/unsorted-denim-bale-45-lbs",
+            },
+        },
+    ]
+    lots, max_page, raw_count, parsed_catalog = sourcing_catalog.parse_raghouse_page_html(
+        _sample_raghouse_collection_html(variants, max_page=46)
+    )
+    assert max_page == 46
+    assert raw_count == 3
+    assert parsed_catalog is True
+    assert len(lots) == 2  # weight-only bale without piece count is skipped
+
+    by_ext = {lot["external_id"]: lot for lot in lots}
+    vests = by_ext["10872451957029"]
+    assert vests["supplier"] == "raghouse"
+    assert vests["url"] == "https://raghouse.com/products/vests-unsorted-53-pcs-2"
+    assert vests["qty"] == 53
+    assert vests["weight_oz"] == 18 * 16
+    assert vests["posted_at"] == "2026-12-09T00:00:00+00:00"
+    assert vests["grade"] == "b"
+    assert vests["seller_state"] == "AZ"
+    assert vests["images_json"] == ["https://raghouse.com/cdn/shop/files/vests-poster.jpg?v=1"]
+    # Raghouse uses 0% buyer card fee: landed == price + shipping.
+    assert vests["est_landed_cents"] == vests["price_cents"] + vests["est_shipping_cents"]
+
+    rain = by_ext["10872442814757"]
+    assert rain["grade"] == "c"
+
+    # Fallback to `var meta` when `collection_viewed` is absent.
+    meta_lots, meta_max, meta_raw, meta_parsed = sourcing_catalog.parse_raghouse_page_html(
+        _sample_raghouse_meta_html(
+            [
+                {
+                    "id": 10872333009189,
+                    "vendor": "Raghouse",
+                    "type": "Dresses & Skirts",
+                    "handle": "lace-dresses-22-pcs",
+                    "variants": [{"id": 1, "price": 4900, "name": "Lace Dresses 22 pcs", "sku": "15-120926-010797"}],
+                }
+            ],
+            max_page=2,
+        )
+    )
+    assert meta_max == 2
+    assert meta_raw == 1
+    assert meta_parsed is True
+    assert len(meta_lots) == 1
+    assert meta_lots[0]["external_id"] == "10872333009189"
+    assert meta_lots[0]["grade"] == ""
+    assert meta_lots[0]["qty"] == 22
+    assert meta_lots[0]["weight_oz"] == 15 * 16
+
+
+def test_sync_raghouse_full_sweep_and_incomplete_sweep_safety(monkeypatch):
+    import asyncio
+    import httpx
+    from anteroom.database import engine as db_engine
+
+    page1_html = _sample_raghouse_collection_html(
+        [
+            {
+                "id": "v1",
+                "sku": "12-120926-000001",
+                "price": {"amount": 60.0, "currencyCode": "USD"},
+                "image": {"src": "//raghouse.com/cdn/shop/files/p1.jpg"},
+                "product": {"id": "rh-1", "title": "Vintage Sweaters 15 pcs", "vendor": "Raghouse", "type": "Sweaters", "url": "/products/vintage-sweaters-15-pcs"},
+            }
+        ],
+        max_page=2,
+    )
+    page2_html = _sample_raghouse_collection_html(
+        [
+            {
+                "id": "v2",
+                "sku": "14-120926-000002",
+                "price": {"amount": 80.0, "currencyCode": "USD"},
+                "image": {"src": "//raghouse.com/cdn/shop/files/p2.jpg"},
+                "product": {"id": "rh-2", "title": "Vintage Jackets 12 pcs", "vendor": "Raghouse", "type": "Jackets", "url": "/products/vintage-jackets-12-pcs"},
+            }
+        ],
+        max_page=2,
+    )
+
+    calls: list[int] = []
+    fail_page2 = False
+
+    async def fake_fetch(client, page: int, *, timeout: float = 25.0) -> str:
+        calls.append(page)
+        if page == 1:
+            return page1_html
+        if fail_page2:
+            raise httpx.HTTPError("429 rate limited")
+        return page2_html
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_raghouse_page", fake_fetch)
+
+    first = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert calls == [1, 2]
+    assert first == {"active": 2, "new": 2, "updated": 0, "marked_inactive": 0}
+
+    # Incomplete sweep (page 2 fails) must NOT mark rh-2 inactive.
+    calls.clear()
+    fail_page2 = True
+    partial = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert partial == {"active": 1, "new": 0, "updated": 1, "marked_inactive": 0}
+    with SessionLocal() as db:
+        assert db.get(SourcingLot, "raghouse:rh-1").status == "active"
+        assert db.get(SourcingLot, "raghouse:rh-2").status == "active"
+
+    # Mid-sweep HTTP 200 with 0 products before the final advertised page must also keep existing lots active.
+    page1_of_3 = _sample_raghouse_collection_html(
+        [
+            {
+                "id": "v1",
+                "sku": "12-120926-000001",
+                "price": {"amount": 60.0, "currencyCode": "USD"},
+                "image": {"src": "//raghouse.com/cdn/shop/files/p1.jpg"},
+                "product": {"id": "rh-1", "title": "Vintage Sweaters 15 pcs", "vendor": "Raghouse", "type": "Sweaters", "url": "/products/vintage-sweaters-15-pcs"},
+            }
+        ],
+        max_page=3,
+    )
+
+    async def fake_fetch_empty_mid(client, page: int, *, timeout: float = 25.0) -> str:
+        return page1_of_3 if page == 1 else "<html><body>challenge</body></html>"
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_raghouse_page", fake_fetch_empty_mid)
+    mid_empty = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert mid_empty == {"active": 1, "new": 0, "updated": 1, "marked_inactive": 0}
+    with SessionLocal() as db:
+        assert db.get(SourcingLot, "raghouse:rh-2").status == "active"
+
+    # Unparseable HTTP 200 challenge HTML on the FINAL advertised page (2/2) must also keep existing lots active.
+    async def fake_fetch_challenge_final(client, page: int, *, timeout: float = 25.0) -> str:
+        return page1_html if page == 1 else "<html><body>Attention Required! | Cloudflare</body></html>"
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_raghouse_page", fake_fetch_challenge_final)
+    final_challenge = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert final_challenge == {"active": 1, "new": 0, "updated": 1, "marked_inactive": 0}
+    with SessionLocal() as db:
+        assert db.get(SourcingLot, "raghouse:rh-2").status == "active"
+
+    # Complete sweep where page 2 no longer exists DOES mark rh-2 inactive.
+    page1_only = _sample_raghouse_collection_html(
+        [
+            {
+                "id": "v1",
+                "sku": "12-120926-000001",
+                "price": {"amount": 60.0, "currencyCode": "USD"},
+                "image": {"src": "//raghouse.com/cdn/shop/files/p1.jpg"},
+                "product": {"id": "rh-1", "title": "Vintage Sweaters 15 pcs", "vendor": "Raghouse", "type": "Sweaters", "url": "/products/vintage-sweaters-15-pcs"},
+            }
+        ],
+        max_page=1,
+    )
+
+    async def fake_fetch_single(client, page: int, *, timeout: float = 25.0) -> str:
+        return page1_only
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_raghouse_page", fake_fetch_single)
+    shrunk = asyncio.run(sourcing_catalog.sync_raghouse(db_engine, page_delay=0.0))
+    assert shrunk == {"active": 1, "new": 0, "updated": 1, "marked_inactive": 1}
+    with SessionLocal() as db:
+        assert db.get(SourcingLot, "raghouse:rh-2").status == "inactive"
+
+
+def test_mcp_search_supports_raghouse_and_all_with_fixed_price_guidance():
+    with SessionLocal() as db:
+        for i in range(5):
+            _seed_sold_item(
+                db,
+                conv_id=f"rh-sold-{i}",
+                title=f"Vintage 90s Wool Sweater {i}",
+                brand="L.L. Bean",
+                category="Women > Sweaters",
+                cost=3.50,
+                sale_price=18.00,
+                fees=4.00,
+                days_ago=5 + i,
+            )
+        pc_lots = sourcing_catalog.parse_papercrane_html(_sample_papercrane_html())
+        sourcing_catalog.upsert_catalog_lots(db, "papercrane", pc_lots, now=NOW)
+        rh_lots, _, _, _ = sourcing_catalog.parse_raghouse_page_html(
+            _sample_raghouse_collection_html(
+                [
+                    {
+                        "id": "rh-v1",
+                        "sku": "15-120926-000101",
+                        "price": {"amount": 45.0, "currencyCode": "USD"},
+                        "image": {"src": "//raghouse.com/cdn/shop/files/sweaters.jpg"},
+                        "product": {
+                            "id": "10872000000001",
+                            "title": "Vintage Sweaters 20 pcs",
+                            "vendor": "Raghouse",
+                            "type": "Sweaters",
+                            "url": "/products/vintage-sweaters-20-pcs",
+                        },
+                    },
+                    {
+                        "id": "rh-v2",
+                        "sku": "15-120926-000102",
+                        "price": {"amount": 350.0, "currencyCode": "USD"},
+                        "image": {"src": "//raghouse.com/cdn/shop/files/expensive.jpg"},
+                        "product": {
+                            "id": "10872000000002",
+                            "title": "Expensive Sweaters 10 pcs",
+                            "vendor": "Raghouse",
+                            "type": "Sweaters",
+                            "url": "/products/expensive-sweaters-10-pcs",
+                        },
+                    },
+                ]
+            )
+        )
+        sourcing_catalog.upsert_catalog_lots(db, "raghouse", rh_lots, now=NOW)
+        db.commit()
+
+    client = TestClient(app)
+    all_res, is_err = _call(client, "search_sourcing_lots", {})
+    assert not is_err
+    assert all_res["supplier"] == "all"
+    assert all_res["total_active_lots"] == 4
+
+    rh_res, is_err = _call(client, "search_sourcing_lots", {"supplier": "raghouse"})
+    assert not is_err
+    assert rh_res["supplier"] == "raghouse"
+    assert rh_res["total_active_lots"] == 2
+    assert rh_res["lots"][0]["external_id"] == "10872000000001"
+    good_guidance = rh_res["lots"][0]["projection"]["offer_guidance"]
+    assert good_guidance["recommended_action"] == "buy_outright"
+    assert good_guidance["suggested_offer_usd"] is None
+    assert good_guidance["walk_away_offer_usd"] == 45.0
+
+    bad_guidance = rh_res["lots"][1]["projection"]["offer_guidance"]
+    assert bad_guidance["recommended_action"] == "pass"
+    assert bad_guidance["suggested_offer_usd"] is None
+    assert bad_guidance["walk_away_offer_usd"] is None
+
+    detail, is_err = _call(client, "get_sourcing_lot", {"lot_id": "raghouse:10872000000001"})
+    assert not is_err
+    assert detail["supplier"] == "raghouse"
+    assert detail["images"] == ["https://raghouse.com/cdn/shop/files/sweaters.jpg"]
+
+
+

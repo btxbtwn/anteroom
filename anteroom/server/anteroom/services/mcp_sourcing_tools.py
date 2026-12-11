@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.services import sourcing
 from anteroom.services.mcp_schema import prop, tool_def
-from anteroom.services.sourcing_catalog import KNOWN_SUPPLIERS, SUPPLIER_PAPERCRANE
+from anteroom.services.sourcing_catalog import KNOWN_SUPPLIERS
 
 TOOLS: list[dict[str, Any]] = [
     tool_def(
@@ -40,18 +40,19 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "search_sourcing_lots",
         "Search wholesale sourcing lots",
-        "Search active wholesale bundles synced from supported open suppliers (currently PaperCrane "
-        "Wholesale), pre-scored and ranked by projected ROI against this seller's COG > 0 Anteroom "
+        "Search active wholesale bundles synced from supported open suppliers (PaperCrane Wholesale "
+        "and Raghouse), pre-scored and ranked by projected ROI against this seller's COG > 0 Anteroom "
         "sales profile, with age- and margin-adjusted offer guidance (buy outright vs. target offer "
-        "and walk-away ceiling). Filter by max landed $/pc, max total landed cost, grade, category, "
-        "keyword, or newly-seen drops. Follow up on top picks with get_sourcing_lot to inspect their "
-        "photos and videos before recommending a buy. Read-only.",
+        "and walk-away ceiling; fixed-price buy/pass for Raghouse). Filter by supplier, max landed "
+        "$/pc, max total landed cost, grade, category, keyword, or newly-seen drops. Follow up on "
+        "top picks with get_sourcing_lot to inspect their photos and videos before recommending a buy. "
+        "Read-only.",
         {
             "supplier": prop(
                 "string",
-                "Wholesale supplier catalog to search.",
-                enum=list(KNOWN_SUPPLIERS),
-                default=SUPPLIER_PAPERCRANE,
+                "Wholesale supplier catalog to search ('all', 'papercrane', or 'raghouse').",
+                enum=[sourcing.SUPPLIER_ALL, *KNOWN_SUPPLIERS],
+                default=sourcing.SUPPLIER_ALL,
             ),
             "max_landed_per_pc": prop("number", "Maximum estimated landed cost per piece in USD.", minimum=0.5),
             "max_total": prop("number", "Maximum estimated total landed cost in USD.", minimum=1.0),
@@ -92,7 +93,11 @@ TOOLS: list[dict[str, Any]] = [
         "and direct photo/video URLs so you can visually audit condition and brand mix before "
         "recommending a purchase. Read-only.",
         {
-            "lot_id": prop("string", "Lot ID (e.g. 'papercrane:<uuid>') or supplier external UUID from search_sourcing_lots.", max_length=128),
+            "lot_id": prop(
+                "string",
+                "Lot ID (e.g. 'papercrane:<uuid>' or 'raghouse:<id>') or supplier external ID from search_sourcing_lots.",
+                max_length=128,
+            ),
             "range_days": prop(
                 "integer",
                 "Lookback window in days for the seller's COG > 0 scoring profile (default 90).",
@@ -140,7 +145,7 @@ def _tool_get_sourcing_profile(db: Session, args: dict[str, Any], **_kw: Any) ->
 
 
 def _tool_search_sourcing_lots(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    supplier = str(args.get("supplier") or SUPPLIER_PAPERCRANE).strip().lower()
+    supplier = str(args.get("supplier") or sourcing.SUPPLIER_ALL).strip().lower()
     max_landed_per_pc = _opt_float(args, "max_landed_per_pc", minimum=0.5)
     max_total = _opt_float(args, "max_total", minimum=1.0)
     min_qty = _opt_int(args, "min_qty", minimum=1, maximum=10_000)
