@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1498 — 2026-12-11
+
+- Depop Auto-Relist keeps the original listing live if Depop no longer offers the replacement’s saved size.
+
 ## 0.1.1497 — 2026-12-11
 
 - Keep confirmed delists from showing up as listed or triggering sold-item alerts because of an old imported link.
