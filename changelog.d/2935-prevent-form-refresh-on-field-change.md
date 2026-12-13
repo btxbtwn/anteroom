@@ -1,1 +1,0 @@
-- Keep the listing editor form steady when editing a single field instead of remounting the feedback bar or refetching the full marketplace form.

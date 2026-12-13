@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1499 — 2026-12-13
+
+- Keep the listing editor form steady when editing a single field instead of remounting the feedback bar or refetching the full marketplace form.
+
 ## 0.1.1498 — 2026-12-11
 
 - Depop Auto-Relist keeps the original listing live if Depop no longer offers the replacement’s saved size.
