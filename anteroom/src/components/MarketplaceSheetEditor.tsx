@@ -17,7 +17,7 @@ import {
   marketplaceDisplayValue,
   setListingEditorValue,
 } from "../listingPaths";
-import { nativeFormCategoryKey } from "./nativeFormStability";
+import { categorySpecificFieldsStale, nativeFormCategoryKey } from "./nativeFormStability";
 import { agentFieldLocked } from "./agentFieldLocks";
 import { pathCategoryChoices } from "./categoryTree";
 import { marketplaceCell } from "./inventoryTable";
@@ -170,14 +170,25 @@ function useSheetListingForm(convId: string | null, marketplace: NativeMarketpla
     [editState.draft, persistedListing],
   );
   const revisionId = docQuery.data?.current_revision_id ?? null;
-  const categoryChanged = nativeFormCategoryKey(listing, marketplace) !== nativeFormCategoryKey(persistedListing, marketplace);
 
   // Match ListingEditor: wait until in-flight/unpersisted edits settle before
   // querying nativeForm so category changes are persisted before fetching dependent choices.
   const formQuery = useQuery({
     ...nativeFormOptions(convId ?? "", marketplace, persistedListing, revisionId),
     enabled: Boolean(convId && docQuery.data && !editState.saving && !editState.draft),
+    placeholderData: (previous, previousQuery) => {
+      const key = previousQuery?.queryKey;
+      if (!previous || previous.marketplace !== marketplace || key?.[1] !== convId || key?.[2] !== marketplace) return undefined;
+      return previous;
+    },
   });
+  const categoryChanged =
+    nativeFormCategoryKey(listing, marketplace) !== nativeFormCategoryKey(persistedListing, marketplace)
+    || categorySpecificFieldsStale(
+      formQuery.isPlaceholderData ? formQuery.data?.category_id : undefined,
+      nativeFormCategoryKey(listing, marketplace),
+      formQuery.isPlaceholderData,
+    );
 
   const fields = useMemo(
     () => (formQuery.data?.fields ?? []).map((entry) => mapFormField(entry, marketplace)),

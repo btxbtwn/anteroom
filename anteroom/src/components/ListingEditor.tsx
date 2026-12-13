@@ -281,7 +281,7 @@ export function ListingEditor({
         >
           {listingTitle}
         </h2>
-        {data?.current_revision_id && <GenerationFeedback key={data.current_revision_id} id={convId} revision={data.current_revision_id} />}
+        {data?.current_revision_id && <GenerationFeedback id={convId} revision={data.current_revision_id} />}
       </div>
 
       <SoldElsewhereNotice convId={convId} />

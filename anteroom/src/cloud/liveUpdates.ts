@@ -8,8 +8,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { INVENTORY_KEY, refreshInventory, refreshMatching } from "../api/inventoryRefresh";
+import { listingPriceInputs } from "../api/listingEdits";
+import type { PricingRules } from "../api/listingRules";
 import { setLiveUpdates } from "../api/polling";
 import { setLiveFreshness } from "../api/queryClient";
+import type { ListingDocument } from "../api/types";
 
 /**
  * The topics the server writes (`TOPIC_BY_TABLE` in
@@ -17,9 +20,12 @@ import { setLiveFreshness } from "../api/queryClient";
  * refreshes. A key ending in "*" matches every key that starts with it.
  */
 export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
+  // native-editor-form is keyed by nativeFormStructureKey and _native_forms hash,
+  // so refreshing "listing" already refetches it when category/contract changes
+  // without re-fetching the whole form on every plain field edit.
   listings: [
-    "status", "conversations", "conversation", "listing", "listing-fields", "messages", "revisions", "revision",
-    "published-versions", "marketplace-listings", "marketplace-history", "marketplace-statuses", "native-marketplaces", "native-editor-form",
+    "status", "conversations", "conversation", "listing", "messages", "revisions", "revision",
+    "published-versions", "marketplace-listings", "marketplace-history", "marketplace-statuses", "native-marketplaces",
     "native-preflight", "listing-videos", "similar-items", "import-reviews", "activity", "analytics", "sales-ledger",
     "profit-and-loss", "home", "scheduled-draft-cadence", "auto-relist-scheduled",
   ],
@@ -27,7 +33,8 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   jobs: ["status", "jobs", "queue", "fill-log", "activity", "conversations", "marketplace-statuses", "home"],
   settings: [
     "settings-*", "ai-keys", "ai-key-models", "direct-connections", "marketplace-sessions", "listing-templates",
-    "ebay-listing-defaults", "ebay-listing-profiles", "etsy-listing-defaults", "etsy-listing-profiles", "status", "home",
+    "ebay-listing-defaults", "ebay-listing-profiles", "etsy-listing-defaults", "etsy-listing-profiles",
+    "native-editor-form", "status", "home",
   ],
   assistant: ["assistant"],
   sales: ["marketplace-sales", "marketplace-history", "sales-ledger", "sale-calendar", "sale-detection", "analytics", "conversations",
@@ -76,8 +83,31 @@ function setLive(queryClient: QueryClient, live: boolean): void {
 export async function invalidateTopics(queryClient: QueryClient, topics: Iterable<string>, except?: string): Promise<void> {
   const wanted = [...topics];
   if (!wanted.length) return;
+  const trackRulePrices = wanted.includes("listings")
+    && queryClient.getQueryData<PricingRules>(["settings-pricing-rules"])?.enabled === true;
+  const priorPrices = trackRulePrices
+    ? new Map(
+      queryClient.getQueriesData<ListingDocument>({ queryKey: ["listing"] })
+        .filter((entry): entry is [[string, string], ListingDocument] =>
+          typeof entry[0][1] === "string" && entry[1] !== undefined)
+        .map(([key, doc]) => [key[1], listingPriceInputs(doc.listing)]),
+    )
+    : null;
   await refreshMatching(queryClient, (queryKey) => queryKey[0] !== except
     && wanted.some((topic) => queryKeyMatchesTopic(topic, queryKey)));
+  if (priorPrices?.size) {
+    const priceChanged = new Set<string>();
+    for (const [id, before] of priorPrices) {
+      const after = queryClient.getQueryData<ListingDocument>(["listing", id]);
+      if (after && listingPriceInputs(after.listing) !== before) priceChanged.add(id);
+    }
+    if (priceChanged.size) {
+      await refreshMatching(queryClient, (queryKey) =>
+        queryKey[0] === "native-editor-form"
+        && typeof queryKey[1] === "string"
+        && priceChanged.has(queryKey[1]));
+    }
+  }
 }
 
 /** Bursts (a send writes many rows) arrive as one refresh. */

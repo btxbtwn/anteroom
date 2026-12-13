@@ -806,4 +806,70 @@ describe("MarketplaceSheetEditor", () => {
       await act(() => root.unmount());
     }
   });
+
+  it("keeps rendered fields visible via placeholderData while a refreshed form loads for the same listing", async () => {
+    const initialDoc: ListingDocument = {
+      ...SAMPLE_DOC,
+      current_revision_id: "rev-1",
+      listing: {
+        title: "Wool cardigan",
+        price: 32,
+        direct_category_ids: { depop: "tops" },
+        depop_specifics: { price: 32, condition: "used_good" },
+      },
+    };
+    const updatedDoc: ListingDocument = {
+      ...SAMPLE_DOC,
+      current_revision_id: "rev-2",
+      listing: {
+        title: "Wool cardigan",
+        price: 32,
+        direct_category_ids: { depop: "shoes" },
+        depop_specifics: { price: 32, condition: "used_good" },
+      },
+    };
+    vi.spyOn(api.listings, "get").mockResolvedValue(initialDoc);
+    vi.spyOn(api.conversations, "activity").mockResolvedValue(IDLE_ACTIVITY);
+    vi.spyOn(api.nativeMarketplaces, "form")
+      .mockResolvedValueOnce(DEPOP_FORM)
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    try {
+      await act(() => root.render(
+        <QueryClientProvider client={client}>
+          <WorkspaceRuntimeProvider value={LOCAL_RUNTIME}>
+            <MarketplaceQuickEditSheet
+              listing={LISTING_ROW}
+              marketplace="depop"
+              sheetRow={READY_SHEET_ROW}
+              nextDraftId={null}
+              onClose={vi.fn()}
+              onSelectListing={vi.fn()}
+              onOpenListing={vi.fn()}
+            />
+          </WorkspaceRuntimeProvider>
+        </QueryClientProvider>,
+      ));
+      await flushMicrotasks();
+      expect(document.querySelector('input[data-listing-field="depop_specifics.price"]')).not.toBeNull();
+
+      // Updating the listing's category starts a new form fetch; keep the current fields on screen
+      // while keeping category-dependent select choices disabled until the new form resolves.
+      await act(() => {
+        client.setQueryData(["listing", "conv-1"], updatedDoc);
+      });
+      await flushMicrotasks();
+      expect(document.querySelector('input[data-listing-field="depop_specifics.price"]')).not.toBeNull();
+      const dependentSelect = document.querySelector<HTMLSelectElement>('select[data-listing-field="depop_specifics.condition"]');
+      expect(dependentSelect?.disabled).toBe(true);
+    } finally {
+      await act(() => root.unmount());
+      client.clear();
+    }
+  });
 });

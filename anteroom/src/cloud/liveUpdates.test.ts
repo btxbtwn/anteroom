@@ -23,6 +23,7 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("jobs", ["queue"])).toBe(true);
     expect(queryKeyMatchesTopic("settings", ["settings-ui"])).toBe(true);
     expect(queryKeyMatchesTopic("settings", ["settings-provider"])).toBe(true);
+    expect(queryKeyMatchesTopic("settings", ["native-editor-form", "c1", "ebay", "123", "hash"])).toBe(true);
     expect(queryKeyMatchesTopic("assistant", ["assistant", "threads"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["marketplace-sales"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["marketplace-history", "c1"])).toBe(true);
@@ -43,6 +44,10 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("assistant", ["conversations"])).toBe(false);
     expect(queryKeyMatchesTopic("settings", ["settings"])).toBe(false);
     expect(queryKeyMatchesTopic("listings", ["extension-status"])).toBe(false);
+    // Native and legacy form schemas are keyed by category/contract; a plain
+    // field edit broadcast must not force-refetch the entire form.
+    expect(queryKeyMatchesTopic("listings", ["native-editor-form", "c1", "ebay", "123", "hash"])).toBe(false);
+    expect(queryKeyMatchesTopic("listings", ["listing-fields", "c1"])).toBe(false);
     expect(queryKeyMatchesTopic("unknown", ["conversations"])).toBe(false);
     expect(queryKeyMatchesTopic("listings", [{ id: 1 }])).toBe(false);
   });
@@ -124,6 +129,24 @@ describe("invalidateTopics", () => {
       await Promise.all([first, latest]);
       expect(client.getQueryData(["conversations"])).toBe("latest change");
     } finally { stop(); client.clear(); }
+  });
+
+  it("refreshes native-editor-form only for listings whose pricing inputs changed remotely while pricing rules are enabled", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["settings-pricing-rules"], { enabled: true });
+    client.setQueryData(["listing", "c1"], { conversation_id: "c1", current_revision_id: "r1", listing: { title: "Coat", price: 30 } });
+    client.setQueryData(["listing", "c2"], { conversation_id: "c2", current_revision_id: "r1", listing: { title: "Hat", price: 20 } });
+    client.setQueryData(["native-editor-form", "c1", "ebay", "cat", "hash"], { marketplace: "ebay", fields: [] });
+    client.setQueryData(["native-editor-form", "c2", "ebay", "cat", "hash"], { marketplace: "ebay", fields: [] });
+    const readC1 = vi.fn(async () => ({ conversation_id: "c1", current_revision_id: "r2", listing: { title: "Coat", price: 45 } }));
+    const readC2 = vi.fn(async () => ({ conversation_id: "c2", current_revision_id: "r2", listing: { title: "Hat edited", price: 20 } }));
+    const stopC1 = new QueryObserver(client, { queryKey: ["listing", "c1"], queryFn: readC1, staleTime: Infinity }).subscribe(() => {});
+    const stopC2 = new QueryObserver(client, { queryKey: ["listing", "c2"], queryFn: readC2, staleTime: Infinity }).subscribe(() => {});
+    try {
+      await invalidateTopics(client, ["listings"]);
+      expect(client.getQueryState(["native-editor-form", "c1", "ebay", "cat", "hash"])?.isInvalidated).toBe(true);
+      expect(client.getQueryState(["native-editor-form", "c2", "ebay", "cat", "hash"])?.isInvalidated).toBe(false);
+    } finally { stopC1(); stopC2(); client.clear(); }
   });
 });
 
