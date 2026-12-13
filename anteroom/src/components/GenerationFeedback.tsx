@@ -17,7 +17,12 @@ const issues = {
 export function GenerationFeedback({ id, revision }: { id: string; revision: string }) {
   const client = useQueryClient();
   const queryKey = ["generation-feedback", id, revision];
-  const current = useQuery({ queryKey, queryFn: () => api.generationFeedback.get(id) });
+  const current = useQuery({
+    queryKey,
+    queryFn: () => api.generationFeedback.get(id),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === id ? previous : undefined,
+  });
   const [targetRevision, setTargetRevision] = useState<string | null>(null);
   const editing = targetRevision !== null;
   const [tags, setTags] = useState<string[]>([]);

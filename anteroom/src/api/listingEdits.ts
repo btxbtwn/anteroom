@@ -9,7 +9,7 @@ import type { ConversationSummary, ListingData, ListingDocument } from "./types"
 import { listingCategorySignature } from "../components/nativeFormStability";
 import { notifyUnsavedWork, registerUnsavedWork } from "../lib/unsavedWork";
 
-function priceInputs(listing: ListingData | undefined): string {
+export function listingPriceInputs(listing: ListingData | undefined): string {
   const locks = sellerLocks(listing?.seller_fields).filter(path => /price$/i.test(path));
   return JSON.stringify([listing?.price, listing?._price_followers, locks.map(path => [path, getListingEditorValue(listing, path)]),
     Object.values(MARKETPLACE_PRICE_KEYS).map(path => getListingEditorValue(listing, path))]);
@@ -107,7 +107,7 @@ class ListingEdits {
     if (!current) return;
     // Pricing depends on the item price and marketplace overrides, even if
     // the result does not edit those inputs.
-    if (kind === "pricing" && priceInputs(current) !== priceInputs(before)) {
+    if (kind === "pricing" && listingPriceInputs(current) !== listingPriceInputs(before)) {
       throw new Error(transformConflictMessage());
     }
     const merged = rebase(current, before, after, transformConflictMessage) as ListingData;
@@ -169,7 +169,7 @@ class ListingEdits {
           void this.client.invalidateQueries({ queryKey: ["listing-fields", this.id] });
         }
         if (this.client.getQueryData<PricingRules>(["settings-pricing-rules"])?.enabled
-            && priceInputs(previous?.listing) !== priceInputs(result.listing)) {
+            && listingPriceInputs(previous?.listing) !== listingPriceInputs(result.listing)) {
           void this.client.invalidateQueries({ queryKey: ["native-editor-form", this.id] });
         }
         if (previous?.listing.cost !== result.listing.cost || previous?.listing.quantity !== result.listing.quantity) {
