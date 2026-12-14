@@ -279,3 +279,57 @@ def test_ebay_relist_rejects_account_change_between_prepare_and_list(isolated_db
             ))
 
     assert list(store.files.keys()) == ["orig/front.jpg"]
+
+
+@pytest.mark.parametrize("mutation", ["revision", "photos"])
+def test_ebay_relist_aborts_before_delist_if_listing_or_photos_change_during_photo_prep(isolated_db, mutation):
+    conv_id, now, initial_files = _seed_ebay_due_item(isolated_db, price=40.0, price_drop_percent=10.0)
+    store = _MemoryPhotoStore(initial_files)
+    real_capture = approved_photos.capture
+
+    def capture_with_concurrent_seller_edit(photos):
+        manifest = real_capture(photos)
+        with isolated_db() as db:
+            if mutation == "revision":
+                listing_persistence.save_revision(
+                    db,
+                    conv_id,
+                    {
+                        "title": "Seller Updated Title",
+                        "description": "Updated description",
+                        "price": 45.0,
+                        "brand": "Levi's",
+                        "size": "M",
+                        "condition": "Pre-owned - Good",
+                        "direct_category_ids": {"ebay": "57988"},
+                        "ebay_specifics": {"price": 45.0, "department": "Men"},
+                        "selected_marketplaces": ["ebay"],
+                    },
+                    source="user",
+                )
+            else:
+                photo = db.query(Photo).filter_by(conversation_id=conv_id).one()
+                photo.checksum = "different-checksum-after-edit"
+                db.commit()
+        return manifest
+
+    fake_client = SimpleNamespace(seller=("acct-1", "store"))
+    ebay_end_mock = AsyncMock(return_value={"ok": True, "state": "deleted"})
+    with (
+        patch.object(approved_photos, "photo_store", return_value=store),
+        patch.object(approved_photos, "capture", side_effect=capture_with_concurrent_seller_edit),
+        patch("anteroom.services.ebay_client.EbayClient.connect", AsyncMock(return_value=fake_client)),
+        patch.object(native_marketplaces, "check_ebay_relist_readiness", AsyncMock(return_value=None)),
+        patch("anteroom.services.marketplace_delist._delete_ebay", ebay_end_mock),
+    ):
+        outcomes = asyncio.run(auto_relist.run_auto_relist(now=now))
+
+    ebay_end_mock.assert_not_awaited()
+    assert len(outcomes) == 1
+    assert outcomes[0]["status"] == "failed"
+    assert "changed while preparing" in (outcomes[0]["reason"] or "").lower()
+    assert list(store.files.keys()) == ["orig/front.jpg"]
+    with isolated_db() as db:
+        live = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace="ebay").one()
+        assert live.state == "published"
+        assert live.listing_id == "123456789012"

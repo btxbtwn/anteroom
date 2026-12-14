@@ -2664,7 +2664,13 @@ async def run_auto_relist(
         ]
 
     async def _run_delist(
-        conv_id: str, marketplace: str, expected_listing_id: str, rule_id: str, revision_id: str
+        conv_id: str,
+        marketplace: str,
+        expected_listing_id: str,
+        rule_id: str,
+        revision_id: str,
+        *,
+        expected_photo_versions=None,
     ) -> dict[str, Any]:
         if not await in_worker_session(_rule_enabled, rule_id):
             return {
@@ -2677,14 +2683,15 @@ async def run_auto_relist(
         from anteroom.services.marketplace_delist import DelistError, delist as default_delist
 
         try:
-            res = await default_delist(
-                conv_id,
-                [marketplace],
-                confirm=True,
-                expected={marketplace: expected_listing_id},
-                relist_rule_id=rule_id,
-                expected_revision_id=revision_id if marketplace in {"depop", "mercari"} else None,
-            )
+            delist_kwargs: dict[str, Any] = {
+                "confirm": True,
+                "expected": {marketplace: expected_listing_id},
+                "relist_rule_id": rule_id,
+                "expected_revision_id": revision_id if marketplace in {"depop", "ebay", "mercari"} else None,
+            }
+            if expected_photo_versions is not None:
+                delist_kwargs["expected_photo_versions"] = expected_photo_versions
+            res = await default_delist(conv_id, [marketplace], **delist_kwargs)
         except DelistError as exc:
             if exc.reason == "relist_rule_disabled":
                 return {"ok": False, "skipped": True, "error": str(exc)}
@@ -2982,7 +2989,14 @@ async def run_auto_relist(
                     continue
 
             try:
-                delist_res = await _run_delist(conv_id, market, old_id, rule_id, revision_id)
+                delist_res = await _run_delist(
+                    conv_id,
+                    market,
+                    old_id,
+                    rule_id,
+                    revision_id,
+                    expected_photo_versions=prepared_photos.expected_versions if prepared_photos is not None else None,
+                )
             except asyncio.CancelledError:
                 # Nothing was relisted. Reconcile settles the attempt once the delete is known.
                 await _restore_price_after_cancel(conv_id, revision_id, reservation["original_revision_id"])

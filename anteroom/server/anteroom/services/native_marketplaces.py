@@ -535,6 +535,19 @@ def _photo_versions(photos: list) -> tuple[tuple[str, str, str], ...]:
     return tuple((str(photo.id), str(photo.stored_filename), str(photo.checksum or "")) for photo in photos)
 
 
+def current_ebay_photo_versions(
+    db: Session, conv_id: str, revision_id: str | None,
+) -> tuple[tuple[str, str, str], ...] | None:
+    """Current eBay photo versions for ``revision_id``, used to fence delist after photo prep."""
+    if not revision_id:
+        return None
+    revision = ListingRepo(db).get_revision(revision_id)
+    if revision is None or not isinstance(revision.listing_json, dict):
+        return None
+    photos, _ = _photos(db, conv_id, revision.listing_json, "ebay")
+    return _photo_versions(photos)
+
+
 def release_prepared_photos(prepared: PreparedEbayPhotos | None) -> None:
     """Delete unconsumed prepared photo copies; safe to call on early exit, cancel, or settlement."""
     if prepared is None or prepared.consumed:
