@@ -307,7 +307,7 @@ def _source_image(path: Path, *, max_side: int | None = None) -> Image.Image:
         flat = Image.new("RGB", img.size, "white")
         flat.paste(img, mask=img.getchannel("A"))
         return flat
-    return img.convert("RGB")
+    return img if img.mode == "RGB" else img.convert("RGB")
 
 
 def _adjust(img: Image.Image, edits: PhotoEdits) -> Image.Image:
@@ -587,11 +587,15 @@ def write_edit(source_filename: str, mime_type: str, edits: PhotoEdits) -> dict:
     with Image.open(source) as original:
         icc_profile = original.info.get("icc_profile")
     img = render(source_filename, edits)
+    from anteroom.services.service_context import current
+
     options: dict = {"icc_profile": icc_profile} if icc_profile else {}
     if fmt == "JPEG":
-        options.update(quality=95, subsampling=0)
+        # Hosted uploads are already 4:2:0 normalized JPEGs; avoiding 4:4:4
+        # (subsampling=0) keeps edited photos ~2.5-3x smaller and faster to upload/load.
+        options.update(quality=90 if current() is not None else 92)
     elif fmt == "WEBP":
-        options.update(quality=95)
+        options.update(quality=92)
     buffer = BytesIO()
     img.save(buffer, fmt, **options)
     contents = buffer.getvalue()
@@ -649,9 +653,10 @@ def cleanup_uploaded(stored_filename: str) -> None:
         log.warning("Failed to clean up uncommitted edited photo %s", stored_filename, exc_info=True)
 
 
-def _cleanup_previous(previous: str) -> None:
+def _cleanup_previous(previous: str, *, store=None) -> None:
+    target_store = store or photo_store()
     try:
-        photo_store().delete(previous)
+        target_store.delete(previous)
     except Exception:
         log.warning("Failed to delete superseded edited photo %s after commit", previous, exc_info=True)
     try:
@@ -689,10 +694,13 @@ def apply_photo_edit(
     *,
     expected_stored: str | None = None,
     validate_save: Callable[[], None] | None = None,
+    defer_task: Callable[..., None] | None = None,
 ):
     """Apply or reset photo edits with per-photo locking and no DB transaction open during Storage/Pillow I/O.
 
     ``expected_stored`` refuses the edit when the photo's served file is no longer that one.
+    When ``defer_task`` (e.g. FastAPI ``BackgroundTasks.add_task``) is supplied, post-commit
+    cleanup of superseded files and hosted thumbnail rendition uploads run after the response.
     """
     from anteroom.services import background_tasks
     from anteroom.services.service_context import current
@@ -777,11 +785,43 @@ def apply_photo_edit(
                     cleanup_uploaded(uploaded_key)
             raise
 
-        # Phase 4: best-effort post-commit cleanup outside any DB transaction.
+        # Phase 4: pre-warm hosted thumbnails and run best-effort cleanup outside any DB transaction.
+        store = photo_store()
+        context = current()
+        if context is not None and uploaded_key and defer_task is not None:
+            token = getattr(store, "storage_token", lambda: None)()
+            if token:
+                try:
+                    from anteroom.services import hosted_photos
+
+                    made = hosted_photos.warm_memory_thumbnails(
+                        uploaded_key,
+                        meta["checksum"],
+                        store.read(uploaded_key),
+                        mark_pending=True,
+                    )
+                    if made:
+                        seller_id = context.seller_id
+                        defer_task(
+                            hosted_photos.upload_warmed_thumbnails,
+                            uploaded_key,
+                            made,
+                            token,
+                            still_live=lambda: hosted_photos.photo_key_is_live(seller_id, conv_id, photo_id, uploaded_key),
+                        )
+                except Exception:
+                    log.warning("Failed to pre-warm thumbnails for edited photo %s", uploaded_key, exc_info=True)
+
+        superseded: list[str] = []
         if previous:
-            _cleanup_previous(previous)
+            superseded.append(previous)
         if previous_studio and previous_studio != (target.studio.key if target and target.studio else None):
-            _cleanup_previous(previous_studio)
+            superseded.append(previous_studio)
+        for old_key in superseded:
+            if defer_task is not None:
+                defer_task(_cleanup_previous, old_key, store=store)
+            else:
+                _cleanup_previous(old_key, store=store)
 
     return photo
 

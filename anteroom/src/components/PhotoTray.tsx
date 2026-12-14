@@ -10,6 +10,7 @@ import { BulkUploadDialog } from "./BulkUploadDialog";
 import { InspectorSection } from "./ListingFormControls";
 import { PhotoEditorDialog, usePhotoStudioPending } from "./PhotoEditorDialog";
 import { PhotoLightbox, PhotoStrip, PhotoThumb } from "./PhotoThumbs";
+import { useOptimisticPhotoRotate } from "./useOptimisticPhotoRotate";
 import { SortablePhoto, SortablePhotos } from "./SortablePhotos";
 import { useListingSessionActive } from "./listingSession";
 import { DRAFT_ONLY_PHOTOS, useCanAddPhotos } from "./photoAdding";
@@ -73,17 +74,27 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     refreshInventory(queryClient);
   };
 
-  const adjustPhotoMutation = useMutation({
-    mutationFn: ({ photoId, degrees }: { photoId: string; degrees: 90 | -90 | null }) =>
-      degrees === null ? api.conversations.resetPhoto(convId, photoId) : api.conversations.rotatePhoto(convId, photoId, degrees),
+  const photoRotate = useOptimisticPhotoRotate({
+    convId,
+    preloadFullId: previewId,
+    onSaved: replacePhoto,
+    onError: (err) => setUploadError(err.message || "Could not change this photo"),
+  });
+
+  const resetPhotoMutation = useMutation({
+    mutationFn: (photoId: string) => api.conversations.resetPhoto(convId, photoId),
     onSuccess: replacePhoto,
     onError: (err: Error) => setUploadError(err.message || "Could not change this photo"),
   });
-  const rotatingId = adjustPhotoMutation.isPending ? adjustPhotoMutation.variables?.photoId : null;
   const adjustPhoto = (photoId: string, degrees: 90 | -90 | null) => {
-    if (adjustPhotoMutation.isPending) return;
+    if (resetPhotoMutation.isPending) return;
     setUploadError(null);
-    adjustPhotoMutation.mutate({ photoId, degrees });
+    if (degrees === null) {
+      if (photoRotate.isPending(photoId)) return;
+      resetPhotoMutation.mutate(photoId);
+    } else {
+      photoRotate.rotate(photoId, degrees);
+    }
   };
 
   const reorderMutation = useMutation({
@@ -292,12 +303,13 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
                     className="size-30 sm:size-34"
                     url={photoThumbUrl(p)}
                     index={i}
+                    turns={photoRotate.turnsFor(p.id)}
                     reorderable={canReorder}
                     dragging={dragging}
                     title={canReorder ? (touchScreen ? "Press and hold, then drag to set upload order" : "Drag to set upload order") : undefined}
                     onOpen={() => setPreviewId(p.id)}
                     onRotate={canEditPhotos ? () => adjustPhoto(p.id, 90) : undefined}
-                    rotating={rotatingId === p.id}
+                    rotating={resetPhotoMutation.isPending && resetPhotoMutation.variables === p.id}
                     onRemove={studioPending ? undefined : () => deleteMutation.mutate(p.id)}
                     controlsInViewerOnTouch
                   />
@@ -311,8 +323,10 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
         <PhotoLightbox
           urls={photos.map((photo) => photo.url)}
           index={previewIndex}
+          turns={photoRotate.turnsFor(previewPhoto.id)}
           error={uploadError}
-          rotating={adjustPhotoMutation.isPending}
+          rotating={resetPhotoMutation.isPending || photoRotate.isPending(previewPhoto.id)}
+          rotateDisabled={resetPhotoMutation.isPending}
           onRotate={canEditPhotos ? (degrees) => adjustPhoto(previewPhoto.id, degrees) : undefined}
           onEdit={canEditPhotos ? () => {
             setEditing({ id: previewPhoto.id, tab: "crop" });

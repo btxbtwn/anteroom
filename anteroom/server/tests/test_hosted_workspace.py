@@ -391,7 +391,8 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
         if method == 'POST':
             stored[key] = data
         if method == 'DELETE':
-            stored.pop(key, None)
+            for name in hosted_photos.with_renditions(key):
+                stored.pop(name, None)
         return stored.get(key, b'')
 
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
@@ -405,9 +406,11 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     rotated = client.post(path + '/rotate', headers=alice, json={'degrees': 90})
     assert rotated.status_code == 200, rotated.text
     assert (rotated.json()['width'], rotated.json()['height']) == (100, 200)
-    # Uploading also keeps the original's thumbnails (#2710); count the photos.
-    thumbnails = set(hosted_photos.with_renditions(original_key)) - {original_key}
-    assert len(set(stored) - thumbnails) == 2
+    # Uploading and editing also keep thumbnails beside each photo (#2710, #2934); count the photos.
+    def photo_keys():
+        return [key for key in stored if '.t' not in key.rsplit('/', 1)[-1]]
+
+    assert len(photo_keys()) == 2
     assert original_key in stored
     url = client.get(f'/api/conversations/{identity}/photos', headers=alice).json()[0]['url']
     assert '?v=' in url
@@ -420,7 +423,7 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
     reset = client.delete(path + '/edits', headers=alice)
     assert reset.status_code == 200, reset.text
     assert (reset.json()['width'], reset.json()['height']) == (200, 100)
-    assert [key for key in stored if key not in thumbnails] == [original_key]
+    assert photo_keys() == [original_key]
     with Session(engine) as db:
         photo = db.get(Photo, photo_id)
         assert photo.source_filename is None
@@ -757,8 +760,11 @@ def test_delayed_thumbnail_pregeneration_after_photo_replace_preserves_source_an
             return
         real_add_task(self, func, *args, **kwargs)
 
+    original_prefix = ''
+
     def pause_first_thumb(request):
-        if request.method == 'POST' and '.t' in request.url.path.rsplit('/', 1)[-1]:
+        name = request.url.path.rsplit('/', 1)[-1]
+        if request.method == 'POST' and original_prefix and name.startswith(original_prefix) and '.t' in name:
             thumb_started.set()
             assert allow_thumb_write.wait(10), 'timed out waiting for concurrent rotate'
 
@@ -771,6 +777,7 @@ def test_delayed_thumbnail_pregeneration_after_photo_replace_preserves_source_an
         assert uploaded.status_code == 201, uploaded.text
         photo_id = uploaded.json()['id']
         original_key = next(iter(objects))
+        original_prefix = original_key.rsplit('/', 1)[-1][:-4] + '.t'
 
         func, args, kwargs = deferred[0]
         worker = threading.Thread(target=func, args=args, kwargs=kwargs)
@@ -787,7 +794,8 @@ def test_delayed_thumbnail_pregeneration_after_photo_replace_preserves_source_an
         old_renditions = {hosted_photos.rendition_key(original_key, size) for size in hosted_photos.KEPT_THUMB_SIZES}
         assert not (old_renditions & set(objects)), f'Old renditions left behind: {sorted(old_renditions & set(objects))}'
         assert original_key in objects, 'Parent source_filename object must not be deleted by rendition cleanup'
-        assert len(objects) == 2  # original source_filename + new rotated stored_filename
+        photo_keys = [key for key in objects if '.t' not in key.rsplit('/', 1)[-1]]
+        assert len(photo_keys) == 2  # original source_filename + new rotated stored_filename
         assert all(not held_db for _method, _key, held_db in calls), calls
     finally:
         allow_thumb_write.set()

@@ -128,6 +128,51 @@ class RotatePhotoTest(unittest.TestCase):
     def test_unknown_photo_is_404(self):
         self.assertEqual(self._rotate(90, photo_id="missing").status_code, 404)
 
+    def test_defer_task_runs_superseded_cleanup_after_return(self):
+        from anteroom.services import photo_edits
+
+        repo = ConversationRepo(self.db)
+        first = photo_edits.apply_photo_edit(
+            repo, self.conv.id, self.photo.id, lambda cur: cur.turned(90)
+        )
+        first_file = first.stored_filename
+        self.assertTrue((self.photos_dir / first_file).exists())
+
+        deferred: list[tuple] = []
+        second = photo_edits.apply_photo_edit(
+            repo,
+            self.conv.id,
+            self.photo.id,
+            lambda cur: cur.turned(90),
+            defer_task=lambda fn, *args, **kwargs: deferred.append((fn, args, kwargs)),
+        )
+        self.assertNotEqual(second.stored_filename, first_file)
+        # Superseded file cleanup is deferred off the response path until background tasks run.
+        self.assertTrue((self.photos_dir / first_file).exists())
+        self.assertEqual(len(deferred), 1)
+        fn, args, kwargs = deferred[0]
+        fn(*args, **kwargs)
+        self.assertFalse((self.photos_dir / first_file).exists())
+
+    def test_hosted_warm_memory_thumbnails_tracks_pending_state_until_uploaded(self):
+        from anteroom.services import hosted_photos
+
+        key = "owner-1/draft-1/0123456789abcdef0123456789abcdef.jpg"
+        version = "b" * 64
+        data = _jpeg_with_red_left_half()
+        uploaded: list[str] = []
+
+        made = hosted_photos.warm_memory_thumbnails(key, version, data, mark_pending=True)
+        self.assertEqual(set(made), set(hosted_photos.KEPT_THUMB_SIZES))
+        self.assertTrue(hosted_photos.has_pending_memory_thumbnail(key, version, 192))
+
+        with patch.object(hosted_photos, "_store_thumbnail", side_effect=lambda name, _d, _t: uploaded.append(name)):
+            hosted_photos.upload_warmed_thumbnails(key, made, "tok", still_live=lambda: True)
+
+        self.assertFalse(hosted_photos.has_pending_memory_thumbnail(key, version, 192))
+        self.assertEqual(len(uploaded), len(hosted_photos.KEPT_THUMB_SIZES))
+        hosted_photos._drop_thumbnails(key)
+
 
 if __name__ == "__main__":
     unittest.main()

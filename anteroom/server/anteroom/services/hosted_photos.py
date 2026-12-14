@@ -206,6 +206,9 @@ THUMB_CACHE_BYTES = 64 * 1024 * 1024
 _thumbs: OrderedDict[tuple[str, str, int], bytes] = OrderedDict()
 _thumbs_bytes = 0
 _thumbs_lock = threading.Lock()
+# Keys whose thumbnails are already in ``_thumbs`` and being uploaded to Storage
+# in a background task; skip Storage's 404 sign check while that upload runs.
+_pending_renditions: set[str] = set()
 
 
 def thumbnail(key: str, version: str | None, size: int, token: str, *, owner: str | None = None) -> bytes:
@@ -299,9 +302,86 @@ def _drop_thumbnails(key: str) -> None:
     """Evict all in-memory cached thumbnails for ``key``."""
     global _thumbs_bytes
     with _thumbs_lock:
+        _pending_renditions.discard(key)
         for entry in [k for k in _thumbs if k[0] == key]:
             dropped = _thumbs.pop(entry)
             _thumbs_bytes -= len(dropped)
+
+
+def photo_key_is_live(user_id: str, draft_id: str, photo_id: str, key: str) -> bool:
+    """Short seller-scoped check that ``key`` is still this photo's active stored key."""
+    from sqlalchemy import select
+
+    from anteroom.database import engine
+    from anteroom.models.conversation import Photo
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    if engine.dialect.name != 'postgresql':
+        return False
+    try:
+        with SellerDatabaseSession(user_id=user_id, bind=engine) as db:
+            return db.scalar(
+                select(Photo.id).where(
+                    Photo.id == photo_id,
+                    Photo.conversation_id == draft_id,
+                    Photo.stored_filename == key,
+                )
+            ) is not None
+    except Exception:
+        return False
+
+
+def has_pending_memory_thumbnail(key: str, version: str | None, size: int) -> bool:
+    """True when ``key`` has a pre-warmed RAM thumbnail whose Storage upload is still running."""
+    entry = (key, version or '', size)
+    with _thumbs_lock:
+        return key in _pending_renditions and entry in _thumbs
+
+
+def warm_memory_thumbnails(
+    key: str,
+    version: str,
+    data: bytes,
+    *,
+    mark_pending: bool = False,
+) -> dict[int, bytes]:
+    """Build and cache kept thumbnails in RAM from encoded JPEG bytes."""
+    try:
+        made_by_size = _make_thumbnails(data, KEPT_THUMB_SIZES)
+    except (OSError, ValueError):
+        return {}
+    ver = version or ''
+    if mark_pending and made_by_size:
+        with _thumbs_lock:
+            _pending_renditions.add(key)
+    for size, made in made_by_size.items():
+        _keep((key, ver, size), made)
+    return made_by_size
+
+
+def upload_warmed_thumbnails(
+    key: str,
+    made_by_size: dict[int, bytes],
+    token: str,
+    *,
+    still_live: Callable[[], bool] | None = None,
+) -> None:
+    """Upload pre-warmed thumbnails to Storage in the background; never raises."""
+    try:
+        if not made_by_size or (still_live is not None and not still_live()):
+            return
+        with ThreadPoolExecutor(max_workers=len(made_by_size)) as pool:
+            futures = [
+                pool.submit(_store_thumbnail, rendition_key(key, size), made, token)
+                for size, made in made_by_size.items()
+            ]
+            for future in futures:
+                future.result()
+        if still_live is not None and not still_live():
+            _delete_renditions(key, token)
+    finally:
+        with _thumbs_lock:
+            _pending_renditions.discard(key)
 
 
 def _delete_renditions(key: str, token: str) -> None:

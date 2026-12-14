@@ -1,0 +1,1 @@
+- Rotating a photo now turns it right away in the photo tray and lightbox, coalesces rapid clicks into a single save, and defers background cleanup and thumbnail uploads so edits finish much faster.
