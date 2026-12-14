@@ -476,6 +476,14 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
         snapshot[SNAPSHOT_RULES] = rules
     if marketplace == "poshmark" and (error := poshmark_fractional_price_error(price_for(snapshot, marketplace))):
         raise NativeMarketplaceError(400, error)
+    if marketplace == "depop":
+        from anteroom.services.depop_fields import invalid_depop_size
+        from anteroom.services.depop_measurements import invalid_measurements
+
+        if bad_measurements := invalid_measurements(snapshot):
+            raise NativeMarketplaceError(400, bad_measurements[0]["message"], reason="missing_fields")
+        if bad_size := invalid_depop_size(snapshot):
+            raise NativeMarketplaceError(400, bad_size["message"], reason="missing_fields")
     from anteroom.services.draft_scheduling import SchedulePublishError, verified_scheduled_media
     from anteroom.services.listing_videos import VIDEO_MARKETPLACES, selected_video
 
@@ -1087,6 +1095,13 @@ async def check_depop_relist_size_and_shipping(conv_id: str, revision_id: str, p
         with freeze_active_rules() as rules:
             snapshot = native_editor.form_snapshot(db, conv_id, "depop", revision_id, preload=False).snapshot
             snapshot[SNAPSHOT_RULES] = rules
+        from anteroom.services.depop_fields import invalid_depop_size
+        from anteroom.services.depop_measurements import invalid_measurements
+
+        if bad_measurements := invalid_measurements(snapshot):
+            raise NativeMarketplaceError(400, bad_measurements[0]["message"], reason="missing_fields")
+        if bad_size := invalid_depop_size(snapshot):
+            raise NativeMarketplaceError(400, bad_size["message"], reason="missing_fields")
         listing = _for_chrome(snapshot, "depop")
         replacement = {key: listing[key] for key in (
             "_seller_region", "direct_category_ids", "price", "seller_fields", "size",
@@ -1127,6 +1142,42 @@ async def check_depop_relist_size_and_shipping(conv_id: str, revision_id: str, p
     if code == "signed_out":
         message = "Reconnect Depop before relisting."
     raise NativeMarketplaceError(409, message or "Depop did not confirm the replacement's size and shipping options.", reason=code)
+
+
+async def check_ebay_relist_readiness(conv_id: str, revision_id: str, proposed_price: float | None) -> None:
+    """Check eBay required item specifics and SKU ownership before Auto-Relist ends the original listing."""
+    from anteroom.services import ebay_listings
+    from anteroom.services.ebay_client import EbayFailure
+    from anteroom.services.listing_result import ListingProblem
+    from anteroom.services.marketplace_accounts import SignInRequired
+    from anteroom.services.pricing_rules import SNAPSHOT_RULES, freeze_active_rules
+    from anteroom.services.relay_client import RelayError
+
+    def prepare(db: Session) -> tuple[dict, dict]:
+        conv = _conversation(db, conv_id)
+        revision = ListingRepo(db).get_revision(revision_id)
+        if revision is None or not isinstance(revision.listing_json, dict):
+            raise NativeMarketplaceError(409, "The listing changed. Refresh it before continuing.")
+        with freeze_active_rules() as rules:
+            snapshot = direct_preflight.prepare(db, conv, dict(revision.listing_json), "ebay")
+            snapshot[SNAPSHOT_RULES] = rules
+        if proposed_price is not None:
+            snapshot["price"] = proposed_price
+            ebay_spec = dict(snapshot.get("ebay_specifics") or {})
+            ebay_spec["price"] = proposed_price
+            snapshot["ebay_specifics"] = ebay_spec
+        binding = dict(_record(db, conv_id, "ebay") or {})
+        return snapshot, binding
+
+    snapshot, binding = await in_worker_session(prepare)
+    try:
+        await ebay_listings.check_relist_readiness(snapshot, binding, conv_id)
+    except (ListingProblem, ValueError) as exc:
+        raise NativeMarketplaceError(400, str(exc), reason="missing_fields") from exc
+    except SignInRequired as exc:
+        raise NativeMarketplaceError(409, str(exc), reason="signed_out") from exc
+    except (EbayFailure, RelayError) as exc:
+        raise NativeMarketplaceError(409, str(exc)) from exc
 
 
 def _active(db: Session, job_id: str, conv_id: str, marketplace: str) -> bool:

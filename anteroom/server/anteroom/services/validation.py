@@ -1045,11 +1045,13 @@ def validate_listing(
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is not a current dropdown value")
         elif not parcel:
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is required")
+        from anteroom.services.depop_fields import invalid_depop_size
         from anteroom.services.depop_measurements import invalid_measurements
 
         for row in invalid_measurements(payload):
             add_issue(result, row["field"], row["message"])
         tag_size = text_value(payload.get("size"))
+        other_size_issue = False
         if (text_value(depop.get("size")).casefold() == "other" and tag_size
                 and tag_size.casefold() not in {"other", "one size", "os"} and depop_offers_sizes(payload)):
             from anteroom.services.depop_fields import listed_depop_size
@@ -1058,6 +1060,9 @@ def validate_listing(
             hint = f"Choose {mapped}." if mapped else "Choose the Depop size that matches it."
             add_issue(result, "depop_specifics.size",
                       f'Depop size "Other" hides the tag size {tag_size}. {hint}')
+            other_size_issue = True
+        if not other_size_issue and (size_issue := invalid_depop_size(payload)):
+            add_issue(result, size_issue["field"], size_issue["message"])
         grouping = text_value(depop.get("sizeGrouping") or depop.get("size_grouping"))
         size_type = text_value(payload.get("sizeType"))
         if grouping:

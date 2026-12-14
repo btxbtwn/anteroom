@@ -2790,7 +2790,11 @@ async def run_auto_relist(
         }
 
     from anteroom.services import process_handoff
-    from anteroom.services.native_marketplaces import NativeMarketplaceError, check_depop_relist_size_and_shipping
+    from anteroom.services.native_marketplaces import (
+        NativeMarketplaceError,
+        check_depop_relist_size_and_shipping,
+        check_ebay_relist_readiness,
+    )
 
     outcomes: list[dict[str, Any]] = []
     blocked_markets: set[str] = set()
@@ -2916,6 +2920,13 @@ async def run_auto_relist(
                 if scheduled and exc.reason == "chrome_unavailable" and not readiness_error.startswith("Update Anteroom Bridge"):
                     # Chrome disconnected before any reservation or delete: leave for reconnect.
                     continue
+        elif delister is None and market == "ebay" and entry["revision_id"]:
+            try:
+                await check_ebay_relist_readiness(conv_id, entry["revision_id"], entry["new_price"])
+            except NativeMarketplaceError as exc:
+                readiness_error = str(exc)
+                if exc.reason in DELIST_BLOCKERS:
+                    blocked_markets.add(market)
 
         # Atomically lock the rule, re-check rule.enabled, daily cap and freshness, prepare revision,
         # and commit a relist_pending row before dispatching either external write.
