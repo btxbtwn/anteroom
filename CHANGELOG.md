@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1503 — 2026-12-14
+
+- Flag live listings that Auto-Relist has stepped down to their configured price floor, with an **At price floor** filter in the sidebar and inventory table plus row/editor indicators and a Relist review shortcut.
+- When regenerating a listing at its price floor (single or bulk), compute the restart price suggestion from the original listing price while respecting your configured floor so you can review the new price and relist to restart Auto-Relist.
+
 ## 0.1.1502 — 2026-12-14
 
 - Accept common near-miss photo analysis JSON shapes (null optional text, string flaws, numeric/null measurements) so draft generation completes more reliably instead of failing with malformed photo evidence.
