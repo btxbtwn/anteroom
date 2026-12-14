@@ -37,3 +37,13 @@ it("reports non-Error rejections and swallows a failed report", async () => {
   expect(JSON.parse(studioFetch.mock.calls[0][1].body).message).toBe('{"code":7}');
   await Promise.resolve();
 });
+
+it("ignores benign ResizeObserver browser loop notifications", async () => {
+  studioFetch.mockResolvedValue({ ok: true });
+  const { reportError } = await import("./errorReports");
+  reportError("crash", "ResizeObserver loop completed with undelivered notifications.");
+  reportError("crash", "ResizeObserver loop limit exceeded");
+  expect(studioFetch).not.toHaveBeenCalled();
+  reportError("crash", new TypeError("real crash"));
+  expect(studioFetch).toHaveBeenCalledTimes(1);
+});

@@ -542,7 +542,14 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
 
 
 @marketplace_call("etsy")
-async def etsy_api(method: str, path: str, *, expected_identity: tuple[str, str] | None = None, **kwargs: Any):
+async def etsy_api(
+    method: str,
+    path: str,
+    *,
+    expected_identity: tuple[str, str] | None = None,
+    allow_not_found: bool = False,
+    **kwargs: Any,
+) -> Any:
     """Call Etsy's API (``path`` under /v3/application/) through the relay.
 
     A 401 from Etsy means the call was refused before it ran, so it is sent once
@@ -579,6 +586,8 @@ async def etsy_api(method: str, path: str, *, expected_identity: tuple[str, str]
         raise RelayError(RELAY_REFUSED, 401)
     if resp.status_code == 401:
         raise SignInRequired("Sign in to Etsy again.")
+    if allow_not_found and resp.status_code == 404:
+        return None
     resp.raise_for_status()
     # Deletes answer 204 with no body.
     return resp.json() if resp.content else {}

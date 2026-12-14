@@ -90,6 +90,9 @@ async def _request(job, message_type: str, payload: dict[str, Any] | None = None
         result = await asyncio.wait_for(waiter, timeout)
     except asyncio.CancelledError as exc:
         manager.cancel_wait(request_id)
+        current = asyncio.current_task()
+        if current is not None and current.cancelling() > 0:
+            raise
         raise BrowserBridgeError("The request was cancelled.") from exc
     except TimeoutError as exc:
         manager.cancel_wait(request_id)

@@ -176,3 +176,45 @@ def test_hosted_cooldown_read_preserves_evidence_at_info(monkeypatch, caplog):
     assert [record.levelname for record in caplog.records] == ['INFO']
     assert result['marketplace_message'] in caplog.text
     request.assert_awaited_once()
+
+
+def test_sign_in_required_logs_at_info_not_error(monkeypatch, caplog):
+    from anteroom.services import marketplace_accounts
+    from anteroom.services.marketplace_accounts import SignInRequired
+
+    monkeypatch.setattr(marketplace_accounts, "access_token", AsyncMock(side_effect=SignInRequired("Etsy isn't connected.")))
+    with caplog.at_level(logging.INFO, logger="anteroom.marketplaces"), pytest.raises(SignInRequired):
+        asyncio.run(marketplace_accounts.etsy_api("GET", "seller-taxonomy/nodes"))
+    assert [record.levelname for record in caplog.records] == ["INFO"]
+    assert "Etsy isn't connected." in caplog.text
+
+
+def test_etsy_allow_not_found_returns_none_without_error_alert(monkeypatch, caplog):
+    import httpx
+    from anteroom.services import marketplace_accounts, marketplace_delist
+
+    request = httpx.Request("GET", "https://relay.anteroom.workers.dev/studio/etsy/v3/application/listings/4537501374")
+    not_found = httpx.Response(404, request=request)
+    monkeypatch.setattr(marketplace_accounts, "access_token", AsyncMock(return_value="token"))
+    monkeypatch.setattr(marketplace_accounts, "relay_request", AsyncMock(return_value=not_found))
+    monkeypatch.setattr(marketplace_accounts, "relay_refused", lambda _resp: False)
+
+    with caplog.at_level(logging.INFO, logger="anteroom.marketplaces"):
+        assert asyncio.run(marketplace_accounts.etsy_api("GET", "listings/4537501374", allow_not_found=True)) is None
+    assert caplog.records == []
+
+    # Default allow_not_found=False still raises HTTPStatusError and logs ERROR.
+    with caplog.at_level(logging.INFO, logger="anteroom.marketplaces"), pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(marketplace_accounts.etsy_api("GET", "listings/4537501374"))
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+
+    # Real delist and removal-check absence reads treat 404 as already deleted with zero ERROR logs.
+    caplog.clear()
+    monkeypatch.setattr("anteroom.services.etsy_listings.connected_shop_id", lambda: "42")
+    monkeypatch.setattr("anteroom.services.keychain.get_marketplace_accounts", lambda: {})
+    with caplog.at_level(logging.INFO, logger="anteroom.marketplaces"):
+        outcome = asyncio.run(marketplace_delist._delete_etsy("4537501374"))
+        checked = asyncio.run(marketplace_delist._check_removal(SimpleNamespace(id="job-1"), "etsy", {"listing_id": "4537501374"}, False))
+    assert outcome == {"ok": True, "state": "deleted", "already": True}
+    assert checked == "deleted"
+    assert caplog.records == []

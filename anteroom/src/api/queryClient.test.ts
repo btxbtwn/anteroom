@@ -22,6 +22,30 @@ it("reports handled read and mutation failures even with local error callbacks",
   }
 });
 
+it("skips error reporting for expected 4xx refusals and offline network drops while keeping 5xx", async () => {
+  vi.mocked(reportError).mockClear();
+  const client = createStudioQueryClient();
+  const validation = new ApiRequestError("Draft is not valid yet: Size is required", 400, false);
+  const conflict = new ApiRequestError("The listing changed. Refresh its category choices.", 409, false);
+  const offline = new ApiRequestError("Could not reach the server. Check your connection and try again.", 0, true);
+  const serverFailure = new ApiRequestError("Internal Server Error", 500, false);
+  try {
+    await expect(client.fetchQuery({ queryKey: ["q-409"], queryFn: () => Promise.reject(conflict), retry: false })).rejects.toBe(conflict);
+    await expect(client.fetchQuery({ queryKey: ["q-offline"], queryFn: () => Promise.reject(offline), retry: false })).rejects.toBe(offline);
+    const mut400 = new MutationObserver(client, { mutationFn: () => Promise.reject(validation), retry: false });
+    await expect(mut400.mutate(undefined)).rejects.toBe(validation);
+    expect(reportError).not.toHaveBeenCalled();
+
+    await expect(client.fetchQuery({ queryKey: ["q-500"], queryFn: () => Promise.reject(serverFailure), retry: false })).rejects.toBe(serverFailure);
+    const mut500 = new MutationObserver(client, { mutationFn: () => Promise.reject(serverFailure), retry: false });
+    await expect(mut500.mutate(undefined)).rejects.toBe(serverFailure);
+    expect(reportError).toHaveBeenCalledWith("query", serverFailure);
+    expect(reportError).toHaveBeenCalledWith("mutation", serverFailure);
+  } finally {
+    client.clear();
+  }
+});
+
 afterEach(() => {
   onlineManager.setOnline(true);
 });
