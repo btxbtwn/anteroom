@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1500 — 2026-12-14
+
+- Fixed Depop preflight and validation rejecting native US package size IDs (`under_4oz`, `under_12oz`, `under_1lb`) and corrupting lowercase IDs (`small`, `medium`, `large`), so fixing Package size on the Depop form clears the review banner.
+- Refreshed marketplace preflight checks immediately after saving Item Details, stock location, photos, field defaults, or ships-from ZIP settings so resolved review banners clear without reloading.
+
 ## 0.1.1499 — 2026-12-13
 
 - Keep the listing editor form steady when editing a single field instead of remounting the feedback bar or refetching the full marketplace form.
