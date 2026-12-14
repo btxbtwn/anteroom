@@ -1,2 +1,0 @@
-- Stop logging a background task error when a seller cancels an in-flight hosted draft chat reply.
-- Record aborted hosted upload connections (`ClientDisconnect`) cleanly as client disconnects instead of unhandled server errors.

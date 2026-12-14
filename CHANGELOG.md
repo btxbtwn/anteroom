@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1509 — 2026-12-14
+
+- Stop logging a background task error when a seller cancels an in-flight hosted draft chat reply.
+- Record aborted hosted upload connections (`ClientDisconnect`) cleanly as client disconnects instead of unhandled server errors.
+
 ## 0.1.1508 — 2026-12-14
 
 - Imported eBay item specifics with category-ID prefixes (such as Dress Length and Skirt Length) are read properly instead of being dropped when listing or auto-relisting.
