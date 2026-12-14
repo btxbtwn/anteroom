@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1511 — 2026-12-14
+
+- Added a **Categories** menu to Today → Needs attention so sellers can hide alert types they do not want in their inbox or badge count (such as Unsent edits) and restore them at any time.
+
 ## 0.1.1510 — 2026-12-14
 
 - Prepare Anteroom's hosted MCP server for Google Connected Apps review with concise, client-agnostic tool descriptions and optional `/.well-known/google-connected-apps` domain verification.
