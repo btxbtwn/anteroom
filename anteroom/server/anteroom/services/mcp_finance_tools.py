@@ -10,6 +10,8 @@ never returned.
 """
 from __future__ import annotations
 
+import csv
+import io
 import math
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -25,7 +27,7 @@ from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_listing import LIVE_STATES
 from anteroom.models.marketplace_sale import ORDER_STATUSES
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
-from anteroom.services import inventory_facets, profit_and_loss, sales_ledger
+from anteroom.services import inventory_facets, ledger_exports, profit_and_loss, sales_ledger
 from anteroom.services.business_expenses import (
     Category,
     Expense,
@@ -51,6 +53,13 @@ MAX_PERIOD_DAYS = 366
 DEFAULT_PERIOD_DAYS = 30
 MAX_PAGE = 100
 MAX_OFFSET = 10_000
+MAX_CSV_ROWS = 5_000
+DEFAULT_CSV_ROWS = 2_000
+_CSV_STATUSES = ("active", "draft", "sold")
+_CSV_COLUMNS = (
+    "conversation_id", "title", "status", "labels", "sku", "brand",
+    "price", "cost", "listed_date", "sold_date", "created_date",
+)
 CATEGORIES = get_args(Category)
 _P_AND_L_MODES = get_args(profit_and_loss.AccountingMode)
 
@@ -183,6 +192,24 @@ TOOLS: list[dict[str, Any]] = [
         "and how long active items have been listed (age buckets, oldest items). Takes no period. For sales "
         "over a period use get_sales_analytics; to find specific items use search_inventory.",
     ),
+    tool_def(
+        "export_inventory_csv",
+        "Export inventory CSV",
+        "Export the seller's Anteroom inventory as formula-safe CSV text with conversation_id, title, status, "
+        "labels (including bin labels), sku, brand, price, cost, listed_date, sold_date, and created_date. "
+        "Filter by status, label, text query, or listed_start/listed_end ISO dates, and page with limit/offset. "
+        "Read-only; never contacts marketplaces or includes buyer details. For period KPIs use "
+        "get_inventory_summary; for full listing fields use get_listing.",
+        {
+            "status": prop("string", "Only items in this inventory status.", enum=_CSV_STATUSES),
+            "label": prop("string", "Only items wearing this label (case-insensitive).", max_length=100),
+            "query": prop("string", "Text in the title, SKU, brand, or labels.", max_length=200),
+            "listed_start": prop("string", "Only items listed on or after this ISO date (YYYY-MM-DD)."),
+            "listed_end": prop("string", "Only items listed on or before this ISO date (YYYY-MM-DD)."),
+            "limit": prop("integer", minimum=1, maximum=MAX_CSV_ROWS, default=DEFAULT_CSV_ROWS),
+            "offset": prop("integer", minimum=0, default=0),
+        },
+    ),
 ]
 
 _WRITE_TOOLS = frozenset({"create_expense", "update_expense", "delete_expense"})
@@ -218,13 +245,14 @@ def _last_days(end: date) -> date:
     return end - timedelta(days=DEFAULT_PERIOD_DAYS - 1)
 
 
-def _int(args: dict[str, Any], key: str, default: int, maximum: int, minimum: int = 0) -> int:
+def _int(args: dict[str, Any], key: str, default: int, maximum: int | None, minimum: int = 0) -> int:
     value = args.get(key)
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{key} must be an integer.")
-    return max(minimum, min(maximum, value))
+    clamped = max(minimum, value)
+    return min(maximum, clamped) if maximum is not None else clamped
 
 
 def _choice(args: dict[str, Any], key: str, allowed, default: str | None = None) -> str | None:
@@ -632,6 +660,91 @@ def _live_listings(db: Session, conv_ids: set[str]) -> list[tuple[str, str]]:
     return live
 
 
+def _iso_day(value: datetime | None) -> str:
+    return value.date().isoformat() if value is not None else ""
+
+
+def _export_inventory_csv(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    status = _choice(args, "status", _CSV_STATUSES)
+    raw_label = args.get("label")
+    label_cf = ""
+    if raw_label is not None and raw_label != "":
+        if not isinstance(raw_label, str) or len(raw_label) > 100:
+            raise ValueError("label must be text of at most 100 characters.")
+        label_cf = raw_label.strip().casefold()
+    query = _text(args, "query")
+    listed_start = _date(args, "listed_start")
+    listed_end = _date(args, "listed_end")
+    if listed_start and listed_end and listed_end < listed_start:
+        raise ValueError("listed_end must be on or after listed_start.")
+    limit = _int(args, "limit", DEFAULT_CSV_ROWS, MAX_CSV_ROWS, minimum=1)
+    offset = _int(args, "offset", 0, None)
+
+    by_conv: dict[str, tuple[Any, datetime | None]] = {}
+    for row in load_rows(db):
+        existing = by_conv.get(row.conversation_id)
+        if existing is None:
+            by_conv[row.conversation_id] = (row, row.sold_at)
+        elif row.sold_at is not None and (existing[1] is None or row.sold_at > existing[1]):
+            by_conv[row.conversation_id] = (existing[0], row.sold_at)
+
+    skus = {conv_id: str(facet["sku"]) for conv_id, facet in inventory_facets.listing_facets(db).items() if facet["sku"]}
+    created_by_conv: dict[str, datetime | None] = {
+        conv_id: created_at for conv_id, created_at in db.execute(select(Conversation.id, Conversation.created_at))
+    }
+
+    matched: list[tuple[date, str, list[str]]] = []
+    for conv_id, (row, sold_at) in by_conv.items():
+        if status and row.status != status:
+            continue
+        if label_cf and not any(lbl.casefold() == label_cf for lbl in row.labels):
+            continue
+        listed_day = row.listed_at.date() if row.listed_at is not None else None
+        if listed_start and (listed_day is None or listed_day < listed_start):
+            continue
+        if listed_end and (listed_day is None or listed_day > listed_end):
+            continue
+        sku = skus.get(conv_id, "")
+        created_at = created_by_conv.get(conv_id)
+        if query and query not in f"{row.title} {sku} {row.brand} {' '.join(row.labels)}".casefold():
+            continue
+        sort_day = listed_day or (created_at.date() if created_at is not None else date.min)
+        matched.append((
+            sort_day,
+            conv_id,
+            [
+                ledger_exports.text(conv_id),
+                ledger_exports.text(row.title),
+                ledger_exports.text(row.status),
+                ledger_exports.text(", ".join(row.labels)),
+                ledger_exports.text(sku),
+                ledger_exports.text(row.brand),
+                ledger_exports.number(row.price),
+                ledger_exports.number(row.cost),
+                _iso_day(row.listed_at),
+                _iso_day(sold_at),
+                _iso_day(created_at),
+            ],
+        ))
+
+    matched.sort(key=lambda entry: (-entry[0].toordinal(), entry[1]))
+    page = matched[offset:offset + limit]
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(_CSV_COLUMNS)
+    for _, _, csv_row in page:
+        writer.writerow(csv_row)
+    return {
+        "total": len(matched),
+        "returned": len(page),
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + limit < len(matched),
+        "columns": list(_CSV_COLUMNS),
+        "csv": buf.getvalue(),
+    }
+
+
 HANDLERS = {
     "search_orders": _search_orders,
     "get_profit_and_loss": _profit_and_loss,
@@ -640,4 +753,5 @@ HANDLERS = {
     "update_expense": _update_expense,
     "delete_expense": _delete_expense,
     "get_inventory_summary": _inventory_summary,
+    "export_inventory_csv": _export_inventory_csv,
 }

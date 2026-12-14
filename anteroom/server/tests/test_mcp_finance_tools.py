@@ -1,6 +1,8 @@
 """MCP tools for orders, profit and loss, expenses and an inventory summary (#2012)."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -26,7 +28,10 @@ from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import mcp_finance_tools, mcp_http, sales_ledger
 
-FINANCE_READ_TOOLS = {"search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary"}
+FINANCE_READ_TOOLS = {
+    "search_orders", "get_profit_and_loss", "search_expenses",
+    "get_inventory_summary", "export_inventory_csv",
+}
 FINANCE_WRITE_TOOLS = {"create_expense", "update_expense", "delete_expense"}
 FINANCE_TOOLS = FINANCE_READ_TOOLS | FINANCE_WRITE_TOOLS
 TODAY = datetime.now(UTC).date()
@@ -69,11 +74,15 @@ def _clean_tables():
 
 
 def _item(db: Session, conv_id: str, title: str, *, status: str = "active", price: float = 50.0,
-          cost: float | None = 10.0, sku: str | None = None, listed_days_ago: int | None = None, user_id: str | None = None):
+          cost: float | None = 10.0, sku: str | None = None, brand: str | None = None,
+          labels: list[str] | None = None, listed_days_ago: int | None = None, user_id: str | None = None):
     owner = {"user_id": user_id} if user_id else {}
-    db.add(Conversation(id=conv_id, title=title, status=status, **owner))
+    notes = json.dumps({"vendooLabels": ", ".join(labels)}) if labels else ""
+    db.add(Conversation(id=conv_id, title=title, status=status, notes=notes, **owner))
     db.flush()
-    doc = {"title": title, "price": price, "sku": sku}
+    doc: dict = {"title": title, "price": price, "sku": sku}
+    if brand is not None:
+        doc["brand"] = brand
     if cost is not None:
         doc["cost"] = cost
     db.add(ListingRevision(id=f"rev-{conv_id}", conversation_id=conv_id, listing_json=doc, source="test", **owner))
@@ -346,6 +355,56 @@ def test_hosted_finance_tools_read_only_the_tokens_seller(cloud, signing_keys): 
     assert lines["Gross Sales"] == 4000 and lines["Operating Expenses"] == 500
     summary, err = _call(client, "get_inventory_summary", {}, extra_headers=bearer)
     assert not err and summary["items_by_status"]["sold"] == 1
+    exported, err = _call(client, "export_inventory_csv", {}, extra_headers=bearer)
+    assert not err, exported
+    rows = list(csv.DictReader(io.StringIO(exported["csv"])))
+    assert [row["conversation_id"] for row in rows] == ["alice-item"]
+
+
+def test_export_inventory_csv_filters_sanitizes_and_paginates():
+    client = TestClient(app)
+    with SessionLocal() as db:
+        _item(db, "conv-a7", "Derek Heart Tank", status="active", price=12.5, cost=1.24, sku="DH-1",
+              brand="Derek Heart", labels=["A7", "raghouse"], listed_days_ago=2)
+        _item(db, "conv-a24", "=CMD() Formula Shirt", status="sold", price=25.0, cost=None, sku="=SKU",
+              brand="Nike", labels=["A24", "InPersonThrifting"], listed_days_ago=10)
+        _sale(db, "conv-a24", "ebay", "ord-a24", days_ago=1)
+        _item(db, "conv-draft", "Unlisted Draft", status="draft", price=18.0, cost=0.0, labels=["A4"])
+        db.commit()
+
+    full, err = _call(client, "export_inventory_csv", {})
+    assert not err, full
+    assert full["total"] == 3 and full["returned"] == 3 and full["has_more"] is False
+    rows = {row["conversation_id"]: row for row in csv.DictReader(io.StringIO(full["csv"]))}
+    assert rows["conv-a7"]["labels"] == "A7, raghouse"
+    assert rows["conv-a7"]["sku"] == "DH-1"
+    assert rows["conv-a7"]["brand"] == "Derek Heart"
+    assert rows["conv-a7"]["listed_date"] == (TODAY - timedelta(days=2)).isoformat()
+    assert rows["conv-a7"]["sold_date"] == ""
+    # Formula injection guard prefixes leading '=' with a single quote.
+    assert rows["conv-a24"]["title"] == "'=CMD() Formula Shirt"
+    assert rows["conv-a24"]["sku"] == "'=SKU"
+    assert rows["conv-a24"]["sold_date"] == (TODAY - timedelta(days=1)).isoformat()
+
+    by_label, err = _call(client, "export_inventory_csv", {"label": "a7"})
+    assert not err and by_label["total"] == 1
+    assert [r["conversation_id"] for r in csv.DictReader(io.StringIO(by_label["csv"]))] == ["conv-a7"]
+
+    by_window, err = _call(client, "export_inventory_csv", {
+        "listed_start": (TODAY - timedelta(days=5)).isoformat(),
+        "listed_end": TODAY.isoformat(),
+    })
+    assert not err and by_window["total"] == 1
+    assert [r["conversation_id"] for r in csv.DictReader(io.StringIO(by_window["csv"]))] == ["conv-a7"]
+
+    paged, err = _call(client, "export_inventory_csv", {"limit": 1, "offset": 1})
+    assert not err and paged["total"] == 3 and paged["returned"] == 1 and paged["has_more"] is True
+
+    far, err = _call(client, "export_inventory_csv", {"limit": 5000, "offset": 15000})
+    assert not err and far["offset"] == 15000 and far["returned"] == 0 and far["has_more"] is False
+
+    bad, is_err = _call(client, "export_inventory_csv", {"listed_start": "2026-10-10", "listed_end": "2026-10-01"})
+    assert is_err and "listed_end" in bad["error"]
 
 
 def test_create_update_and_delete_expense_round_trip():
