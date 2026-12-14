@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1501 — 2026-12-14
+
+- Scheduled publishes now wait for a concurrent background action on the same marketplace to finish before starting instead of failing immediately with "Another action is running".
+
 ## 0.1.1500 — 2026-12-14
 
 - Fixed Depop preflight and validation rejecting native US package size IDs (`under_4oz`, `under_12oz`, `under_1lb`) and corrupting lowercase IDs (`small`, `medium`, `large`), so fixing Package size on the Depop form clears the review banner.
