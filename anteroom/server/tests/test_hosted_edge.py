@@ -13,6 +13,7 @@ from anteroom.services.seller_sessions import SessionVerifier
 # Explicit, shrink-reviewed allowlist of hosted routes intentionally accessible
 # without a Supabase session JWT. Every other non-/internal/ route must return 401.
 FROZEN_PUBLIC_HOSTED_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/.well-known/google-connected-apps"),
     ("GET", "/.well-known/oauth-protected-resource"),
     ("GET", "/.well-known/oauth-protected-resource/api/mcp"),
     ("GET", "/api/auth-config"),
@@ -185,3 +186,30 @@ def test_unsubscribe_token_is_scrubbed_from_access_log_and_stderr(capsys, reques
     assert sentinel not in combined, f"Unsubscribe sentinel leaked into logs/stderr: {combined!r}"
     assert any("GET /api/email-alerts/unsubscribe/{token} " in line for line in access_lines.lines)
     assert any("POST /api/email-alerts/unsubscribe/{token} " in line for line in access_lines.lines)
+
+
+def test_google_connected_apps_verification_route(monkeypatch):
+    """/.well-known/google-connected-apps serves the configured JSON challenge without auth."""
+    app = create_app()
+    app.state.session_verifier = SessionVerifier(PROJECT_URL)
+
+    async def get_challenge():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://hosted") as client:
+            return await client.get("/.well-known/google-connected-apps")
+
+    monkeypatch.delenv("ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION", raising=False)
+    assert asyncio.run(get_challenge()).status_code == 404
+
+    monkeypatch.setenv("ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION", "not-json")
+    assert asyncio.run(get_challenge()).status_code == 404
+
+    monkeypatch.setenv("ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION", '["not-an-object"]')
+    assert asyncio.run(get_challenge()).status_code == 404
+
+    challenge = '{"verification_token": "google-site-challenge-123"}'
+    monkeypatch.setenv("ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION", challenge)
+    resp = asyncio.run(get_challenge())
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.json() == {"verification_token": "google-site-challenge-123"}

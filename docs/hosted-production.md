@@ -774,6 +774,11 @@ it on Anteroom Staging before production. Turning the OAuth server off stops new
 sign-ins; apps already signed in keep their tokens until they expire (an hour),
 unless the seller disconnects them in Settings → Agents.
 
+For official Google Connected Apps Platform submission, set
+`ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION` to the JSON challenge object
+issued by Google Connected Console; `GET /.well-known/google-connected-apps`
+serves it unauthenticated with `200 OK` (`404` when unset).
+
 ## Audit
 
 | Priority | State on 2026-11-03 | Still required |

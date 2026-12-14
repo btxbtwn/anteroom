@@ -37,17 +37,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "generate_listings",
         "title": "Generate drafts",
         "description": (
-            "Start generating the listing for each named draft from its photos and Item Details, like "
-            "Generate in Anteroom or Bulk upload's Create and generate. Item Details (size, measurements, SKU, "
-            "labels, notes) are used as the seller's facts, so set them first (edit_listing sku, "
-            "manage_labels_and_notes). With read_size_tag and/or read_measurements, each draft first reads "
-            "them off its saved photos, like Bulk upload's read buttons (blank Item Details only; a conflicting "
-            "tag saves nothing), and generates once those reads have settled. Only drafts with photos are "
-            "generated; a draft "
-            "already generating, live or sold is skipped with the reason. Returns once each one has started; "
-            "follow each with get_listing's generation field (queued, reading, running, completed, cancelled or "
-            "failed with the reason, and each read's outcome). Generation "
-            "stops at a saved draft: it never publishes or reaches a marketplace."
+            "Start generating drafts from their photos and Item Details (set SKU, labels, and notes "
+            "first). Optionally enable read_size_tag and/or read_measurements to fill blank fields "
+            "before generating. Skips drafts without photos or already generating/live/sold. Poll "
+            "get_listing's generation field for status. Stops at a saved draft; never publishes."
         ),
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
         "inputSchema": {

@@ -72,12 +72,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "read_size_tag",
         "Read the size tag",
-        "Read the clothing size off the size tag in a listing's saved photos, like Read size tags in "
-        "Item Details. Two independent reads must agree; otherwise the status is not_found, unreadable "
-        "or conflict and nothing is saved. With save (default), an agreed size fills Item Details Size "
-        "only when it is blank: a size already set stays, and the result says when the tag disagrees "
-        "with it. Generation uses Item Details Size. Run it before generating. Can take up to two "
-        "minutes. Never reaches a marketplace.",
+        "Read the clothing size from tag photos on a listing. Two independent reads must agree; "
+        "otherwise nothing is saved. With save=true (default), fills blank Item Details Size "
+        "without overwriting an existing value and reports disagreements. Run before generating; "
+        "can take up to two minutes. Never touches marketplaces.",
         {"conversation_id": _CONVERSATION_SCHEMA, "save": _SAVE_SCHEMA},
         required=["conversation_id"],
         annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
@@ -85,13 +83,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "read_measurements",
         "Read measurements",
-        "Read the measurements from the yardstick photos among a listing's saved photos, like Read "
-        "measurements in Item Details: top (pitToPit, length, sleeve), pants or shorts (waist, rise, "
-        "inseam, legOpening) or skirt (waist, hip, length), in inches. A value is accepted only when "
-        "independent reads agree. With save (default), accepted values fill only blank Item Details "
-        "measurements for that garment; the result lists the ones to measure by hand. Generation "
-        "writes Item Details measurements into the description word for word. Run it before "
-        "generating. Can take up to two minutes. Never reaches a marketplace.",
+        "Read garment measurements in inches from yardstick photos (top: pitToPit/length/sleeve; "
+        "pants: waist/rise/inseam/legOpening; skirt: waist/hip/length). Only agreed reads are "
+        "accepted; save=true fills blank Item Details fields only and lists unreadable ones. "
+        "Run before generating; up to two minutes. Never touches marketplaces.",
         {
             "conversation_id": _CONVERSATION_SCHEMA,
             "garment": prop(

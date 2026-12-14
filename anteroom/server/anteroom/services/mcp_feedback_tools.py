@@ -56,14 +56,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "send_feedback",
         "title": "Send feedback to Anteroom",
         "description": (
-            "Send the seller's feedback about Anteroom to the Anteroom team: a bug, a feature "
-            "request, a question, or something confusing. Send only what the seller asked you "
-            "to send; never send feedback on your own initiative. Show the seller the exact "
-            "message first and send it only once they agree. Leave out buyer names and "
-            "addresses, passwords, tokens and other secrets; give a listing's conversation_id "
-            "instead of copying its contents. The result says whether the email reached the "
-            "team. Tell the seller exactly that; if it was not sent, give them the email link "
-            "from the result."
+            "Send seller-requested feedback (bug, feature request, question, or other) to the "
+            "Anteroom team. Send only what the seller asked; Show the seller the exact message "
+            "first and omit buyer info or secrets (pass conversation_id instead of listing "
+            "contents). Report delivery status or the fallback email link."
         ),
         "annotations": {
             "readOnlyHint": False,
