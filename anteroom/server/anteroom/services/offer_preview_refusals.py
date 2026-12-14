@@ -1,10 +1,11 @@
-"""Offer-preview refusals that repeat on every round until something about the listing changes.
+"""Expected offer-preview refusals for reporting and 24-hour holds, never send authority.
 
-Recognizing one never authorizes a send, never changes the listing's recorded
-status and never hides the refusal: the first one in each hold is still
-reported as an error. It only lets an automation's regular scan wait a day
-before reading the same listing again. Observed on the seller's account
-(2026-11-15 to 11-17): each of these answered every 15-minute round for days.
+Recognizing one never authorizes a send and never changes the listing's recorded
+status. Recognized refusals stay visible in the seller's ListingPromotion
+activity journal and log at INFO instead of emailing operator ERROR alerts.
+The held refusals below also let an automation's regular scan wait a day before
+reading the same listing again. Observed on the seller's account (2026-11-15 to
+11-17): each of these answered every 15-minute round for days.
 
 - Depop: the product read by slug answered HTTP 404 "Product not found"
   after the account read succeeded. Why the saved link no longer resolves is
@@ -37,20 +38,60 @@ _RECOGNIZED: dict[tuple[str, object, object, object], str] = {
 }
 NOTES = tuple(_RECOGNIZED.values())
 
+# Exact read-only preview guards raised by the extension/cloud runner when the
+# live listing already sold, was taken off sale, or cannot receive offers.
+_EXPECTED_UNAVAILABLE: frozenset[tuple[str, str, str]] = frozenset({
+    ("poshmark", "offer", "This Poshmark listing has sold or is not available."),
+    ("poshmark", "share", "This Poshmark listing has sold or is not available."),
+    ("poshmark", "offer", "This Poshmark listing is not live."),
+    ("poshmark", "share", "This Poshmark listing is not live."),
+    ("depop", "offer", "This Depop listing has sold or is not on sale."),
+    ("mercari", "offer", "This Mercari listing has sold or is not on sale."),
+    ("mercari", "offer", "Mercari says this listing cannot get an offer to likers right now."),
+})
+
+
+def _direct_safe_preview_refusal(marketplace: str, operation: str, action: object, result: object) -> bool:
+    return (
+        operation == "marketplace.promotion_check"
+        and isinstance(result, dict)
+        and result.get("ok") is False
+        and result.get("error_code") == "rejected"
+        and result.get("safe_to_retry") is True
+        and result.get("state") is None
+        and not result.get("errors")
+        and result.get("statusCode") is None
+        and result.get("marketplace", marketplace) == marketplace
+        and result.get("operation", operation) == operation
+        and result.get("action", action) == action
+    )
+
 
 def recognized(marketplace: str, operation: str, action: object, result: object) -> str | None:
     """The note for a direct, safely refused offer preview that matches one of the observed replies exactly."""
-    if (operation != "marketplace.promotion_check" or action != "offer"
-            or not isinstance(result, dict)
-            or result.get("ok") is not False
-            or result.get("error_code") != "rejected" or result.get("safe_to_retry") is not True
-            or result.get("state") is not None or result.get("errors")
-            or result.get("statusCode") is not None
-            or result.get("marketplace", marketplace) != marketplace
-            or result.get("operation", operation) != operation
-            or result.get("action", action) != action):
+    if action != "offer" or not _direct_safe_preview_refusal(marketplace, operation, action, result):
         return None
+    assert isinstance(result, dict)
     return _RECOGNIZED.get((marketplace, result.get("preview_step"), result.get("error"), result.get("marketplace_message")))
+
+
+def expected_unavailable(marketplace: str, operation: str, action: object, result: object) -> bool:
+    """Whether a direct preview refusal is an expected sold/off-sale/ineligible listing guard."""
+    if not isinstance(action, str) or not _direct_safe_preview_refusal(marketplace, operation, action, result):
+        return False
+    assert isinstance(result, dict)
+    if result.get("marketplace_message"):
+        return False
+    error = result.get("error")
+    return isinstance(error, str) and (marketplace, action, error) in _EXPECTED_UNAVAILABLE
+
+
+def expected_preview(marketplace: str, operation: str, action: object, result: object) -> bool:
+    """Whether a direct preview refusal is an expected non-bug listing state (INFO, not ERROR)."""
+    return (
+        recognized(marketplace, operation, action, result) is not None
+        or expected_unavailable(marketplace, operation, action, result)
+    )
 
 
 def held_note(note: object, marketplace_message: object) -> bool:

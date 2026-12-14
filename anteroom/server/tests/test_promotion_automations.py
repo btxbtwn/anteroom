@@ -418,18 +418,18 @@ class PromotionAutomationsTest(unittest.TestCase):
         # Another refusal on the same read says nothing about the listing being removed.
         self.bridge.side_effect = self.poshmark_refusal({removed: "PostRemovedError", unclear: "InternalServerError"})
 
-        def round_errors():
+        def round_logs():
             self.db.expire_all()
             self.bridge.reset_mock()
             self.due(saved["id"])
-            with self.assertLogs("anteroom.listing_promotions", level="ERROR") as logs:
+            with self.assertLogs("anteroom.listing_promotions", level="INFO") as logs:
                 self.tick()
-            return [record.getMessage() for record in logs.records]
+            return [(record.levelname, record.getMessage()) for record in logs.records]
 
-        errors = round_errors()
+        entries = round_logs()
         self.assertEqual(sorted(self.checked()), sorted([removed, live, unclear]))
-        self.assertEqual(len([line for line in errors if "PostRemovedError" in line]), 1, errors)
-        self.assertEqual(len([line for line in errors if "InternalServerError" in line]), 1, errors)
+        self.assertEqual([lvl for lvl, line in entries if "PostRemovedError" in line], ["INFO"], entries)
+        self.assertEqual([lvl for lvl, line in entries if "InternalServerError" in line], ["ERROR"], entries)
         self.assertEqual([sent["listing_id"] for sent in self.promoted()], [live])
         refusal = self.db.query(ListingPromotion).filter_by(listing_id=removed).one()
         self.assertEqual((refusal.state, refusal.sent_at), ("skipped", None))
@@ -437,12 +437,12 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.assertEqual(refusal.note, "Poshmark reports this listing was removed: PostRemovedError")
         self.assertEqual(self.db.query(ListingPromotion).filter_by(listing_id=unclear).one().note,
                          "Poshmark refused the read: InternalServerError")
-        # The next rounds read the unclear one again and report it; the removed one is neither read nor reported.
+        # The next rounds read the unclear one again and report it at ERROR; the removed one is neither read nor reported.
         for _ in range(2):
-            errors = round_errors()
+            entries = round_logs()
             self.assertEqual(self.checked(), [unclear])
-            self.assertEqual([line for line in errors if "PostRemovedError" in line], [])
-            self.assertEqual(len(errors), 1, errors)
+            self.assertEqual([line for _, line in entries if "PostRemovedError" in line], [])
+            self.assertEqual([lvl for lvl, _ in entries], ["ERROR"], entries)
             self.assertIn(f"{promotion_automations.HELD_AFTER_REFUSAL} (1)",
                           self.db.query(PromotionRun).order_by(PromotionRun.started_at.desc()).first().note)
         self.assertEqual(self.db.query(ListingPromotion).filter_by(listing_id=removed).count(), 1)
@@ -451,12 +451,12 @@ class PromotionAutomationsTest(unittest.TestCase):
         listing = self.db.query(MarketplaceListing).filter_by(conversation_id=first.id, marketplace="poshmark").one()
         self.assertEqual((listing.state, listing.listing_id), ("published", removed))
         self.assertTrue(self.db.get(PromotionAutomation, saved["id"]).enabled)
-        # The hold is bounded: a day later the scan reads it again.
+        # The hold is bounded: a day later the scan reads it again (still at INFO, not ERROR).
         self.db.query(ListingPromotion).filter_by(listing_id=removed).one().created_at = _now() - timedelta(hours=24, minutes=1)
         self.db.commit()
-        errors = round_errors()
+        entries = round_logs()
         self.assertEqual(sorted(self.checked()), sorted([removed, unclear]))
-        self.assertEqual(len([line for line in errors if "PostRemovedError" in line]), 1, errors)
+        self.assertEqual([lvl for lvl, line in entries if "PostRemovedError" in line], ["INFO"], entries)
 
     def test_depop_product_not_found_waits_a_day_unless_a_like_arrives_and_unrecognized_404s_do_not(self):
         (first, _p0), (second, _p1) = self.items[:2]
@@ -1253,16 +1253,17 @@ class PromotionAutomationsTest(unittest.TestCase):
         row = self.db.get(PromotionAutomation, saved["id"])
         row.next_run_at = _now() - timedelta(hours=1)
         self.db.commit()
-        with self.assertLogs("anteroom.promotion_automations", level="ERROR") as errors:
+        with self.assertLogs("anteroom.promotion_automations", level="INFO") as logs:
             promotion_automations.report_overdue(self.db, history=promotion_automations.PromotionTickHistory(), reason="chrome_disconnected")
 
-        self.assertNotIn(row.id, " ".join(errors.output))
-        self.assertIn("overdue", " ".join(errors.output))
+        self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+        self.assertNotIn(row.id, " ".join(logs.output))
+        self.assertIn("overdue", " ".join(logs.output))
         self.assertTrue(row.enabled)
         self.assertEqual(self.promoted(), [])
         row.enabled = False
         self.db.commit()
-        with self.assertNoLogs("anteroom.promotion_automations", level="ERROR"):
+        with self.assertNoLogs("anteroom.promotion_automations", level="INFO"):
             promotion_automations.report_overdue(self.db, history=promotion_automations.PromotionTickHistory(), reason="chrome_disconnected")
 
     def test_overdue_blocker_reports_transitions_without_private_ids(self):
@@ -1273,14 +1274,22 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.db.commit()
         previous_tick = _now() - timedelta(minutes=1)
         history = promotion_automations.PromotionTickHistory(last_success=previous_tick)
-        for reason in ("chrome_disconnected", "active_job"):
-            with self.assertLogs("anteroom.promotion_automations", level="ERROR") as errors:
+        for reason, expected_level in (
+            ("chrome_disconnected", "INFO"),
+            ("active_job", "INFO"),
+            ("started_late", "INFO"),
+            ("round_not_claimed", "INFO"),
+            ("scheduler_not_observed_here", "INFO"),
+            ("scheduler_pass_failed", "ERROR"),
+        ):
+            with self.assertLogs("anteroom.promotion_automations", level="INFO") as logs:
                 promotion_automations.report_overdue(self.db, reason=reason, history=history)
-            line = " ".join(errors.output)
+            self.assertEqual([r.levelname for r in logs.records], [expected_level])
+            line = " ".join(logs.output)
             self.assertIn(reason, line)
             self.assertIn(previous_tick.isoformat(), line)
             self.assertNotIn(row.id, line)
-            with self.assertNoLogs("anteroom.promotion_automations", level="ERROR"):
+            with self.assertNoLogs("anteroom.promotion_automations", level="INFO"):
                 promotion_automations.report_overdue(self.db, reason=reason, history=history)
         self.assertEqual(self.promoted(), [])
 
@@ -1291,12 +1300,39 @@ class PromotionAutomationsTest(unittest.TestCase):
         row.next_run_at = _now() - timedelta(hours=1)
         self.db.commit()
         with patch.object(promotion_automations, "_has_active_job", return_value=True):
-            with self.assertLogs("anteroom.promotion_automations", level="ERROR") as errors:
+            with self.assertLogs("anteroom.promotion_automations", level="INFO") as logs:
                 self.assertEqual(self.tick(), 0)
-            self.assertIn("blocker=active_job", " ".join(errors.output))
-            with self.assertNoLogs("anteroom.promotion_automations", level="ERROR"):
+            self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+            self.assertIn("blocker=active_job", " ".join(logs.output))
+            with self.assertNoLogs("anteroom.promotion_automations", level="INFO"):
                 self.assertEqual(self.tick(), 0)
         self.assertEqual(self.promoted(), [])
+
+    def test_recent_like_feed_transient_network_warns_without_error_while_schema_drift_errors(self):
+        saved = self.create({**OFFER, "marketplace": "depop", "shipping_label": None})
+        self.enable(saved["id"])
+        row = self.db.get(PromotionAutomation, saved["id"])
+        row.like_events_since = _now() - timedelta(minutes=2)
+        self.db.commit()
+
+        self.bridge.side_effect = AsyncMock(return_value={
+            "ok": False, "error": "Depop did not answer.", "error_code": "network", "safe_to_retry": True,
+        })
+        with self.assertLogs("anteroom.promotion_automations", level="WARNING") as logs:
+            self.assertEqual(self.check_likes(), 0)
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("recent-like feed failed: Depop did not answer.", logs.output[0])
+        self.db.expire_all()
+        self.assertTrue(self.db.get(PromotionAutomation, saved["id"]).enabled)
+
+        self.bridge.side_effect = AsyncMock(return_value={
+            "ok": False, "error": "Depop's recent-like feed changed.", "error_code": "schema_drift", "safe_to_retry": True,
+        })
+        with self.assertLogs("anteroom.promotion_automations", level="ERROR") as errors:
+            self.assertEqual(self.check_likes(), 0)
+        self.assertEqual([r.levelname for r in errors.records], ["ERROR"])
+        self.db.expire_all()
+        self.assertFalse(self.db.get(PromotionAutomation, saved["id"]).enabled)
 
     def test_failed_job_reports_once_even_when_error_was_handled(self):
         job = JobRepo(self.db).create(self.items[0][0].id, "", {})

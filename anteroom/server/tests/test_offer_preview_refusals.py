@@ -68,3 +68,77 @@ class OfferPreviewRefusalsTest(unittest.TestCase):
                                             "Product not found"))
         self.assertFalse(refusals.held_note("Depop refused the request (HTTP 404): Product not found", "Product not found"))
         self.assertFalse(refusals.held_note(None, None))
+
+    def test_expected_unavailable_preview_guards_match_exact_read_only_replies(self):
+        expected_cases = [
+            ("poshmark", CHECK, "offer", "This Poshmark listing has sold or is not available."),
+            ("poshmark", CHECK, "share", "This Poshmark listing has sold or is not available."),
+            ("poshmark", CHECK, "offer", "This Poshmark listing is not live."),
+            ("poshmark", CHECK, "share", "This Poshmark listing is not live."),
+            ("depop", CHECK, "offer", "This Depop listing has sold or is not on sale."),
+            ("mercari", CHECK, "offer", "This Mercari listing has sold or is not on sale."),
+            ("mercari", CHECK, "offer", "Mercari says this listing cannot get an offer to likers right now."),
+        ]
+        for marketplace, operation, action, error in expected_cases:
+            reply = {"ok": False, "error": error, "error_code": "rejected", "safe_to_retry": True}
+            with self.subTest(marketplace=marketplace, action=action, error=error):
+                self.assertTrue(refusals.expected_unavailable(marketplace, operation, action, reply))
+                self.assertTrue(refusals.expected_preview(marketplace, operation, action, reply))
+
+        self.assertTrue(refusals.expected_preview("depop", CHECK, "offer", DEPOP))
+        self.assertTrue(refusals.expected_preview("mercari", CHECK, "offer", MERCARI))
+        self.assertTrue(refusals.expected_preview("poshmark", CHECK, "offer", POSHMARK))
+
+        depop_sold = {"ok": False, "error": "This Depop listing has sold or is not on sale.",
+                      "error_code": "rejected", "safe_to_retry": True}
+        rejected_cases = [
+            ("depop", "marketplace.promote", "offer", depop_sold),
+            ("depop", CHECK, "share", depop_sold),
+            ("mercari", CHECK, "offer", depop_sold),
+            ("depop", CHECK, "offer", {**depop_sold, "safe_to_retry": False}),
+            ("depop", CHECK, "offer", {**depop_sold, "error_code": "uncertain"}),
+            ("depop", CHECK, "offer", {**depop_sold, "marketplace_message": "unexpected"}),
+            ("depop", CHECK, "offer", {**depop_sold, "state": "unknown"}),
+            ("depop", CHECK, "offer", {**depop_sold, "statusCode": 404}),
+            ("depop", CHECK, "offer", {**depop_sold, "errors": [{"message": "other"}]}),
+            ("depop", CHECK, "offer", {**depop_sold, "error": "This Depop listing has sold or is not on sale. extra"}),
+        ]
+        for marketplace, operation, action, result in rejected_cases:
+            with self.subTest(marketplace=marketplace, operation=operation, action=action, result=result):
+                self.assertFalse(refusals.expected_unavailable(marketplace, operation, action, result))
+                self.assertFalse(refusals.expected_preview(marketplace, operation, action, result))
+
+    def test_expected_preview_refusals_log_info_at_both_layers(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+
+        from anteroom.models.listing_promotion import ListingPromotion
+        from anteroom.services import browser_bridge, listing_promotions
+
+        cases = [
+            ("mercari", "m16659129240", MERCARI),
+            ("depop", "seller-missing-top-8816", DEPOP),
+            ("poshmark", "6b1c486f30bbecd399d3e85d", POSHMARK),
+            ("poshmark", "6b1c486f30bbecd399d3e85d", {
+                "ok": False, "error": "This Poshmark listing has sold or is not available.",
+                "error_code": "rejected", "safe_to_retry": True,
+            }),
+            ("depop", "seller-sold-jeans-6ec4", {
+                "ok": False, "error": "This Depop listing has sold or is not on sale.",
+                "error_code": "rejected", "safe_to_retry": True,
+            }),
+        ]
+        for marketplace, listing_id, reply in cases:
+            with self.subTest(marketplace=marketplace, error=reply["error"]):
+                row = ListingPromotion(marketplace=marketplace, action="offer", batch_id="fixture", discount_percent=10)
+                with (
+                    patch.object(browser_bridge, "_request", AsyncMock(return_value=dict(reply))),
+                    self.assertLogs("anteroom", level="INFO") as captured,
+                ):
+                    with self.assertRaises(listing_promotions.PromotionError):
+                        asyncio.run(listing_promotions._review_remote(row, listing_id))
+                relevant = [
+                    r for r in captured.records
+                    if r.name in ("anteroom.marketplaces", "anteroom.listing_promotions")
+                ]
+                self.assertEqual([r.levelname for r in relevant], ["INFO", "INFO"])

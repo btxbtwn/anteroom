@@ -4,8 +4,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from functools import wraps
 import logging
+import re
 from typing import Any, ParamSpec, TypeVar
 
+from anteroom.services import offer_preview_refusals
 from anteroom.services.depop_offer_eligibility import expected_preview_refusal
 from anteroom.services.listing_result import scrub
 from anteroom.services.mercari_offer_cooldown import preview_wait
@@ -13,6 +15,37 @@ from anteroom.services.mercari_offer_cooldown import preview_wait
 log = logging.getLogger("anteroom.marketplaces")
 P = ParamSpec("P")
 T = TypeVar("T")
+
+# Known internal Bridge/Cloud command names (e.g. marketplace.promotion_check,
+# marketplace.sales_history) exceed 24 chars and would otherwise be masked by
+# scrub()'s token pattern.
+_MARKETPLACE_OPERATION = re.compile(r"^marketplace\.[a-z][a-z0-9_.]*$")
+
+
+def _operation_label(operation: str) -> str:
+    if isinstance(operation, str) and len(operation) <= 64 and _MARKETPLACE_OPERATION.fullmatch(operation):
+        return operation
+    return scrub(operation) or "-"
+
+
+def _transient_background_feed_network(operation: str, result: dict) -> str | None:
+    """Return 'info' or 'warning' for direct safe transient network blips on periodic read feeds."""
+    if (result.get("ok") is not False
+            or result.get("state") is not None
+            or result.get("errors")
+            or result.get("statusCode") is not None):
+        return None
+    if operation == "marketplace.like_events":
+        if result.get("error_code") == "network" and result.get("safe_to_retry") is True:
+            # promotion_automations.check_new_likes logs the single WARNING for this blip.
+            return "info"
+        return None
+    if operation == "marketplace.sales_history":
+        if result.get("safe_to_retry") is False:
+            return None
+        if result.get("error_code") == "network" or (result.get("error_code") is None and result.get("error") == "network"):
+            return "warning"
+    return None
 
 
 def report_result(marketplace: str, operation: str, result: Any, *, depth: int = 0, context: dict | None = None) -> None:
@@ -38,10 +71,20 @@ def report_result(marketplace: str, operation: str, result: Any, *, depth: int =
         # caller. Nested envelopes may represent another action or marketplace.
         expected_preview = depth == 0 and (
             preview_wait(marketplace, operation, context.get("action"), result) is not None
-            or expected_preview_refusal(marketplace, operation, context.get("action"), result))
-        report = log.info if expected_preview else log.error
-        report("%s %s failed (%s): %s; %s", scrub(marketplace), scrub(operation),
-                  scrub(result.get("error_code") or status or result.get("state") or "rejected"),
+            or expected_preview_refusal(marketplace, operation, context.get("action"), result)
+            or offer_preview_refusals.expected_preview(marketplace, operation, context.get("action"), result))
+        transient_feed = _transient_background_feed_network(operation, result) if depth == 0 and not expected_preview else None
+        if expected_preview or transient_feed == "info":
+            report = log.info
+        elif transient_feed == "warning":
+            report = log.warning
+        else:
+            report = log.error
+        code = result.get("error_code") or status or result.get("state")
+        if code is None and transient_feed is not None:
+            code = "network"
+        report("%s %s failed (%s): %s; %s", scrub(marketplace), _operation_label(operation),
+                  scrub(code or "rejected"),
                   scrub(result.get("error") or "; ".join(messages) or "Unconfirmed or failed marketplace result"),
                   scrub(result.get("marketplace_message")) or "-", extra={"marketplace_context": context or {}})
     for key in ("result", "results", "responses"):
