@@ -1,5 +1,5 @@
 import type { DirectRecord } from "../../api/types";
-import type { PriceDrift } from "../../api/contract.gen";
+import type { PriceDrift, PriceFloorHit } from "../../api/contract.gen";
 
 export type Listing = {
   id: string;
@@ -39,6 +39,8 @@ export type Listing = {
   inactive_marketplaces?: string[];
   /** Marketplace prices that differ from the seller's pricing rules. */
   price_drift?: PriceDrift[];
+  /** Live marketplaces where Auto-Relist reached the rule's configured price floor. */
+  price_floor_hits?: PriceFloorHit[];
   /** Starred by the seller. */
   favorite?: boolean;
 };

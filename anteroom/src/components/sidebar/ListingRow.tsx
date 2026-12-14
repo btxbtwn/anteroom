@@ -112,6 +112,7 @@ export const ListingRow = memo(function ListingRow({
     .map((row) => (inactive.has(row.id) && row.status !== "SOLD" && row.status !== "SHIPPED"
       ? { ...row, status: "INACTIVE" } : row));
   const drift = listing.price_drift || [];
+  const floorHits = listing.price_floor_hits || [];
   const failedOn = failedMarketplaces(listing);
   const missingSkuWarning = warnMissingSku && status !== "sold" && !String(listing.sku || "").trim();
   // One short tag keeps the status readable in a narrow sidebar; its tooltip lists every warning.
@@ -120,6 +121,8 @@ export const ListingRow = memo(function ListingRow({
       detail: `Failed to list on ${failedOn.map(marketplaceName).join(", ")}` }] : []),
     ...(drift.length ? [{ label: "Price check", tone: "warning" as const,
       detail: `Price inconsistency: ${drift.map((row) => `${marketplaceName(row.marketplace)} ${row.price} (rules say ${row.expected})`).join(", ")}` }] : []),
+    ...(floorHits.length && status !== "sold" ? [{ label: "At floor", tone: "warning" as const,
+      detail: `At price floor: ${floorHits.map((hit) => `${marketplaceName(hit.marketplace)} ($${hit.floor} floor)`).join(", ")}` }] : []),
     ...(missingSkuWarning ? [{ label: "No SKU", tone: "warning" as const, detail: "This listing has no SKU" }] : []),
     ...(inactive.size && status !== "sold" ? [{ label: "Inactive", tone: "info" as const,
       detail: `Up but not for sale on ${[...inactive].map(marketplaceName).join(", ")}` }] : []),

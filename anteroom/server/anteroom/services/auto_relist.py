@@ -1014,6 +1014,21 @@ def skip_scheduled_relist(db: Session, schedule_id: str, *, now: datetime | None
 WHOLE_DOLLAR_RELIST = frozenset({"poshmark", "mercari"})
 
 
+def effective_price_floor(rule: MarketplaceRelistRule) -> float | None:
+    """Lowest price this Auto-Relist rule can step down to, or None when no floor is configured."""
+    if not rule.price_adjust_mode or not rule.price_adjust_value:
+        return None
+    if rule.price_floor is None:
+        return None
+    raw_floor = round(float(rule.price_floor), 2)
+    if raw_floor <= 0:
+        return None
+    floor = max(raw_floor, 1.0)
+    if rule.marketplace in WHOLE_DOLLAR_RELIST:
+        return float(math.ceil(floor))
+    return floor
+
+
 def compute_relist_price(current_price: float | None, rule: MarketplaceRelistRule) -> float | None:
     """Compute adjusted price respecting the seller's floor without ever raising the price."""
     if current_price is None or current_price <= 0 or not rule.price_adjust_mode or not rule.price_adjust_value:

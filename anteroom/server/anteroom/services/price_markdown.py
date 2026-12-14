@@ -23,6 +23,7 @@ from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo, RevisionConflict
 from anteroom.services.price_drop import (
     PRICE_DROP_SOURCE,
+    PRICE_RESTART_SOURCE,
     apply_price_to_listing,
     build_preview,
     listing_price,
@@ -31,6 +32,7 @@ from anteroom.services.price_drop import (
 
 NO_PRICE = "Listing has no price to drop"
 NOT_LOWER = "New price must be lower than the current price"
+UNCHANGED = "New price matches the current price"
 BUSY = "Anteroom is generating or sending this listing"
 CHANGED = "This listing changed since you reviewed it"
 NOT_FOUND = "Conversation not found"
@@ -77,8 +79,9 @@ def apply_price_drop(
     db: Session,
     *,
     expected_revision_id: str,
+    allow_increase: bool = False,
 ) -> dict[str, Any]:
-    """Save a confirmed whole-dollar price as a ``price_drop`` revision and commit."""
+    """Save a confirmed whole-dollar price as a ``price_drop`` (or ``price_restart``) revision and commit."""
     from anteroom.services.listing_generate import (
         propagate_general_size,
         sanitize_listing_sizes,
@@ -99,8 +102,12 @@ def apply_price_drop(
         raise PriceDropError(CHANGED, 409)
     current = listing_price(listing)
     target = whole_dollars(price)
-    if current is not None and target >= current:
-        raise PriceDropError(NOT_LOWER)
+    if current is not None:
+        if not allow_increase and target >= current:
+            raise PriceDropError(NOT_LOWER)
+        if allow_increase and round(current, 2) == float(target):
+            raise PriceDropError(UNCHANGED)
+    source = PRICE_RESTART_SOURCE if (allow_increase and current is not None and target > current) else PRICE_DROP_SOURCE
 
     listing_repo = ListingRepo(db)
     current_row = listing_repo.get_current(conv_id)
@@ -115,7 +122,7 @@ def apply_price_drop(
         revision = listing_persistence.save_revision(listing_repo.db,
             conv_id=conv_id,
             listing_json=updated,
-            source=PRICE_DROP_SOURCE,
+            source=source,
             parent_revision_id=expected_revision_id,
             expected_revision_id=expected_revision_id,
         )

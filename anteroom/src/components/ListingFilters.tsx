@@ -158,6 +158,7 @@ function ChipGlyph({
       return <Dot tone="info" className="mx-0" />;
     case "missingSale":
     case "priceDrift":
+    case "atPriceFloor":
     case "missingSku":
       return <Dot tone="warning" className="mx-0" />;
     case "label":
@@ -334,6 +335,7 @@ export function ListingFilters({
   missingSaleCount,
   inactiveCount = 0,
   priceDriftCount,
+  atPriceFloorCount = 0,
   missingSkuCount,
   staleCounts,
   onChange,
@@ -366,6 +368,8 @@ export function ListingFilters({
   inactiveCount?: number;
   /** How many listings drifted from the pricing rules; undefined while the rules are off. */
   priceDriftCount?: number;
+  /** How many live listings Auto-Relist has stepped down to their configured price floor. */
+  atPriceFloorCount?: number;
   /** How many listings have no SKU; undefined while that warning is off. */
   missingSkuCount?: number;
   /** How many listings each staleness cutoff would keep, keyed by its days. */
@@ -501,6 +505,16 @@ export function ListingFilters({
                 glyph={<Dot tone="warning" />}
                 label="Price inconsistency"
                 onSelect={() => onChange({ ...filters, priceDrift: !filters.priceDrift })}
+              />
+            ) : null}
+            {atPriceFloorCount || filters.atPriceFloor ? (
+              <FilterRow
+                checked={filters.atPriceFloor}
+                count={atPriceFloorCount}
+                title="Live listings that Auto-Relist stepped down to their configured price floor"
+                glyph={<Dot tone="warning" />}
+                label="At price floor"
+                onSelect={() => onChange({ ...filters, atPriceFloor: !filters.atPriceFloor })}
               />
             ) : null}
             {missingSkuCount !== undefined || filters.missingSku ? (

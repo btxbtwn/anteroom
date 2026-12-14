@@ -268,6 +268,20 @@ class PriceDrift(ContractModel):
     """``override``: a price typed on that marketplace's form. ``live``: the live listing's known price."""
 
 
+class PriceFloorHit(ContractModel):
+    """A live marketplace where Auto-Relist has stepped the listing down to its configured price floor."""
+
+    marketplace: str
+    floor: float
+    """The Auto-Relist rule's effective price floor for this marketplace."""
+    price: float
+    """The live listing's current price at or below the floor."""
+    original_price: float | None = None
+    """Highest price observed before Auto-Relist stepped this cycle down."""
+    hit_at: str | None = None
+    """When Auto-Relist last confirmed the listing at or below the floor, in UTC."""
+
+
 class ConversationSummary(ContractModel):
     """One inventory row. The sidebar polls the whole inventory, so the seller's
     notes stay out: they are most of the payload and only the open listing reads them."""
@@ -306,6 +320,8 @@ class ConversationSummary(ContractModel):
     """Marketplaces where the listing is still up but not for sale. Not a sale and not a delist."""
     price_drift: list[PriceDrift] = []
     """Marketplace prices that differ from the seller's pricing rules; empty while the rules are off."""
+    price_floor_hits: list[PriceFloorHit] = []
+    """Live marketplaces where Auto-Relist has reached the rule's configured price floor."""
     units_sold: int = 0
     """Units sold on Anteroom's sales ledger. An Active row with some sold reads "1 of 3 sold"."""
     quantity: int | None = None

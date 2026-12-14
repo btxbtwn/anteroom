@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LISTING_FILTERS,
+  activeFilterChips,
   activeFilterCount,
+  atPriceFloorCount,
   cycleLabelFilter,
   filterListings,
   inactiveCount,
@@ -9,6 +11,7 @@ import {
   missingSku,
   missingSkuCount,
   priceDriftCount,
+  removeActiveFilter,
   type FilterableListing,
 } from "./inventoryFilters";
 import { inventoryRows, marketplaceCell } from "./inventoryTable";
@@ -21,7 +24,8 @@ const live = { status: "active", direct_marketplaces: ["ebay"] };
 const summer: FilterableListing = { id: "summer", title: "Summer dress", ...live, sku: "A1", vendoo_labels: ["Summer"] };
 const consigned: FilterableListing = { id: "consigned", title: "Summer top", ...live, vendoo_labels: ["Summer", "Consigned"] };
 const winter: FilterableListing = { id: "winter", title: "Coat", ...live, sku: " ", vendoo_labels: ["Winter"],
-  inactive_marketplaces: ["etsy"], price_drift: [{ marketplace: "mercari", expected: 55, price: 70, source: "override" }] };
+  inactive_marketplaces: ["etsy"], price_drift: [{ marketplace: "mercari", expected: 55, price: 70, source: "override" }],
+  price_floor_hits: [{ marketplace: "poshmark", floor: 30, price: 30, original_price: 80 }] };
 const all = [summer, consigned, winter];
 
 describe("include and exclude labels", () => {
@@ -50,19 +54,26 @@ describe("include and exclude labels", () => {
 });
 
 describe("guardrail filters", () => {
-  it("narrows to inactive, price drift and missing SKU listings", () => {
+  it("narrows to inactive, price drift, at price floor and missing SKU listings", () => {
     expect(filterListings(all, "", { ...DEFAULT_LISTING_FILTERS, inactive: true })).toEqual([winter]);
     expect(filterListings(all, "", { ...DEFAULT_LISTING_FILTERS, priceDrift: true })).toEqual([winter]);
+    expect(filterListings(all, "", { ...DEFAULT_LISTING_FILTERS, atPriceFloor: true })).toEqual([winter]);
     expect(filterListings(all, "", { ...DEFAULT_LISTING_FILTERS, missingSku: true }).map((listing) => listing.id)).toEqual(["consigned", "winter"]);
-    expect([inactiveCount(all), priceDriftCount(all), missingSkuCount(all)]).toEqual([1, 1, 2]);
+    expect([inactiveCount(all), priceDriftCount(all), atPriceFloorCount(all), missingSkuCount(all)]).toEqual([1, 1, 1, 2]);
     expect(missingSku({ sku: "B2" })).toBe(false);
-    expect(activeFilterCount({ ...DEFAULT_LISTING_FILTERS, inactive: true, priceDrift: true, missingSku: true })).toBe(3);
+    expect(activeFilterCount({ ...DEFAULT_LISTING_FILTERS, inactive: true, priceDrift: true, atPriceFloor: true, missingSku: true })).toBe(4);
+    const chips = activeFilterChips({ ...DEFAULT_LISTING_FILTERS, atPriceFloor: true });
+    expect(chips).toHaveLength(1);
+    expect(chips[0].label).toBe("At price floor");
+    expect(removeActiveFilter({ ...DEFAULT_LISTING_FILTERS, atPriceFloor: true }, chips[0]).atPriceFloor).toBe(false);
   });
 
   it("filters the inventory table with the same rules", () => {
     const rows = inventoryRows(all as never[], "", "active", "recent", { ...NO_TABLE_FILTERS, excludeLabels: ["Winter"] });
     expect(rows.map((listing: FilterableListing) => listing.id).sort()).toEqual(["consigned", "summer"]);
-    expect(tableFilterCount({ ...NO_TABLE_FILTERS, labels: ["A"], excludeLabels: ["B"], inactive: true })).toBe(3);
+    const floorRows = inventoryRows(all as never[], "", "active", "recent", { ...NO_TABLE_FILTERS, atPriceFloor: true });
+    expect(floorRows.map((listing: FilterableListing) => listing.id)).toEqual(["winter"]);
+    expect(tableFilterCount({ ...NO_TABLE_FILTERS, labels: ["A"], excludeLabels: ["B"], inactive: true, atPriceFloor: true })).toBe(4);
   });
 });
 
@@ -76,11 +87,14 @@ describe("inactive marketplace cells", () => {
 });
 
 describe("listing warnings", () => {
-  it("lists price drift, a missing SKU only when asked, and inactive marketplaces", () => {
+  it("lists price drift, price floor hits, a missing SKU only when asked, and inactive marketplaces", () => {
     const drift = [{ marketplace: "mercari", expected: 55, price: 70, source: "override" as const }];
-    const warnings = guardrailWarnings({ listing: { sku: "" }, drift, warnMissingSku: true, inactive: ["etsy"] });
-    expect(warnings.map((warning) => warning.id)).toEqual(["price", "sku", "inactive"]);
+    const floorHits = [{ marketplace: "poshmark", floor: 30, price: 30, original_price: 80 }];
+    const warnings = guardrailWarnings({ listing: { sku: "" }, drift, floorHits, warnMissingSku: true, inactive: ["etsy"] });
+    expect(warnings.map((warning) => warning.id)).toEqual(["price", "price-floor", "sku", "inactive"]);
     expect(warnings[0].text).toContain("Mercari");
+    expect(warnings[1].text).toContain("Poshmark");
+    expect(warnings[1].text).toContain("$30");
     expect(guardrailWarnings({ listing: { sku: "" }, drift: [], warnMissingSku: false, inactive: [] })).toEqual([]);
     expect(guardrailWarnings({ listing: { sku: "A1" }, drift: [], warnMissingSku: true, inactive: [] })).toEqual([]);
   });

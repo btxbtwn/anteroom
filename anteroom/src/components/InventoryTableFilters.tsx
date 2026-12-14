@@ -6,6 +6,7 @@ import { cn } from "../lib/utils";
 import { FavoriteStar } from "./favorites";
 import { Dot, FilterRow, LabelRow, MarketplaceFilterGroups } from "./ListingFilters";
 import {
+  atPriceFloorCount,
   cycleLabelFilter,
   favoriteCount,
   inactiveCount,
@@ -28,7 +29,7 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, Me
 export type TableFilters = Pick<
   ListingFilters,
   "favorites" | "marketplaces" | "notListedMarketplaces" | "notListed" | "needsAction"
-  | "labels" | "excludeLabels" | "inactive" | "priceDrift" | "missingSku"
+  | "labels" | "excludeLabels" | "inactive" | "priceDrift" | "atPriceFloor" | "missingSku"
 >;
 
 export const NO_TABLE_FILTERS: TableFilters = {
@@ -41,6 +42,7 @@ export const NO_TABLE_FILTERS: TableFilters = {
   excludeLabels: [],
   inactive: false,
   priceDrift: false,
+  atPriceFloor: false,
   missingSku: false,
 };
 
@@ -54,6 +56,7 @@ export function tableFilterCount(filters: TableFilters): number {
     + filters.excludeLabels.length
     + Number(filters.inactive)
     + Number(filters.priceDrift)
+    + Number(filters.atPriceFloor)
     + Number(filters.missingSku);
 }
 
@@ -96,6 +99,7 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
       needsAction: needsActionCount(listings),
       inactive: inactiveCount(listings),
       priceDrift: priceDriftCount(listings),
+      atPriceFloor: atPriceFloorCount(listings),
       missingSku: missingSkuCount(listings),
     };
   }, [open, listings, allListings, preferredMarketplaces]);
@@ -137,6 +141,11 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
                 <FilterRow checked={filters.priceDrift} count={menuData.priceDrift} glyph={<Dot tone="warning" />} label="Price inconsistency"
                   title="Marketplace prices that differ from your pricing rules"
                   onSelect={() => onChange({ ...filters, priceDrift: !filters.priceDrift })} />
+              ) : null}
+              {menuData.atPriceFloor || filters.atPriceFloor ? (
+                <FilterRow checked={filters.atPriceFloor} count={menuData.atPriceFloor} glyph={<Dot tone="warning" />} label="At price floor"
+                  title="Live listings that Auto-Relist stepped down to their configured price floor"
+                  onSelect={() => onChange({ ...filters, atPriceFloor: !filters.atPriceFloor })} />
               ) : null}
               {warnMissingSku || filters.missingSku ? (
                 <FilterRow checked={filters.missingSku} count={menuData.missingSku} glyph={<Dot tone="warning" />} label="Missing SKU"

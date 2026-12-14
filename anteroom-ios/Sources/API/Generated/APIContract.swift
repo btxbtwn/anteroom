@@ -293,6 +293,8 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     var inactiveMarketplaces: [String] = []
     /// Marketplace prices that differ from the seller's pricing rules; empty while the rules are off.
     var priceDrift: [PriceDrift] = []
+    /// Live marketplaces where Auto-Relist has reached the rule's configured price floor.
+    var priceFloorHits: [PriceFloorHit] = []
     /// Units sold on Anteroom's sales ledger. An Active row with some sold reads "1 of 3 sold".
     var unitsSold: Int = 0
     /// The most units the item was offered with.
@@ -343,6 +345,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         case removedMarketplaces = "removed_marketplaces"
         case inactiveMarketplaces = "inactive_marketplaces"
         case priceDrift = "price_drift"
+        case priceFloorHits = "price_floor_hits"
         case unitsSold = "units_sold"
         case soldAt = "sold_at"
         case vendooListingURLs = "vendoo_listing_urls"
@@ -383,6 +386,7 @@ extension Conversation {
         removedMarketplaces = try values.decodeIfPresent([String].self, forKey: .removedMarketplaces) ?? []
         inactiveMarketplaces = try values.decodeIfPresent([String].self, forKey: .inactiveMarketplaces) ?? []
         priceDrift = try values.decodeIfPresent([PriceDrift].self, forKey: .priceDrift) ?? []
+        priceFloorHits = try values.decodeIfPresent([PriceFloorHit].self, forKey: .priceFloorHits) ?? []
         unitsSold = try values.decodeIfPresent(Int.self, forKey: .unitsSold) ?? 0
         quantity = try values.decodeIfPresent(Int.self, forKey: .quantity)
         soldAt = try values.decodeIfPresent(String.self, forKey: .soldAt)
@@ -457,6 +461,8 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     var inactiveMarketplaces: [String] = []
     /// Marketplace prices that differ from the seller's pricing rules; empty while the rules are off.
     var priceDrift: [PriceDrift] = []
+    /// Live marketplaces where Auto-Relist has reached the rule's configured price floor.
+    var priceFloorHits: [PriceFloorHit] = []
     /// Units sold on Anteroom's sales ledger. An Active row with some sold reads "1 of 3 sold".
     var unitsSold: Int = 0
     /// The most units the item was offered with.
@@ -506,6 +512,7 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
         case removedMarketplaces = "removed_marketplaces"
         case inactiveMarketplaces = "inactive_marketplaces"
         case priceDrift = "price_drift"
+        case priceFloorHits = "price_floor_hits"
         case unitsSold = "units_sold"
         case soldAt = "sold_at"
         case vendooListingURLs = "vendoo_listing_urls"
@@ -546,6 +553,7 @@ extension ConversationSummary {
         removedMarketplaces = try values.decodeIfPresent([String].self, forKey: .removedMarketplaces) ?? []
         inactiveMarketplaces = try values.decodeIfPresent([String].self, forKey: .inactiveMarketplaces) ?? []
         priceDrift = try values.decodeIfPresent([PriceDrift].self, forKey: .priceDrift) ?? []
+        priceFloorHits = try values.decodeIfPresent([PriceFloorHit].self, forKey: .priceFloorHits) ?? []
         unitsSold = try values.decodeIfPresent(Int.self, forKey: .unitsSold) ?? 0
         quantity = try values.decodeIfPresent(Int.self, forKey: .quantity)
         soldAt = try values.decodeIfPresent(String.self, forKey: .soldAt)
@@ -1728,6 +1736,25 @@ struct PriceDrift: Codable, Hashable, Sendable {
     var price: Double
     /// ``override``: a price typed on that marketplace's form. ``live``: the live listing's known price.
     var source: String
+}
+
+/// A live marketplace where Auto-Relist has stepped the listing down to its configured price floor.
+struct PriceFloorHit: Codable, Hashable, Sendable {
+    var marketplace: String
+    /// The Auto-Relist rule's effective price floor for this marketplace.
+    var floor: Double
+    /// The live listing's current price at or below the floor.
+    var price: Double
+    /// Highest price observed before Auto-Relist stepped this cycle down.
+    var originalPrice: Double?
+    /// When Auto-Relist last confirmed the listing at or below the floor, in UTC.
+    var hitAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case marketplace, floor, price
+        case originalPrice = "original_price"
+        case hitAt = "hit_at"
+    }
 }
 
 struct ReadyToListInput: Codable, Hashable, Sendable {

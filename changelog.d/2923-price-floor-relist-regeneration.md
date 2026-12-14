@@ -1,0 +1,2 @@
+- Flag live listings that Auto-Relist has stepped down to their configured price floor, with an **At price floor** filter in the sidebar and inventory table plus row/editor indicators and a Relist review shortcut.
+- When regenerating a listing at its price floor (single or bulk), compute the restart price suggestion from the original listing price while respecting your configured floor so you can review the new price and relist to restart Auto-Relist.

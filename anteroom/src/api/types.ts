@@ -159,6 +159,12 @@ export interface PriceDropSellThrough {
   median_days: number | null;
 }
 
+export interface PriceFloorRestart {
+  floor: number;
+  base_price: number;
+  marketplaces: string[];
+}
+
 export interface PriceDropPreview {
   revision_id: string;
   current_price: number;
@@ -173,6 +179,7 @@ export interface PriceDropPreview {
   suggested_reason: string;
   percent_options: number[];
   prices_by_percent: Record<string, number>;
+  price_floor_restart?: PriceFloorRestart | null;
   comps: PriceDropComps;
   history: PriceDropHistoryEvent[];
 }

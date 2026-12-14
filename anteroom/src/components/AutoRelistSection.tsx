@@ -176,6 +176,9 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
     void queryClient.invalidateQueries({ queryKey: SCHEDULED_KEY });
     void queryClient.invalidateQueries({ queryKey: ["auto-relist-cadence"] });
     void queryClient.invalidateQueries({ queryKey: LOGS_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+    void queryClient.invalidateQueries({ queryKey: ["price-drop-preview"] });
   };
 
   const saveCadence = useMutation({

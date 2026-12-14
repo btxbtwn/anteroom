@@ -28,6 +28,7 @@ from anteroom.services.sold_comps import (
 )
 
 PRICE_DROP_SOURCE = "price_drop"
+PRICE_RESTART_SOURCE = "price_restart"
 DEFAULT_PERCENT = 10
 # The step once this listing has already been cut: smaller than the default.
 REPEAT_PERCENT = 5
@@ -92,7 +93,12 @@ def effective_percent(current: float, price: float) -> float:
     return round((1.0 - price / current) * 100.0, 1)
 
 
-def drop_options(current: float, percents: tuple[int, ...] = PERCENT_OPTIONS) -> list[dict[str, Any]]:
+def drop_options(
+    current: float,
+    percents: tuple[int, ...] = PERCENT_OPTIONS,
+    *,
+    floor: float | None = None,
+) -> list[dict[str, Any]]:
     """Distinct prices to offer, each labelled with the cut it really makes.
 
     Whole dollars cannot land on an exact percentage of a small price — 10% and
@@ -101,9 +107,10 @@ def drop_options(current: float, percents: tuple[int, ...] = PERCENT_OPTIONS) ->
     Offering the prices themselves, each with its own effective percent, keeps
     the chips honest and free of duplicates.
     """
+    min_price = max(1, int(math.ceil(floor))) if floor is not None and floor > 0 else 1
     options: dict[int, dict[str, Any]] = {}
     for percent in percents:
-        price = price_after_percent(current, percent)
+        price = max(min_price, price_after_percent(current, percent))
         if price >= current or price in options:
             continue
         options[price] = {
@@ -274,25 +281,51 @@ def build_preview(
     comps_text: str = "",
     sold_outcomes: list[Any] | None = None,
     age_days: int | None = None,
+    price_floor_restart: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     current = listing_price(listing)
     if current is None:
         raise ValueError("Listing has no price to drop")
 
     history = price_drop_history(revisions)
+    first_price = first_listed_price(revisions) or current
+    restart_info: dict[str, Any] | None = None
+    floor_min: int | None = None
+    pricing_base = current
+    if price_floor_restart and float(price_floor_restart.get("floor") or 0) > 0:
+        raw_floor = round(float(price_floor_restart["floor"]), 2)
+        floor_min = max(1, int(math.ceil(raw_floor)))
+        restart_base = max(
+            float(price_floor_restart.get("base_price") or 0),
+            first_price,
+            current,
+        )
+        pricing_base = restart_base
+        first_price = max(first_price, restart_base)
+        restart_info = {
+            "floor": raw_floor,
+            "base_price": round(restart_base, 2),
+            "marketplaces": list(price_floor_restart.get("marketplaces") or []),
+        }
+
+    def _respect_floor(amount: int) -> int:
+        return max(floor_min, amount) if floor_min is not None else amount
+
     suggested_percent, reason = suggest_percent(history)
     prices_by_percent = {
-        str(percent): price_after_percent(current, percent)
+        str(percent): _respect_floor(price_after_percent(pricing_base, percent))
         for percent in PERCENT_OPTIONS
     }
     # History may suggest 5%, which is not a chip — still include its target.
     if str(suggested_percent) not in prices_by_percent:
-        prices_by_percent[str(suggested_percent)] = price_after_percent(current, suggested_percent)
+        prices_by_percent[str(suggested_percent)] = _respect_floor(
+            price_after_percent(pricing_base, suggested_percent)
+        )
 
     comps_available = comps_search_available()
     market, comps_target, report = comps_formula_price(comps_text)
 
-    suggested_price = price_after_percent(current, suggested_percent)
+    suggested_price = _respect_floor(price_after_percent(pricing_base, suggested_percent))
     suggested_mode = "percent"
     # The seller's own closed sales outrank a round percentage: they know what
     # this category actually sells for and how long it takes.
@@ -307,33 +340,41 @@ def build_preview(
         )
         grounded = history_suggestion(
             cohort,
-            current_price=current,
-            first_price=first_listed_price(revisions) or current,
+            current_price=pricing_base,
+            first_price=pricing_base if restart_info else first_price,
             age_days=age_days,
         )
         if grounded:
-            suggested_price, reason = grounded
+            suggested_price = _respect_floor(grounded[0])
+            reason = grounded[1]
             suggested_mode = "sell_through"
     # Prefer comps only when they ask for a deeper cut than the suggestion in
     # hand — comparing against the percentage alone let a comps target *raise*
     # a lower price the seller's own sales had already argued for.
-    if comps_target is not None and comps_target < current and comps_target <= suggested_price:
-        suggested_price = comps_target
-        suggested_mode = "comps"
-        # The default-percent reason described a price comps just replaced, so
-        # only a history-derived reason is worth keeping in front of this one.
-        prefix = f"{reason} " if history else ""
-        ceiling = live_ceiling(report)
-        if ceiling is not None and comps_target == floor_dollars(ceiling):
-            comps_reason = (
-                f"Similar listings for sale ask a median of {format_price(ceiling)} — "
-                f"suggesting ${comps_target} to match them."
-            )
-        else:
-            comps_reason = (
-                f"Live comps target ${comps_target} (market × 1.35) — using that as the suggestion."
-            )
-        reason = f"{prefix}{comps_reason}"
+    if comps_target is not None and comps_target < pricing_base:
+        effective_comps = _respect_floor(comps_target)
+        if effective_comps <= suggested_price:
+            suggested_price = effective_comps
+            suggested_mode = "comps"
+            # The default-percent reason described a price comps just replaced, so
+            # only a history-derived reason is worth keeping in front of this one.
+            prefix = f"{reason} " if history and not restart_info else ""
+            ceiling = live_ceiling(report)
+            if restart_info is not None and floor_min is not None and comps_target < floor_min:
+                comps_reason = (
+                    f"Live comps target ${comps_target} is below your {format_price(restart_info['floor'])} "
+                    f"price floor — holding at ${floor_min}."
+                )
+            elif ceiling is not None and comps_target == floor_dollars(ceiling):
+                comps_reason = (
+                    f"Similar listings for sale ask a median of {format_price(ceiling)} — "
+                    f"suggesting ${comps_target} to match them."
+                )
+            else:
+                comps_reason = (
+                    f"Live comps target ${comps_target} (market × 1.35) — using that as the suggestion."
+                )
+            reason = f"{prefix}{comps_reason}"
     # The standard step is what is left when nothing else spoke: say which
     # source went quiet, since "standard" alone reads as an unexplained number.
     if suggested_mode == "percent" and not history:
@@ -343,8 +384,14 @@ def build_preview(
             else "Your sales do not ask for a cut yet"
         )
         reason = f"{why} — {reason[0].lower()}{reason[1:]}"
+    if restart_info is not None:
+        floor_label = format_price(restart_info["floor"])
+        if pricing_base > current:
+            base_label = format_price(pricing_base)
+            reason = f"At {floor_label} price floor — restarting from {base_label}. {reason}"
+        else:
+            reason = f"At {floor_label} price floor — keeping at least {floor_label}. {reason}"
 
-    first_price = first_listed_price(revisions) or current
     offered = tuple(dict.fromkeys((*PERCENT_OPTIONS, suggested_percent)))
     sell_through = (
         {
@@ -364,10 +411,10 @@ def build_preview(
     )
     return {
         "current_price": current,
-        "drop_options": drop_options(current, offered),
+        "drop_options": drop_options(pricing_base, offered, floor=floor_min),
         "sell_through": sell_through,
         "age_days": age_days,
-        "suggested_effective_percent": effective_percent(current, suggested_price),
+        "suggested_effective_percent": effective_percent(pricing_base, suggested_price),
         "first_price": first_price,
         "suggested_percent": suggested_percent,
         "suggested_price": suggested_price,
@@ -375,6 +422,7 @@ def build_preview(
         "suggested_reason": reason,
         "percent_options": list(PERCENT_OPTIONS),
         "prices_by_percent": prices_by_percent,
+        "price_floor_restart": restart_info,
         "comps": {
             "available": comps_available,
             "text": comps_text,

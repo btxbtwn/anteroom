@@ -83,6 +83,8 @@ export type FilterableListing = {
   inactive_marketplaces?: string[];
   /** Marketplace prices that differ from the seller's pricing rules. */
   price_drift?: { marketplace: string; expected?: number; price?: number; source?: string }[];
+  /** Live marketplaces where Auto-Relist reached the configured price floor. */
+  price_floor_hits?: { marketplace: string; floor: number; price: number; original_price?: number | null; hit_at?: string | null }[];
   /** Starred by the seller. */
   favorite?: boolean;
 };
@@ -111,6 +113,8 @@ export interface ListingFilters {
   inactive: boolean;
   /** Keep only listings whose marketplace prices drifted from the pricing rules. */
   priceDrift: boolean;
+  /** Keep only live listings that hit an Auto-Relist price floor. */
+  atPriceFloor: boolean;
   /** Keep only listings without a SKU. */
   missingSku: boolean;
   /** Keep only listings that went live at least this many days ago; 0 is off. */
@@ -131,6 +135,7 @@ export const DEFAULT_LISTING_FILTERS: ListingFilters = {
   missingSale: false,
   inactive: false,
   priceDrift: false,
+  atPriceFloor: false,
   missingSku: false,
   staleDays: 0,
   sort: "recent",
@@ -248,6 +253,7 @@ export function matchesFilters(
   if (filters.missingSale && !listing.missing_sale_data?.length) return false;
   if (filters.inactive && !listing.inactive_marketplaces?.length) return false;
   if (filters.priceDrift && !listing.price_drift?.length) return false;
+  if (filters.atPriceFloor && !listing.price_floor_hits?.length) return false;
   if (filters.missingSku && !missingSku(listing)) return false;
   if (!isStale(listing, filters.staleDays, now)) return false;
   return true;
@@ -411,6 +417,7 @@ export function activeFilterCount(filters: ListingFilters): number {
     (filters.missingSale ? 1 : 0) +
     (filters.inactive ? 1 : 0) +
     (filters.priceDrift ? 1 : 0) +
+    (filters.atPriceFloor ? 1 : 0) +
     (filters.missingSku ? 1 : 0) +
     (filters.staleDays ? 1 : 0)
   );
@@ -580,6 +587,11 @@ export function priceDriftCount(listings: FilterableListing[]): number {
   return listings.filter((listing) => Boolean(listing.price_drift?.length)).length;
 }
 
+/** Live listings that Auto-Relist stepped down to their configured price floor. */
+export function atPriceFloorCount(listings: FilterableListing[]): number {
+  return listings.filter((listing) => Boolean(listing.price_floor_hits?.length)).length;
+}
+
 /** Listings without a SKU. */
 export function missingSkuCount(listings: FilterableListing[]): number {
   return listings.filter(missingSku).length;
@@ -595,6 +607,7 @@ export type ActiveFilterChipKind =
   | "missingSale"
   | "inactive"
   | "priceDrift"
+  | "atPriceFloor"
   | "missingSku"
   | "staleDays"
   | "label"
@@ -692,6 +705,14 @@ export function activeFilterChips(filters: Partial<ListingFilters>): ActiveFilte
       kind: "priceDrift",
     });
   }
+  if (filters.atPriceFloor) {
+    chips.push({
+      key: "at-price-floor",
+      label: "At price floor",
+      removeLabel: "Remove At price floor filter",
+      kind: "atPriceFloor",
+    });
+  }
   if (filters.missingSku) {
     chips.push({
       key: "missing-sku",
@@ -764,6 +785,8 @@ export function removeActiveFilter<T extends Partial<ListingFilters>>(
       return { ...filters, inactive: false };
     case "priceDrift":
       return { ...filters, priceDrift: false };
+    case "atPriceFloor":
+      return { ...filters, atPriceFloor: false };
     case "missingSku":
       return { ...filters, missingSku: false };
     case "staleDays":
