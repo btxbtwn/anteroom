@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1506 — 2026-12-14
+
+- Added the read-only `export_inventory_csv` MCP tool so connected agents can export inventory CSVs with labels, SKUs, statuses, and listing/sold dates directly from Anteroom.
+
 ## 0.1.1505 — 2026-12-14
 
 - Rotating a photo now turns it right away in the photo tray and lightbox, coalesces rapid clicks into a single save, and defers background cleanup and thumbnail uploads so edits finish much faster.
