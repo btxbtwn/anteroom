@@ -748,7 +748,7 @@ READ_TOOLS = {
     "review_draft_photos",
     "search_inventory", "get_listing", "get_listing_photos", "get_sales_analytics", "get_offer_activity",
     "run_etsy_audit", "get_needs_attention", "get_import_matches", "get_action_status", "check_marketplace_status",
-    "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary",
+    "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary", "export_inventory_csv",
 }
 READ_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "read"}
 LISTING_WRITE_TOOLS = {
@@ -903,7 +903,7 @@ def test_mcp_token_created_with_chosen_permissions():
     bearer = {"Authorization": f"Bearer {created.json()['token']}"}
     assert _tool_names(client, bearer) == {
         "get_sales_analytics", "get_offer_activity", "run_etsy_audit",
-        "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary",
+        "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary", "export_inventory_csv",
         "get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot", "send_feedback",
     }
     listed = client.get("/api/settings/mcp-tokens").json()["tokens"][0]

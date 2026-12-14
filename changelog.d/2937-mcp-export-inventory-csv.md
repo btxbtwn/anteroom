@@ -1,0 +1,1 @@
+- Added the read-only `export_inventory_csv` MCP tool so connected agents can export inventory CSVs with labels, SKUs, statuses, and listing/sold dates directly from Anteroom.
