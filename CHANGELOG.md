@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1510 — 2026-12-14
+
+- Prepare Anteroom's hosted MCP server for Google Connected Apps review with concise, client-agnostic tool descriptions and optional `/.well-known/google-connected-apps` domain verification.
+
 ## 0.1.1509 — 2026-12-14
 
 - Stop logging a background task error when a seller cancels an in-flight hosted draft chat reply.
