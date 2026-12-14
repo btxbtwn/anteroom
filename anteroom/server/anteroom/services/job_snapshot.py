@@ -211,10 +211,12 @@ def ensure_listing_defaults(listing_snapshot: dict) -> None:
     # Sending an approved revision must use the package its Depop form shows.
     # Weight-based inference is for filling missing data, not replacing a saved
     # marketplace choice (including a blank that still needs the seller).
+    from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS
+
     depop = listing_snapshot.get("depop_specifics") or {}
     parcel_key = next((key for key in ("parcelSize", "parcel_size") if key in depop), None)
     parcel = copy.deepcopy(depop[parcel_key]) if parcel_key else None
-    if isinstance(parcel, str):
+    if isinstance(parcel, str) and parcel not in KNOWN_PARCEL_IDS:
         parcel = canonical_option(parcel, VALID_DEPOP_PARCEL) or parcel
 
     def _normalize(listing: dict) -> None:

@@ -490,8 +490,10 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
     if isinstance(depop, dict):
         depop = dict(depop)
         depop_changed = False
+        from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS
+
         raw = text_value(depop.get("parcelSize") or depop.get("parcel_size"))
-        canonical = canonical_option(raw, VALID_DEPOP_PARCEL) if raw else None
+        canonical = None if raw in KNOWN_PARCEL_IDS else (canonical_option(raw, VALID_DEPOP_PARCEL) if raw else None)
         if canonical and canonical != raw:
             depop["parcelSize"] = canonical
             if "parcel_size" in depop:
@@ -1029,8 +1031,10 @@ def validate_listing(
             if not allowed_match(occasion, VALID_DEPOP_OCCASION):
                 add_issue(result, "depop_specifics.occasion", f"Depop occasion '{occasion}' is not a current dropdown value")
                 break
+        from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS
+
         parcel = text_value(depop.get("parcelSize") or depop.get("parcel_size"))
-        if parcel and not allowed_match(parcel, VALID_DEPOP_PARCEL):
+        if parcel and parcel not in KNOWN_PARCEL_IDS and not allowed_match(parcel, VALID_DEPOP_PARCEL):
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is not a current dropdown value")
         elif not parcel:
             add_issue(result, "depop_specifics.parcelSize", "Depop parcel size is required")

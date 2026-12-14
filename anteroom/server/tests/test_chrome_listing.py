@@ -100,11 +100,56 @@ class ChromePreflightTest(unittest.TestCase):
             "direct_category_ids": {"depop": "menswear_tshirts"},
         }, Context())
         self.assertFalse(any("does not offer" in gap["message"] for gap in known))
+        from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS
+        from anteroom.services.depop_form import catalog as depop_catalog
+
+        self.assertLessEqual(set(depop_catalog()["us_parcel_ids"].values()), KNOWN_PARCEL_IDS)
+        for parcel_id in depop_catalog()["us_parcel_ids"].values():
+            native_id = depop_requirements({
+                "depop_specifics": {"parcelSize": parcel_id},
+                "direct_category_ids": {"depop": "menswear_tshirts"},
+            }, Context())
+            self.assertFalse(any("does not offer" in gap["message"] for gap in native_id), parcel_id)
+        regional = depop_requirements({
+            "depop_specifics": {"parcelSize": "evri_small"},
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "_native_forms": {"depop": {"fields": [{
+                "path": "depop_specifics.parcelSize",
+                "options": ["Small"],
+                "option_values": {"Small": "evri_small"},
+            }]}},
+        }, Context())
+        self.assertFalse(any("does not offer" in gap["message"] for gap in regional))
         mercari = mercari_requirements({
             "description": "Soft cotton",
             "direct_category_ids": {"mercari": "1885"},
         }, Context())
         self.assertTrue(any(gap["blocking"] and "subcategories" in gap["message"] for gap in mercari))
+
+    def test_validation_and_snapshot_preserve_depop_native_parcel_ids(self):
+        from anteroom.services.validation import normalize_listing_dropdowns, validate_listing
+
+        for parcel_id in ("under_4oz", "small", "under_12oz", "under_1lb", "medium", "large"):
+            listing = {
+                "title": "Cotton Tee",
+                "description": "Soft vintage cotton T-shirt.",
+                "price": 24,
+                "condition": "Pre-Owned - Good",
+                "depop_specifics": {
+                    "parcelSize": parcel_id,
+                    "style": ["Casual"],
+                    "occasion": ["Casual"],
+                    "source": ["Preloved"],
+                    "age": ["Modern"],
+                },
+            }
+            normalize_listing_dropdowns(listing)
+            self.assertEqual(listing["depop_specifics"]["parcelSize"], parcel_id)
+            result = validate_listing(listing, 1, require_photos=True)
+            self.assertFalse(
+                any(issue["field"] == "depop_specifics.parcelSize" for issue in result.errors + result.warnings),
+                parcel_id,
+            )
 
     def test_mercari_needs_its_shipping_answers_before_list_everywhere_tries(self):
         listing = {"description": "Light wash jeans", "direct_category_ids": {"mercari": "1931"}, "form": {"overrides": {}}}

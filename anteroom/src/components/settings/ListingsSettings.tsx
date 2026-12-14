@@ -221,6 +221,7 @@ function ShipsFromZipRow() {
       queryClient.setQueryData(["settings-ships-from-zip"], { zip: payload.zip });
       queryClient.invalidateQueries({ queryKey: ["settings-listing-defaults"] });
       queryClient.invalidateQueries({ queryKey: ["settings-ebay-inventory-location"] });
+      queryClient.invalidateQueries({ queryKey: ["native-preflight"] });
       setDraft(null);
     },
   });

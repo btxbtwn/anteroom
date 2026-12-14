@@ -344,9 +344,16 @@ def depop_requirements(snapshot: dict, context: Context) -> list[dict]:
     if not label:
         found.append(gap("depop_specifics.parcelSize", "Depop needs a parcel size."))
     else:
-        from anteroom.services.chrome_catalog import KNOWN_PARCELS, parcel_key
+        from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS, KNOWN_PARCELS, parcel_key
 
-        if parcel_key(label) not in KNOWN_PARCELS:
+        contract_fields = ((snapshot.get("_native_forms") or {}).get("depop") or {}).get("fields") or []
+        contract_row = next((row for row in contract_fields if row.get("path") == "depop_specifics.parcelSize"), None)
+        contract_allowed = (
+            {str(item) for item in contract_row.get("options") or []}
+            | {str(item) for item in (contract_row.get("option_values") or {}).values()}
+            if isinstance(contract_row, dict) else set()
+        )
+        if label not in KNOWN_PARCEL_IDS and label not in contract_allowed and parcel_key(label) not in KNOWN_PARCELS:
             found.append(gap("depop_specifics.parcelSize", f'Depop does not offer "{label}" as a parcel size.'))
     if not _category_id(snapshot, "depop"):
         found.append(gap("direct_category_ids.depop", "Depop needs a category from its own list."))

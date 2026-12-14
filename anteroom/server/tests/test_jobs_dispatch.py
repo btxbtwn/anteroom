@@ -299,6 +299,9 @@ class PrepareListingSnapshotRetryTest(unittest.TestCase):
 
         for field, value, expected in (("parcelSize", "Large", "Large"), ("parcel_size", "Large", "Large"),
                                        ("parcelSize", "", ""),
+                                       ("parcelSize", "under_12oz", "under_12oz"),
+                                       ("parcelSize", "small", "small"),
+                                       ("parcelSize", "medium", "medium"),
                                        ("parcelSize", "Small (S): Under 12 oz — $6.49", "Small")):
             with self.subTest(field=field, value=value):
                 listing = {"title": "Jeans", "size": "0", "department": "Women", "weight_oz": 2,
