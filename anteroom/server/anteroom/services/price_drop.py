@@ -250,6 +250,9 @@ def comps_formula_price(comps_text: str | None) -> tuple[float | None, int | Non
 
 def apply_price_to_listing(listing: dict, new_price: float) -> dict:
     """Copy listing with the new price. Poshmark original price stays 0."""
+    from anteroom.services.seller_overrides import price_for
+    from anteroom.services.vendoo_marketplace_fields import clear_stale_ebay_best_offer_thresholds
+
     updated = copy.deepcopy(listing)
     target = whole_dollars(new_price)
     updated["price"] = target
@@ -258,6 +261,8 @@ def apply_price_to_listing(listing: dict, new_price: float) -> dict:
         specifics = {}
         updated["poshmark_specifics"] = specifics
     specifics["originalPrice"] = 0
+    ebay_price = price_for(updated, "ebay")
+    clear_stale_ebay_best_offer_thresholds(updated, target if ebay_price is None else ebay_price)
     return updated
 
 

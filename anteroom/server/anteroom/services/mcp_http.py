@@ -116,6 +116,7 @@ def server_instructions(hosted: bool) -> str:
     return (_HOSTED_SCOPE if hosted else _DESKTOP_SCOPE) + _INSTRUCTIONS_BODY
 
 _SPECIFICS_KEYS = frozenset(f"{market}_specifics" for market in MARKETS)
+_MERGED_DICT_KEYS = _SPECIFICS_KEYS | {"direct_category_ids"}
 _ALLOWED_MCP_FIELDS = EDITABLE_ROOTS | {"color", "category"}
 
 # The permission area and level each tool needs (``services/mcp_tokens.py``).
@@ -1277,7 +1278,7 @@ def _tool_edit_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         unlock_paths |= locked_paths(previous_doc) - requested
 
     for key, value in updates.items():
-        if key in _SPECIFICS_KEYS and isinstance(value, dict) and isinstance(merged.get(key), dict):
+        if key in _MERGED_DICT_KEYS and isinstance(value, dict) and isinstance(merged.get(key), dict):
             combined = copy.deepcopy(merged[key])
             combined.update(value)
             merged[key] = combined

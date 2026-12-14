@@ -1624,12 +1624,16 @@ def _disable_mercari_smart_pricing_at_floor(updated: dict) -> None:
 
 
 def _snapshot_with_relist_price(data: dict, marketplace: str, price: float) -> dict:
+    from anteroom.services.vendoo_marketplace_fields import clear_stale_ebay_best_offer_thresholds
+
     updated = copy.deepcopy(data)
     path = CANONICAL_PRICE[marketplace]
     set_path(updated, path, round(price, 2))
     _write_locks(updated, locked_paths(updated) | {path})
     if marketplace == "mercari":
         _disable_mercari_smart_pricing_at_floor(updated)
+    if marketplace == "ebay":
+        clear_stale_ebay_best_offer_thresholds(updated, round(price, 2))
     return updated
 
 
@@ -1639,6 +1643,8 @@ def _general_with_relist_price(data: dict, marketplace: str, price: float, live_
     The other marketplaces the item is live on keep their price. The ones it is
     not listed on keep following General, so a later cross-list sends the new price.
     """
+    from anteroom.services.vendoo_marketplace_fields import clear_stale_ebay_best_offer_thresholds
+
     others = {market: price_for(data, market) for market in live_elsewhere if market in CANONICAL_PRICE}
     mercari_before = price_for(data, "mercari")
     updated = _snapshot_with_relist_price(data, marketplace, price)
@@ -1652,6 +1658,9 @@ def _general_with_relist_price(data: dict, marketplace: str, price: float, live_
         _write_locks(updated, locked_paths(updated) | held)
     if marketplace != "mercari" and "mercari" not in live_elsewhere and price_for(updated, "mercari") != mercari_before:
         _disable_mercari_smart_pricing_at_floor(updated)
+    ebay_price = price_for(updated, "ebay")
+    if ebay_price is not None:
+        clear_stale_ebay_best_offer_thresholds(updated, ebay_price)
     return updated
 
 

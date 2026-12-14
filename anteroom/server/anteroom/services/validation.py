@@ -689,6 +689,110 @@ def _is_women_apparel(payload: dict) -> bool:
     return True
 
 
+_WOMEN_WAIST_EQUIVALENTS: dict[int, tuple[tuple[int, int], frozenset[str]]] = {
+    23: ((0, 0), frozenset({"XXS", "XS"})),
+    24: ((0, 1), frozenset({"XXS", "XS"})),
+    25: ((0, 2), frozenset({"XS"})),
+    26: ((2, 4), frozenset({"XS", "S"})),
+    27: ((4, 6), frozenset({"S"})),
+    28: ((6, 8), frozenset({"S", "M"})),
+    29: ((6, 9), frozenset({"M"})),
+    30: ((8, 11), frozenset({"M", "L"})),
+    31: ((10, 13), frozenset({"L"})),
+    32: ((12, 14), frozenset({"L"})),
+    33: ((12, 15), frozenset({"L", "XL"})),
+    34: ((14, 16), frozenset({"L", "XL"})),
+}
+_MENS_NECK_LETTER_EQUIVALENTS: dict[float, frozenset[str]] = {
+    14.0: frozenset({"S"}),
+    14.5: frozenset({"S"}),
+    15.0: frozenset({"M"}),
+    15.5: frozenset({"M"}),
+    16.0: frozenset({"L"}),
+    16.5: frozenset({"L"}),
+    17.0: frozenset({"XL"}),
+    17.5: frozenset({"XL", "2XL"}),
+    18.0: frozenset({"2XL"}),
+    18.5: frozenset({"2XL", "3XL"}),
+}
+
+
+def _is_women_bottoms(payload: dict) -> bool:
+    """True when the listing is women's jeans, pants, shorts, or skirts."""
+    if not _is_women_apparel(payload):
+        return False
+    direct = as_mapping(payload.get("direct_category_ids")) or {}
+    haystack = " ".join(
+        text_value(v).casefold()
+        for v in (
+            payload.get("category_path"),
+            direct.get("ebay_path"),
+            direct.get("depop"),
+            direct.get("poshmark"),
+            direct.get("mercari"),
+        )
+        if v
+    )
+    return any(word in haystack for word in ("pant", "jean", "short", "trouser", "capri", "skirt", "legging", "bottom"))
+
+
+def _is_mens_shirt(payload: dict) -> bool:
+    """True when the listing is a men's shirt (not bottoms or shoes)."""
+    dept = text_value(payload.get("department")).casefold()
+    category = text_value(payload.get("category_path")).casefold()
+    ebay = as_mapping(payload.get("ebay_specifics")) or {}
+    ebay_dept = text_value(ebay.get("Department") or ebay.get("department")).casefold()
+    is_men = (
+        dept.startswith("men")
+        or ebay_dept.startswith("men")
+        or ("men" in category and "women" not in category)
+    )
+    if not is_men:
+        return False
+    direct = as_mapping(payload.get("direct_category_ids")) or {}
+    haystack = " ".join(
+        text_value(v).casefold()
+        for v in (category, direct.get("ebay_path"), direct.get("depop"))
+        if v
+    )
+    if any(word in haystack for word in ("pant", "jean", "short", "shoe", "sneaker", "boot")):
+        return False
+    return "shirt" in haystack or "top" in haystack
+
+
+def _women_bottoms_sizes_compatible(spec_a: SizeSpec, spec_b: SizeSpec) -> bool:
+    """True when one side is a women's waist-inch size (23-34) and the other is its US numeric/letter equivalent."""
+    for waist_spec, other_spec in ((spec_a, spec_b), (spec_b, spec_a)):
+        if waist_spec.letters or len(waist_spec.numbers) != 1:
+            continue
+        lo, hi = waist_spec.numbers[0]
+        if lo != hi or not lo.is_integer():
+            continue
+        equiv = _WOMEN_WAIST_EQUIVALENTS.get(int(lo))
+        if equiv is None:
+            continue
+        num_range, letters = equiv
+        if other_spec.letters and (other_spec.letters & letters):
+            return True
+        if other_spec.numbers and any(a <= num_range[1] and num_range[0] <= b for a, b in other_spec.numbers):
+            return True
+    return False
+
+
+def _mens_neck_letter_compatible(spec_a: SizeSpec, spec_b: SizeSpec) -> bool:
+    """True when one side is a men's dress-shirt neck size (14-18.5) and the other is its letter equivalent."""
+    for neck_spec, other_spec in ((spec_a, spec_b), (spec_b, spec_a)):
+        if neck_spec.letters or len(neck_spec.numbers) != 1 or not other_spec.letters:
+            continue
+        lo, hi = neck_spec.numbers[0]
+        if lo != hi:
+            continue
+        letters = _MENS_NECK_LETTER_EQUIVALENTS.get(lo)
+        if letters and (other_spec.letters & letters):
+            return True
+    return False
+
+
 def _eu_women_sizes_compatible(raw_a: str, spec_a: SizeSpec, raw_b: str, spec_b: SizeSpec) -> bool:
     """True when one side is an EU women's numeric size (32-48) and the other is its US equivalent."""
     from anteroom.models.sizes import eu_women_size_equivalents
@@ -781,6 +885,8 @@ def _check_cross_marketplace_sizes(
 
     kids_depop = depop_is_kids(payload)
     women_apparel = _is_women_apparel(payload)
+    women_bottoms = _is_women_bottoms(payload)
+    mens_shirt = _is_mens_shirt(payload)
     conflict = False
     for i in range(len(entries)):
         label_i, raw_i, spec_i = entries[i]
@@ -796,6 +902,10 @@ def _check_cross_marketplace_sizes(
             if sizes_compatible(spec_i, spec_j):
                 continue
             if women_apparel and _eu_women_sizes_compatible(raw_i, spec_i, raw_j, spec_j):
+                continue
+            if women_bottoms and _women_bottoms_sizes_compatible(spec_i, spec_j):
+                continue
+            if mens_shirt and _mens_neck_letter_compatible(spec_i, spec_j):
                 continue
             if general_spec is not None and i > 0 and size_subsumes_both(general_spec, spec_i, spec_j):
                 continue
@@ -1074,7 +1184,8 @@ def validate_listing(
                 add_issue(result, "depop_specifics.sizeGrouping", "Regular items must not use a Depop size grouping")
         elif size_type.lower() in {"petite", "plus", "plus size", "tall", "maternity"}:
             add_issue(result, "depop_specifics.sizeGrouping", "Depop size grouping is required for non-regular sizing")
-        materials = as_list(depop.get("material"))
+        depop_attrs = as_mapping(depop.get("attributes")) or {}
+        materials = as_list(depop.get("material")) or as_list(depop_attrs.get("material"))
         for material in materials:
             if material not in VALID_DEPOP_MATERIAL:
                 add_issue(result, "depop_specifics.material", f"Depop material '{material}' is not a current dropdown value")
@@ -1083,7 +1194,7 @@ def validate_listing(
             add_issue(
                 result,
                 "depop_specifics.material",
-                "Depop material evidence is missing. Keep material blank and state the gap in the description.",
+                "Depop material evidence is missing. Leave material blank until confirmed from a tag.",
                 warning=True,
             )
 
