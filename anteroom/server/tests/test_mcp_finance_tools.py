@@ -26,7 +26,9 @@ from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import mcp_finance_tools, mcp_http, sales_ledger
 
-FINANCE_TOOLS = {"search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary"}
+FINANCE_READ_TOOLS = {"search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary"}
+FINANCE_WRITE_TOOLS = {"create_expense", "update_expense", "delete_expense"}
+FINANCE_TOOLS = FINANCE_READ_TOOLS | FINANCE_WRITE_TOOLS
 TODAY = datetime.now(UTC).date()
 NOW = datetime.now(UTC).replace(tzinfo=None)
 
@@ -102,14 +104,21 @@ def _sale(db: Session, conv_id: str | None, marketplace: str, order_id: str, *, 
     return sale
 
 
-def test_finance_tools_are_read_only_analytics_tools_with_titles_and_guidance():
+def test_finance_tools_are_analytics_tools_with_titles_and_guidance():
     definitions = {tool["name"]: tool for tool in mcp_http.tool_definitions()}
     assert FINANCE_TOOLS <= set(definitions)
-    for name in FINANCE_TOOLS:
+    for name in FINANCE_READ_TOOLS:
         assert mcp_http.TOOL_PERMISSIONS[name] == ("analytics", "read")
         tool = definitions[name]
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False
+        assert tool["annotations"]["title"] == tool["title"]
+        assert tool["inputSchema"]["additionalProperties"] is False
+    for name in FINANCE_WRITE_TOOLS:
+        assert mcp_http.TOOL_PERMISSIONS[name] == ("analytics", "write")
+        tool = definitions[name]
+        assert tool["annotations"]["readOnlyHint"] is False
+        assert tool["annotations"]["destructiveHint"] is (name == "delete_expense")
         assert tool["annotations"]["title"] == tool["title"]
         assert tool["inputSchema"]["additionalProperties"] is False
     # Each description points the agent at the right tool for neighbouring questions.
@@ -119,11 +128,24 @@ def test_finance_tools_are_read_only_analytics_tools_with_titles_and_guidance():
     assert set(mcp_finance_tools.HANDLERS) == set(mcp_finance_tools.PERMISSIONS) == FINANCE_TOOLS
 
 
-def test_finance_tools_need_analytics_read():
+def test_finance_tools_enforce_analytics_read_and_write_permissions():
     client = TestClient(app)
     reader = client.post("/api/settings/mcp-tokens", json={"name": "Reader"}).json()
     bearer = {"Authorization": f"Bearer {reader['token']}"}
-    assert FINANCE_TOOLS <= _tool_names(client, bearer)
+    assert FINANCE_READ_TOOLS <= _tool_names(client, bearer)
+    assert not FINANCE_WRITE_TOOLS & _tool_names(client, bearer)
+    for name in FINANCE_WRITE_TOOLS:
+        refused, is_error = _call(client, name, {}, extra_headers=bearer)
+        assert is_error
+        assert f"not allowed to use {name}" in refused["error"]
+        assert "Analytics to Read and write" in refused["error"]
+
+    writer = client.post(
+        "/api/settings/mcp-tokens",
+        json={"name": "Bookkeeper", "permissions": {"analytics": "write"}},
+    ).json()
+    writer_bearer = {"Authorization": f"Bearer {writer['token']}"}
+    assert FINANCE_TOOLS <= _tool_names(client, writer_bearer)
 
     blind = client.post("/api/settings/mcp-tokens", json={"name": "No analytics", "permissions": {"analytics": "none"}}).json()
     blind_bearer = {"Authorization": f"Bearer {blind['token']}"}
@@ -324,3 +346,213 @@ def test_hosted_finance_tools_read_only_the_tokens_seller(cloud, signing_keys): 
     assert lines["Gross Sales"] == 4000 and lines["Operating Expenses"] == 500
     summary, err = _call(client, "get_inventory_summary", {}, extra_headers=bearer)
     assert not err and summary["items_by_status"]["sold"] == 1
+
+
+def test_create_update_and_delete_expense_round_trip():
+    client = TestClient(app)
+
+    created, err = _call(client, "create_expense", {
+        "date": TODAY.isoformat(),
+        "amount": 91.44,
+        "category": "inventory_purchases",
+        "vendor": "Red White and Blue",
+        "description": "Thrift haul",
+        "notes": "Receipt #101",
+        "label": "InPersonThrifting",
+    })
+    assert not err, created
+    assert created["ok"] is True
+    exp = created["expense"]
+    assert exp["amount_cents"] == 9144
+    assert exp["amount"] == "91.44"
+    assert exp["currency"] == "USD"
+    assert exp["category"] == "inventory_purchases"
+    assert exp["accounting_type"] == "inventory_purchase"
+    assert exp["vendor"] == "Red White and Blue"
+    assert exp["label"] == "InPersonThrifting"
+    assert exp["revision"] == 1
+
+    # search_expenses returns revision and matches by label.
+    found, err = _call(client, "search_expenses", {"label": "inpersonthrifting"})
+    assert not err and found["total"] == 1
+    assert found["expenses"][0]["id"] == exp["id"]
+    assert found["expenses"][0]["revision"] == 1
+
+    # Partial update bumps revision and preserves unspecified fields.
+    updated, err = _call(client, "update_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 1,
+        "amount": 95.0,
+        "notes": "Updated receipt",
+    })
+    assert not err, updated
+    assert updated["expense"]["amount_cents"] == 9500
+    assert updated["expense"]["amount"] == "95.00"
+    assert updated["expense"]["vendor"] == "Red White and Blue"
+    assert updated["expense"]["label"] == "InPersonThrifting"
+    assert updated["expense"]["notes"] == "Updated receipt"
+    assert updated["expense"]["revision"] == 2
+
+    # Stale revision is rejected.
+    stale, err = _call(client, "update_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 1,
+        "vendor": "Stale",
+    })
+    assert err and "changed elsewhere" in stale["error"]
+
+    # clear_label removes the linked inventory label.
+    unlinked, err = _call(client, "update_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 2,
+        "clear_label": True,
+    })
+    assert not err, unlinked
+    assert unlinked["expense"]["label"] is None
+    assert unlinked["expense"]["revision"] == 3
+
+    # delete_expense requires confirm=true and matching revision.
+    no_confirm, err = _call(client, "delete_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 3,
+        "confirm": False,
+    })
+    assert err and "confirm=true" in no_confirm["error"]
+
+    stale_del, err = _call(client, "delete_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 2,
+        "confirm": True,
+    })
+    assert err and "changed elsewhere" in stale_del["error"]
+
+    deleted, err = _call(client, "delete_expense", {
+        "expense_id": exp["id"],
+        "expected_revision": 3,
+        "confirm": True,
+    })
+    assert not err, deleted
+    assert deleted["ok"] is True
+    assert deleted["deleted_id"] == exp["id"]
+
+    after, err = _call(client, "search_expenses", {})
+    assert not err and after["total"] == 0
+
+
+def test_create_and_update_expense_validation_and_mileage():
+    client = TestClient(app)
+
+    # Mileage expense computes amount_cents from distance * mileage_rate_cents when amount is omitted.
+    trip, err = _call(client, "create_expense", {
+        "date": TODAY.isoformat(),
+        "category": "mileage",
+        "distance": 12.5,
+        "distance_unit": "mi",
+        "mileage_rate_cents": 76,
+        "origin_destination": "Home to Salvation Army",
+    })
+    assert not err, trip
+    assert trip["expense"]["amount_cents"] == 950
+    assert trip["expense"]["amount"] == "9.50"
+    assert trip["expense"]["accounting_type"] == "operating_expense"
+    assert trip["expense"]["origin_destination"] == "Home to Salvation Army"
+
+    # Switching a mileage expense to another category clears trip fields cleanly.
+    converted, err = _call(client, "update_expense", {
+        "expense_id": trip["expense"]["id"],
+        "expected_revision": trip["expense"]["revision"],
+        "category": "sourcing_transportation",
+        "amount": 15.00,
+    })
+    assert not err, converted
+    assert converted["expense"]["category"] == "sourcing_transportation"
+    assert converted["expense"]["distance"] is None
+    assert converted["expense"]["amount_cents"] == 1500
+
+    # Negative amount (refund/credit) is allowed for non-mileage expenses.
+    refund, err = _call(client, "create_expense", {
+        "date": TODAY.isoformat(),
+        "amount": -12.5,
+        "category": "shipping_supplies",
+        "vendor": "Uline",
+        "currency": "cad",
+    })
+    assert not err, refund
+    assert refund["expense"]["amount_cents"] == -1250
+    assert refund["expense"]["currency"] == "CAD"
+
+    # Validation errors surface cleanly as MCP tool errors.
+    for bad_args, expected_fragment in (
+        ({"category": "other", "amount": 10}, "date is required"),
+        ({"date": TODAY.isoformat(), "category": "other"}, "amount is required"),
+        ({"date": TODAY.isoformat(), "category": "other", "amount": 0}, "non-zero"),
+        ({"date": TODAY.isoformat(), "category": "other", "amount": True}, "finite number"),
+        ({"date": TODAY.isoformat(), "category": "shipping_supplies", "amount": 10, "label": "InPersonThrifting"}, "inventory purchase"),
+        ({"date": TODAY.isoformat(), "category": "inventory_purchases", "amount": 10, "label": "bad,label"}, "comma"),
+        ({"date": TODAY.isoformat(), "category": "other", "amount": 10, "currency": "US"}, "currency"),
+    ):
+        resp, err = _call(client, "create_expense", bad_args)
+        assert err, (bad_args, resp)
+        assert expected_fragment in resp["error"].lower(), (bad_args, resp)
+
+
+def test_hosted_expense_write_tools_enforce_seller_isolation(cloud, signing_keys):  # noqa: F811
+    client, _ = cloud
+    alice = headers(signing_keys, USER_ID)
+    bob = headers(signing_keys, BOB)
+
+    alice_writer = client.post(
+        "/api/settings/mcp-tokens",
+        headers=alice,
+        json={"name": "Alice bookkeeper", "permissions": {"analytics": "write"}},
+    ).json()
+    bob_writer = client.post(
+        "/api/settings/mcp-tokens",
+        headers=bob,
+        json={"name": "Bob bookkeeper", "permissions": {"analytics": "write"}},
+    ).json()
+    alice_bearer = {"Authorization": f"Bearer {alice_writer['token']}"}
+    bob_bearer = {"Authorization": f"Bearer {bob_writer['token']}"}
+
+    created, err = _call(client, "create_expense", {
+        "date": TODAY.isoformat(),
+        "amount": 36.0,
+        "category": "inventory_purchases",
+        "vendor": "Salvation Army",
+        "label": "InPersonThrifting",
+    }, extra_headers=alice_bearer)
+    assert not err, created
+    alice_id = created["expense"]["id"]
+
+    # Bob cannot see, update, or delete Alice's expense.
+    bob_list, err = _call(client, "search_expenses", {}, extra_headers=bob_bearer)
+    assert not err and bob_list["total"] == 0
+
+    bob_upd, err = _call(client, "update_expense", {
+        "expense_id": alice_id,
+        "expected_revision": 1,
+        "vendor": "Stolen",
+    }, extra_headers=bob_bearer)
+    assert err and "not found" in bob_upd["error"].lower()
+
+    bob_del, err = _call(client, "delete_expense", {
+        "expense_id": alice_id,
+        "expected_revision": 1,
+        "confirm": True,
+    }, extra_headers=bob_bearer)
+    assert err and "not found" in bob_del["error"].lower()
+
+    # Alice can update and delete her own expense.
+    alice_upd, err = _call(client, "update_expense", {
+        "expense_id": alice_id,
+        "expected_revision": 1,
+        "amount": 44.0,
+    }, extra_headers=alice_bearer)
+    assert not err and alice_upd["expense"]["amount_cents"] == 4400
+
+    alice_del, err = _call(client, "delete_expense", {
+        "expense_id": alice_id,
+        "expected_revision": 2,
+        "confirm": True,
+    }, extra_headers=alice_bearer)
+    assert not err and alice_del["deleted_id"] == alice_id
