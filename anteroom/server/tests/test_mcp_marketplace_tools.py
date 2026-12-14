@@ -454,7 +454,7 @@ def test_a_publish_an_agent_scheduled_names_it_on_the_jobs_that_publish_it(monke
     async def turn(_name):
         yield
 
-    async def free(_name):
+    async def free(_name, *, deadline=None):
         return True
 
     started = Recorder({"state": "published"})

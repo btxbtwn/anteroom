@@ -1,0 +1,1 @@
+- Scheduled publishes now wait for a concurrent background action on the same marketplace to finish before starting instead of failing immediately with "Another action is running".
