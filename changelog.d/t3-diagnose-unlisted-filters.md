@@ -1,3 +1,0 @@
-- Imported eBay item specifics with category-ID prefixes (such as Dress Length and Skirt Length) are read properly instead of being dropped when listing or auto-relisting.
-- eBay Auto-Relist now verifies required item specifics and SKU ownership before ending a live listing, keeping the original listing up if a field is missing or another eBay item already uses that SKU.
-- Invalid Depop measurements and unsupported Depop category sizes are refused before scheduling, opening a Depop job, or ending a listing in Auto-Relist.
