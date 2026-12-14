@@ -54,7 +54,7 @@ class FieldFillRulesTest(unittest.TestCase):
         rules = field_fill_rules(None, query)
         self.assertTrue(rules.startswith(core_listing_rules()))
         self.assertIn("Petite Size Normalization", rules)
-        self.assertIn("Men's Bottoms Sizing", rules)
+        self.assertIn("Bottoms Sizing", rules)
         self.assertNotIn("TITLE Formula", rules)
         self.assertNotIn(etsy_when_made_rules(), rules)
         retrieved = rules.partition("--- Additional listing rules ---")[2].strip()

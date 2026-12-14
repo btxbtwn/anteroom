@@ -452,12 +452,11 @@ DEPOP_SIZE_GAPS = {
     "Shirts > T-Shirts": _NOT_ON_DEPOP,
     "Shirts > Casual Button-Down Shirts": [*_NOT_ON_DEPOP, "14.5", "15.5", "16 34/35"],
     "Men's Clothing > Coats, Jackets & Vests": _NOT_ON_DEPOP,
-    "Men's Clothing > Jeans": [*_NOT_ON_DEPOP, "62", "32x30", "W32 L30", "34x32"],
-    "Men's Clothing > Shorts": [*_NOT_ON_DEPOP, "62"],
+    "Men's Clothing > Jeans": _NOT_ON_DEPOP,
+    "Men's Clothing > Shorts": _NOT_ON_DEPOP,
     "Men's Clothing > Suits & Suit Separates": [*SIZE_GROUPS["general_tailored"], "38R", "40", "40R", "42L"],
     "Women's Clothing > Tops": _NOT_ON_DEPOP,
     "Women's Clothing > Dresses": _NOT_ON_DEPOP,
-    "Women's Clothing > Jeans": ["00"],
     "Girls' Clothing (Sizes 4 & Up) > Dresses": ["6X"],
     "Men's Shoes > Athletic Shoes": ["5.5"],
 }
@@ -503,10 +502,10 @@ def test_size_regressions(monkeypatch):
     assert _depop_size(_listing(jeans, "depop", "36"))[0] == '36"'
     # #624: a women's 28 stays 28 where Depop offers both 28 and 28".
     assert _depop_size(_listing(womens_jeans, "depop", "28"))[0] == "28"
-    # #622: a bare number is a size label, never read as an option id.
-    for size in ("3", "15", "17"):
+    # A bare Juniors number stays exact where available or takes the nearest size.
+    for size, closest in (("3", "4"), ("15", "16"), ("17", "18")):
         landed = _depop_size(_listing(womens_jeans, "depop", size))[0]
-        assert landed in {size, f"free text {size}"}
+        assert landed in {size, closest}
     # #689: a tag's "Large (12/14)" is the general L.
     assert _poshmark_size(_listing(by_name["Women's Clothing > Tops"], "poshmark", "Large (12/14)"))[0] == "L"
     # #623: a bare waist is the waist size.

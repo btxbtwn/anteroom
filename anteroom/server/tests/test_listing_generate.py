@@ -1142,13 +1142,13 @@ class PersistListingTest(unittest.TestCase):
         self.assertEqual(dirty["size"], "M")
         self.assertEqual(dirty["ebay_specifics"]["size"], "M")
 
-    def test_mens_bottoms_size_is_the_waist_alone(self):
+    def test_mens_bottoms_keep_the_tag_with_a_separate_ebay_inseam(self):
         from anteroom.services.listing_generate import (
-            normalize_mens_bottoms_size,
+            align_size_fields,
             sync_title_size,
         )
 
-        # A repeated waist is an invented inseam. The dropdown value is 34.
+        # The tag explicitly supplies both measurements.
         duplicated = {
             "title": "Levi's 34x34 Y2K 501 Straight Jeans Blue Denim",
             "brand": "Levi's",
@@ -1157,12 +1157,11 @@ class PersistListingTest(unittest.TestCase):
             "description": "Y2K straight jeans.",
             "ebay_specifics": {"type": "Jeans", "size": "34x34"},
         }
-        self.assertTrue(normalize_mens_bottoms_size(duplicated))
-        self.assertEqual(duplicated["size"], "34")
+        self.assertTrue(align_size_fields(duplicated))
+        self.assertEqual(duplicated["size"], "34x34")
         self.assertEqual(duplicated["ebay_specifics"]["size"], "34")
-        self.assertNotIn("inseam", duplicated["ebay_specifics"])
-        self.assertTrue(sync_title_size(duplicated))
-        self.assertEqual(duplicated["title"], "Levi's 34 Y2K 501 Straight Jeans Blue Denim")
+        self.assertEqual(duplicated["ebay_specifics"]["inseam"], "34")
+        self.assertFalse(sync_title_size(duplicated))
 
         # A real inseam stays on the eBay field. Size stays the waist.
         measured = {
@@ -1173,7 +1172,7 @@ class PersistListingTest(unittest.TestCase):
             "description": "Y2K straight jeans.\n\nFlaws: none noted.\n\nMeasurements: Waist: 15\"; Inseam: 32\"",
             "ebay_specifics": {"type": "Jeans", "size": "30"},
         }
-        self.assertTrue(normalize_mens_bottoms_size(measured))
+        self.assertTrue(align_size_fields(measured))
         self.assertEqual(measured["size"], "30")
         self.assertEqual(measured["ebay_specifics"]["size"], "30")
         self.assertEqual(measured["ebay_specifics"]["inseam"], "32")
@@ -1187,11 +1186,10 @@ class PersistListingTest(unittest.TestCase):
             "description": "Workwear pants.",
             "ebay_specifics": {"type": "Pants", "size": "34x30"},
         }
-        self.assertTrue(normalize_mens_bottoms_size(from_title))
-        self.assertEqual(from_title["size"], "34")
+        self.assertTrue(align_size_fields(from_title))
+        self.assertEqual(from_title["size"], "34x30")
         self.assertEqual(from_title["ebay_specifics"]["inseam"], "30")
-        self.assertTrue(sync_title_size(from_title))
-        self.assertEqual(from_title["title"], "Dickies 34 Workwear Carpenter Pants Tan Relaxed")
+        self.assertFalse(sync_title_size(from_title))
 
         spaced = {
             "title": "Wrangler 32 x 34 Vintage Cowboy Jeans Blue Straight",
@@ -1200,8 +1198,8 @@ class PersistListingTest(unittest.TestCase):
             "department": "Men",
             "ebay_specifics": {"type": "Jeans", "inseam": "34"},
         }
-        self.assertTrue(normalize_mens_bottoms_size(spaced))
-        self.assertEqual(spaced["size"], "32")
+        self.assertTrue(align_size_fields(spaced))
+        self.assertEqual(spaced["size"], "32 x 34")
         self.assertEqual(spaced["ebay_specifics"]["inseam"], "34")
 
     def test_missing_condition_becomes_vendoo_general_value(self):

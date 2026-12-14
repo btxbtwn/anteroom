@@ -29,7 +29,7 @@ def test_mens_bottoms_normalizes_with_capitalized_ebay_department_and_full_categ
         "ebay_specifics": {"Department": "Men", "Type": "Jeans"},
     }
     assert listing_generate.normalize_mens_bottoms_size(listing) is True
-    assert listing["size"] == "31"
+    assert listing["size"] == "31 x 30"
     assert listing["ebay_specifics"]["inseam"] == "30"
 
 
@@ -227,7 +227,7 @@ def test_persist_generated_mens_jeans_populates_all_marketplace_sizes_and_depop_
             parsed=generated, analysis=analysis,
         )
         assert saved is not None
-        assert saved["size"] == "31"
+        assert saved["size"] == "31 x 30"
         assert saved["ebay_specifics"]["Size"] == "31"
         assert saved["mercari_specifics"]["nativeSizeId"] == "22"
         assert saved["depop_specifics"]["size"] == '31"'

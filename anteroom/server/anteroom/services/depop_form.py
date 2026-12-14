@@ -253,7 +253,13 @@ def form(listing: dict) -> dict:
                          category_specific=True, width="quarter")
             # The general size follows until this form sets its own, as brand and
             # description do, and it is the page's own spelling of that size.
-            row["value"] = size_label(category_id, text("size"))
+            from anteroom.services.bottoms_sizes import closest_bottoms_size
+            from anteroom.services.seller_overrides import field_locked
+
+            written = size_label(category_id, text("size"))
+            if "size" not in specifics or (written not in captured["options"] and not field_locked(listing, "depop", "size")):
+                written = closest_bottoms_size(listing, captured["options"]) or written
+            row["value"] = written
             rows.append(row)
         elif key == "quantity":
             inputs = measurement_inputs(specifics)

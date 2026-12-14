@@ -724,6 +724,8 @@ def _check_cross_marketplace_sizes(
             return
 
     entries: list[tuple[str, str, SizeSpec]] = []
+    from anteroom.services.bottoms_sizes import mapped_bottoms_size
+
     general_raw = text_value(payload.get("size") or payload.get("size_us"))
     general_spec = parse_size(general_raw)
     if general_spec is not None:
@@ -767,6 +769,11 @@ def _check_cross_marketplace_sizes(
         spec = parse_size(poshmark_us if market == "poshmark" else display)
         if spec is None:
             continue
+        if general_spec is not None and not sizes_compatible(general_spec, spec):
+            expected = mapped_bottoms_size(payload, market)
+            if expected and display.casefold() == expected.casefold():
+                # The marketplace offered a neighboring size for this exact tag.
+                spec = general_spec
         entries.append((label, display, spec))
 
     if len(entries) < 2:

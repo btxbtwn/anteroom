@@ -80,7 +80,7 @@ def _property_key(details: dict, name: str) -> str:
 
 def property_rows(snapshot: dict, properties: list[dict], captured: dict) -> list[dict]:
     """One row per Etsy property of this category, showing the value List would assign."""
-    from anteroom.services.etsy_listings import _answers, _key, _match
+    from anteroom.services.etsy_listings import _answers, _match, _property_answers
     from anteroom.services.native_editor import field
 
     details = snapshot.get("etsy_specifics")
@@ -92,7 +92,7 @@ def property_rows(snapshot: dict, properties: list[dict], captured: dict) -> lis
         name = prop["name"]
         if not name or "." in name:
             continue
-        values = answers.get(_key(name)) or answers.get(_key(prop.get("alias") or "")) or []
+        values = _property_answers(snapshot, prop, answers)
         choices = prop.get("values") or []
         shown: list[str] = []
         for value in values:

@@ -411,9 +411,9 @@ def core_listing_rules() -> str:
 
 @lru_cache(maxsize=1)
 def size_rules() -> str:
-    """Men's bottoms, petite and measurement-derived size rules, read from the canonical skill."""
+    """Bottoms, petite and measurement-derived size rules, read from the canonical skill."""
     text = (skills_dir() / "list-this" / "SKILL.md").read_text(encoding="utf-8")
-    start = text.index("**Men's Bottoms Sizing:**")
+    start = text.index("**Bottoms Sizing:**")
     end = text.index("**Valid Depop Values", start)
     return text[start:end].strip()
 

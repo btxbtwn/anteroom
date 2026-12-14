@@ -841,72 +841,6 @@ def sanitize_listing_sizes(listing: dict) -> bool:
     return changed
 
 
-# Vendoo size dropdowns are the waist (`34`). `34x34` does not match, so the field stays blank.
-_BOTTOMS_RE = re.compile(
-    r"(?i)\b(jeans|pants|trousers|chinos|slacks|shorts|joggers|sweatpants|cargos|corduroys)\b"
-)
-_WAIST_ONLY_RE = re.compile(r"^(\d{2})\s*(?:w|in|inch|inches|\"|”)?$", re.I)
-_WAIST_INSEAM_RE = re.compile(r"(?i)(?<![\dx])(\d{2})\s*[x\u00d7/]\s*(\d{2})(?![\dx])")
-_INSEAM_LABEL_RE = re.compile(r"(?i)\binseam\b\s*[:=]?\s*(\d{1,2})(?:\.5)?")
-
-
-def _is_mens_bottoms(listing: dict) -> bool:
-    ebay = listing.get("ebay_specifics")
-    ebay = ebay if isinstance(ebay, dict) else {}
-    # "women" also contains "men", so check word-level department and category segments.
-    ebay_dept = next(
-        (value for key, value in ebay.items() if str(key).casefold() == "department" and str(value or "").strip()),
-        "",
-    )
-    department = str(listing.get("department") or ebay_dept or "").strip().lower()
-    if department.startswith("women"):
-        return False
-    category = str(listing.get("category_path") or "").strip().lower()
-    segments = [part.strip() for part in category.split(">") if part.strip()]
-    is_men_dept = department.startswith("men")
-    is_men_cat = any(seg.startswith("men") for seg in segments) and not any(seg.startswith("women") for seg in segments)
-    if not is_men_dept and not is_men_cat:
-        return False
-    ebay_type = next(
-        (value for key, value in ebay.items() if str(key).casefold() == "type" and str(value or "").strip()),
-        "",
-    )
-    haystack = " ".join(
-        str(value or "")
-        for value in (
-            listing.get("category_path"),
-            listing.get("title"),
-            ebay_type,
-        )
-    )
-    return bool(_BOTTOMS_RE.search(haystack))
-
-
-def _bottoms_inseam(listing: dict, waist: str) -> str:
-    """Inseam for a waist-only men's size, from the title, eBay specifics, or measurements."""
-    title_match = _WAIST_INSEAM_RE.search(str(listing.get("title") or ""))
-    if title_match and title_match.group(1) == waist:
-        return title_match.group(2)
-    ebay = listing.get("ebay_specifics")
-    if isinstance(ebay, dict):
-        inseam = re.match(r"^\s*(\d{1,2})", str(ebay.get("inseam") or ""))
-        if inseam:
-            return inseam.group(1)
-    label = _INSEAM_LABEL_RE.search(str(listing.get("description") or ""))
-    if label:
-        return label.group(1)
-    return ""
-
-
-def _collapse_waist_inseam(raw: str) -> tuple[str, str]:
-    """Return `(waist, inseam)` when `raw` is waist x inseam. Inseam is blank when it copies the waist."""
-    paired = _WAIST_INSEAM_RE.fullmatch(raw)
-    if not paired:
-        return "", ""
-    waist, inseam = paired.group(1), paired.group(2)
-    return waist, inseam if inseam != waist else ""
-
-
 def _store_bottoms_inseam(listing: dict, inseam: str) -> bool:
     if not inseam:
         return False
@@ -920,76 +854,17 @@ def _store_bottoms_inseam(listing: dict, inseam: str) -> bool:
 
 
 def normalize_mens_bottoms_size(listing: dict) -> bool:
-    """Men's bottoms size is the waist. `34x34` and `34x32` both become `34`.
+    """Preserve the tag and carry its inseam before replacing General with a seller override."""
+    from anteroom.services.bottoms_sizes import mens_bottoms_inseam
 
-    A distinct inseam is kept on the eBay Inseam field. A repeated waist (`34x34`)
-    is dropped — that pair is an invented inseam, and it does not match the size dropdown.
-    """
-    if not isinstance(listing, dict) or not _is_mens_bottoms(listing):
-        return False
-    changed = False
-    size = sanitize_size_value(listing.get("size"))
-    waist, inseam = _collapse_waist_inseam(size)
-    if waist:
-        listing["size"] = waist
-        changed = True
-    elif size:
-        waist_only = _WAIST_ONLY_RE.match(size)
-        if waist_only:
-            waist = waist_only.group(1)
-
-    for key in ("size_us", "sizeUs"):
-        if key not in listing:
-            continue
-        raw = sanitize_size_value(listing.get(key))
-        key_waist, key_inseam = _collapse_waist_inseam(raw)
-        if not key_waist:
-            continue
-        waist = waist or key_waist
-        inseam = inseam or key_inseam
-        if raw != waist:
-            listing[key] = waist
-            changed = True
-
-    from anteroom.services.seller_overrides import field_locked
-
-    for specifics_key in _SIZE_SPECIFIC_KEYS:
-        block = listing.get(specifics_key)
-        if not isinstance(block, dict) or "size" not in block:
-            continue
-        if field_locked(listing, specifics_key[: -len("_specifics")], "size"):
-            continue
-        raw = sanitize_size_value(block.get("size"))
-        key_waist, key_inseam = _collapse_waist_inseam(raw)
-        if not key_waist:
-            continue
-        waist = waist or key_waist
-        inseam = inseam or key_inseam
-        target = waist
-        if str(block.get("size") or "").strip() != target:
-            listing[specifics_key] = {**block, "size": target}
-            changed = True
-
-    if waist and not str(listing.get("size") or "").strip():
-        listing["size"] = waist
-        changed = True
-
-    if not inseam and waist:
-        found = _bottoms_inseam(listing, waist)
-        if found and found != waist:
-            inseam = found
-    if _store_bottoms_inseam(listing, inseam):
-        changed = True
-    return changed
+    return _store_bottoms_inseam(listing, mens_bottoms_inseam(listing))
 
 
 def align_size_fields(listing: dict, *, previous_size: str | None = None) -> bool:
-    """Collapse men's bottoms to a waist size and make the title match that size."""
+    """Keep the tag in General and let marketplace fields follow its size."""
     if not isinstance(listing, dict):
         return False
     changed = False
-    if normalize_mens_bottoms_size(listing):
-        changed = True
     if propagate_general_size(listing, previous_size=previous_size):
         changed = True
     from anteroom.services.depop_fields import replace_depop_other_size
@@ -998,10 +873,6 @@ def align_size_fields(listing: dict, *, previous_size: str | None = None) -> boo
     if replace_depop_other_size(listing):
         changed = True
     if sync_title_size(listing, previous_size=previous_size):
-        changed = True
-    from anteroom.services.bottoms_sizes import apply_bottoms_sizes
-
-    if apply_bottoms_sizes(listing):
         changed = True
     return changed
 
@@ -1114,13 +985,17 @@ def using_ebay_size_choices(choices_by_category: dict[str, list[str]]) -> Iterat
 
 
 def ebay_category_id(listing: dict, block: dict | None = None) -> str:
+    from anteroom.services.direct_categories import direct_category_id
+
     ids = listing.get("marketplace_category_ids")
     if block is None:
         raw_block = listing.get("ebay_specifics")
         block = raw_block if isinstance(raw_block, dict) else {}
     elif not isinstance(block, dict):
         block = {}
-    return str((ids.get("ebay") if isinstance(ids, dict) else "") or block.get("categoryId") or "").strip()
+    return direct_category_id(listing, "ebay") or str(
+        (ids.get("ebay") if isinstance(ids, dict) else "") or block.get("categoryId") or "",
+    ).strip()
 
 
 def ebay_size_choices_from_specs(specs: dict[str, Any] | None) -> list[str]:
@@ -1167,6 +1042,10 @@ def propagate_general_size(listing: dict, *, previous_size: str | None = None) -
         return False
     if str(listing.get("size") or "").strip() != size:
         listing["size"] = size
+    from anteroom.services.bottoms_sizes import apply_bottoms_sizes, has_structured_bottoms_size
+
+    if has_structured_bottoms_size(listing):
+        return apply_bottoms_sizes(listing, previous_size=previous_size)
     changed = False
     from anteroom.services.depop_fields import depop_size_for
     from anteroom.services.seller_overrides import field_locked
@@ -1336,11 +1215,13 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
             if not key or "." in key or key.casefold() not in {"size", "nativesizeid"} or _size_key_locked(seed, market, key):
                 continue
             row = hydrate_row(row)
+            size_type = ""
             if market == "ebay":
                 # The saved native row's options decide, not the category cache: spell by Size Type only.
                 from anteroom.services.ebay_fields import ebay_size_for_type
 
-                wanted = ebay_size_for_type(size, _ebay_size_type(listing, seed, block))
+                size_type = _ebay_size_type(listing, seed, block)
+                wanted = ebay_size_for_type(size, size_type)
             elif market == "mercari" and _size_key_locked(seed, market, "size"):
                 from anteroom.services.seller_overrides import marketplace_text
 
@@ -1348,7 +1229,12 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
                 wanted = marketplace_text(seed, market, "size").strip()
             else:
                 wanted = str(block.get("size") or size)
-            if market == "mercari" and key == "nativeSizeId" and generation_owns_size_field(listing, path):
+            from anteroom.services.bottoms_sizes import closest_bottoms_size, has_structured_bottoms_size
+
+            structured_bottoms = has_structured_bottoms_size(listing)
+            if market == "mercari" and key == "nativeSizeId" and (
+                structured_bottoms or generation_owns_size_field(listing, path)
+            ):
                 from anteroom.services.mercari_form import match_size_id
 
                 category = str((listing.get("direct_category_ids") or {}).get("mercari") or "")
@@ -1360,7 +1246,10 @@ def _follow_native_size_rows(listing: dict, seed: dict, size: str) -> None:
             options = [str(option) for option in row.get("options") or []]
             from anteroom.services.validation import _is_women_apparel
 
-            label = size_choice(wanted, options, women_apparel=_is_women_apparel(listing)) if options else wanted
+            label = size_choice(wanted, options) if market == "ebay" and size_type else None
+            if not label and structured_bottoms and market != "mercari":
+                label = closest_bottoms_size(listing, options, size_type=size_type)
+            label = label or (size_choice(wanted, options, women_apparel=_is_women_apparel(listing)) if options else wanted)
             if label:
                 block[key] = (row.get("option_values") or {}).get(label, label)
             elif generation_owns_size_field(listing, path):
@@ -1796,7 +1685,6 @@ def _apply_measured_generation_size(listing: dict, seed: dict, size: str, source
     from anteroom.services.seller_overrides import fold_key, propagated_size
 
     listing["size"] = size
-    normalize_mens_bottoms_size(listing)
     size = sanitize_size_value(listing["size"])
     listing["size"] = size
     listing["_generation_size"] = {"value": size, "source": source}
@@ -2155,8 +2043,7 @@ def persist_generated_listing(
     # As the model wrote it: the restored native blocks still hold this spelling (32x30).
     raw_generated_size = sanitize_size_value(listing.get("size"))
     if locked_size:
-        # Men's bottoms: keep the model's inseam (32x30 stores 30 on eBay) before
-        # its waist is replaced by the seller's.
+        # Keep the model's inseam available when a seller supplies only a waist.
         normalize_mens_bottoms_size(listing)
     generated_size = sanitize_size_value(listing.get("size"))
     # Every unlocked marketplace size follows a locked General Size, even when the
@@ -2288,7 +2175,7 @@ def persist_generated_listing(
         # The direct tabs' blocks were copied from the model before the tag size
         # was set; the size slots that followed the model follow the seller too.
         propagate_general_size(listing, previous_size=pinned_size[1])
-        # General Size as aligned (men's bottoms: a 36x30 tag is a 36 waist), not the raw tag text.
+        # Use the General tag to look up the equivalent native choice.
         aligned = str(listing.get("size") or "").strip() or pinned_size[0]
         _follow_ebay_native_size(listing, aligned, [s for s in (pinned_size[1], generated_size) if s])
     if pinned_size:
