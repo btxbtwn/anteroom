@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1513 — 2026-12-14
+
+- Refuse eBay and Etsy writes when no active marketplace connection record exists in Anteroom, instead of failing open.
+
 ## 0.1.1512 — 2026-12-14
 
 - Fixed hosted Chrome relay cross-loop reads double-reporting timeouts and stopped task cancellations during deploys or user cancellations from raising spurious bridge errors.
