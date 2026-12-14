@@ -1,1 +1,0 @@
-- Quiet noisy operator error alerts for expected offer-automation states (recognized listing-ineligible/removed/sold offer previews, expected overdue blockers such as disconnected Chrome, and transient background like/sales feed network blips) while keeping full activity logs and alerting on genuine failures.

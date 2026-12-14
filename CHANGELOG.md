@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1514 — 2026-12-14
+
+- Quiet noisy operator error alerts for expected offer-automation states (recognized listing-ineligible/removed/sold offer previews, expected overdue blockers such as disconnected Chrome, and transient background like/sales feed network blips) while keeping full activity logs and alerting on genuine failures.
+
 ## 0.1.1513 — 2026-12-14
 
 - Refuse eBay and Etsy writes when no active marketplace connection record exists in Anteroom, instead of failing open.
