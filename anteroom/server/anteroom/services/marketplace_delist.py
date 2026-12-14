@@ -718,7 +718,8 @@ async def reconcile_removals(*, force_chrome_waiting: bool = False) -> None:
 
 async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expected: dict[str, str] | None = None,
                  sale_id: str | None = None, relist_rule_id: str | None = None,
-                 requested_by: str | None = None, expected_revision_id: str | None = None) -> dict:
+                 requested_by: str | None = None, expected_revision_id: str | None = None,
+                 expected_photo_versions: tuple[tuple[str, str, str], ...] | None = None) -> dict:
     """Delete the named listings. Runs as a job holding the automation slot, so no Send starts into Chrome meanwhile.
 
     ``expected`` pins the listing ID to delete on each marketplace: when one names
@@ -783,6 +784,7 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
                 if sale_id is None:
                     ebay_record = await in_worker_session(
                         _start_delete, conv_id, name, base, job_id, relist_rule_id, expected_revision_id,
+                        expected_photo_versions,
                     )
                 else:
                     ebay_record = await in_worker_session(_start_followup_delete, conv_id, name, base, job_id, sale_id)
@@ -999,7 +1001,8 @@ def _start_followup_delete(db: Session, conv_id: str, name: str, base: dict, job
 
 
 def _start_delete(db: Session, conv_id: str, name: str, base: dict, job_id: str,
-                  relist_rule_id: str | None = None, expected_revision_id: str | None = None) -> dict | None:
+                  relist_rule_id: str | None = None, expected_revision_id: str | None = None,
+                  expected_photo_versions: tuple[tuple[str, str, str], ...] | None = None) -> dict | None:
     if relist_rule_id is not None:
         with start_gate(db):
             _require_relist_rule(db, relist_rule_id, name)
@@ -1008,6 +1011,15 @@ def _start_delete(db: Session, conv_id: str, name: str, base: dict, job_id: str,
                 if not listing or listing.current_revision_id != expected_revision_id:
                     raise DelistError(409, "The listing changed while preparing the replacement. Nothing was delisted.",
                                       reason="listing_changed")
+            if expected_photo_versions is not None and name == "ebay":
+                from anteroom.services.native_marketplaces import current_ebay_photo_versions
+
+                if current_ebay_photo_versions(db, conv_id, expected_revision_id) != expected_photo_versions:
+                    raise DelistError(
+                        409,
+                        "The listing's photos changed while preparing the replacement. Nothing was delisted.",
+                        reason="listing_changed",
+                    )
             if name == "mercari":
                 from anteroom.services.draft_scheduling import is_sold_or_has_sale
                 from anteroom.services.native_marketplaces import mercari_replacement_is_current
