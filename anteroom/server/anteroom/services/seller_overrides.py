@@ -588,8 +588,12 @@ def propagated_size(listing: dict | None, marketplace: str) -> str:
     """The size string propagation would write for this marketplace."""
     if not isinstance(listing, dict) or marketplace not in MARKETPLACES:
         return ""
+    from anteroom.services.bottoms_sizes import mapped_bottoms_size
     from anteroom.services.listing_generate import ebay_size, sanitize_size_value
 
+    mapped = mapped_bottoms_size(listing, marketplace)
+    if mapped:
+        return mapped
     size = sanitize_size_value(listing.get("size"))
     if not size:
         return ""

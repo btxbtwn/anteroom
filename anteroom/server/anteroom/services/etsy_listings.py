@@ -454,6 +454,24 @@ def _match(value: str, choices: list[dict]) -> dict | None:
     return near[0] if len(near) == 1 else None
 
 
+def _property_answers(snapshot: dict, prop: dict, answers: dict[str, list[str]]) -> list[str]:
+    name = _key(prop["name"])
+    alias = _key(prop.get("alias") or "")
+    values = answers.get(name) or answers.get(alias) or []
+    size_field = next((field for field in (name, alias)
+                       if field in {"size", "inseam", "waistsize", "waist"}), "")
+    if size_field and (choices := prop.get("values")):
+        from anteroom.services.bottoms_sizes import closest_bottoms_size
+        from anteroom.services.seller_overrides import field_locked
+
+        field = "waist" if size_field == "waistsize" else size_field
+        if not field_locked(snapshot, "etsy", prop["name"]) and not field_locked(snapshot, "etsy", size_field):
+            choice = closest_bottoms_size(snapshot, [row["label"] for row in choices], field=field)
+            if choice:
+                return [choice]
+    return values
+
+
 def property_values(snapshot: dict, properties: list[dict]) -> list[dict]:
     """The category properties to write, matched against Etsy's own (``marketplace_schemas``).
 
@@ -463,7 +481,7 @@ def property_values(snapshot: dict, properties: list[dict]) -> list[dict]:
     assignments: list[dict] = []
     for prop in properties:
         name = prop["name"]
-        values = answers.get(_key(name)) or answers.get(_key(prop.get("alias") or "")) or []
+        values = _property_answers(snapshot, prop, answers)
         hits: list[dict] = []
         for value in values:
             hit = _match(value, prop["values"]) if prop["values"] else {"id": None, "label": value}

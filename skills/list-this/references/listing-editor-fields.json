@@ -30,7 +30,8 @@
     },
     {
       "key": "size",
-      "label": "Size"
+      "label": "Size",
+      "selectionOnly": false
     },
     {
       "key": "brand",

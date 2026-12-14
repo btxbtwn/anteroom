@@ -10,7 +10,7 @@ from functools import lru_cache
 from anteroom.config import skills_dir
 from anteroom.models.sizes import size_choice
 from anteroom.services.chrome_listing import poshmark_color_name, poshmark_fee_cents
-from anteroom.services.seller_overrides import get_path, marketplace_text, price_for
+from anteroom.services.seller_overrides import field_locked, get_path, marketplace_text, price_for
 from anteroom.services.vendoo_encodings import marketplace_condition
 
 CONDITIONS = frozenset({"nwt", "uln", "ug", "uf"})
@@ -91,12 +91,15 @@ def _size_pools(listing: dict, groups: list, key) -> list[list]:
     group_id = details.get("sizeSetId")
     if group_id:
         return [[group for group in groups if group["id"] == group_id]]
-    fit = key(details.get("sizeType") or listing.get("sizeType") or "standard")
+    from anteroom.services.bottoms_sizes import bottoms_fit, is_bottoms
+
+    fit = key(details.get("sizeType") or bottoms_fit(listing) or listing.get("sizeType") or "standard")
     if fit == "regular":
         fit = "standard"
     labelled = lambda *labels: [group for group in groups if key(group["label"]) in labels]  # noqa: E731
     if fit != "standard":
-        return [labelled(fit)]
+        sized = labelled(fit)
+        return [sized] if sized or not is_bottoms(listing) else [labelled("standard")]
     if labelled("standard"):
         # Past the standard range Poshmark keeps larger sizes in Plus or Big & Tall.
         return [labelled("standard"), labelled("plus", "bigtall")]
@@ -139,7 +142,8 @@ def initial_inventory(listing: dict, groups: list) -> list:
     native_id = details.get("nativeSizeId")
     wanted = marketplace_text(listing, "poshmark", "size")
     matches = []
-    for pool in _size_pools(listing, groups, key):
+    pools = _size_pools(listing, groups, key)
+    for pool in pools:
         for group in pool:
             sizes = (group.get("systems") or {}).get(system, group.get("sizes") or [])
             # The tag's size as this group spells it: L for Large (12/14), Waist 32 for 32.
@@ -149,6 +153,16 @@ def initial_inventory(listing: dict, groups: list) -> list:
                     matches.append((group["id"], size["id"]))
         if matches:
             break
+    if not matches and native_id is None and not field_locked(listing, "poshmark", "size"):
+        from anteroom.services.bottoms_sizes import closest_bottoms_size
+
+        for pool in pools:
+            entries = [(group["id"], size) for group in pool
+                       for size in (group.get("systems") or {}).get(system, group.get("sizes") or [])]
+            label = closest_bottoms_size(listing, [size["label"] for _, size in entries])
+            matches = [(group_id, size["id"]) for group_id, size in entries if size["label"] == label]
+            if matches:
+                break
     selected = matches[0] if len(matches) == 1 else ("", "")
     if selected == ("", "") and native_id is None and wanted:
         from anteroom.models.sizes import parse_size

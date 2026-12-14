@@ -64,9 +64,10 @@ def prepared_listing(
 ) -> dict:
     from anteroom.services.chrome_catalog import keep_direct_categories
     from anteroom.services.depop_category import align_depop_category
+    from anteroom.services.bottoms_sizes import apply_bottoms_sizes, has_structured_bottoms_size
     from anteroom.services.listing_generate import align_size_fields, sanitize_listing_sizes
     from anteroom.services.mercari_form import preserve_smart_pricing_toggle
-    from anteroom.services.seller_overrides import fold_key, is_price_path, lock_native_edits, prepare_user_listing, preserving_locks
+    from anteroom.services.seller_overrides import field_locked, fold_key, is_price_path, lock_native_edits, prepare_user_listing, preserving_locks
 
     unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
     previous_for_prepare = _without_locks(previous, unlock)
@@ -83,6 +84,7 @@ def prepared_listing(
     _drop_locks(updated, unlock)
     general_changes = {fold_key(key) for key, value in listing.items()
                        if not isinstance(value, (dict, list)) and value != previous.get(key)}
+    bottoms_size_changed = bool({"size", "sizetype"} & general_changes) and has_structured_bottoms_size(updated)
     for market, original in native_blocks.items():
         key = f"{market}_specifics"
         prior = previous.get(key) or {}
@@ -90,8 +92,20 @@ def prepared_listing(
         # Preserve the seller's actual native edits, not stale generated copies
         # that reconciliation removed because General changed.
         for field, value in original.items():
+            name = fold_key(field)
+            independent_inventory = name == "inventoryrows" and isinstance(value, list) and (
+                len(value) > 1 or any(isinstance(row, dict) and (
+                    row.get("sku") or row.get("quantity") not in (None, previous.get("quantity", 1))
+                ) for row in value)
+            )
+            if (bottoms_size_changed and not independent_inventory and name in {
+                "size", "sizetype", "sizegrouping", "nativesizeid", "inventoryrows", "inseam", "waistsize",
+            } and field in prior and value == prior[field] and not field_locked(previous_for_prepare, market, field)):
+                reconciled.pop(field, None)
+                (updated.get(key) or {}).pop(field, None)
+                continue
             inherited_changed = ("price" in general_changes if is_price_path(f"{key}.{field}")
-                                 else fold_key(field) in general_changes)
+                                 else name in general_changes)
             if field not in prior or value != prior[field] or not inherited_changed:
                 reconciled[field] = value
         native_blocks[market] = reconciled
@@ -117,6 +131,9 @@ def prepared_listing(
 
     replace_depop_other_size(updated)
     lock_native_edits(previous_for_prepare, updated, native_blocks, edited=submitted_native)
+    if native_blocks and bottoms_size_changed:
+        # Refill inherited answers after restoring and locking explicit form edits.
+        apply_bottoms_sizes(updated, previous_size=previous_size)
     _drop_locks(updated, unlock)
     return updated
 

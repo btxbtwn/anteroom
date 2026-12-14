@@ -54,7 +54,7 @@ def test_aligned_does_not_mutate_input_listing_or_specifics():
     }
     updated = aligned(original)
     assert original == snapshot
-    assert updated["size"] == "34"
+    assert updated["size"] == "34x32"
     assert updated["ebay_specifics"]["inseam"] == "32"
     assert updated["ebay_specifics"]["size"] == "34"
     assert updated["poshmark_specifics"]["size"] == "Waist 34"

@@ -36,12 +36,10 @@ In Anteroom, comps during generation are opt-in (Settings → Listings → Comps
 - **Category & native form rules:** Set a terminal General category (e.g., `Women > Women's Clothing > Tops`, `Men > Men's Clothing > Shirts > T-Shirts`, not marketplace aliases). Choose and save the most specific category on every enabled marketplace form (Etsy only when eligible); never leave category selection to the seller. When Anteroom supplies a native marketplace form, generate only its provided paths and exact choices, respecting types/limits and re-reading dependent choices after a controlling selection changes. An available option is not evidence: omit unsupported optional facts and leave unsupported required facts as blockers.
 - **Local save (when `path` is provided):** Overwrite `<resolved folder>/listing.json` (physical) or `<resolved folder>/listing.md` (Etsy digital) and verify it matches your output.
 
-**Men's Bottoms Sizing:**
-- Men's pants, jeans, shorts, and other bottoms use the waist alone — `34`, never `34x34` or `34x32`.
-- Marketplace size dropdowns use waist or letter sizes; waist x inseam does not match and leaves the field blank.
-- Put that waist in `size`, every marketplace size field, and the title.
-- Put a real, verified inseam (never a copy of the waist) only in Measurements and eBay Inseam.
-- Women's bottoms keep their own sizing (`8`, `M`, `30`).
+**Bottoms Sizing:**
+- Keep the full size printed on the tag in General `size`, including `32 x 32` and Juniors sizing. Preserve the size type when the tag gives one.
+- Use the marketplace category's own fields and size choices. A waist-only field takes `32` from `32 x 32`. Separate Waist and Inseam fields each take `32`, and a combined field takes the equivalent pair. Only use an inseam supported by the tag or measurements.
+- Prefer the equivalent size in the marketplace's corresponding size type (such as Juniors, Petite, or Plus). When the exact size is unavailable, select the closest supported choice in the applicable sizing scale.
 
 **Petite Size Normalization:**
 - Keep verified petite tag codes (`PS`, `PM`, `PL`, `PXL`) in the listing copy and select the exact petite code offered by the category dropdown rather than improvising aliases or flattening `PL` to plain `L`.
@@ -75,7 +73,7 @@ In Anteroom, comps during generation are opt-in (Settings → Listings → Comps
 ```
 {BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}
 ```
-- Exact order, max 80 characters. `{SIZE}` must match `size` verbatim (men's bottoms: `34`, never `34x34`).
+- Exact order, max 80 characters. `{SIZE}` must match `size` verbatim.
 - Example: `Levi's 33 Y2K 511 Slim Shorts Black Denim` / `Levi's 34 Y2K 501 Straight Jeans Blue Denim`.
 
 ### DESCRIPTION Formula (preserve line breaks)

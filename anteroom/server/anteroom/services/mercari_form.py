@@ -10,7 +10,7 @@ from collections import Counter
 from functools import lru_cache
 
 from anteroom.config import skills_dir
-from anteroom.services.seller_overrides import get_path, marketplace_text, price_for
+from anteroom.services.seller_overrides import field_locked, get_path, marketplace_text, price_for
 
 _NO_BRAND_TOKENS = frozenset({
     "", "unbranded", "no brand", "not sure", "no brand not sure",
@@ -241,7 +241,9 @@ def match_size_id(listing: dict, category_or_sizes: str | dict | list[dict] | No
         return ""
     folded = wanted.casefold()
     wanted_key = _size_token(wanted)
-    fit = str(specifics.get("sizeType") or listing.get("sizeType") or "").strip().casefold()
+    from anteroom.services.bottoms_sizes import bottoms_fit, closest_bottoms_size
+
+    fit = str(specifics.get("sizeType") or bottoms_fit(listing) or listing.get("sizeType") or "").strip().casefold()
 
     def narrow(candidates: list[dict]) -> list[dict]:
         if fit:
@@ -315,6 +317,13 @@ def match_size_id(listing: dict, category_or_sizes: str | dict | list[dict] | No
                 picked = narrow(eu_candidates)
                 if len(picked) == 1:
                     return picked[0]["id"]
+    if "size" not in specifics or not field_locked(listing, "mercari", "size"):
+        pools = (narrow(sizes), [row for row in sizes if row["group"].casefold() in {"standard", "regular", ""}])
+        for pool in pools:
+            chosen = closest_bottoms_size(listing, [row["name"] for row in pool], size=wanted)
+            matches = [row for row in pool if row["name"] == chosen]
+            if len(matches) == 1:
+                return matches[0]["id"]
     return ""
 
 
