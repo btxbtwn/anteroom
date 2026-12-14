@@ -26,10 +26,12 @@ import logging
 import re
 import threading
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlparse
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
@@ -513,14 +515,106 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
     return snapshot, photos
 
 
-async def _require_ebay() -> None:
+PHOTO_PRESERVE_ERROR = "Could not preserve the approved photos. Review them and try again."
+EBAY_PHOTO_PREPARE_TIMEOUT_S = 90.0
+
+
+@dataclass
+class PreparedEbayPhotos:
+    """Approved eBay photo copies captured before Auto-Relist ends the original listing."""
+
+    conv_id: str
+    revision_id: str
+    seller: tuple[str, str]
+    expected_versions: tuple[tuple[str, str, str], ...]
+    manifest: list[dict]
+    consumed: bool = False
+
+
+def _photo_versions(photos: list) -> tuple[tuple[str, str, str], ...]:
+    return tuple((str(photo.id), str(photo.stored_filename), str(photo.checksum or "")) for photo in photos)
+
+
+def release_prepared_photos(prepared: PreparedEbayPhotos | None) -> None:
+    """Delete unconsumed prepared photo copies; safe to call on early exit, cancel, or settlement."""
+    if prepared is None or prepared.consumed:
+        return
+    prepared.consumed = True
+    from anteroom.services import approved_photos
+
+    approved_photos.release({approved_photos.KEY: prepared.manifest})
+
+
+async def _require_ebay() -> tuple[str, str]:
     from anteroom.services.ebay_client import EbayClient
     from anteroom.services.marketplace_accounts import SignInRequired
 
     try:
-        await EbayClient.connect()
+        client = await EbayClient.connect()
     except SignInRequired as exc:
         raise NativeMarketplaceError(409, str(exc)) from exc
+    seller = getattr(client, "seller", None)
+    if isinstance(seller, tuple) and len(seller) == 2:
+        return (str(seller[0]), str(seller[1]))
+    return ("", "")
+
+
+async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> PreparedEbayPhotos:
+    """Verify the eBay account and preserve approved photos before ending the live listing.
+
+    Runs outside any open DB connection and is bounded by ``EBAY_PHOTO_PREPARE_TIMEOUT_S``.
+    """
+    from types import SimpleNamespace
+    from anteroom.services import approved_photos
+
+    def _load_photos(db: Session) -> list[SimpleNamespace]:
+        _snapshot, rows = _preflight(db, conv_id, "ebay", ListRequest(revision_id=revision_id, confirm=True))
+        return [
+            SimpleNamespace(
+                id=photo.id,
+                stored_filename=photo.stored_filename,
+                mime_type=photo.mime_type,
+                checksum=photo.checksum,
+            )
+            for photo in rows
+        ]
+
+    photos = await in_worker_session(_load_photos)
+    seller = await _require_ebay()
+    capture_task = asyncio.create_task(asyncio.to_thread(approved_photos.capture, photos))
+
+    def _cleanup_late(done_task: asyncio.Task) -> None:
+        if done_task.cancelled() or done_task.exception() is not None:
+            return
+        manifest_to_release = done_task.result()
+
+        async def _release_bg() -> None:
+            try:
+                await asyncio.to_thread(approved_photos.release, {approved_photos.KEY: manifest_to_release})
+            except Exception:  # noqa: BLE001 - best-effort cleanup after timeout/cancellation
+                log.warning("Could not release late prepared eBay photos for %s", conv_id, exc_info=True)
+
+        cleanup_task = asyncio.ensure_future(_release_bg())
+        _preflight_tasks.add(cleanup_task)
+        cleanup_task.add_done_callback(_preflight_tasks.discard)
+
+    try:
+        manifest = await asyncio.wait_for(asyncio.shield(capture_task), timeout=EBAY_PHOTO_PREPARE_TIMEOUT_S)
+    except TimeoutError as exc:
+        capture_task.add_done_callback(_cleanup_late)
+        raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
+    except asyncio.CancelledError:
+        capture_task.add_done_callback(_cleanup_late)
+        raise
+    except (OSError, ValueError, HTTPException) as exc:
+        raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
+    return PreparedEbayPhotos(
+        conv_id=conv_id,
+        revision_id=revision_id,
+        seller=seller,
+        expected_versions=_photo_versions(photos),
+        manifest=manifest,
+    )
 
 
 async def _require_etsy() -> None:
@@ -537,7 +631,8 @@ def _photos(db: Session, conv_id: str, snapshot: dict, marketplace: str) -> tupl
 
 async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
                  relist_rule_id: str | None = None, requested_by: str | None = None, *,
-                 promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True) -> dict:
+                 promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True,
+                 prepared_photos: PreparedEbayPhotos | None = None) -> dict:
     """Check, ask Chrome or eBay, then open the job. Each database step runs on a worker thread
     with its own session, so no pooled connection is held while Chrome or eBay answers."""
     from anteroom import sandbox
@@ -555,6 +650,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
     snapshot, photos, deleted_here = await in_worker_session(
         _check_start, conv_id, marketplace, body, kind, enforced_plan_listing,
     )
+    verified_ebay_seller: tuple[str, str] | None = None
     if marketplace == "ebay":
         from anteroom.services.ebay_listing_promotion import confirmed_selection, selection
 
@@ -568,7 +664,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
                     selection(snapshot)
             except ListingProblem as exc:
                 raise NativeMarketplaceError(409, str(exc)) from exc
-        await _require_ebay()
+        verified_ebay_seller = await _require_ebay()
     elif marketplace == "etsy":
         await _require_etsy()
     from anteroom.services.chrome_catalog import live_preview
@@ -579,10 +675,24 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
 
     # The copies are made before the start gate, off the event loop: on the web each photo is a
     # Storage download and upload, and neither the gate nor the server should wait on them.
-    try:
-        snapshot[approved_photos.KEY] = await asyncio.to_thread(approved_photos.capture, photos)
-    except (OSError, ValueError) as exc:
-        raise NativeMarketplaceError(409, "Could not preserve the approved photos. Review them and try again.") from exc
+    if marketplace == "ebay" and prepared_photos is not None and not prepared_photos.consumed:
+        if prepared_photos.seller != verified_ebay_seller:
+            await asyncio.to_thread(release_prepared_photos, prepared_photos)
+            raise NativeMarketplaceError(409, "The connected eBay account changed during relist. Review eBay before listing again.")
+        if (
+            prepared_photos.conv_id != conv_id
+            or prepared_photos.revision_id != body.revision_id
+            or prepared_photos.expected_versions != _photo_versions(photos)
+        ):
+            await asyncio.to_thread(release_prepared_photos, prepared_photos)
+            raise NativeMarketplaceError(409, "The listing or its photos changed during relist. Review them and try again.")
+        prepared_photos.consumed = True
+        snapshot[approved_photos.KEY] = list(prepared_photos.manifest)
+    else:
+        try:
+            snapshot[approved_photos.KEY] = await asyncio.to_thread(approved_photos.capture, photos)
+        except (OSError, ValueError, HTTPException) as exc:
+            raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
 
     async def open_and_launch() -> dict:
         from anteroom.services import draft_scheduling
@@ -981,7 +1091,8 @@ async def shared_preflight(conv_id: str, revision_id: str | None = None) -> dict
 async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
                    relist_rule_id: str | None = None, requested_by: str | None = None,
                    promotion_mode: Literal["confirm", "leave"] = "confirm",
-                   count_for_plan: bool = True) -> dict:
+                   count_for_plan: bool = True,
+                   prepared_photos: PreparedEbayPhotos | None = None) -> dict:
     """Start listing on one marketplace in one seller-confirmed step. Returns at once; poll status.
 
     ``requested_by`` names the agent the seller allowed to ask for it (``services/mcp_marketplace_tools.py``).
@@ -989,7 +1100,7 @@ async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
     mode = "recreate" if relist_rule_id is not None else promotion_mode
     return await _start(
         conv_id, marketplace, body, "list", relist_rule_id, requested_by,
-        promotion_mode=mode, count_for_plan=count_for_plan,
+        promotion_mode=mode, count_for_plan=count_for_plan, prepared_photos=prepared_photos,
     )
 
 

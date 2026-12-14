@@ -2717,6 +2717,7 @@ async def run_auto_relist(
         rule_id: str,
         *,
         on_dispatch=None,
+        prepared_photos=None,
     ) -> dict[str, Any]:
         if lister is not None:
             if not await in_worker_session(_rule_enabled, rule_id):
@@ -2737,11 +2738,14 @@ async def run_auto_relist(
                     try:
                         if on_dispatch is not None:
                             on_dispatch(True)
+                        list_kwargs: dict[str, Any] = {"relist_rule_id": rule_id}
+                        if prepared_photos is not None:
+                            list_kwargs["prepared_photos"] = prepared_photos
                         res = await list_now(
                             conv_id,
                             cast(Any, marketplace),
                             ListRequest(revision_id=revision_id, confirm=True),
-                            relist_rule_id=rule_id,
+                            **list_kwargs,
                         )
                     except NativeMarketplaceError as exc:
                         if exc.reason == "relist_rule_disabled":
@@ -2794,6 +2798,8 @@ async def run_auto_relist(
         NativeMarketplaceError,
         check_depop_relist_size_and_shipping,
         check_ebay_relist_readiness,
+        prepare_ebay_relist_photos,
+        release_prepared_photos,
     )
 
     outcomes: list[dict[str, Any]] = []
@@ -2939,120 +2945,162 @@ async def run_auto_relist(
         attempt_id = reservation["attempt_id"]
         revision_id = reservation["revision_id"]
 
+        prepared_photos = None
         try:
-            delist_res = await _run_delist(conv_id, market, old_id, rule_id, revision_id)
-        except asyncio.CancelledError:
-            # Nothing was relisted. Reconcile settles the attempt once the delete is known.
-            await _restore_price_after_cancel(conv_id, revision_id, reservation["original_revision_id"])
-            raise
-        except Exception as exc:  # noqa: BLE001 - any refusal still settles the attempt and its price
-            log.warning("Auto-relist delist of %s on %s stopped", conv_id, market, exc_info=True)
-            delist_res = {"ok": False, "error": str(getattr(exc, "detail", None) or exc)
-                          or "Could not delist the old listing."}
-        if delist_res.get("unconfirmed"):
-            # Whether the old listing is gone is not known yet. Keep the attempt and its
-            # price until the removal check reads it; _reconcile_pending_relists settles it.
-            blocked_markets.add(market)
-            outcomes.append(await in_worker_session(_record_log_payload, {
-                "attempt_id": attempt_id, "conv_id": conv_id,
-                "marketplace": market,
-                "old_listing_id": old_id,
-                "new_listing_id": None,
-                "old_price": entry["price"],
-                "new_price": entry["new_price"],
-                "status": "relist_pending",
-                "reason": f"{PENDING_STAGE_DELETING} | {UNCONFIRMED_DELETE} "
-                          + str(delist_res.get("error") or ""),
-                "moment": moment if now is not None else _now(),
-            }))
-            continue
-        if not delist_res.get("ok"):
-            if delist_res.get("error_code") in DELIST_BLOCKERS:
-                blocked_markets.add(market)
-            # Nothing was relisted, so the relist price must not stay saved.
+            if delister is None and lister is None and market == "ebay":
+                try:
+                    prepared_photos = await prepare_ebay_relist_photos(conv_id, revision_id)
+                except asyncio.CancelledError:
+                    await _restore_price_after_cancel(conv_id, revision_id, reservation["original_revision_id"])
+                    try:
+                        await asyncio.shield(in_worker_session(_discard_pre_dispatch_attempt, attempt_id))
+                    except Exception:  # noqa: BLE001
+                        log.warning("Auto-relist could not discard cancelled photo-prep attempt %s", attempt_id, exc_info=True)
+                    raise
+                except Exception as exc:  # noqa: BLE001 - keep original eBay listing live if photo prep fails
+                    if isinstance(exc, NativeMarketplaceError) and exc.reason in DELIST_BLOCKERS:
+                        blocked_markets.add(market)
+                    try:
+                        await in_worker_session(
+                            _restore_price_revision, conv_id, revision_id, reservation["original_revision_id"],
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.warning("Auto-relist could not put back the prices of %s after photo prep failed", conv_id,
+                                    exc_info=True)
+                    outcomes.append(await in_worker_session(_record_log_payload, {
+                        "attempt_id": attempt_id, "conv_id": conv_id,
+                        "marketplace": market,
+                        "old_listing_id": old_id,
+                        "new_listing_id": None,
+                        "old_price": entry["price"],
+                        "new_price": entry["price"],
+                        "status": "failed",
+                        "reason": str(getattr(exc, "detail", None) or exc)
+                                  or "Could not preserve the approved photos. Review them and try again.",
+                        "moment": moment if now is not None else _now(),
+                    }))
+                    continue
+
             try:
-                await in_worker_session(
-                    _restore_price_revision, conv_id, revision_id, reservation["original_revision_id"],
-                )
-            except Exception:  # noqa: BLE001 - record the failed delist and go on with the pass
-                log.warning("Auto-relist could not put back the prices of %s after a failed delist", conv_id,
-                            exc_info=True)
-            if scheduled and delister is None and (delist_res.get("pre_dispatch_chrome") or delist_res.get("pre_dispatch_busy")):
-                # Chrome disconnected or another automation job held the slot before any delete
-                # was dispatched: discard the pending attempt so neither daily cap, 6-hour backoff,
-                # nor Needs Attention treats a transient pre-dispatch deferral as a failure.
-                await in_worker_session(_discard_pre_dispatch_attempt, attempt_id)
-                discarded_pre_dispatch = True
+                delist_res = await _run_delist(conv_id, market, old_id, rule_id, revision_id)
+            except asyncio.CancelledError:
+                # Nothing was relisted. Reconcile settles the attempt once the delete is known.
+                await _restore_price_after_cancel(conv_id, revision_id, reservation["original_revision_id"])
+                raise
+            except Exception as exc:  # noqa: BLE001 - any refusal still settles the attempt and its price
+                log.warning("Auto-relist delist of %s on %s stopped", conv_id, market, exc_info=True)
+                delist_res = {"ok": False, "error": str(getattr(exc, "detail", None) or exc)
+                              or "Could not delist the old listing."}
+            if delist_res.get("unconfirmed"):
+                # Whether the old listing is gone is not known yet. Keep the attempt and its
+                # price until the removal check reads it; _reconcile_pending_relists settles it.
+                blocked_markets.add(market)
+                outcomes.append(await in_worker_session(_record_log_payload, {
+                    "attempt_id": attempt_id, "conv_id": conv_id,
+                    "marketplace": market,
+                    "old_listing_id": old_id,
+                    "new_listing_id": None,
+                    "old_price": entry["price"],
+                    "new_price": entry["new_price"],
+                    "status": "relist_pending",
+                    "reason": f"{PENDING_STAGE_DELETING} | {UNCONFIRMED_DELETE} "
+                              + str(delist_res.get("error") or ""),
+                    "moment": moment if now is not None else _now(),
+                }))
                 continue
-            delist_status = "skipped_rule_disabled" if delist_res.get("skipped") else "failed"
-            if delist_res.get("already_gone"):
-                delist_status = "down_needs_relist"
+            if not delist_res.get("ok"):
+                if delist_res.get("error_code") in DELIST_BLOCKERS:
+                    blocked_markets.add(market)
+                # Nothing was relisted, so the relist price must not stay saved.
+                try:
+                    await in_worker_session(
+                        _restore_price_revision, conv_id, revision_id, reservation["original_revision_id"],
+                    )
+                except Exception:  # noqa: BLE001 - record the failed delist and go on with the pass
+                    log.warning("Auto-relist could not put back the prices of %s after a failed delist", conv_id,
+                                exc_info=True)
+                if scheduled and delister is None and (delist_res.get("pre_dispatch_chrome") or delist_res.get("pre_dispatch_busy")):
+                    # Chrome disconnected or another automation job held the slot before any delete
+                    # was dispatched: discard the pending attempt so neither daily cap, 6-hour backoff,
+                    # nor Needs Attention treats a transient pre-dispatch deferral as a failure.
+                    await in_worker_session(_discard_pre_dispatch_attempt, attempt_id)
+                    discarded_pre_dispatch = True
+                    continue
+                delist_status = "skipped_rule_disabled" if delist_res.get("skipped") else "failed"
+                if delist_res.get("already_gone"):
+                    delist_status = "down_needs_relist"
+                outcomes.append(await in_worker_session(_record_log_payload, {
+                    "attempt_id": attempt_id, "conv_id": conv_id,
+                    "marketplace": market,
+                    "old_listing_id": old_id,
+                    "new_listing_id": None,
+                    "old_price": entry["price"],
+                    "new_price": entry["price"] if delist_status == "skipped_rule_disabled" else entry["new_price"],
+                    "status": delist_status,
+                    "reason": str(delist_res.get("error") or "Could not delist the old listing."),
+                    "moment": moment if now is not None else _now(),
+                }))
+                continue
+
+            await in_worker_session(
+                _update_attempt_stage,
+                attempt_id,
+                f"{PENDING_STAGE_PUBLISHING} | Old listing delisted; publishing replacement listing.",
+            )
+
+            list_res = await _run_list(conv_id, market, revision_id, attempt_id, rule_id, prepared_photos=prepared_photos)
+            new_id_val = list_res.get("listing_id") or extract_listing_id(market, list_res.get("listing_url"))
+            if not list_res.get("ok") or not new_id_val:
+                # The old listing is already gone. Leave the next listing live if
+                # this replacement could not be confirmed.
+                blocked_markets.add(market)
+                error_msg = str(list_res.get("error") or "Old listing was delisted, but relist did not confirm.")
+                if list_res.get("skipped"):
+                    status = "skipped_rule_disabled"
+                elif list_res.get("timed_out"):
+                    status = "relist_pending"
+                else:
+                    status = "down_needs_relist"
+                    if market == "mercari":
+                        error_msg = _mercari_recovery_reason(error_msg)
+                outcomes.append(await in_worker_session(_record_log_payload, {
+                    "attempt_id": attempt_id, "conv_id": conv_id,
+                    "marketplace": market,
+                    "old_listing_id": old_id,
+                    "new_listing_id": None,
+                    "old_price": entry["price"],
+                    "new_price": entry["new_price"],
+                    "status": status,
+                    "native_job_id": list_res.get("native_job_id"),
+                    "reason": error_msg,
+                    "moment": moment if now is not None else _now(),
+                }))
+                if status == "relist_pending":
+                    log.warning("Auto-relist publish timed out on %s for %s; marked relist_pending for reconciliation: %s", market, conv_id, error_msg)
+                elif status == "skipped_rule_disabled":
+                    log.info("Auto-relist stopped recreating %s on %s because rule was turned off: %s", conv_id, market, error_msg)
+                else:
+                    log.error("Auto-relist left item %s down on %s: %s", conv_id, market, error_msg)
+                continue
+
             outcomes.append(await in_worker_session(_record_log_payload, {
                 "attempt_id": attempt_id, "conv_id": conv_id,
                 "marketplace": market,
                 "old_listing_id": old_id,
-                "new_listing_id": None,
-                "old_price": entry["price"],
-                "new_price": entry["price"] if delist_status == "skipped_rule_disabled" else entry["new_price"],
-                "status": delist_status,
-                "reason": str(delist_res.get("error") or "Could not delist the old listing."),
-                "moment": moment if now is not None else _now(),
-            }))
-            continue
-
-        await in_worker_session(
-            _update_attempt_stage,
-            attempt_id,
-            f"{PENDING_STAGE_PUBLISHING} | Old listing delisted; publishing replacement listing.",
-        )
-
-        list_res = await _run_list(conv_id, market, revision_id, attempt_id, rule_id)
-        new_id_val = list_res.get("listing_id") or extract_listing_id(market, list_res.get("listing_url"))
-        if not list_res.get("ok") or not new_id_val:
-            # The old listing is already gone. Leave the next listing live if
-            # this replacement could not be confirmed.
-            blocked_markets.add(market)
-            error_msg = str(list_res.get("error") or "Old listing was delisted, but relist did not confirm.")
-            if list_res.get("skipped"):
-                status = "skipped_rule_disabled"
-            elif list_res.get("timed_out"):
-                status = "relist_pending"
-            else:
-                status = "down_needs_relist"
-                if market == "mercari":
-                    error_msg = _mercari_recovery_reason(error_msg)
-            outcomes.append(await in_worker_session(_record_log_payload, {
-                "attempt_id": attempt_id, "conv_id": conv_id,
-                "marketplace": market,
-                "old_listing_id": old_id,
-                "new_listing_id": None,
+                "new_listing_id": str(new_id_val),
                 "old_price": entry["price"],
                 "new_price": entry["new_price"],
-                "status": status,
-                "native_job_id": list_res.get("native_job_id"),
-                "reason": error_msg,
+                "status": "completed",
+                "reason": " ".join(note for note in (list_res.get("warning"), reservation.get("completion_note")) if note) or None,
                 "moment": moment if now is not None else _now(),
+                "new_listing_url": list_res.get("listing_url"),
             }))
-            if status == "relist_pending":
-                log.warning("Auto-relist publish timed out on %s for %s; marked relist_pending for reconciliation: %s", market, conv_id, error_msg)
-            elif status == "skipped_rule_disabled":
-                log.info("Auto-relist stopped recreating %s on %s because rule was turned off: %s", conv_id, market, error_msg)
-            else:
-                log.error("Auto-relist left item %s down on %s: %s", conv_id, market, error_msg)
-            continue
-
-        outcomes.append(await in_worker_session(_record_log_payload, {
-            "attempt_id": attempt_id, "conv_id": conv_id,
-            "marketplace": market,
-            "old_listing_id": old_id,
-            "new_listing_id": str(new_id_val),
-            "old_price": entry["price"],
-            "new_price": entry["new_price"],
-            "status": "completed",
-            "reason": " ".join(note for note in (list_res.get("warning"), reservation.get("completion_note")) if note) or None,
-            "moment": moment if now is not None else _now(),
-            "new_listing_url": list_res.get("listing_url"),
-        }))
+        finally:
+            if prepared_photos is not None and not prepared_photos.consumed:
+                try:
+                    await asyncio.shield(asyncio.to_thread(release_prepared_photos, prepared_photos))
+                except Exception:  # noqa: BLE001 - best-effort cleanup of prepared photo copies
+                    log.warning("Auto-relist could not release prepared photos for %s", conv_id, exc_info=True)
 
     if outcomes or discarded_pre_dispatch:
         reflow_moment = moment if now is not None else _now()

@@ -1,0 +1,1 @@
+- Keep the original eBay listing live during Auto-Relist when saved photos cannot be read or preserved, and reuse the preserved photo copies on the replacement listing without re-copying.
