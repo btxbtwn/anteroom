@@ -149,6 +149,41 @@ def best_offer_error(listing: dict[str, Any] | None) -> str | None:
     return None
 
 
+def clear_stale_ebay_best_offer_thresholds(listing: dict[str, Any], price: Any = None) -> None:
+    """Clear saved eBay Best Offer thresholds that are no longer below ``price``."""
+    if not isinstance(listing, dict):
+        return
+    ebay = listing.get("ebay_specifics")
+    if not isinstance(ebay, dict):
+        return
+    from decimal import Decimal, InvalidOperation
+
+    raw_price = listing.get("price") if price is None else price
+    try:
+        target = Decimal(str(raw_price or "").replace("$", "").replace(",", "").strip())
+    except (InvalidOperation, ValueError):
+        return
+    if target <= 0:
+        return
+    chosen = ebay.get("bestOffer")
+    if isinstance(chosen, dict) and best_offer_enabled(chosen):
+        accept = _offer_amount(chosen, "autoAcceptPrice")
+        minimum = _offer_amount(chosen, "minimumOfferPrice", "autoDeclinePrice")
+        if isinstance(accept, Decimal) and not (0 < accept < target):
+            chosen["autoAcceptPrice"] = ""
+            accept = None
+        if isinstance(minimum, Decimal) and not (0 < minimum < target):
+            for key in ("minimumOfferPrice", "autoDeclinePrice"):
+                if key in chosen:
+                    chosen[key] = ""
+            minimum = None
+        if isinstance(accept, Decimal) and isinstance(minimum, Decimal) and not minimum < accept:
+            chosen["autoAcceptPrice"] = ""
+    legacy_accept = _offer_amount(ebay, "autoAccept")
+    if isinstance(legacy_accept, Decimal) and not (0 < legacy_accept < target):
+        ebay["autoAccept"] = ""
+
+
 def whole_price(price: Any) -> str:
     """The listing price as whole dollars, or "" without a usable price.
 

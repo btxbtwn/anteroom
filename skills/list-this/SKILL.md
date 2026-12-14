@@ -43,6 +43,7 @@ In Anteroom, comps during generation are opt-in (Settings → Listings → Comps
 
 **Petite Size Normalization:**
 - Keep verified petite tag codes (`PS`, `PM`, `PL`, `PXL`) in the listing copy and select the exact petite code offered by the category dropdown rather than improvising aliases or flattening `PL` to plain `L`.
+- Bilingual English/French neck tags (e.g. `S/P` or `S | P` alongside `Made in ... / Fabriqué en ...`) mean Regular Small / *Petit* (`S`, `sizeType = Regular`), never Petite Small (`PS`/`SP`), unless the tag explicitly states `Petite`.
 - For marketplaces that split base size + grouping: map `PS` to Depop `Size = S` and `Size grouping = Petite`; on eBay keep `Size Type = Petites` with the category's petite size (`PS`, `PM`, `PL`, `PXL`, `12P`). Verify live platform options when unclear rather than flattening to plain `S`/`Small`.
 
 **Measurement-Derived Size Fallback (when no size tag is visible):**
