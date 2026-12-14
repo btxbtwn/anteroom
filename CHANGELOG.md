@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1517 — 2026-12-14
+
+- Clarified bilingual `S/P` (`Small / Petit`) tags in size-tag reading and listing generation so regular Small garments are no longer misclassified as Petite.
+- Fixed Depop material validation to recognize materials stored under `depop_specifics.attributes.material` without false warnings.
+- Allowed valid women's bottoms waist-inch/numeric/letter and men's dress-shirt neck/letter pairings across marketplaces in listing validation.
+- Cleared stale eBay Best Offer auto-accept and minimum-offer thresholds when price drops or auto-relist lower a listing's price below them.
+- Fixed MCP `edit_listing` to merge partial `direct_category_ids` updates instead of overwriting other marketplaces' saved categories.
+
 ## 0.1.1516 — 2026-12-14
 
 - Show clear seller-facing messages when eBay refuses a listing due to a monthly selling limit, minimum selling requirements, policy rules, or an invalid UPC/EAN/ISBN, and keep expected eBay selling-limit refusals out of operator error alerts.
