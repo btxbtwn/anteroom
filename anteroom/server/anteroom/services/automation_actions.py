@@ -260,7 +260,7 @@ async def _native_one(conv_id: str, name: str, revision_id: str, kind: str, *,
     """One List or Update on one marketplace, waited on until the marketplace answers. Never retried."""
     from typing import cast
 
-    from anteroom.services.native_marketplaces import ListRequest, Marketplace, NativeMarketplaceError, list_now, update_live
+    from anteroom.services.native_marketplaces import BUSY, ListRequest, Marketplace, NativeMarketplaceError, list_now, update_live
     from anteroom.services.subscriptions import PlanLimitError
 
     verb = "relist" if kind == "list" else "update"
@@ -268,36 +268,48 @@ async def _native_one(conv_id: str, name: str, revision_id: str, kind: str, *,
     stalled = {"ok": False, "marketplace": name, "error": f"The {name} {verb} was still running when this automation stopped waiting."}
     # Items listed together take turns on each marketplace, so neither is refused as busy.
     async with _turn(name):
-        if not await _wait_until_free(name):
-            return stalled
-        try:
-            from anteroom.services.draft_scheduling import scheduled_ebay_ad_rate, scheduled_requester
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + IDLE_TIMEOUT_S
+        while loop.time() < deadline and await _wait_until_free(name, deadline=deadline):
+            try:
+                from anteroom.services.draft_scheduling import scheduled_ebay_ad_rate, scheduled_requester
 
-            # This call follows the seller's consumed item-specific approval.
-            target = cast(Marketplace, name)
-            rate = (confirmed_ebay_ad_rate or scheduled_ebay_ad_rate()) if name == "ebay" else None
-            body = ListRequest(revision_id=revision_id, confirm=True, confirmed_ebay_ad_rate=rate)
-            leave_ad = name == "ebay" and rate is None and (
-                kind == "list" or await _db_work(_ebay_promotion_enabled, revision_id)
-            )
-            # A publish an MCP agent scheduled names it on its jobs, as one it started would.
-            if agent := scheduled_requester():
-                result = await start(conv_id, target, body, requested_by=agent,
-                                     promotion_mode="leave" if leave_ad else "confirm")
-            elif leave_ad:
-                result = await start(conv_id, target, body, promotion_mode="leave")
+                # This call follows the seller's consumed item-specific approval.
+                target = cast(Marketplace, name)
+                rate = (confirmed_ebay_ad_rate or scheduled_ebay_ad_rate()) if name == "ebay" else None
+                body = ListRequest(revision_id=revision_id, confirm=True, confirmed_ebay_ad_rate=rate)
+                leave_ad = name == "ebay" and rate is None and (
+                    kind == "list" or await _db_work(_ebay_promotion_enabled, revision_id)
+                )
+                # A publish an MCP agent scheduled names it on its jobs, as one it started would.
+                if agent := scheduled_requester():
+                    result = await start(conv_id, target, body, requested_by=agent,
+                                         promotion_mode="leave" if leave_ad else "confirm")
+                elif leave_ad:
+                    result = await start(conv_id, target, body, promotion_mode="leave")
+                else:
+                    result = await start(conv_id, target, body)
+            except NativeMarketplaceError as exc:
+                if exc.status_code == 403:
+                    raise AutomationError(str(exc), 403) from exc
+                if exc.reason == BUSY:
+                    # The job gate refused before any job was created or marketplace write started.
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        return stalled
+                    await asyncio.sleep(min(0.5, remaining))
+                    continue
+                failed = {"ok": False, "marketplace": name, "error": str(exc)}
+                if exc.reason == "chrome_unavailable":
+                    failed["error_code"] = "chrome_unavailable"
+                    failed["pre_dispatch"] = True
+                return failed
+            except PlanLimitError as exc:
+                return {"ok": False, "marketplace": name, "error": str(exc.detail)}
             else:
-                result = await start(conv_id, target, body)
-        except NativeMarketplaceError as exc:
-            if exc.status_code == 403:
-                raise AutomationError(str(exc), 403) from exc
-            failed = {"ok": False, "marketplace": name, "error": str(exc)}
-            if exc.reason == "chrome_unavailable":
-                failed["error_code"] = "chrome_unavailable"
-                failed["pre_dispatch"] = True
-            return failed
-        except PlanLimitError as exc:
-            return {"ok": False, "marketplace": name, "error": str(exc.detail)}
+                break
+        else:
+            return stalled
         if result.get("job_id") and not await _wait_for_job(result["job_id"]):
             return stalled
     job = await _db_work(_job_outcome, result["job_id"]) if result.get("job_id") else None

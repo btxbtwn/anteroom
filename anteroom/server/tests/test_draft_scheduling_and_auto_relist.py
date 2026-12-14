@@ -2484,6 +2484,66 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertNotIn("down, needs relist", result["error"])
         self.assertEqual(result["error"], "Mercari didn't list: Mercari changed its listing form.")
 
+    def test_publish_revision_waits_after_pre_dispatch_busy_slot_race(self):
+        from anteroom.services import automation_actions, native_marketplaces
+
+        conv, _listing, rev = self._create_draft("Busy Slot Shirt")
+        busy = native_marketplaces.NativeMarketplaceError(
+            409,
+            "Another Mercari action is running. Wait for it to finish.",
+            reason=native_marketplaces.BUSY,
+        )
+        with (
+            patch.object(automation_actions, "_wait_until_free", AsyncMock(return_value=True)) as wait,
+            patch.object(automation_actions.asyncio, "sleep", AsyncMock()) as sleep_mock,
+            patch.object(
+                native_marketplaces,
+                "list_now",
+                AsyncMock(side_effect=[busy, {"ok": True, "state": "published", "listing_id": "m987654321"}]),
+            ) as publish,
+        ):
+            result = asyncio.run(automation_actions.publish_revision(conv.id, ["mercari"], rev.id))
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(publish.await_count, 2)
+        self.assertEqual(wait.await_count, 2)
+        sleep_mock.assert_awaited_once()
+
+    def test_publish_revision_does_not_retry_non_busy_409_error(self):
+        from anteroom.services import automation_actions, native_marketplaces
+
+        conv, _listing, rev = self._create_draft("Already Listed Shirt")
+        conflict = native_marketplaces.NativeMarketplaceError(409, "This item is already listed on Mercari.")
+        with (
+            patch.object(automation_actions, "_wait_until_free", AsyncMock(return_value=True)) as wait,
+            patch.object(native_marketplaces, "list_now", AsyncMock(side_effect=conflict)) as publish,
+        ):
+            result = asyncio.run(automation_actions.publish_revision(conv.id, ["mercari"], rev.id))
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(publish.await_count, 1)
+        self.assertEqual(wait.await_count, 1)
+        self.assertIn("already listed on Mercari", result["error"])
+
+    def test_publish_revision_stops_waiting_when_busy_slot_hits_deadline(self):
+        from anteroom.services import automation_actions, native_marketplaces
+
+        conv, _listing, rev = self._create_draft("Forever Busy Shirt")
+        busy = native_marketplaces.NativeMarketplaceError(
+            409,
+            "Another Mercari action is running. Wait for it to finish.",
+            reason=native_marketplaces.BUSY,
+        )
+        with (
+            patch.object(automation_actions, "IDLE_TIMEOUT_S", 0.02),
+            patch.object(automation_actions, "_wait_until_free", AsyncMock(return_value=True)),
+            patch.object(native_marketplaces, "list_now", AsyncMock(side_effect=busy)),
+        ):
+            result = asyncio.run(automation_actions.publish_revision(conv.id, ["mercari"], rev.id))
+
+        self.assertFalse(result["ok"])
+        self.assertIn("still running when this automation stopped waiting", result["error"])
+
     def test_failed_scheduled_publish_clears_once_listed_manually_and_updates_partial_errors(self):
         from anteroom.services import native_marketplaces
 
