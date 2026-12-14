@@ -144,6 +144,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
       const updated = await api.conversations.update(convId, { stock_location_id: locationId || null });
       queryClient.setQueryData(["conversation", convId], updated);
       void queryClient.invalidateQueries({ queryKey: STOCK_LOCATIONS_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not save the location");
     }

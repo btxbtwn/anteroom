@@ -16,9 +16,13 @@ from typing import Any
 log = logging.getLogger("anteroom.chrome_catalog")
 
 CHROME_MARKETS = ("poshmark", "depop")
-# Depop's USPS parcel titles (the words the listing form stores).
+# Depop's USPS parcel titles (displayed in the form) and API parcel IDs
+# (stored via option_values, e.g. under_12oz for Small, under_1lb for Medium).
 KNOWN_PARCELS = frozenset({
     "extraextrasmall", "extrasmall", "small", "medium", "large", "extralarge",
+})
+KNOWN_PARCEL_IDS = frozenset({
+    "under_4oz", "small", "under_12oz", "under_1lb", "medium", "large",
 })
 
 

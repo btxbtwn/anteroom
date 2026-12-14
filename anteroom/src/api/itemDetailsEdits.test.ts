@@ -117,3 +117,13 @@ it("retains failed edits for retry and keeps other drafts independent", async ()
   expect(update.mock.calls.map(call => call[0])).toEqual(["first", "second", "first"]);
   client.clear();
 });
+
+it("invalidates native-preflight after saving seller details so review banners refresh", async () => {
+  const { client } = setup();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const edits = itemDetailsEdits(client, "first");
+  edits.change({ sku: "NEW-SKU" }, true);
+  await vi.waitFor(() => expect(edits.getSnapshot().saving).toBe(false));
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["native-preflight", "first"] });
+  client.clear();
+});

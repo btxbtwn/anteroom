@@ -104,7 +104,10 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
     setListingEditorValue(updated, videoKey, id);
     return updated;
   };
-  const refreshPhotos = () => queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+  const refreshPhotos = () => {
+    void queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+    return queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+  };
 
   const addFiles = async (files: File[]) => {
     const images = files.filter((file) => isImageFile(file));
@@ -125,6 +128,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       if (acceptedImages.length) {
         const result = await api.conversations.uploadPhotos(convId, acceptedImages, marketplace);
         await queryClient.invalidateQueries({ queryKey: ownKey });
+        void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
         problems.push(...(result.errors || []));
         updated = withPick(updated, marketplace, [...ids, ...result.photos.map((photo) => photo.id)], item);
         setSavedPick(pickedIds(updated, marketplace));
@@ -153,6 +157,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       await api.conversations.deletePhoto(convId, photo.id);
       if (ids.includes(photo.id)) savePick(withPick(listing, marketplace, ids.filter((id) => id !== photo.id), item));
       await queryClient.invalidateQueries({ queryKey: ownKey });
+      void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The photo could not be deleted.");
     } finally {

@@ -74,6 +74,7 @@ class ItemDetailsEdits {
           void this.client.invalidateQueries({ queryKey: ["analytics"] });
         }
         void this.client.invalidateQueries({ queryKey: ["conversation", this.id] });
+        void this.client.invalidateQueries({ queryKey: ["native-preflight", this.id] });
       }
     } catch (error) {
       this.update({ ...this.state, saving: false, error: error instanceof Error ? error.message : "Could not save seller details" });

@@ -1,0 +1,2 @@
+- Fixed Depop preflight and validation rejecting native US package size IDs (`under_4oz`, `under_12oz`, `under_1lb`) and corrupting lowercase IDs (`small`, `medium`, `large`), so fixing Package size on the Depop form clears the review banner.
+- Refreshed marketplace preflight checks immediately after saving Item Details, stock location, photos, field defaults, or ships-from ZIP settings so resolved review banners clear without reloading.

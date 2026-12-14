@@ -59,6 +59,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     onError: (err: Error) => setUploadError(err.message || "Could not remove the photo. Try again."),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
       // The sidebar thumbnail comes from the conversation list's cover photo.
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
@@ -107,6 +108,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
@@ -182,6 +184,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
       const only = groups[0]?.files || files;
       const result = await api.conversations.uploadPhotos(convId, only);
       await queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       const errors = result.errors || [];
       if (errors.length) {

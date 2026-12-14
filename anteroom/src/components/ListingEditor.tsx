@@ -663,6 +663,7 @@ export function StructuredEditor({
       api.settings.setListingDefault({ path: input.path, value: input.value, label: input.label }),
     onSuccess: (payload, input) => {
       queryClient.setQueryData(["settings-listing-defaults"], { defaults: payload.defaults });
+      void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
       toastManager.add({
         type: "success",
         title: `${fieldName(input.fieldLabel)} saved as the default`,
@@ -678,6 +679,7 @@ export function StructuredEditor({
       api.settings.clearListingDefault(input.path),
     onSuccess: (payload, input) => {
       queryClient.setQueryData(["settings-listing-defaults"], { defaults: payload.defaults });
+      void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
       toastManager.add({
         type: "success",
         title: `${fieldName(input.fieldLabel)} default removed`,
