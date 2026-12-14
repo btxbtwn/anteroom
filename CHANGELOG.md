@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1502 — 2026-12-14
+
+- Accept common near-miss photo analysis JSON shapes (null optional text, string flaws, numeric/null measurements) so draft generation completes more reliably instead of failing with malformed photo evidence.
+- Log the sanitized failing schema path when photo analysis output is rejected, and avoid sending duplicate operator error reports for the same failed generation.
+
 ## 0.1.1501 — 2026-12-14
 
 - Scheduled publishes now wait for a concurrent background action on the same marketplace to finish before starting instead of failing immediately with "Another action is running".
