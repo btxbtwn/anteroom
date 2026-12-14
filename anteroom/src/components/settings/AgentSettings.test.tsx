@@ -206,6 +206,25 @@ describe("Agent settings", () => {
     expect(html).not.toContain("Read and write");
   });
 
+  it("shows Read and write when a token has analytics write access", () => {
+    mockQueries(status, [
+      {
+        id: "tok_analytics_write",
+        name: "Bookkeeper",
+        token_prefix: "arm_book1234",
+        created_at: "2026-11-20T12:00:00Z",
+        last_used_at: null,
+        expires_at: null,
+        revoked_at: null,
+        permissions: { listings: "read", analytics: "write", attention: "read", marketplaces: "none" },
+        active: true,
+      },
+    ]);
+    const html = renderToStaticMarkup(<AgentSettings />);
+    const trigger = html.split('aria-label="Bookkeeper Analytics access"')[1] ?? "";
+    expect(trigger.slice(0, trigger.indexOf("</button>"))).toContain("Read and write");
+  });
+
   it("starts a new token with no marketplace actions, and says what each level allows", () => {
     const html = renderToStaticMarkup(<AgentSettings />);
     const trigger = html.split('aria-label="New token Marketplaces access"')[1] ?? "";

@@ -43,7 +43,7 @@ const PERMISSION_AREAS: ReadonlyArray<{
   levels: readonly McpPermissionLevel[];
 }> = [
   { area: "listings", label: "Listings", levels: ["none", "read", "write"] },
-  { area: "analytics", label: "Analytics", levels: ["none", "read"] },
+  { area: "analytics", label: "Analytics", levels: ["none", "read", "write"] },
   { area: "attention", label: "Needs Attention", levels: ["none", "read", "write"] },
   // Off unless the seller turns it on: lets the agent act on the marketplaces it names.
   { area: "marketplaces", label: "Marketplaces", levels: ["none", "draft", "publish"] },

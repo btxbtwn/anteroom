@@ -758,6 +758,7 @@ LISTING_WRITE_TOOLS = {
 }
 LISTING_WRITE_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "write"}
 ATTENTION_WRITE_TOOLS = {"dismiss_attention_items", "resolve_attention_items", "restore_attention_items"}
+ANALYTICS_WRITE_TOOLS = {"create_expense", "update_expense", "delete_expense"}
 # Inventory tidying tools (services/mcp_organize_tools.py).
 READ_TOOLS |= {"get_pending_edits", "get_labels"}
 LISTING_WRITE_TOOLS |= {"discard_pending_edits", "rename_label", "delete_label"}
@@ -772,7 +773,7 @@ READ_TOOLS |= {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot
 READ_TOOLS |= {"get_draft_schedule", "get_automations"}
 # Reaches any token or app with some access to at least one area.
 FEEDBACK_TOOLS = {"send_feedback"}
-ALL_TOOLS = READ_TOOLS | LISTING_WRITE_TOOLS | ATTENTION_WRITE_TOOLS | FEEDBACK_TOOLS
+ALL_TOOLS = READ_TOOLS | LISTING_WRITE_TOOLS | ANALYTICS_WRITE_TOOLS | ATTENTION_WRITE_TOOLS | FEEDBACK_TOOLS
 
 
 def _tool_names(client: TestClient, extra_headers: dict | None = None) -> set[str]:
@@ -880,7 +881,7 @@ def test_desktop_mcp_token_permissions_limit_tools_and_apply_on_the_next_call():
 
     # Unknown areas and levels are refused; a revoked token cannot be changed.
     assert client.patch(
-        f"/api/settings/mcp-tokens/{token['id']}", json={"permissions": {"analytics": "write"}},
+        f"/api/settings/mcp-tokens/{token['id']}", json={"permissions": {"analytics": "publish"}},
     ).status_code == 422
     assert client.patch(
         f"/api/settings/mcp-tokens/{token['id']}", json={"permissions": {"marketplaces": "write"}},

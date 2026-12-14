@@ -83,7 +83,7 @@ def clear_auth_failures(client_key: str | None = None) -> None:
 # most access; a higher level includes the ones before it.
 AREA_LEVELS: dict[str, tuple[str, ...]] = {
     "listings": ("none", "read", "write"),
-    "analytics": ("none", "read"),
+    "analytics": ("none", "read", "write"),
     "attention": ("none", "read", "write"),
     # Acting on marketplaces (services/mcp_marketplace_tools.py): save drafts
     # there, or also publish, update live listings and delist. Off unless the
