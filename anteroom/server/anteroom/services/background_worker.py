@@ -73,6 +73,10 @@ def _claimed_task(db, task_id, token):
     return conversation_id, kind, payload, handler, task
 
 
+class _ReportedDraftTaskFailure(RuntimeError):
+    """The stream already emitted and logged the failure; settle the task without a duplicate ERROR alert."""
+
+
 async def _execute(task_id, token):
     """Run one claimed task. Returns True when the handler already completed it."""
     from anteroom.database import in_worker_session
@@ -114,7 +118,7 @@ async def _execute(task_id, token):
         await asyncio.gather(*list(context.spawned_tasks), return_exceptions=False)
         await asyncio.sleep(0)
     if failed:
-        raise RuntimeError('The draft task failed. Review the conversation before retrying.')
+        raise _ReportedDraftTaskFailure('The draft task failed. Review the conversation before retrying.')
     return False
 
 
@@ -205,6 +209,15 @@ async def run_claimed(task_id, owner, token, *, heartbeat_loop: BackgroundLoop):
             # the row and must not try to mark it failed. Actual expiry is
             # settled by the queue's claim sweep, without replaying work.
             logging.getLogger(__name__).warning('Draft task lease lost; stopping worker')
+        except _ReportedDraftTaskFailure:
+            context.task_outcome['stop'] = 'error'
+            logging.getLogger(__name__).info('Draft task finished with a reported stream error')
+            work.cancel()
+            try:
+                await asyncio.to_thread(queue.finish, task_id, token,
+                                        error='The draft task stopped. Review the saved draft and try again.')
+            except queue.TaskLeaseExpired:
+                pass
         except Exception as exc:
             context.task_outcome['stop'] = 'error'
             # Exception messages and formatted tracebacks can include private

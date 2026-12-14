@@ -446,7 +446,11 @@ async def run_listing_generation(
                 message = (
                     "Timed out while generating the listing. Retry generate."
                 )
-        log.error("listing generation failed for %s: %s", conv_id, message)
+        if isinstance(e, PhotoAnalysisError) and e.logged:
+            # photo_analysis_failure already emitted the single operator ERROR log.
+            log.info("listing generation failed for %s: %s", conv_id, message)
+        else:
+            log.error("listing generation failed for %s: %s", conv_id, message)
         run.error = message
         try:
             run.publish(sse_data(f"Error: {message}"))

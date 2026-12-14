@@ -13,6 +13,7 @@ from anteroom.services import model_usage
 
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass
 
@@ -38,7 +39,11 @@ from anteroom.version import app_version
 APP_URL = "https://myanteroom.com"
 APP_TITLE = "Anteroom"
 
+log = logging.getLogger(__name__)
 _VALUE_FIELDS = ("brand", "size", "color", "material", "style", "graphic", "category", "department")
+_TAG_TEXT_FIELDS = ("brand_label", "size_tag", "care_tag", "rn_number")
+_SLAB_LABEL_FIELDS = ("grader", "grade", "certification_number")
+_PHOTO_EVIDENCE_VALIDATOR = Draft202012Validator(PHOTO_EVIDENCE_SCHEMA)
 
 
 def _as_text(value):
@@ -46,21 +51,74 @@ def _as_text(value):
     return str(value) if isinstance(value, int | float) and not isinstance(value, bool) else value
 
 
+def _as_optional_text(value):
+    """Normalize prompt-allowed null or numeric values for optional text fields."""
+    if value is None:
+        return ""
+    return _as_text(value)
+
+
+def _schema_path(error) -> str:
+    parts = ["$"]
+    for segment in error.absolute_path:
+        parts.append(f"[{segment}]" if isinstance(segment, int) else f".{segment}")
+    return "".join(parts)
+
+
+def _format_schema_errors(value: dict) -> str:
+    """Return sanitized JSON paths and validator keywords only (never model text)."""
+    errors = sorted(
+        _PHOTO_EVIDENCE_VALIDATOR.iter_errors(value),
+        key=lambda err: (tuple(str(part) for part in err.absolute_path), err.validator),
+    )
+    seen: list[str] = []
+    for err in errors:
+        entry = f"{_schema_path(err)} ({err.validator})"
+        if entry not in seen:
+            seen.append(entry)
+        if len(seen) >= 5:
+            break
+    return ", ".join(seen) or "$ (schema)"
+
+
 def _evidence_shape(value: dict) -> dict:
-    """Unwrap ``{"evidence": {...}}`` and read numeric values as text before validating."""
+    """Unwrap ``{"evidence": {...}}`` and normalize prompt-allowed near-miss shapes before validating."""
     if set(value) == {"evidence"} and isinstance(value["evidence"], dict):
         value = value["evidence"]
     # Optional fields the prompt allows omitting: models often send null instead.
     # Leaving null fails the schema (object only) and aborts the whole read.
     if value.get("slab_label") is None:
         value.pop("slab_label", None)
+    elif isinstance(slab := value.get("slab_label"), dict):
+        for key in _SLAB_LABEL_FIELDS:
+            if key in slab:
+                slab[key] = _as_optional_text(slab[key])
     for name in _VALUE_FIELDS:
         if isinstance(field := value.get(name), dict) and "value" in field:
             field["value"] = _as_text(field["value"])
+    if isinstance(tag_text := value.get("tag_text"), dict):
+        for key in _TAG_TEXT_FIELDS:
+            if key in tag_text:
+                tag_text[key] = _as_optional_text(tag_text[key])
+    if isinstance(condition := value.get("condition"), dict):
+        flaws = condition.get("visibleFlaws")
+        if isinstance(flaws, list):
+            condition["visibleFlaws"] = [
+                {"description": item} if isinstance(item, str) else item
+                for item in flaws
+            ]
     measurements = value.get("measurements")
     for item in measurements if isinstance(measurements, list) else []:
-        if isinstance(item, dict) and "value" in item:
-            item["value"] = _as_text(item["value"])
+        if isinstance(item, dict):
+            for key in ("label", "value", "source"):
+                if key in item:
+                    item[key] = _as_optional_text(item[key]) if key == "value" else ("" if item[key] is None else item[key])
+    uncertainties = value.get("uncertainties")
+    for item in uncertainties if isinstance(uncertainties, list) else []:
+        if isinstance(item, dict):
+            for key in ("field", "issue"):
+                if key in item and item[key] is None:
+                    item[key] = ""
     return value
 
 
@@ -77,7 +135,8 @@ def parse_evidence(content: str) -> dict:
             continue
         if isinstance(value, dict):
             value = _evidence_shape(value)
-            if not Draft202012Validator(PHOTO_EVIDENCE_SCHEMA).is_valid(value):
+            if not _PHOTO_EVIDENCE_VALIDATOR.is_valid(value):
+                log.warning("photo evidence failed schema validation: %s", _format_schema_errors(value))
                 return {"evidence": {}, "error": "The AI returned incomplete or malformed photo evidence. Retry photo analysis."}
             return {"evidence": value}
     return {"evidence": {}, "raw": content}
