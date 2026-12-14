@@ -81,6 +81,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/home/attention/dismiss"),
     ("post", "/api/home/attention/resolve"),
     ("post", "/api/home/attention/restore"),
+    ("put", "/api/home/attention/preferences"),
     ("get", "/api/settings/formulas"),
     ("put", "/api/settings/formulas"),
     ("get", "/api/settings/email-alerts"),
@@ -649,7 +650,21 @@ class AttentionInbox(ContractModel):
     """Snoozed items, back after 7 days if they still apply."""
     resolved: list[AttentionItem]
     """Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes."""
+    hidden_kinds: list[AttentionKind] = Field(default_factory=list)
+    """Alert categories the seller chose to hide from Today → Needs attention."""
     counts: AttentionCounts
+
+
+class AttentionPreferencesInput(ContractModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+    hidden_kinds: list[AttentionKind] = Field(default_factory=list)
+    """Alert categories to hide from Today → Needs attention."""
+
+
+class AttentionPreferencesResult(ContractModel):
+    ok: bool
+    hidden_kinds: list[AttentionKind]
+    inbox: AttentionInbox
 
 
 class AttentionSnoozeInput(ContractModel):

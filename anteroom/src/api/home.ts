@@ -13,8 +13,18 @@ export type GoalMetric = GoalProgress["metric"];
 export type GoalPace = GoalProgress["pace"];
 export type SellerGoalProgress = GoalProgress;
 
-export type { AttentionItem, AttentionTarget } from "./contract.gen";
+export type { AttentionInbox, AttentionItem, AttentionTarget } from "./contract.gen";
 export type AttentionKind = AttentionItem["kind"];
+
+export const ATTENTION_KINDS: readonly AttentionKind[] = [
+  "still_listed",
+  "expired_session",
+  "failed_job",
+  "unsent_edits",
+  "pending_approval",
+  "relist_gap",
+  "duplicate_listing",
+];
 
 export type HomeSummaryResponse = HomeSummary;
 export type HomeMutationResponse = GoalChangeResult;
@@ -157,6 +167,38 @@ export function patchHomeAfterMerge(
     dismissed: (home.dismissed ?? []).filter(keepItem),
     resolved: (home.resolved ?? []).filter(keepItem),
   });
+}
+
+/** Optimistically hide disabled alert categories until the server inbox returns. */
+export function patchHomeAfterHiddenKinds(
+  home: HomeSummaryResponse,
+  hiddenKinds: AttentionKind[],
+): HomeSummaryResponse {
+  const hidden = new Set(hiddenKinds);
+  const keep = (entry: AttentionItem) => !hidden.has(entry.kind);
+  return {
+    ...withLists(home, {
+      needs_attention: (home.needs_attention ?? []).filter(keep),
+      dismissed: (home.dismissed ?? []).filter(keep),
+      resolved: (home.resolved ?? []).filter(keep),
+    }),
+    hidden_kinds: ATTENTION_KINDS.filter((kind) => hidden.has(kind)),
+  };
+}
+
+/** Replace Needs attention with a fresh inbox snapshot while preserving today/goals. */
+export function applyAttentionInbox(
+  home: HomeSummaryResponse,
+  inbox: AttentionInbox,
+): HomeSummaryResponse {
+  return {
+    ...home,
+    needs_attention: inbox.needs_attention,
+    dismissed: inbox.dismissed,
+    resolved: inbox.resolved,
+    hidden_kinds: inbox.hidden_kinds ?? [],
+    counts: inbox.counts,
+  };
 }
 
 /**

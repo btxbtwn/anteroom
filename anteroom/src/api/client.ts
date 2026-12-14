@@ -1,7 +1,7 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { ListRequest } from "./contract.gen";
-import type { AttentionItem, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
+import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
@@ -102,7 +102,7 @@ import type {
   McpTokenCreateResponse,
   McpTokenPermissions,
 } from "./agentConnection";
-import { browserTimeZone, type HomeMutationResponse, type HomeSummaryResponse } from "./home";
+import { browserTimeZone, type AttentionKind, type HomeMutationResponse, type HomeSummaryResponse } from "./home";
 import type {
   DirectConnectionsStatus, DirectMarketplace, MarketplaceSale, MarketplaceSaleState, SaleDetectionStatus,
   SaleSyncOutcome, SaleTrackerResponse, StillListedResponse,
@@ -1735,6 +1735,8 @@ export const api = {
         } satisfies AttentionResolveInput),
     restoreAttention: (itemKey: string, _timezone = browserTimeZone()) =>
       postJson<AttentionRestoreResult>("/home/attention/restore", { item_key: itemKey } satisfies AttentionRestoreInput),
+    setAttentionPreferences: (hiddenKinds: AttentionKind[]) =>
+      putJson<AttentionPreferencesResult>("/home/attention/preferences", { hidden_kinds: hiddenKinds } satisfies AttentionPreferencesInput),
   },
 
   changelog: () =>

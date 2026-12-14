@@ -54,11 +54,14 @@ struct AttentionInbox: Codable, Hashable, Sendable {
     var dismissed: [AttentionItem]
     /// Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes.
     var resolved: [AttentionItem]
+    /// Alert categories the seller chose to hide from Today → Needs attention.
+    var hiddenKinds: [String]?
     var counts: AttentionCounts
 
     enum CodingKeys: String, CodingKey {
         case dismissed, resolved, counts
         case needsAttention = "needs_attention"
+        case hiddenKinds = "hidden_kinds"
     }
 }
 
@@ -111,6 +114,27 @@ extension AttentionItem {
         expiresAt = try values.decodeIfPresent(String.self, forKey: .expiresAt)
         reappearsInDays = try values.decodeIfPresent(Int.self, forKey: .reappearsInDays)
         resolvedAt = try values.decodeIfPresent(String.self, forKey: .resolvedAt)
+    }
+}
+
+struct AttentionPreferencesInput: Codable, Hashable, Sendable {
+    /// Alert categories to hide from Today → Needs attention.
+    var hiddenKinds: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case hiddenKinds = "hidden_kinds"
+    }
+}
+
+struct AttentionPreferencesResult: Codable, Hashable, Sendable {
+    var ok: Bool
+    /// One of: still_listed, expired_session, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing.
+    var hiddenKinds: [String]
+    var inbox: AttentionInbox
+
+    enum CodingKeys: String, CodingKey {
+        case ok, inbox
+        case hiddenKinds = "hidden_kinds"
     }
 }
 
@@ -1015,6 +1039,8 @@ struct HomeSummary: Codable, Hashable, Sendable {
     var dismissed: [AttentionItem]
     /// Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes.
     var resolved: [AttentionItem]
+    /// Alert categories the seller chose to hide from Today → Needs attention.
+    var hiddenKinds: [String]?
     var counts: AttentionCounts
     var today: HomeToday
     var goals: [GoalProgress]
@@ -1022,6 +1048,7 @@ struct HomeSummary: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case dismissed, resolved, counts, today, goals
         case needsAttention = "needs_attention"
+        case hiddenKinds = "hidden_kinds"
     }
 }
 

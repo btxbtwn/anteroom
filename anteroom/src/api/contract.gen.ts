@@ -33,6 +33,8 @@ export interface AttentionInbox {
   dismissed: AttentionItem[];
   /** Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes. */
   resolved: AttentionItem[];
+  /** Alert categories the seller chose to hide from Today → Needs attention. */
+  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing")[];
   counts: AttentionCounts;
 }
 
@@ -55,6 +57,17 @@ export interface AttentionItem {
   reappears_in_days?: number | null;
   /** Set on a resolved item. */
   resolved_at?: string | null;
+}
+
+export interface AttentionPreferencesInput {
+  /** Alert categories to hide from Today → Needs attention. */
+  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing")[];
+}
+
+export interface AttentionPreferencesResult {
+  ok: boolean;
+  hidden_kinds: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing")[];
+  inbox: AttentionInbox;
 }
 
 export interface AttentionResolution {
@@ -527,6 +540,8 @@ export interface HomeSummary {
   dismissed: AttentionItem[];
   /** Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes. */
   resolved: AttentionItem[];
+  /** Alert categories the seller chose to hide from Today → Needs attention. */
+  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing")[];
   counts: AttentionCounts;
   today: HomeToday;
   goals: GoalProgress[];

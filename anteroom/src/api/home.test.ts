@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyAttentionInbox,
   applyGoalHomeSnapshot,
   patchHomeAfterDismiss,
+  patchHomeAfterHiddenKinds,
   patchHomeAfterResolve,
   patchHomeAfterRestore,
   type AttentionItem,
@@ -121,5 +123,25 @@ describe("applyGoalHomeSnapshot", () => {
     const merged = applyGoalHomeSnapshot(sample, sample);
     expect(merged.needs_attention.map((item) => item.key)).toEqual(["a", "b"]);
     expect(merged.dismissed).toEqual([]);
+  });
+});
+
+describe("patchHomeAfterHiddenKinds / applyAttentionInbox", () => {
+  it("optimistically hides disabled kinds and applies the refreshed inbox", () => {
+    const hidden = patchHomeAfterHiddenKinds(sample, ["failed_job"]);
+    expect(hidden.hidden_kinds).toEqual(["failed_job"]);
+    expect(hidden.needs_attention.map((item) => item.key)).toEqual(["b"]);
+    expect(hidden.counts).toEqual({ active: 1, dismissed: 0, resolved: 0, by_kind: { still_listed: 1 } });
+
+    const applied = applyAttentionInbox(hidden, {
+      needs_attention: sample.needs_attention,
+      dismissed: [],
+      resolved: [],
+      hidden_kinds: [],
+      counts: sample.counts,
+    });
+    expect(applied.hidden_kinds).toEqual([]);
+    expect(applied.needs_attention.map((item) => item.key)).toEqual(["a", "b"]);
+    expect(applied.today).toEqual(sample.today);
   });
 });

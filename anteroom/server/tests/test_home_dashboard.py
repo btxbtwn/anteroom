@@ -1406,3 +1406,78 @@ def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
     assert "unsent:conv-noop-unsent" not in by_key
     assert "unsent:conv-real-unsent" in by_key
 
+
+def test_attention_hidden_kinds_filters_inbox_and_restores_when_reenabled():
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        c_unsent = Conversation(id="conv-pref-unsent", title="Wool Sweater", status="listed")
+        c_failed = Conversation(id="conv-pref-failed", title="Denim Jacket", status="listed")
+        db.add_all([c_unsent, c_failed])
+        db.flush()
+
+        rev_sent = ListingRevision(
+            id="rev-pref-1", conversation_id=c_unsent.id,
+            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
+        )
+        rev_now = ListingRevision(
+            id="rev-pref-2", conversation_id=c_unsent.id,
+            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
+        )
+        db.add_all([rev_sent, rev_now])
+        db.flush()
+        db.add(Listing(conversation_id=c_unsent.id, current_revision_id=rev_now.id))
+        db.add(MarketplaceListing(
+            conversation_id=c_unsent.id, marketplace="ebay", state="published",
+            listing_id="ebay-pref-1", listing_url="https://www.ebay.com/itm/333", revision_id=rev_sent.id,
+        ))
+
+        _add_listing(db, c_failed, {"title": "Denim Jacket", "price": 45.0, "quantity": 1})
+        db.add(MarketplaceListing(
+            conversation_id=c_failed.id, marketplace="ebay", state="failed",
+            listed_at=now - timedelta(days=1), error="eBay rejected the listing.",
+        ))
+        db.commit()
+
+    initial = _attention(client)
+    assert initial["hidden_kinds"] == []
+    assert {item["kind"] for item in initial["needs_attention"]} >= {"unsent_edits", "failed_job"}
+
+    updated = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["unsent_edits"]})
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["hidden_kinds"] == ["unsent_edits"]
+    assert body["inbox"]["hidden_kinds"] == ["unsent_edits"]
+    assert "unsent_edits" not in {item["kind"] for item in body["inbox"]["needs_attention"]}
+    assert "failed_job" in {item["kind"] for item in body["inbox"]["needs_attention"]}
+    assert "unsent_edits" not in body["inbox"]["counts"]["by_kind"]
+
+    # Persists on both /api/home and /api/home/attention.
+    home_data = client.get("/api/home?timezone=UTC").json()
+    assert home_data["hidden_kinds"] == ["unsent_edits"]
+    assert "unsent_edits" not in {item["kind"] for item in home_data["needs_attention"]}
+    assert _attention(client)["hidden_kinds"] == ["unsent_edits"]
+
+    # Snoozed items of a hidden kind are also hidden, and come back intact when re-enabled.
+    failed_item = next(i for i in body["inbox"]["needs_attention"] if i["kind"] == "failed_job")
+    assert client.post("/api/home/attention/dismiss", json={
+        "item_key": failed_item["key"], "kind": failed_item["kind"],
+    }).status_code == 200
+    hide_both = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["unsent_edits", "failed_job"]})
+    assert hide_both.status_code == 200, hide_both.text
+    assert hide_both.json()["inbox"]["dismissed"] == []
+
+    restored = client.put("/api/home/attention/preferences", json={"hidden_kinds": []})
+    assert restored.status_code == 200, restored.text
+    inbox = restored.json()["inbox"]
+    assert inbox["hidden_kinds"] == []
+    assert "unsent_edits" in {item["kind"] for item in inbox["needs_attention"]}
+    assert failed_item["key"] in {item["key"] for item in inbox["dismissed"]}
+
+
+def test_attention_hidden_kinds_rejects_unknown_kind():
+    client = TestClient(app)
+    res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["not_a_kind"]})
+    assert res.status_code == 422
+
+
