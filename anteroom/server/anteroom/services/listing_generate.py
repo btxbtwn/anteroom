@@ -23,7 +23,9 @@ _FIELD_LINE_RE = re.compile(r"^-\s*\w[\w\s]*:", re.M)
 
 
 class PhotoAnalysisError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, logged: bool = False):
+        super().__init__(message)
+        self.logged = logged
 
 
 def photo_analysis_failure(reason: object) -> PhotoAnalysisError:
@@ -39,7 +41,10 @@ def photo_analysis_failure(reason: object) -> PhotoAnalysisError:
         return PhotoAnalysisError(PHOTO_ANALYSIS_RETRY_MESSAGE)
     log.error("photo analysis failed: %s", detail)
     stop = "" if detail.endswith((".", "!", "?", '"')) else "."
-    return PhotoAnalysisError(f"Photo analysis failed: {detail}{stop} Retry to analyze the photos again.")
+    return PhotoAnalysisError(
+        f"Photo analysis failed: {detail}{stop} Retry to analyze the photos again.",
+        logged=True,
+    )
 
 
 def _evidence_value(field: Any) -> str | None:

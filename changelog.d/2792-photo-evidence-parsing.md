@@ -1,0 +1,2 @@
+- Accept common near-miss photo analysis JSON shapes (null optional text, string flaws, numeric/null measurements) so draft generation completes more reliably instead of failing with malformed photo evidence.
+- Log the sanitized failing schema path when photo analysis output is rejected, and avoid sending duplicate operator error reports for the same failed generation.
