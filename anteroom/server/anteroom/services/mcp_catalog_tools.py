@@ -60,12 +60,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "get_category_attributes",
         "Get category fields",
-        "List the fields a marketplace category asks for: path (where the value goes in "
-        "edit_listing fields; dots are nested keys), label, required, type, multi, and the allowed "
-        "values. Where an option has a value, save the value, not the label. Long lists are left "
-        "out with a hint to use search_attribute_options. eBay and Etsy return the category's item "
-        "specifics as Anteroom last read them; Poshmark, Mercari and Depop return every field their "
-        "form shows for that category. Read-only.",
+        "List required and optional fields for a marketplace category (path, label, type, multi, "
+        "and allowed values). Save option values rather than labels; use search_attribute_options "
+        "for truncated long lists. Returns saved specifics for eBay/Etsy and full form fields for "
+        "Poshmark/Mercari/Depop. Read-only.",
         {
             "marketplace": _MARKET_PROP,
             "category_id": prop("string", "An id from search_categories for this marketplace."),
@@ -90,12 +88,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "get_marketplace_form",
         "Get a listing's marketplace form",
-        "Read the fields and current values one marketplace's form shows for a listing in the "
-        "Anteroom editor, with which are required and what each accepts. Says where the form came "
-        "from and when its fields were read. By default uses saved data. Set refresh=true and supply "
-        "expected_revision_id to read the current choices on that marketplace, including Mercari "
-        "prepaid quotes for the saved package. Uses the seller's marketplace connection when needed. "
-        "Never saves a listing revision or changes a marketplace listing.",
+        "Read the fields, current values, required flags, and allowed options for one marketplace "
+        "form on a listing. Uses saved data by default; pass refresh=true with expected_revision_id "
+        "to read live choices (including Mercari prepaid quotes). Never saves a revision or changes "
+        "a live marketplace listing.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "marketplace": _MARKET_PROP,
@@ -110,12 +106,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "reload_marketplace_form",
         "Reload a listing's marketplace form",
-        "Read one marketplace's current form for a listing and save it to the listing, exactly like "
-        "Reload choices in the Anteroom editor. Use it when a listing's validation says \"Reload its "
-        "fields before listing\" after its category, weight or another choice changed. Pass "
-        "expected_revision_id from get_listing; refused if the listing changed since. Returns the new "
-        "revision_id and what that marketplace's form still needs. Saves only Anteroom's listing: never "
-        "publishes, saves a marketplace draft or changes a live listing.",
+        "Reload one marketplace's live form choices for a listing and save them in Anteroom, "
+        "used when validation requires reloading fields after category or weight changes. Requires "
+        "expected_revision_id from get_listing and returns the new revision_id and missing fields. "
+        "Never publishes or modifies a live listing.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "marketplace": _MARKET_PROP,
@@ -153,9 +147,8 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
 
 # Appended to the create and edit tool descriptions in mcp_http.
 WRITE_GUIDANCE = (
-    " Before filling categories or <marketplace>_specifics, look them up: search_categories, "
-    "get_category_attributes and search_attribute_options give each marketplace's categories, "
-    "fields and allowed values."
+    " Look up categories and specifics via search_categories, get_category_attributes, and "
+    "search_attribute_options."
 )
 
 

@@ -97,12 +97,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "search_orders",
         "Search orders",
-        "List individual sales (order lines) across eBay, Etsy, Poshmark, Mercari, Depop and sales recorded "
-        "elsewhere, as Sales records shows them: marketplace, date, item (ID, title, SKU), status, sale price, "
-        "fees, shipping, net, cost and profit, with totals for every match. Filter by date range (default the "
-        f"last {DEFAULT_PERIOD_DAYS} days, at most {MAX_PERIOD_DAYS} days), marketplace, text (title, SKU or "
-        "order ID) and order status. No buyer details. For period KPIs use get_sales_analytics; for the "
-        "income statement use get_profit_and_loss.",
+        "List individual sales across marketplaces and manual records (date, item, status, price, "
+        "fees, shipping, net, cost, profit) with totals. Filter by date range (default "
+        f"{DEFAULT_PERIOD_DAYS} days, max {MAX_PERIOD_DAYS}), marketplace, text, or status. "
+        "No buyer details. Use get_sales_analytics for KPIs or get_profit_and_loss for P&L.",
         {
             "start": _DEFAULT_START,
             "end": _DEFAULT_END,
@@ -116,12 +114,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "get_profit_and_loss",
         "Get profit and loss",
-        "Read the Profit & Loss report for a period, exactly as Anteroom's Profit & Loss screen shows it: "
-        "gross sales, collected shipping, refunds, net revenue, cost of goods (accrual) or inventory "
-        "purchases (cash), marketplace fees, shipping costs, operating expenses by category and net profit, "
-        "one report per currency, with how many sales lack figures. Default period is this month to date; "
-        f"at most {MAX_PERIOD_DAYS} days, ending today or earlier. For the individual sales use search_orders; "
-        "for the individual expenses use search_expenses.",
+        "Read the Profit & Loss statement per currency (gross sales, shipping, refunds, net revenue, "
+        "COGS/purchases, fees, expenses, net profit) for a date range (default month-to-date, max "
+        f"{MAX_PERIOD_DAYS} days). Use search_orders for line-item sales or search_expenses for "
+        "individual expenses.",
         {
             "start": prop("string", "First day, ISO YYYY-MM-DD (default the 1st of this month)."),
             "end": _DEFAULT_END,
@@ -195,11 +191,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "export_inventory_csv",
         "Export inventory CSV",
-        "Export the seller's Anteroom inventory as formula-safe CSV text with conversation_id, title, status, "
-        "labels (including bin labels), sku, brand, price, cost, listed_date, sold_date, and created_date. "
-        "Filter by status, label, text query, or listed_start/listed_end ISO dates, and page with limit/offset. "
-        "Read-only; never contacts marketplaces or includes buyer details. For period KPIs use "
-        "get_inventory_summary; for full listing fields use get_listing.",
+        "Export Anteroom inventory as formula-safe CSV (ID, title, status, labels, SKU, brand, "
+        "price, cost, dates). Filter by status, label, query, or listed dates, with pagination. "
+        "Read-only; no marketplace calls or buyer details. Use get_inventory_summary for KPIs or "
+        "get_listing for full fields.",
         {
             "status": prop("string", "Only items in this inventory status.", enum=_CSV_STATUSES),
             "label": prop("string", "Only items wearing this label (case-insensitive).", max_length=100),

@@ -204,6 +204,10 @@ def test_mcp_instructions_and_tool_copy_name_the_mac_database_on_desktop():
     for tool in mcp_http.tool_definitions():
         blob = json.dumps({"description": tool["description"], "inputSchema": tool["inputSchema"]})
         assert not re.search(r"\blocal(?:ly)?\b", blob, re.IGNORECASE), (tool["name"], blob)
+        assert len(tool["description"]) <= 400, (tool["name"], len(tool["description"]))
+        assert not re.search(r"\b(?:claude|codex|cursor|chatgpt)\b", tool["description"], re.IGNORECASE), (
+            tool["name"], tool["description"],
+        )
 
 
 def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -42,6 +43,8 @@ from anteroom.services.seller_sessions import (
 )
 from anteroom.version import app_version
 from anteroom.services.background_loop import BackgroundLoop, give_threads
+
+GOOGLE_CONNECTED_APPS_PATH = "/.well-known/google-connected-apps"
 
 
 def from_public_edge(scope) -> bool:
@@ -275,6 +278,8 @@ class SellerSessionMiddleware:
                 and scope["path"].count("/") == 4)
             # Where apps (Claude, ChatGPT, Gemini) sign in to the MCP endpoint.
             or (scope["path"] in mcp_oauth.METADATA_PATHS and scope["method"] in {"GET", "HEAD"})
+            # Domain ownership verification for Google Connected Apps Platform.
+            or (scope["path"] == GOOGLE_CONNECTED_APPS_PATH and scope["method"] in {"GET", "HEAD"})
             or (
                 scope["method"] == "POST"
                 and scope["path"].startswith("/api/cloud-sessions/")
@@ -872,6 +877,20 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             mcp_oauth.resource_metadata(origin, app.state.session_verifier.issuer),
             headers={"Cache-Control": "public, max-age=3600"},
         )
+
+    @app.get(GOOGLE_CONNECTED_APPS_PATH, include_in_schema=False)
+    def google_connected_apps_verification():
+        # Domain ownership challenge JSON for Google Connected Apps Platform.
+        raw = os.environ.get("ANTEROOM_GOOGLE_CONNECTED_APPS_VERIFICATION", "").strip()
+        if not raw:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if not isinstance(payload, dict):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return JSONResponse(payload, headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get("/api/auth-config")
     def auth_config():

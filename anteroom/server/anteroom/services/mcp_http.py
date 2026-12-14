@@ -306,12 +306,10 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "resolve_attention_items",
             "Resolve attention items",
-            "Resolve Needs Attention items by their key (from get_needs_attention) once the "
-            "seller has dealt with them. A possible-duplicate pair is marked not duplicates and "
-            "never flagged again; either listing can still be flagged against another one. Any "
-            "other item stays hidden until its situation changes (another sale, a new failure, "
-            "a new expiry), then shows again. Only hides the alert in Anteroom: it never "
-            "changes a listing or anything on a marketplace.",
+            "Resolve Needs Attention items by key (from get_needs_attention) once handled. "
+            "Duplicate pairs are marked not duplicates permanently; other alerts stay hidden "
+            "until their state changes. Only hides alerts in Anteroom and never changes listings "
+            "or marketplaces.",
             attn_keys,
             required=["item_keys"],
             annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
@@ -327,13 +325,10 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "create_draft_listing",
             "Create draft listing",
-            "Create a new draft listing in Anteroom. Does NOT publish to any "
-            "marketplace; publishing is publish_listing, and only when the seller allows it. "
-            "A title (or other field) passed here is locked as the seller's own value and "
-            "kept by generation; omit title when creating a draft for generate_listings so "
-            "generation writes the title from the photos. "
-            "To add photos afterwards, use add_listing_photos (inline base64) or "
-            "create_photo_upload_url (upload links for assistants that can run commands)."
+            "Create a new Anteroom draft (never publishes; use publish_listing when approved). "
+            "Passed fields like title are locked and kept by generation; omit title for "
+            "generate_listings to write it. Add photos via add_listing_photos or "
+            "create_photo_upload_url."
             + mcp_catalog_tools.WRITE_GUIDANCE,
             {
                 "title": prop(
@@ -361,14 +356,10 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "edit_listing",
             "Edit listing",
-            "Stage field edits on an existing Anteroom listing (title, description, "
-            "condition, price, quantity, cost, SKU, category, marketplace attributes), "
-            "or release seller-field locks with unlock_fields so generate_listings can "
-            "write those fields again. Any field set in fields is recorded in seller_fields "
-            "and kept by generation unless also listed in unlock_fields. "
-            "Set sku (or a marketplace SKU) only to a value the seller gave; never make one up. "
-            "NEVER pushes to live marketplaces; edits on live listings stay as unsent "
-            "edits in Anteroom until they are sent (send_unsent_edits, or the seller in Anteroom)."
+            "Stage field edits on an Anteroom listing or release locks via unlock_fields for "
+            "generate_listings. Edited fields are locked in seller_fields unless unlocked; "
+            "only set sku to a seller-provided value. Never pushes to live marketplaces "
+            "(use send_unsent_edits)."
             + mcp_catalog_tools.WRITE_GUIDANCE,
             {
                 "conversation_id": prop("string", "Listing / conversation ID to edit."),

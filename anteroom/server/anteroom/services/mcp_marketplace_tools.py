@@ -78,13 +78,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "publish_listing",
         "Publish listing",
-        "List the saved listing on each named marketplace, now, at publish_at, or onto the seller's "
-        "daily cadence queue (schedule_mode='cadence'). Only when the seller asked for it: requires "
-        "confirm=true and the Marketplaces permission set to Publish, update and delist. Publishing "
-        "now returns once each listing has started; it is not live until get_action_status reports "
-        "it published. publish_at or schedule_mode='cadence' schedules it with Scheduled Draft "
-        "Publishing instead (marks it Ready to list); editing the listing later unschedules it. "
-        "For enabled eBay promotion, show the saved rate to the seller and pass confirmed_ebay_ad_rate.",
+        "Publish a saved listing to named marketplaces now, at publish_at, or on the daily cadence "
+        "queue (schedule_mode='cadence'). Requires confirm=true and Marketplaces Publish permission. "
+        "Check get_action_status for live results; editing a scheduled draft unschedules it. For "
+        "eBay promotions, confirm and pass confirmed_ebay_ad_rate.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "marketplaces": _MARKETPLACES_SCHEMA,
@@ -101,11 +98,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "send_unsent_edits",
         "Send unsent edits",
-        "Write the listing saved in Anteroom onto its live listing on each named marketplace. Only when the "
-        "seller asked for it: requires confirm=true and the Marketplaces permission set to Publish, update "
-        "and delist. Never lists again or creates a second listing. Returns once each update has started; "
-        "call get_action_status for the result. For enabled eBay promotion, show the saved rate to the seller "
-        "and pass confirmed_ebay_ad_rate.",
+        "Push saved Anteroom edits onto existing live listings on named marketplaces without "
+        "relisting. Requires confirm=true and Marketplaces Publish permission. Check "
+        "get_action_status for results; for eBay promotions, confirm and pass "
+        "confirmed_ebay_ad_rate.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "marketplaces": _MARKETPLACES_SCHEMA,

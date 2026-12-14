@@ -819,8 +819,8 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "create_photo_upload_url",
         "Create photo upload link",
-        "For assistants that can run commands (Claude Code, Codex, Cursor): get single-use links to upload "
-        "photos from this computer to a listing, each with a ready curl command. Each link takes one "
+        "For assistants with shell/command access: get single-use upload links for photos from "
+        "this computer, each with a ready curl command. Each link accepts one "
         f"{ACCEPTED_TYPES} photo up to {MAX_PHOTO_SIZE_MB} MB and expires in "
         f"{int(UPLOAD_TTL.total_seconds() // 60)} minutes. Never published.",
         {
@@ -845,12 +845,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "crop_listing_photos",
         "Crop listing photos",
-        "Apply or clear a non-destructive crop on one or more general photos of a listing, keeping the "
-        "original upload, AI Studio background edit, rotation, and other adjustments intact. Pass aspect "
-        "('1:1' for square, '4:5', '3:4', or '4:3') for a centered crop across the listing's photos (or "
-        "named photo_ids), crop for a custom normalized box on one photo, or clear_crop: true to restore "
-        "the full frame. By default skip_matching leaves photos already at that aspect ratio untouched so "
-        "existing custom framing is kept. Does not push changes to live marketplaces.",
+        "Apply or clear a non-destructive crop on listing photos without altering originals, background "
+        "edits, or rotation. Pass aspect ('1:1', '4:5', '3:4', '4:3') for centered crops, crop for a "
+        "custom normalized box on one photo, or clear_crop=true to restore full frame. skip_matching "
+        "keeps existing matching ratios. Stays in Anteroom.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "photo_ids": prop(

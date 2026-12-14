@@ -1,0 +1,1 @@
+- Prepare Anteroom's hosted MCP server for Google Connected Apps review with concise, client-agnostic tool descriptions and optional `/.well-known/google-connected-apps` domain verification.
