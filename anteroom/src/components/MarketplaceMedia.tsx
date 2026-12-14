@@ -20,6 +20,7 @@ import { InspectorSection } from "./ListingFormControls";
 import { marketplaceName } from "./marketplaceNames";
 import { PhotoEditorDialog, usePhotoStudioPending } from "./PhotoEditorDialog";
 import { PhotoLightbox, PhotoStrip, PhotoThumb } from "./PhotoThumbs";
+import { useOptimisticPhotoRotate } from "./useOptimisticPhotoRotate";
 import { SortablePhoto, SortablePhotos } from "./SortablePhotos";
 import { useListingSessionActive } from "./listingSession";
 import { DRAFT_ONLY_PHOTOS, useCanAddPhotos } from "./photoAdding";
@@ -104,10 +105,6 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
     setListingEditorValue(updated, videoKey, id);
     return updated;
   };
-  const refreshPhotos = () => {
-    void queryClient.invalidateQueries({ queryKey: ["photos", convId] });
-    return queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-  };
 
   const addFiles = async (files: File[]) => {
     const images = files.filter((file) => isImageFile(file));
@@ -177,13 +174,34 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
     }
   };
 
+  const replacePhoto = (changed: ListingPhoto) => {
+    queryClient.setQueriesData<ListingPhoto[]>(
+      { queryKey: ["photos", convId] },
+      (current) => current?.map((photo) => (photo.id === changed.id ? changed : photo)),
+    );
+    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+  };
+
+  const photoRotate = useOptimisticPhotoRotate({
+    convId,
+    preloadFullId: previewId,
+    onSaved: replacePhoto,
+    onError: (err) => setError(err.message || "Could not change this photo"),
+  });
+
   const adjustPhoto = async (photoId: string, degrees: 90 | -90 | null) => {
-    setAdjustingPhoto(true);
     setError(null);
+    if (degrees !== null) {
+      if (adjustingPhoto) return;
+      photoRotate.rotate(photoId, degrees);
+      return;
+    }
+    if (adjustingPhoto || photoRotate.isPending(photoId)) return;
+    setAdjustingPhoto(true);
     try {
-      if (degrees === null) await api.conversations.resetPhoto(convId, photoId);
-      else await api.conversations.rotatePhoto(convId, photoId, degrees);
-      await refreshPhotos();
+      const reset = await api.conversations.resetPhoto(convId, photoId);
+      replacePhoto(reset);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not change this photo");
     } finally {
@@ -222,6 +240,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       {(dragging) => <PhotoThumb
         url={photoThumbUrl(photo)}
         index={index}
+        turns={photoRotate.turnsFor(photo.id)}
         reorderable={reorderable}
         dragging={dragging}
         className={cn(overLimit && "opacity-50")}
@@ -297,9 +316,11 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
     {previewIndex >= 0 && <PhotoLightbox
       urls={all.map((photo) => photo.url)}
       index={previewIndex}
+      turns={photoRotate.turnsFor(all[previewIndex].id)}
       onStep={(next) => setPreviewId(all[next].id)}
       error={error}
-      rotating={adjustingPhoto}
+      rotating={adjustingPhoto || photoRotate.isPending(all[previewIndex].id)}
+      rotateDisabled={adjustingPhoto}
       onRotate={canEditPhotos ? (degrees) => void adjustPhoto(all[previewIndex].id, degrees) : undefined}
       onEdit={canEditPhotos ? () => { setEditingTab("crop"); setEditingId(all[previewIndex].id); setPreviewId(null); } : undefined}
       onStudio={runtime.features.has("photo_studio") && !studioPending ? () => { setEditingTab("studio"); setEditingId(all[previewIndex].id); setPreviewId(null); } : undefined}

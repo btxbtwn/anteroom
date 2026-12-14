@@ -10,7 +10,7 @@ from anteroom.models.conversation import Conversation, Photo
 from anteroom.routes import api_contract as contract
 from anteroom.routes.hosted_workspace import photo_response
 from anteroom.services import hosted_photos as photos
-from anteroom.services.hosted_database import SellerDatabaseSession, get_seller_db, in_seller_session
+from anteroom.services.hosted_database import get_seller_db, in_seller_session
 from anteroom.services.hosted_limits import hold_upload_slot, read_bounded_body
 
 router = APIRouter(prefix='/api/drafts/{draft_id}/photos')
@@ -73,25 +73,6 @@ def save_photo(db, draft_id, key, data, width, height, marketplace=None):
     return response
 
 
-def _photo_key_is_live(user_id: str, draft_id: str, photo_id: str, key: str) -> bool:
-    """Short seller-scoped check that ``key`` is still this photo's active stored key."""
-    from anteroom.database import engine
-
-    if engine.dialect.name != 'postgresql':
-        return False
-    try:
-        with SellerDatabaseSession(user_id=user_id, bind=engine) as db:
-            return db.scalar(
-                select(Photo.id).where(
-                    Photo.id == photo_id,
-                    Photo.conversation_id == draft_id,
-                    Photo.stored_filename == key,
-                )
-            ) is not None
-    except Exception:
-        return False
-
-
 @router.post('', response_model=contract.ListingPhoto, status_code=201)
 async def upload_photo(draft_id: str, request: Request, background: BackgroundTasks, marketplace: Literal['poshmark', 'mercari', 'depop', 'ebay', 'etsy'] | None = None):
     # Check ownership before reading bytes. Hold one per-seller upload slot
@@ -131,7 +112,7 @@ async def upload_photo(draft_id: str, request: Request, background: BackgroundTa
         image,
         token,
         version=hashlib.sha256(image).hexdigest(),
-        still_live=lambda: _photo_key_is_live(user_id, draft_id, photo_id, key),
+        still_live=lambda: photos.photo_key_is_live(user_id, draft_id, photo_id, key),
     )
     return saved
 

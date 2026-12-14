@@ -20,6 +20,7 @@ import {
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
 import { PhotoZoom } from "./BulkUploadDialog";
+import { useOptimisticPhotoRotate } from "./useOptimisticPhotoRotate";
 import {
   applySizeTagError,
   applySizeTagSuccess,
@@ -454,13 +455,13 @@ function ReviewRow({
   );
 }
 
-/** Turning a saved photo rewrites its stored file straight away, like the photo tray. */
-function usePhotoRotate(convId: string) {
+/** Turning a saved photo rotates visually right away and saves in the background, like the photo tray. */
+function usePhotoRotate(convId: string, preloadFullId: string | null = null) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ photoId, degrees }: { photoId: string; degrees: 90 | -90 }) =>
-      api.conversations.rotatePhoto(convId, photoId, degrees),
-    onSuccess: (rotated) => {
+  return useOptimisticPhotoRotate({
+    convId,
+    preloadFullId,
+    onSaved: (rotated) => {
       queryClient.setQueryData<ListingPhoto[]>(["photos", convId], (current) =>
         current?.map((photo) => (photo.id === rotated.id ? rotated : photo)),
       );
@@ -586,15 +587,20 @@ export function ReviewPhotos({
           }}
           onDragEnd={resetDrag}
         >
-          <StudioImage src={photoThumbUrl(photo)} alt="" draggable={false} loading="lazy" decoding="async" />
+          <StudioImage
+            src={photoThumbUrl(photo)}
+            alt=""
+            draggable={false}
+            loading="lazy"
+            decoding="async"
+            style={rotate.turnsFor(photo.id) ? { transform: `rotate(${rotate.turnsFor(photo.id) * 90}deg)` } : undefined}
+          />
           <PhotoThumbOverlay
             index={index}
             canRemove={canReorder}
-            rotateDisabled={rotate.isPending && rotate.variables.photoId === photo.id}
+            rotateDisabled={false}
             removeDisabled={removalDisabled || remove.isPending}
-            onRotate={() => {
-              if (!rotate.isPending) rotate.mutate({ photoId: photo.id, degrees: 90 });
-            }}
+            onRotate={() => rotate.rotate(photo.id, 90)}
             onRemove={() => {
               if (removalDisabled || remove.isPending) return;
               if (guardPhotoRemoval) void guardPhotoRemoval(() => deletePhoto(photo.id));
@@ -625,15 +631,16 @@ function ReviewZoom({
   });
   const photos = data || [];
   const photo = photos[index];
-  const rotate = usePhotoRotate(convId);
+  const rotate = usePhotoRotate(convId, photo?.id ?? null);
 
   if (!photo) return null;
   return (
     <PhotoZoom
       urls={photos.map((item) => item.url)}
       index={index}
-      rotating={rotate.isPending}
-      onRotate={(degrees) => rotate.mutate({ photoId: photo.id, degrees })}
+      turns={rotate.turnsFor(photo.id)}
+      rotating={false}
+      onRotate={(degrees) => rotate.rotate(photo.id, degrees)}
       onStep={onStep}
       onClose={onClose}
     />

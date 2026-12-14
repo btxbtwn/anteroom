@@ -24,7 +24,9 @@ export function LazyImage({ src, alt = "", className, imgClassName }: {
   imgClassName?: string;
 }) {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const loaded = loadedSrc === src;
+  // Once a tile has shown an image, keep it visible across URL swaps (such as
+  // replacing a rotated photo with its preloaded version) so it does not flash.
+  const loaded = loadedSrc !== null;
   return (
     <span className={cn("relative block overflow-hidden", className)}>
       {!loaded ? <Skeleton className="absolute inset-0 rounded-none" aria-hidden="true" /> : null}
@@ -50,6 +52,7 @@ export function LazyImage({ src, alt = "", className, imgClassName }: {
 export function PhotoThumb({
   url,
   index,
+  turns = 0,
   reorderable,
   dragging,
   dropTarget,
@@ -70,6 +73,8 @@ export function PhotoThumb({
 }: Omit<ComponentProps<"div">, "onClick"> & {
   url: string;
   index: number;
+  /** Optimistic quarter turns to display while a rotation is saving. */
+  turns?: number;
   reorderable?: boolean;
   dragging?: boolean;
   dropTarget?: boolean;
@@ -91,6 +96,7 @@ export function PhotoThumb({
   controlsInViewerOnTouch?: boolean;
 }) {
   const number = index + 1;
+  const quarter = ((turns % 4) + 4) % 4;
   const overlayTouch = controlsInViewerOnTouch ? "pointer-coarse:hidden" : "pointer-coarse:opacity-100";
   return (
     <div
@@ -116,7 +122,11 @@ export function PhotoThumb({
           }
         }}
       >
-        <LazyImage src={url} className="size-full" />
+        <LazyImage
+          src={url}
+          className="size-full"
+          imgClassName={cn(quarter !== 0 && "transition-transform duration-150", QUARTER_TURN_CLASS[quarter])}
+        />
       </div>
       {numbered ? (
         <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded-sm bg-black/60 px-1 font-mono text-[10px] text-white leading-3.5 tabular-nums">
@@ -193,6 +203,7 @@ export function PhotoLightbox({
   index,
   turns = 0,
   rotating = false,
+  rotateDisabled = false,
   onRotate,
   onEdit,
   onStudio,
@@ -208,7 +219,10 @@ export function PhotoLightbox({
   index: number;
   /** Quarter turns to show a photo by when the turn is not in the file yet. */
   turns?: number;
+  /** True while a turn or revert is saving; blocks Edit/Revert/AI Studio until settled. */
   rotating?: boolean;
+  /** Disables the rotate buttons themselves (e.g. while reverting to original). */
+  rotateDisabled?: boolean;
   onRotate?: (degrees: 90 | -90) => void;
   /** Opens the editor: crop, adjust, markup. */
   onEdit?: () => void;
@@ -277,7 +291,8 @@ export function PhotoLightbox({
             src={urls[index]}
             alt={`Photo ${index + 1}`}
             className={cn(
-              "max-h-[76vh] w-auto max-w-full rounded-xl border border-border/70 object-contain shadow-2xl transition-transform",
+              "max-h-[76vh] w-auto max-w-full rounded-xl border border-border/70 object-contain shadow-2xl",
+              quarter !== 0 && "transition-transform duration-150",
               QUARTER_TURN_CLASS[quarter],
               quarter % 2 === 1 && "max-h-[calc(92vw-96px)] max-w-[76vh]",
             )}
@@ -287,7 +302,7 @@ export function PhotoLightbox({
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
             <GlassButtonGroup material="tinted" size="md" aria-label="Photo actions" className="bg-zinc-900/80 text-white">
               {onRotate && (
-                <GlassButtonGroupItem onClick={() => onRotate(-90)} disabled={rotating} aria-label="Rotate left" title="Rotate left">
+                <GlassButtonGroupItem onClick={() => onRotate(-90)} disabled={rotateDisabled} aria-label="Rotate left" title="Rotate left">
                   <RotateCcwIcon />
                 </GlassButtonGroupItem>
               )}
@@ -295,7 +310,7 @@ export function PhotoLightbox({
                 {String(index + 1).padStart(2, "0")} / {String(urls.length).padStart(2, "0")}
               </GlassButtonGroupText>
               {onRotate && (
-                <GlassButtonGroupItem onClick={() => onRotate(90)} disabled={rotating} aria-label="Rotate right" title="Rotate right">
+                <GlassButtonGroupItem onClick={() => onRotate(90)} disabled={rotateDisabled} aria-label="Rotate right" title="Rotate right">
                   <RotateCwIcon />
                 </GlassButtonGroupItem>
               )}

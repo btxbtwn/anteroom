@@ -741,7 +741,12 @@ def media_rules():
 @router.get('/photos/{photo_id}/thumb', responses=contract.SIGNED_PHOTO_RESPONSES)
 def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=32, le=512), v: str = '',
                     db=Depends(get_seller_db, scope="function")):
-    from anteroom.services.hosted_photos import check_key, thumbnail, thumbnail_signed_url
+    from anteroom.services.hosted_photos import (
+        check_key,
+        has_pending_memory_thumbnail,
+        thumbnail,
+        thumbnail_signed_url,
+    )
     # One row: row security limits it to the seller, and the key must sit under their draft.
     row = db.execute(select(Photo.conversation_id, Photo.stored_filename, Photo.checksum)
                      .where(Photo.id == photo_id)).first()
@@ -754,7 +759,7 @@ def photo_thumbnail(photo_id: str, request: Request, size: int = Query(192, ge=3
     token = request.headers['authorization'].partition(' ')[2]
     owner = request.state.seller.user_id
     wants_signed = _wants_signed_url(request)
-    if wants_signed:
+    if wants_signed and not has_pending_memory_thumbnail(key, version, size):
         signed = thumbnail_signed_url(key, size, token, owner=owner)
         if signed is not None:
             return _signed_url_response(*signed)

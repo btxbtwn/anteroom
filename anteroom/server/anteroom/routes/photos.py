@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -106,9 +106,25 @@ class RotateRequest(BaseModel):
     degrees: int
 
 
-def _apply_edit(repo: ConversationRepo, conv_id: str, photo_id: str, resolve_edits, *, missing_file_detail: str = "Photo file not found"):
+def _apply_edit(
+    repo: ConversationRepo,
+    conv_id: str,
+    photo_id: str,
+    resolve_edits,
+    *,
+    missing_file_detail: str = "Photo file not found",
+    background: BackgroundTasks | None = None,
+):
     try:
-        return _photo_response(photo_edits.apply_photo_edit(repo, conv_id, photo_id, resolve_edits))
+        return _photo_response(
+            photo_edits.apply_photo_edit(
+                repo,
+                conv_id,
+                photo_id,
+                resolve_edits,
+                defer_task=background.add_task if background is not None else None,
+            )
+        )
     except photo_edits.PhotoNotFoundError:
         raise HTTPException(404, "Photo not found") from None
     except photo_edits.PhotoConflictError as e:
@@ -120,7 +136,13 @@ def _apply_edit(repo: ConversationRepo, conv_id: str, photo_id: str, resolve_edi
 
 
 @edit_router.post("/api/conversations/{conv_id}/photos/{photo_id}/rotate")
-def rotate_photo(conv_id: str, photo_id: str, body: RotateRequest, db: Session = Depends(get_db, scope="function")):
+def rotate_photo(
+    conv_id: str,
+    photo_id: str,
+    body: RotateRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db, scope="function"),
+):
     if body.degrees not in (90, -90, 180):
         raise HTTPException(400, "Rotate by 90, -90 or 180 degrees")
     repo = ConversationRepo(db)
@@ -129,11 +151,17 @@ def rotate_photo(conv_id: str, photo_id: str, body: RotateRequest, db: Session =
         turned = current.turned(body.degrees)
         return None if turned.is_original() else turned
 
-    return _apply_edit(repo, conv_id, photo_id, _turn)
+    return _apply_edit(repo, conv_id, photo_id, _turn, background=background)
 
 
 @edit_router.put("/api/conversations/{conv_id}/photos/{photo_id}/edits")
-def edit_photo(conv_id: str, photo_id: str, body: PhotoEdits, db: Session = Depends(get_db, scope="function")):
+def edit_photo(
+    conv_id: str,
+    photo_id: str,
+    body: PhotoEdits,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db, scope="function"),
+):
     """Replace the photo's edits; they render from the original upload (or its AI Studio result), which is kept."""
     repo = ConversationRepo(db)
 
@@ -141,7 +169,7 @@ def edit_photo(conv_id: str, photo_id: str, body: PhotoEdits, db: Session = Depe
         target = photo_edits.keep_studio(current, body)
         return None if target.is_original() else target
 
-    return _apply_edit(repo, conv_id, photo_id, _replace)
+    return _apply_edit(repo, conv_id, photo_id, _replace, background=background)
 
 
 async def _in_session(request: Request, work, /, *args):
@@ -179,7 +207,7 @@ async def photo_studio(conv_id: str, body: contract.PhotoStudioRequest, request:
 
 
 @edit_router.delete("/api/conversations/{conv_id}/photos/{photo_id}/edits")
-def reset_photo(conv_id: str, photo_id: str, db: Session = Depends(get_db, scope="function")):
+def reset_photo(conv_id: str, photo_id: str, background: BackgroundTasks, db: Session = Depends(get_db, scope="function")):
     repo = ConversationRepo(db)
     return _apply_edit(
         repo,
@@ -187,6 +215,7 @@ def reset_photo(conv_id: str, photo_id: str, db: Session = Depends(get_db, scope
         photo_id,
         lambda _cur: None,
         missing_file_detail="The original photo file is missing",
+        background=background,
     )
 
 
