@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1505 — 2026-12-14
+
+- Rotating a photo now turns it right away in the photo tray and lightbox, coalesces rapid clicks into a single save, and defers background cleanup and thumbnail uploads so edits finish much faster.
+
+## 0.1.1504 — 2026-12-14
+
+- Added MCP tools (`create_expense`, `update_expense`, and `delete_expense`) so authorized agents can record, edit, and remove business expenses, gated behind a new `Read and write` level for Analytics in Settings → Agents.
+
 ## 0.1.1503 — 2026-12-14
 
 - Flag live listings that Auto-Relist has stepped down to their configured price floor, with an **At price floor** filter in the sidebar and inventory table plus row/editor indicators and a Relist review shortcut.

@@ -1,1 +1,0 @@
-- Added MCP tools (`create_expense`, `update_expense`, and `delete_expense`) so authorized agents can record, edit, and remove business expenses, gated behind a new `Read and write` level for Analytics in Settings → Agents.
