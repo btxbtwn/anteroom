@@ -9,9 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from anteroom import database
 from anteroom.models.conversation import Photo
@@ -101,13 +99,10 @@ def _seed_ebay_due_item(Session, *, price: float = 40.0, price_drop_percent: flo
 
 
 @pytest.fixture
-def isolated_db(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    database.Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+def isolated_db(migrated_engine, monkeypatch):
+    Session = sessionmaker(bind=migrated_engine)
     monkeypatch.setattr(database, "SessionLocal", Session)
     yield Session
-    engine.dispose()
 
 
 def test_ebay_relist_photo_503_keeps_original_live_and_restores_price(isolated_db):
