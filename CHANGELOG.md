@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1507 — 2026-12-14
+
+- Keep the full tagged jeans size in General, including Juniors and waist × inseam, and fill each marketplace's closest size in its own fields.
+
 ## 0.1.1506 — 2026-12-14
 
 - Added the read-only `export_inventory_csv` MCP tool so connected agents can export inventory CSVs with labels, SKUs, statuses, and listing/sold dates directly from Anteroom.

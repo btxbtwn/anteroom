@@ -1,1 +1,0 @@
-- Keep the full tagged jeans size in General, including Juniors and waist × inseam, and fill each marketplace's closest size in its own fields.
