@@ -517,19 +517,22 @@ async def _delete_etsy(item_id: str) -> dict:
         elif await asyncio.to_thread(connected_shop_id) != shop_id:
             raise ValueError("The Etsy connection changed. Review the action again.")
 
-    api_kwargs = {"expected_identity": expected_identity} if expected_identity is not None else {}
     try:
-        remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}", **api_kwargs)
+        remote = await marketplace_accounts.etsy_api(
+            "GET", f"listings/{item_id}", expected_identity=expected_identity, allow_not_found=True,
+        )
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return {"ok": True, "state": "deleted", "already": True}
         raise
+    if remote is None:
+        return {"ok": True, "state": "deleted", "already": True}
     if str(remote.get("shop_id")) != shop_id:
         raise ValueError("This Etsy listing belongs to another shop. Connect the shop that owns it.")
     if remote.get("state") == "sold_out":
         raise ValueError("This Etsy listing has sold out. It was not deleted.")
     await _verify_shop()
-    await marketplace_accounts.etsy_api("DELETE", f"listings/{item_id}", **api_kwargs)
+    await marketplace_accounts.etsy_api("DELETE", f"listings/{item_id}", expected_identity=expected_identity)
     await _verify_shop()
     return {"ok": True, "state": "deleted"}
 
@@ -564,7 +567,9 @@ async def _check_removal(job, name: str, payload: dict, cloud: bool) -> str | No
                 return "deleted" if state in {"ended", "completed"} else "present" if state == "active" else None
             elif name == "etsy":
                 try:
-                    remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}")
+                    remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}", allow_not_found=True)
+                    if remote is None:
+                        return "deleted"
                     if str(remote.get("listing_id")) == item_id and remote.get("state") == "active":
                         return "present"
                 except httpx.HTTPStatusError as exc:

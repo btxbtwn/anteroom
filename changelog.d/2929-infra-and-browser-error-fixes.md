@@ -1,0 +1,3 @@
+- Fixed hosted Chrome relay cross-loop reads double-reporting timeouts and stopped task cancellations during deploys or user cancellations from raising spurious bridge errors.
+- Stopped disconnected Etsy account lookups and already-deleted Etsy delist checks from logging error alerts.
+- Filtered expected validation/conflict API refusals, offline connection drops, and benign browser ResizeObserver notices out of automatic browser crash reports.

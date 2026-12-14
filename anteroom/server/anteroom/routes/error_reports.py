@@ -6,6 +6,7 @@ Mac the report only lands in Settings → Logs.
 """
 import logging
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -120,7 +121,16 @@ def _limit_error_reports(request: Request) -> None:
         limiter.take(seller.user_id)
 
 
+_RESIZE_OBSERVER_LOOP = re.compile(
+    r"^ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)\.?$",
+    re.IGNORECASE,
+)
+
+
 @router.post("", status_code=202, dependencies=[Depends(_limit_error_reports)])
 def report(body: BrowserFailure):
+    if body.kind == "crash" and _RESIZE_OBSERVER_LOOP.match(body.message.strip()):
+        log.info("Browser %s: %s", body.kind, body.message[:200], extra={"browser": body.model_dump()})
+        return {"accepted": True}
     log.error("Browser %s: %s", body.kind, body.message[:200], extra={"browser": body.model_dump()})
     return {"accepted": True}

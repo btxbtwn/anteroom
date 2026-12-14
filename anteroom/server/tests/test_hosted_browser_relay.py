@@ -576,3 +576,68 @@ def test_reply_request_cancellation_does_not_resolve_while_its_worker_finishes(m
         relay.resolve_wait.assert_not_called()
     finally:
         request_timing._details.reset(token)
+
+
+def test_cross_loop_read_timeout_reports_and_forwards_only_once(monkeypatch, caplog):
+    import logging
+    from anteroom.services import device_routes
+
+    relay = hosted_browser_relay.BrowserRelay('seller-1')
+    forward_calls = []
+
+    async def fake_forward(_owner, _device):
+        forward_calls.append(True)
+        return None
+
+    monkeypatch.setattr(device_routes, 'forward_target', fake_forward)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        # Pin the relay to the background loop as a polling tab would.
+        asyncio.run_coroutine_threadsafe(
+            relay.next_message({hosted_browser_relay.MARKETPLACE_SESSIONS}, 0.01), loop
+        ).result(2)
+        with caplog.at_level(logging.ERROR, logger='anteroom.marketplaces'), pytest.raises(hosted_browser_relay.ChromeReadError):
+            asyncio.run(relay.read('marketplace.sessions', {'marketplace': 'poshmark'}, 0.05))
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
+
+    assert len(caplog.records) == 1
+    assert len(forward_calls) == 1
+
+
+def test_browser_bridge_reraises_task_cancellation_without_error_alert(monkeypatch, caplog):
+    import logging
+    from anteroom.services import device_routes
+
+    relay = hosted_browser_relay.BrowserRelay('seller-1')
+    monkeypatch.setattr(browser_bridge, '_manager', lambda: relay)
+    monkeypatch.setattr(device_routes, 'forward_target', lambda _owner, _device: asyncio.sleep(0, result=None))
+
+    async def run():
+        await relay.next_message({MARKETPLACE_ACTIONS}, 0.01)
+        task = asyncio.create_task(
+            browser_bridge.request(SimpleNamespace(id='job-cancel'), 'marketplace.execute', {'marketplace': 'poshmark'}, timeout=5)
+        )
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # Cancelling only the waiter future (not the task) still raises BrowserBridgeError.
+        waiter_task = asyncio.create_task(
+            browser_bridge.request(SimpleNamespace(id='job-waiter'), 'marketplace.execute', {'marketplace': 'poshmark'}, timeout=5)
+        )
+        await asyncio.sleep(0.02)
+        relay.cancel_waits_for_job('job-waiter')
+        with pytest.raises(browser_bridge.BrowserBridgeError, match='The request was cancelled.'):
+            await waiter_task
+
+    with caplog.at_level(logging.ERROR, logger='anteroom.marketplaces'):
+        asyncio.run(run())
+    # Only the waiter-cancelled call logs an error; external task cancellation stays silent.
+    assert len(caplog.records) == 1
+    assert 'The request was cancelled.' in caplog.records[0].getMessage()

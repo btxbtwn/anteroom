@@ -307,7 +307,7 @@ class BrowserRelay(ReplyWaits):
         if loop is not None and loop is not asyncio.get_running_loop():
             if loop.is_closed():
                 raise ChromeReadError("Open Anteroom in Chrome and connect Chrome first.")
-            return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self.read(command, payload, timeout), loop))
+            return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self.read_local(command, payload, timeout), loop))
         request_id = uuid.uuid4().hex
         waiter = self.register_wait(request_id)
         if not await self.deliver_local({"type": command, "job_id": None, "message_id": request_id,

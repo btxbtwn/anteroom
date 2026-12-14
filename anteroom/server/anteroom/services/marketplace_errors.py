@@ -54,7 +54,12 @@ def report_result(marketplace: str, operation: str, result: Any, *, depth: int =
 
 
 def report_exception(marketplace: str, operation: str, exc: Exception, *, context: dict | None = None) -> None:
-    log.error("%s %s failed: %s", scrub(marketplace), scrub(operation), scrub(str(exc)), exc_info=exc, extra={"marketplace_context": context or {}})
+    from anteroom.services.marketplace_accounts import SignInRequired
+
+    # Disconnected or expired marketplace OAuth grants are expected seller auth
+    # states, not transport crashes; callers handle SignInRequired directly.
+    report = log.info if isinstance(exc, SignInRequired) else log.error
+    report("%s %s failed: %s", scrub(marketplace), scrub(operation), scrub(str(exc)), exc_info=exc, extra={"marketplace_context": context or {}})
 
 
 def marketplace_call(marketplace: str) -> Callable[[Callable[P, Awaitable[T]]], Callable[P, Awaitable[T]]]:

@@ -511,6 +511,20 @@ def test_browser_route_logs_structured_report():
     assert error.call_args.kwargs["extra"]["browser"]["path"] == "/inventory"
 
 
+@pytest.mark.parametrize("message", [
+    "ResizeObserver loop completed with undelivered notifications.",
+    "ResizeObserver loop limit exceeded",
+])
+def test_browser_route_downgrades_benign_resize_observer_notices_to_info(message):
+    from anteroom.routes.error_reports import BrowserFailure, report
+
+    with (patch.object(logging.getLogger("anteroom.browser"), "error") as error,
+          patch.object(logging.getLogger("anteroom.browser"), "info") as info):
+        assert report(BrowserFailure(kind="crash", name="string", message=message, path="/inventory")) == {"accepted": True}
+    error.assert_not_called()
+    info.assert_called_once()
+
+
 def test_route_crash_is_reported_once_with_request_context():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

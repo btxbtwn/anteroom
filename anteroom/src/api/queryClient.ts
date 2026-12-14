@@ -35,10 +35,16 @@ export function readRetryDelay(failureCount: number, error: unknown, random = Ma
   return ceiling / 2 + random() * (ceiling / 2);
 }
 
+function shouldReportQueryFailure(error: unknown): boolean {
+  // 4xx responses are expected validation/conflict/auth refusals; status 0 is a
+  // client network or tab-sleep drop. Keep 5xx API failures and JS errors visible.
+  return !(error instanceof ApiRequestError) || error.status >= 500;
+}
+
 export function createStudioQueryClient() {
   return new QueryClient({
-    queryCache: new QueryCache({ onError: error => reportError("query", error) }),
-    mutationCache: new MutationCache({ onError: error => reportError("mutation", error) }),
+    queryCache: new QueryCache({ onError: error => { if (shouldReportQueryFailure(error)) reportError("query", error); } }),
+    mutationCache: new MutationCache({ onError: error => { if (shouldReportQueryFailure(error)) reportError("mutation", error); } }),
     defaultOptions: {
       // Studio talks to its local server. The webview's Internet connection
       // status must not pause local reads or a confirmed listing action.
