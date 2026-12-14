@@ -357,11 +357,14 @@ def depop_requirements(snapshot: dict, context: Context) -> list[dict]:
             found.append(gap("depop_specifics.parcelSize", f'Depop does not offer "{label}" as a parcel size.'))
     if not _category_id(snapshot, "depop"):
         found.append(gap("direct_category_ids.depop", "Depop needs a category from its own list."))
+    from anteroom.services.depop_fields import invalid_depop_size
     from anteroom.services.depop_measurements import invalid_measurements
 
     # A captured form checks these rows itself; a catalog-form listing is checked here,
     # with the same rule the sender refuses at List.
     for row in invalid_measurements(snapshot):
         found.append(gap(row["field"], row["message"], label=row["label"]))
+    if (size_issue := invalid_depop_size(snapshot)) and not any(item["field"] == "depop_specifics.size" for item in found):
+        found.append(gap(size_issue["field"], size_issue["message"], label=size_issue["label"]))
     del context
     return found

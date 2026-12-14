@@ -627,3 +627,163 @@ def depop_offers_sizes(listing: dict) -> bool:
     if spec is None:
         return category.split("_", 1)[0] in {"kidswear", "menswear", "womenswear"}
     return any(label.strip().casefold() not in {"other", "one size"} for label in spec.options.values())
+
+
+# Mirror anteroom-extension/background/marketplace-catalog.js + depop-native.js depopSize.
+_DEPOP_SIZE_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:xxx|3x)[- ]?large$", re.I), "XXXL"),
+    (re.compile(r"^(?:xx|2x)[- ]?large$", re.I), "XXL"),
+    (re.compile(r"^(?:x|extra)[- ]?large$", re.I), "XL"),
+    (re.compile(r"^large$", re.I), "L"),
+    (re.compile(r"^medium$", re.I), "M"),
+    (re.compile(r"^small$", re.I), "S"),
+    (re.compile(r"^(?:x|extra)[- ]?small$", re.I), "XS"),
+    (re.compile(r"^(?:xx|2x)[- ]?small$", re.I), "XXS"),
+    (re.compile(r"^one[- ]size(?: fits (?:all|most))?$", re.I), "ONE SIZE"),
+)
+_DEPOP_BARE_PREFIX_RE = re.compile(r"^(?:(?:us|size|women'?s|men'?s|boys'?|girls'?|kids'?|toddler)\s+)+", re.I)
+_DEPOP_WAIST_X_RE = re.compile(r"^w?(\d{2})\s*(?:x|/)\s*l?\d{2}$", re.I)
+_DEPOP_WAIST_L_RE = re.compile(r"^w(\d{2})\s*l\d{2}$", re.I)
+_DEPOP_ENTRY_PREFIX_RE = re.compile(r"^(?:WAIST|NECK|CHEST|INSEAM|LENGTH|US)\s+")
+_DEPOP_ENTRY_UNIT_RE = re.compile(r'\s*(?:IN\.?|["”″])$')
+
+
+def _depop_size_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().upper())
+
+
+def _depop_name_key(value: Any) -> str:
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKD", str(value or ""))
+    without_marks = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z0-9]+", "", without_marks.lower().replace("&", "and"))
+
+
+def _depop_size_spellings(key: str) -> list[str]:
+    numbered = re.fullmatch(r"(\d)X([LS])", key)
+    if numbered and int(numbered.group(1)) > 1:
+        return [key, f"{'X' * int(numbered.group(1))}{numbered.group(2)}"]
+    lettered = re.fullmatch(r"(X{2,})([LS])", key)
+    if lettered:
+        return [key, f"{len(lettered.group(1))}X{lettered.group(2)}"]
+    return [key]
+
+
+def _depop_size_candidates(raw: Any) -> list[str]:
+    out: list[str] = []
+
+    def add(value: str) -> None:
+        for key in _depop_size_spellings(_depop_size_key(value)):
+            if key and key not in out:
+                out.append(key)
+
+    text = str(raw or "").strip()
+    if not text:
+        return out
+    add(text)
+    bare = _DEPOP_BARE_PREFIX_RE.sub("", text)
+    add(bare)
+    base = re.sub(r"\s*\([^)]*\)\s*$", "", bare)
+    add(base)
+    for pattern, canonical in _DEPOP_SIZE_WORDS:
+        if pattern.match(base):
+            add(canonical)
+    waist = _DEPOP_WAIST_X_RE.match(base) or _DEPOP_WAIST_L_RE.match(base)
+    if waist:
+        add(waist.group(1))
+    inner = re.search(r"\(([^)]*)\)", bare)
+    if inner:
+        add(inner.group(1))
+        for part in re.split(r"[/,-]", inner.group(1)):
+            add(part)
+    return out
+
+
+def _depop_entry_keys(label: str) -> tuple[set[str], set[str]]:
+    key = _depop_size_key(label)
+    if not key:
+        return set(), set()
+    plain = _DEPOP_ENTRY_PREFIX_RE.sub("", key)
+    plain = re.sub(r"\s*\([^)]*\)\s*$", "", plain)
+    plain = _DEPOP_ENTRY_UNIT_RE.sub("", plain)
+    return {key}, {plain}
+
+
+def _depop_region_country(listing: dict) -> str:
+    raw = listing.get("_seller_region")
+    if isinstance(raw, dict) and raw.get("country"):
+        return str(raw["country"]).strip().upper()
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().upper()
+    from anteroom.services.seller_region import seller_region
+
+    return seller_region().country.upper()
+
+
+def invalid_depop_size(listing: dict) -> dict[str, str] | None:
+    """Return a blocking error when a Depop listing's size will be refused by Depop.
+
+    Mirrors ``depop-native.js`` ``depopSize`` against ``depop_form.size_options``:
+    - Always flags an explicit blank ``depop_specifics.size`` when the category
+      carries sizes.
+    - For US catalog-form listings (no captured ``_native_forms.depop``), flags
+      explicit ``depop_specifics.size`` or inherited general ``size`` values that
+      Depop does not offer for ``direct_category_ids.depop``.
+    - Leaves captured-form listings, non-US seller regions, categories without
+      catalog sizes, and explicit ``nativeSizeId`` choices alone.
+    """
+    from anteroom.services import depop_form
+
+    if not isinstance(listing, dict):
+        return None
+    category_id = depop_category_id(listing)
+    if not category_id:
+        return None
+    native_forms = listing.get("_native_forms")
+    if isinstance(native_forms, dict) and isinstance(native_forms.get("depop"), dict) and isinstance(native_forms["depop"].get("fields"), list):
+        return None
+    category = next((row for row in depop_form.catalog().get("categories") or [] if row.get("id") == category_id), None)
+    options = list(next((row["options"] for row in (category or {}).get("fields") or [] if row.get("id") == "variants"), []) or [])
+    if not options:
+        return None
+    specifics = listing.get("depop_specifics")
+    if not isinstance(specifics, dict):
+        specifics = {}
+    if "size" in specifics:
+        wanted = _depop_size_key(specifics.get("size"))
+        if not wanted:
+            return {"field": "depop_specifics.size", "label": "Size", "message": "Depop needs a size."}
+        if _depop_region_country(listing) != "US":
+            return None
+        exact = [opt for opt in options if _depop_size_key(opt) == wanted]
+        name_key = _depop_name_key(wanted)
+        matches = exact if (exact or not name_key) else [opt for opt in options if _depop_name_key(opt) == name_key]
+        if len(matches) == 1:
+            return None
+        shown = str(specifics.get("size") or "").strip()
+        return {
+            "field": "depop_specifics.size",
+            "label": "Size",
+            "message": f"Depop does not offer size “{shown}” for this category. Choose a size Depop offers.",
+        }
+    if "nativeSizeId" in specifics and str(specifics.get("nativeSizeId") or "").strip():
+        return None
+    form = listing.get("form")
+    aspects = form.get("aspects") if isinstance(form, dict) else None
+    if isinstance(aspects, dict) and str(aspects.get(f"{category_id}_size") or "").strip():
+        return None
+    if _depop_region_country(listing) != "US":
+        return None
+    tag = str(listing.get("size") or "").strip()
+    if not tag or tag.casefold() == "other":
+        return None
+    entries = [_depop_entry_keys(opt) for opt in options]
+    for candidate in _depop_size_candidates(tag):
+        if any(candidate in tight for tight, _ in entries) or any(candidate in loose for _, loose in entries):
+            return None
+    return {
+        "field": "depop_specifics.size",
+        "label": "Size",
+        "message": f"Depop does not offer size “{tag}” for this category. Choose a size Depop offers.",
+    }

@@ -201,6 +201,22 @@ def _specifics(listing: dict) -> dict:
     return view["ebay_specifics"]
 
 
+_CATEGORY_PREFIX_RE = re.compile(r"^(\d+)_(.+)$")
+
+
+def _strip_category_prefix(key: str, category_id: str) -> tuple[str, int]:
+    """Return ``(aspect_key, priority)`` stripping Vendoo's ``<categoryId>_`` prefix.
+
+    Priority: 0 = unprefixed key (always wins), 1 = current category prefix,
+    2 = another numeric category prefix.
+    """
+    match = _CATEGORY_PREFIX_RE.match(key)
+    if not match:
+        return key, 0
+    prefix, stripped = match.group(1), match.group(2)
+    return stripped, 1 if category_id and prefix == category_id else 2
+
+
 def ebay_aspects(listing: dict, form: dict) -> dict[str, list[str]]:
     """Item specifics in eBay's aspect shape.
 
@@ -209,6 +225,12 @@ def ebay_aspects(listing: dict, form: dict) -> dict[str, list[str]]:
     requires the aspect and offers that value.
     """
     specifics = _specifics(listing)
+    direct = listing.get("direct_category_ids")
+    category_id = str(
+        (direct.get("ebay") if isinstance(direct, dict) else "")
+        or (form.get("category_id") if isinstance(form, dict) else "")
+        or ""
+    ).strip()
     aspects: dict[str, list[str]] = {}
 
     def add(name: str, value: Any) -> None:
@@ -218,16 +240,28 @@ def ebay_aspects(listing: dict, form: dict) -> dict[str, list[str]]:
         if name and values and _aspect_key(name) not in {_aspect_key(known) for known in aspects}:
             aspects[name] = values
 
+    ordered: list[tuple[int, str, Any]] = []
+    explicit: set[str] = set()
     for key, value in specifics.items():
-        if key.lower() in _SKIP or _aspect_key(str(key)) in _SKIP or isinstance(value, dict):
+        stripped, priority = _strip_category_prefix(str(key), category_id)
+        if stripped.lower() in _SKIP or _aspect_key(stripped) in _SKIP or isinstance(value, dict):
             continue
-        add(_aspect_name(str(key)), value)
+        explicit.add(_aspect_key(_aspect_name(stripped)))
+        ordered.append((priority, stripped, value))
+    ordered.sort(key=lambda item: item[0])
+    seen: set[str] = set()
+    for _, stripped, value in ordered:
+        name = _aspect_name(stripped)
+        norm = _aspect_key(name)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        add(name, value)
     # "Add custom item specific" on eBay's page: one extra name and value.
     custom_name = str(specifics.get("customAspectName") or "").strip()
     custom_value = specifics.get("customAspectValue")
     if custom_name and str(custom_value or "").strip():
         add(custom_name, custom_value)
-    explicit = {_aspect_key(_aspect_name(str(key))) for key in specifics}
     if "brand" not in explicit:
         add("Brand", (form.get("overrides") or {}).get("brand"))
     for name, keys in _GENERAL_ASPECTS.items():
@@ -1746,3 +1780,37 @@ async def _check_update(client: EbayClient, binding: dict, snapshot: dict) -> di
     if offer.get("status") == "PUBLISHED" and listing_id:
         return {"ok": True, "state": "published", "listing_url": _listing_url(listing_id)}
     raise ValueError("eBay has not confirmed this listing is live. Check eBay before listing again.")
+
+
+async def check_relist_readiness(snapshot: dict, binding: dict, conversation_id: str) -> None:
+    """Verify required eBay item specifics and SKU availability before Auto-Relist ends the live listing."""
+    client = await EbayClient.connect()
+    form = snapshot.get("form")
+    if not isinstance(form, dict):
+        form = vendoo_form(snapshot, "ebay")
+    fields = await _regional_listing_fields(snapshot, form)
+    schema = await marketplace_schemas.ebay_aspects(client, fields["category_id"])
+    if fields.get("variations"):
+        if fields["marketplace_id"] != "EBAY_US":
+            raise ValueError("Create this regional variation listing on eBay.")
+        from anteroom.services import ebay_variations
+
+        base = ebay_sku(snapshot, binding, conversation_id)
+        chosen = ebay_variations.assign_skus(fields["variations"], base)
+        chosen = await ebay_variations.check_category(client, fields["category_id"], chosen)
+        effective = ebay_variations.with_first_values(ebay_aspects(snapshot, form), chosen)
+        _, problems = _match_aspects(schema, effective, category_id=fields["category_id"])
+        if problems:
+            raise ListingProblem(problems[0]["message"], "missing_fields", fields=problems)
+        if not binding.get("ebay_inventory_written"):
+            group_key = str(binding.get("ebay_group_key") or base)
+            await ebay_variations._not_ours(client, chosen, group_key, base == item_key(conversation_id))
+        return
+    effective = ebay_aspects(snapshot, form)
+    _, problems = _match_aspects(schema, effective, category_id=fields["category_id"])
+    if problems:
+        raise ListingProblem(problems[0]["message"], "missing_fields", fields=problems)
+    sku = ebay_sku(snapshot, binding, conversation_id)
+    if not binding.get("ebay_inventory_written") and sku != item_key(conversation_id):
+        if await _not_found(client.request("GET", f"/sell/inventory/v1/inventory_item/{segment(sku)}")) is not None:
+            raise missing(f"eBay already has an item with SKU {sku}. Give this item its own SKU, then List again.", "sku")
