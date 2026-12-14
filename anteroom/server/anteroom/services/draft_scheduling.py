@@ -1618,7 +1618,20 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
     db.add(audit)
     db.commit()
     if not ok:
-        log.error(
+        from anteroom.services.ebay_client import is_ebay_account_limit_error
+        failed_markets = outcome.get("failed")
+        market_errors = outcome.get("errors")
+        account_limit_only = (
+            status == "failed"
+            and isinstance(failed_markets, list)
+            and bool(failed_markets)
+            and isinstance(market_errors, dict)
+            and all(
+                market == "ebay" and is_ebay_account_limit_error(market_errors.get(market))
+                for market in failed_markets
+            )
+        )
+        (log.info if account_limit_only else log.error)(
             "Scheduled publish %s for item %s on %s: %s",
             status,
             entry["conversation_id"],

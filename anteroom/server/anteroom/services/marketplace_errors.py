@@ -99,10 +99,21 @@ def report_result(marketplace: str, operation: str, result: Any, *, depth: int =
 def report_exception(marketplace: str, operation: str, exc: Exception, *, context: dict | None = None) -> None:
     from anteroom.services.marketplace_accounts import SignInRequired
 
-    # Disconnected or expired marketplace OAuth grants are expected seller auth
-    # states, not transport crashes; callers handle SignInRequired directly.
-    report = log.info if isinstance(exc, SignInRequired) else log.error
-    report("%s %s failed: %s", scrub(marketplace), scrub(operation), scrub(str(exc)), exc_info=exc, extra={"marketplace_context": context or {}})
+    ctx = dict(context or {})
+    http_status = getattr(exc, "http_status", None)
+    has_http_status = type(http_status) is int and 100 <= http_status <= 599
+    if has_http_status and "response_status" not in ctx:
+        ctx["response_status"] = http_status
+    # Disconnected or expired marketplace OAuth grants and seller account selling
+    # limits are expected seller states, not transport crashes; callers handle them directly.
+    expected = isinstance(exc, SignInRequired) or getattr(exc, "account_limit", False) is True
+    report = log.info if expected else log.error
+    if has_http_status:
+        report("%s %s failed (HTTP %d): %s", scrub(marketplace), scrub(operation), http_status, scrub(str(exc)),
+               exc_info=exc, extra={"marketplace_context": ctx})
+    else:
+        report("%s %s failed: %s", scrub(marketplace), scrub(operation), scrub(str(exc)),
+               exc_info=exc, extra={"marketplace_context": ctx})
 
 
 def marketplace_call(marketplace: str) -> Callable[[Callable[P, Awaitable[T]]], Callable[P, Awaitable[T]]]:

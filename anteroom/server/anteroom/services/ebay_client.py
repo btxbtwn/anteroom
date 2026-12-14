@@ -40,13 +40,16 @@ class EbayFailure(RuntimeError):
 
     def __init__(self, message: str, status: int = 502, *, code: str | None = None,
                  marketplace_message: str | None = None, retry_after_s: int | None = None,
-                 fields: list[dict] | None = None):
+                 fields: list[dict] | None = None, http_status: int | None = None,
+                 account_limit: bool = False):
         super().__init__(message)
         self.status = status
         self.code = code
         self.marketplace_message = marketplace_message
         self.retry_after_s = retry_after_s
         self.fields = fields
+        self.http_status = http_status
+        self.account_limit = account_limit
 
 
 _EBAY_BOILERPLATE_NORM = "a user error has occurred"
@@ -161,6 +164,39 @@ def ebay_message(response) -> str | None:
 
 # What an eBay outage says, so a caller can tell it from a failure raised by hand.
 EBAY_DOWN = "eBay is having trouble right now. Try again in a few minutes."
+EBAY_SELLING_LIMIT_ERROR = (
+    "This listing exceeds your eBay monthly selling limit. Lower the price, end other listings, "
+    "or request a higher limit in eBay Seller Hub."
+)
+EBAY_MIN_SELLING_REQUIREMENTS_ERROR = (
+    "eBay is limiting how many items you can list because your account doesn't meet eBay's "
+    "minimum selling requirements. Check your eBay Messages for details."
+)
+EBAY_ACCOUNT_LIMIT_ERRORS = frozenset({
+    EBAY_SELLING_LIMIT_ERROR,
+    EBAY_MIN_SELLING_REQUIREMENTS_ERROR,
+})
+
+_EBAY_SELLING_LIMIT_RE = re.compile(
+    r"(?:exceed|reached)\s+the\s+(?:amount|number of items)(?:\s*\([^)]*\))?"
+    r"(?:\s+and\s+(?:amount|number of items)(?:\s*\([^)]*\))?)?\s+you can list"
+    r"|(?:monthly\s+)?selling\s+limit",
+    re.I,
+)
+_EBAY_MIN_SELLING_REQUIREMENTS_RE = re.compile(
+    r"minimum selling requirements|Below_STD_GMV_Block",
+    re.I,
+)
+_EBAY_POLICY_VIOLATION_RE = re.compile(
+    r"in violation of eBay policy|may contain improper words",
+    re.I,
+)
+
+
+def is_ebay_account_limit_error(message: str | None) -> bool:
+    """Whether an error message represents an expected eBay seller account selling limit."""
+    return bool(message and message in EBAY_ACCOUNT_LIMIT_ERRORS)
+
 
 _EBAY_FIELD_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     (re.compile(r"merchantLocationKey|inventory location|item location", re.I),
@@ -193,11 +229,20 @@ _EBAY_FIELD_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     (re.compile(r"packageWeightAndSize|package weight|shipping weight", re.I),
      "eBay needs valid package weight and dimensions for shipping.",
      "missing_fields", "weight_oz"),
+    (re.compile(r"\bUPC\b.*(?:invalid|not valid|required|missing)", re.I),
+     "eBay didn't accept the UPC. Enter a valid UPC or leave it blank.",
+     "missing_fields", "ebay_specifics.upc"),
+    (re.compile(r"\bEAN\b.*(?:invalid|not valid|required|missing)", re.I),
+     "eBay didn't accept the EAN. Enter a valid EAN or leave it blank.",
+     "missing_fields", "ebay_specifics.ean"),
+    (re.compile(r"\bISBN\b.*(?:invalid|not valid|required|missing)", re.I),
+     "eBay didn't accept the ISBN. Enter a valid ISBN or leave it blank.",
+     "missing_fields", "ebay_specifics.isbn"),
 )
 
 
-def _classify_ebay_400(message: str | None) -> tuple[str, str, list[dict] | None]:
-    """Turn a 400 eBay error body into plain English and editable field targets when recognizable."""
+def _classify_ebay_400(message: str | None) -> tuple[str, str, list[dict] | None, bool]:
+    """Turn a 400 eBay error body into plain English, editable field targets, and account-limit flag."""
     text = message or ""
     aspects: list[str] = []
     for match in re.finditer(r"(?:The\s+)?[Ii]tem specific\s+([A-Za-z0-9 /&-]{2,40}?)\s+is missing", text):
@@ -209,43 +254,58 @@ def _classify_ebay_400(message: str | None) -> tuple[str, str, list[dict] | None
         return summary, "missing_fields", [
             {"field": f"ebay_specifics.category_specifics.{aspect}", "message": f"eBay needs {aspect}."}
             for aspect in aspects
-        ]
+        ], False
+    if _EBAY_SELLING_LIMIT_RE.search(text):
+        return EBAY_SELLING_LIMIT_ERROR, "rejected", None, True
+    if _EBAY_MIN_SELLING_REQUIREMENTS_RE.search(text):
+        return EBAY_MIN_SELLING_REQUIREMENTS_ERROR, "rejected", None, True
+    if _EBAY_POLICY_VIOLATION_RE.search(text):
+        return (
+            "eBay blocked this listing under eBay policy. Review the title, description, and your eBay Messages for details.",
+            "rejected",
+            None,
+            False,
+        )
     for pattern, plain, code, field in _EBAY_FIELD_RULES:
         if pattern.search(text):
-            return plain, code, [{"field": field, "message": plain}]
-    return "eBay did not accept some of this listing's details.", "rejected", None
+            return plain, code, [{"field": field, "message": plain}], False
+    return "eBay did not accept some of this listing's details.", "rejected", None, False
 
 
 def _failure_for(response) -> EbayFailure:
     from anteroom.services.listing_result import retry_after_seconds
 
     status = response.status_code
+    http_status = status if type(status) is int and 100 <= status <= 599 else None
     message = ebay_message(response)
     if status == 401:
         return EbayFailure("eBay signed Anteroom out. Reconnect eBay in Settings → Connections.", 401,
-                           code="signed_out", marketplace_message=message)
+                           code="signed_out", marketplace_message=message, http_status=http_status)
     if status == 403:
         return EbayFailure("eBay denied access. Grant permission for this feature, or check your seller eligibility.", 403,
-                           code="rejected", marketplace_message=message)
+                           code="rejected", marketplace_message=message, http_status=http_status)
     if status == 429:
         return EbayFailure("eBay is limiting requests right now. Try again in a little while.", 429, code="rate_limited",
-                           marketplace_message=message, retry_after_s=retry_after_seconds(response.headers.get("retry-after")))
+                           marketplace_message=message, retry_after_s=retry_after_seconds(response.headers.get("retry-after")),
+                           http_status=http_status)
     if status in (408, 409):
         # eBay timed out or hit a conflict while handling the call, and may
         # already have run it: uncertain, never a definite refusal. Etsy writes
         # read these two the same way.
         return EbayFailure("eBay did not confirm the request. Check eBay before trying again.", status,
-                           marketplace_message=message)
+                           marketplace_message=message, http_status=http_status)
     # Plain words for the seller; eBay's own reason, codes included, goes beside them.
     if status >= 500:
-        return EbayFailure(EBAY_DOWN, status, marketplace_message=message)
+        return EbayFailure(EBAY_DOWN, status, marketplace_message=message, http_status=http_status)
     if status == 404:
         return EbayFailure("eBay could not find this listing. It may have ended or been removed in eBay.", 404,
-                           code="rejected", marketplace_message=message)
+                           code="rejected", marketplace_message=message, http_status=http_status)
     if 400 <= status < 500:
-        text, code, fields = _classify_ebay_400(message)
-        return EbayFailure(text, status, code=code, marketplace_message=message, fields=fields)
-    return EbayFailure("eBay did not accept some of this listing's details.", status, code=None, marketplace_message=message)
+        text, code, fields, account_limit = _classify_ebay_400(message)
+        return EbayFailure(text, status, code=code, marketplace_message=message, fields=fields,
+                           http_status=http_status, account_limit=account_limit)
+    return EbayFailure("eBay did not accept some of this listing's details.", status, code=None,
+                       marketplace_message=message, http_status=http_status)
 
 
 def segment(value: str) -> str:
@@ -393,7 +453,11 @@ class EbayClient:
         # Never put response bodies in our own words: eBay errors can echo private
         # input. eBay's message goes beside them, scrubbed.
         if app and response.status_code in (401, 403):
-            raise EbayFailure("eBay denied access. Grant permission for this feature, or check your seller eligibility.", 403)
+            raise EbayFailure(
+                "eBay denied access. Grant permission for this feature, or check your seller eligibility.",
+                403,
+                http_status=response.status_code,
+            )
         if not response.is_success:
             raise _failure_for(response)
         try:

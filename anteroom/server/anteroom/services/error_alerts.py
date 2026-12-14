@@ -133,6 +133,7 @@ def _app_module(frame: traceback.FrameSummary) -> str | None:
 
 def build_report(record: logging.LogRecord) -> dict[str, Any]:
     exc_type = exc_message = stack = None
+    exc_http_status: int | None = None
     database_pool = None
     location = f"{Path(record.pathname).name}:{record.lineno} in {record.funcName}"
     identity_message = scrub(record.getMessage(), MAX_MESSAGE)
@@ -168,6 +169,10 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
             site = next(((module, f.name) for f in reversed(identity_frames) if (module := _app_module(f))), None)
             if site is not None:
                 identity += (site,)
+        raw_http_status = getattr(value, "http_status", None)
+        if type(raw_http_status) is int and 100 <= raw_http_status <= 599:
+            exc_http_status = raw_http_status
+            identity += (("http_status", exc_http_status),)
     browser = getattr(record, "browser", None)
     if browser:
         # Browser stacks are minified and per-release; group by kind and message shape.
@@ -177,14 +182,27 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
         stack = scrub(browser.get("stack") or "", MAX_STACK) or None
         location = browser.get("path") or "-"
     message = scrub(record.getMessage(), MAX_MESSAGE)
+    marketplace_context = sanitize_context(getattr(record, "marketplace_context", None))
+    if exc_http_status is not None and "response_status" not in marketplace_context:
+        marketplace_context["response_status"] = exc_http_status
+    exception_info: dict[str, Any] | None = None
+    if exc_type:
+        exception_info = {"type": exc_type, "message": exc_message}
+        if exc_http_status is not None:
+            exception_info["http_status"] = exc_http_status
+    title_prefix = (
+        f"{exc_type} (HTTP {exc_http_status})"
+        if exc_type and exc_http_status is not None
+        else (exc_type or record.levelname.title())
+    )
     return {
-        "title": f"{exc_type or record.levelname.title()}: {(exc_message or message).splitlines()[0][:140] if (exc_message or message) else ''}",
+        "title": f"{title_prefix}: {(exc_message or message).splitlines()[0][:140] if (exc_message or message) else ''}",
         "severity": record.levelname,
         "occurred_at": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="seconds"),
         "fingerprint": hashlib.sha256(repr(identity).encode()).hexdigest()[:12],
         "logger": record.name,
         "message": message,
-        "exception": {"type": exc_type, "message": exc_message} if exc_type else None,
+        "exception": exception_info,
         "location": location,
         "request": _request(),
         "browser": {k: browser.get(k) for k in ("kind", "path", "user_agent", "release")} if browser else None,
@@ -197,7 +215,7 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
             "process": os.getpid(),
             "thread": record.threadName,
         },
-        "marketplace_context": sanitize_context(getattr(record, "marketplace_context", None)),
+        "marketplace_context": marketplace_context,
         "stack": stack,
         "database_pool": database_pool,
         "request_phases": (request_context.get() or {}).get("scope", {}).get("anteroom_request_phases"),
@@ -236,7 +254,9 @@ def render_email(report: dict[str, Any], repeats: int, first_seen: str | None) -
         lines += ["", "Marketplace failure context (selected inputs; not proof of submitted values)",
                   "------------------------------------------------------------------------", json.dumps(report["marketplace_context"], sort_keys=True)]
     if report["exception"]:
-        lines += ["", "Exception", "---------", f"{report['exception']['type']}: {report['exception']['message']}"]
+        exc = report["exception"]
+        exc_header = f"{exc['type']} (HTTP {exc['http_status']})" if exc.get("http_status") is not None else exc["type"]
+        lines += ["", "Exception", "---------", f"{exc_header}: {exc['message']}"]
     if report.get("database_pool"):
         lines += ["", "Database pool at timeout", "------------------------",
                   "Checkout sites and ages, not live queries. Best-effort process-local snapshot; concurrent counts may differ and connecting slots may have no holder yet.",
