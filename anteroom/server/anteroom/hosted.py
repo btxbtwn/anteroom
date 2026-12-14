@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import event
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import ClientDisconnect
 from anteroom import app_module_path
 from anteroom.services import mcp_oauth, process_handoff
 from anteroom.services.request_timing import RequestTimingMiddleware
@@ -134,6 +135,10 @@ class AccessLogMiddleware:
         context = request_context.set(details)
         try:
             await self.app(scope, receive, record)
+        except ClientDisconnect:
+            # Client closed the connection mid-request (e.g. aborted photo upload);
+            # record 499 in the access log without emitting an unhandled 500 alert.
+            return
         except Exception:
             failed = True
             # The route template, never the raw path: it can carry one-time codes.

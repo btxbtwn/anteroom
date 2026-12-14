@@ -880,3 +880,36 @@ def test_public_app_metadata_uses_myanteroom_and_generic_placeholders():
     assert "70125" not in direct_preflight._GAP_FIXES["mercari_specifics.shipsFrom"]
 
 
+def test_client_disconnect_records_499_without_unhandled_error():
+    import asyncio
+    from starlette.requests import ClientDisconnect
+    from anteroom.hosted import AccessLogMiddleware
+
+    async def disconnected_app(scope, receive, send):
+        scope["route"] = type("Route", (), {"path": "/api/drafts/{draft_id}/photos"})()
+        raise ClientDisconnect()
+
+    async def crashing_app(scope, receive, send):
+        scope["route"] = type("Route", (), {"path": "/api/drafts/{draft_id}/photos"})()
+        raise RuntimeError("boom")
+
+    async def noop_receive():
+        return {"type": "http.disconnect"}
+
+    async def noop_send(_message):
+        pass
+
+    scope = {"type": "http", "method": "POST", "headers": []}
+    with (patch.object(logging.getLogger("anteroom.http"), "exception") as exc_log,
+          patch.object(logging.getLogger("anteroom.access"), "info") as access):
+        asyncio.run(AccessLogMiddleware(disconnected_app)(dict(scope), noop_receive, noop_send))
+        exc_log.assert_not_called()
+        assert access.call_args.args[1:4] == ("POST", "/api/drafts/{draft_id}/photos", 499)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            asyncio.run(AccessLogMiddleware(crashing_app)(dict(scope), noop_receive, noop_send))
+        exc_log.assert_called_once()
+        assert access.call_args.args[1:4] == ("POST", "/api/drafts/{draft_id}/photos", 500)
+
+
+
