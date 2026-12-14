@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1515 — 2026-12-14
+
+- Keep the original eBay listing live during Auto-Relist when saved photos cannot be read or preserved, and reuse the preserved photo copies on the replacement listing without re-copying.
+
 ## 0.1.1514 — 2026-12-14
 
 - Quiet noisy operator error alerts for expected offer-automation states (recognized listing-ineligible/removed/sold offer previews, expected overdue blockers such as disconnected Chrome, and transient background like/sales feed network blips) while keeping full activity logs and alerting on genuine failures.
