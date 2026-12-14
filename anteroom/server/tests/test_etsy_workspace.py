@@ -7,8 +7,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from anteroom.database import SessionLocal
 from anteroom.main import app
-from anteroom.services import keychain, marketplace_accounts
+from anteroom.models.marketplace_connection import MarketplaceConnection
+from anteroom.services import keychain, marketplace_accounts, marketplace_connections
 
 
 def money(amount=1250, divisor=100, currency="USD"):
@@ -54,11 +56,19 @@ def workspace(monkeypatch):
                               request=httpx.Request(method, "https://relay.example" + path, headers=headers))
 
     monkeypatch.setattr(marketplace_accounts, "relay_request", relay)
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=state.accounts)
     client = TestClient(app)
     try:
         yield SimpleNamespace(client=client, remote=state)
     finally:
         client.close()
+        with SessionLocal() as db:
+            db.query(MarketplaceConnection).filter(
+                MarketplaceConnection.marketplace == "etsy",
+                MarketplaceConnection.account_id == "42",
+            ).delete()
+            db.commit()
 
 
 def test_shop_snapshot_uses_the_connected_shop_and_whitelists_fields(workspace):

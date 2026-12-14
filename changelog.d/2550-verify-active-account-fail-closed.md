@@ -1,0 +1,1 @@
+- Refuse eBay and Etsy writes when no active marketplace connection record exists in Anteroom, instead of failing open.

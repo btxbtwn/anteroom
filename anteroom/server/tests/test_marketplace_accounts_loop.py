@@ -92,19 +92,33 @@ def _saved_accounts(threads):
 def test_ebay_client_reads_the_connected_account_in_a_worker_thread(monkeypatch):
     """The hosted eBay workspace answered 503 when this read waited for a pooled
     connection on the request loop and froze every other request meanwhile."""
-    from anteroom.services import ebay_client
+    from anteroom.database import SessionLocal
+    from anteroom.models.marketplace_connection import MarketplaceConnection
+    from anteroom.services import ebay_client, marketplace_connections
 
     threads = []
     read = _saved_accounts(threads)
     monkeypatch.setattr(ebay_client, "get_marketplace_accounts", read)
     monkeypatch.setattr(marketplace_accounts, "get_marketplace_accounts", read)
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(
+            db, accounts={"ebay": {"accountId": "123", "accessToken": "t", "connectedAt": 1}}
+        )
 
     async def run():
         return await ebay_client.EbayClient.connect(), threading.get_ident()
 
-    client, loop_thread = asyncio.run(run())
-    assert client.seller == ("123", "1")
-    assert threads and loop_thread not in threads
+    try:
+        client, loop_thread = asyncio.run(run())
+        assert client.seller == ("123", "1")
+        assert threads and loop_thread not in threads
+    finally:
+        with SessionLocal() as db:
+            db.query(MarketplaceConnection).filter(
+                MarketplaceConnection.marketplace == "ebay",
+                MarketplaceConnection.account_id == "123",
+            ).delete()
+            db.commit()
 
 
 def test_etsy_client_reads_the_connected_account_in_a_worker_thread(monkeypatch):

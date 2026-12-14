@@ -19,7 +19,7 @@ from anteroom.models.listing import ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
-from anteroom.services import inventory_import, keychain, marketplace_accounts
+from anteroom.services import inventory_import, keychain, marketplace_accounts, marketplace_connections
 
 
 def money(amount=4550):
@@ -46,6 +46,7 @@ def imported(tmp_path, monkeypatch):
     state = SimpleNamespace(item=item, inventory=inventory, product=product, offering=offering, calls=[], downloads=[], after_read=None,
                             accounts={"etsy": {"accountId": "42", "connectedAt": 1, "accessToken": "fixture-token"}})
     monkeypatch.setattr(keychain, "get_marketplace_accounts", lambda: state.accounts)
+    marketplace_connections.sync_from_credentials(db, accounts=state.accounts)
 
     async def read(method, path, *, params=None):
         assert method == "GET", "Import must never write to Etsy"

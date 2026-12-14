@@ -25,9 +25,15 @@ def test_marketplaces_page_reads_only_the_sellers_own_ebay(cloud, signing_keys, 
     client, _ = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
     vault = _fake_vault(monkeypatch)
-    vault[(USER_ID, 'marketplace-accounts')] = json.dumps({'ebay': {
+    alice_accounts = {'ebay': {
         'accountId': 'alice-ebay', 'username': 'alice_closet', 'accessToken': 'alice-token',
-        'refreshToken': 'alice-refresh', 'expiresAt': time.time() + 7200, 'connectedAt': '2026-11-01T00:00:00Z'}})
+        'refreshToken': 'alice-refresh', 'expiresAt': time.time() + 7200, 'connectedAt': '2026-11-01T00:00:00Z'}}
+    vault[(USER_ID, 'marketplace-accounts')] = json.dumps(alice_accounts)
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    with use(for_seller(USER_ID)), SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=alice_accounts)
     tokens = []
 
     async def request(self, method, path, **kwargs):
