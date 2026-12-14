@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1512 — 2026-12-14
+
+- Fixed hosted Chrome relay cross-loop reads double-reporting timeouts and stopped task cancellations during deploys or user cancellations from raising spurious bridge errors.
+- Stopped disconnected Etsy account lookups and already-deleted Etsy delist checks from logging error alerts.
+- Filtered expected validation/conflict API refusals, offline connection drops, and benign browser ResizeObserver notices out of automatic browser crash reports.
+
 ## 0.1.1511 — 2026-12-14
 
 - Added a **Categories** menu to Today → Needs attention so sellers can hide alert types they do not want in their inbox or badge count (such as Unsent edits) and restore them at any time.
