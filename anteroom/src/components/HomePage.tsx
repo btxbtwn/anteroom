@@ -10,6 +10,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SlidersHorizontalIcon,
   TargetIcon,
   Trash2Icon,
   XIcon,
@@ -20,10 +21,13 @@ import { useWorkspaceRuntime } from "../app/runtime";
 import { dismissGettingStarted, useGettingStartedState } from "../onboarding";
 import { GettingStartedCardView } from "./SetupChecklist";
 import {
+  ATTENTION_KINDS,
+  applyAttentionInbox,
   applyGoalHomeSnapshot,
   browserTimeZone,
   parseDuplicatePairKey,
   patchHomeAfterDismiss,
+  patchHomeAfterHiddenKinds,
   patchHomeAfterMerge,
   patchHomeAfterResolve,
   patchHomeAfterRestore,
@@ -46,6 +50,16 @@ import { WorkspaceTabs } from "./WorkspaceTabs";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "./ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Spinner } from "./ui/spinner";
 import { toastManager } from "./ui/toast";
@@ -86,6 +100,16 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   pending_approval: "Approval",
   relist_gap: "Relist gap",
   duplicate_listing: "Duplicate",
+};
+
+const KIND_MENU_LABELS: Record<AttentionKind, string> = {
+  still_listed: "Sold item still listed",
+  expired_session: "Expired sessions",
+  failed_job: "Publish errors",
+  unsent_edits: "Unsent edits",
+  pending_approval: "Approvals",
+  relist_gap: "Relist gaps",
+  duplicate_listing: "Duplicates",
 };
 
 function formatCurrency(value: number | null): string {
@@ -218,8 +242,10 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
   const goalMutationScope = { id: "today-goals" };
   const attentionQueues = useRef(new Map<string, Promise<unknown>>());
   const attentionEpoch = useRef(new Map<string, number>());
+  const inboxMutationVersion = useRef(0);
 
   const bumpAttentionEpoch = (key: string) => {
+    inboxMutationVersion.current++;
     const next = (attentionEpoch.current.get(key) ?? 0) + 1;
     attentionEpoch.current.set(key, next);
     return next;
@@ -324,6 +350,32 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     },
   });
 
+  const PREFS_OP_KEY = "__preferences__";
+  const updateAttentionPreferences = useMutation({
+    mutationFn: (hiddenKinds: AttentionKind[]) =>
+      runAttentionOp(PREFS_OP_KEY, () => api.home.setAttentionPreferences(hiddenKinds)),
+    onMutate: async (hiddenKinds) => {
+      await queryClient.cancelQueries({ queryKey: queryDef.queryKey, exact: true });
+      const epoch = bumpAttentionEpoch(PREFS_OP_KEY);
+      const inboxVersion = inboxMutationVersion.current;
+      patchHomeCache((current) => patchHomeAfterHiddenKinds(current, hiddenKinds));
+      return { epoch, inboxVersion };
+    },
+    onSuccess: (res, _hiddenKinds, ctx) => {
+      if (!attentionOpIsCurrent(PREFS_OP_KEY, ctx?.epoch)) return;
+      if (inboxMutationVersion.current !== ctx?.inboxVersion) {
+        void queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
+        return;
+      }
+      patchHomeCache((current) => applyAttentionInbox(current, res.inbox));
+    },
+    onError: async (_err, _hiddenKinds, ctx) => {
+      if (!attentionOpIsCurrent(PREFS_OP_KEY, ctx?.epoch)) return;
+      toastManager.add({ type: "error", title: "Could not save Needs attention categories" });
+      await queryClient.invalidateQueries({ queryKey: queryDef.queryKey, exact: true });
+    },
+  });
+
   const isComparableDuplicate = (item: AttentionItem) =>
     item.kind === "duplicate_listing" && parseDuplicatePairKey(item.key) !== null;
 
@@ -410,6 +462,14 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
   const activeAttention = data?.needs_attention ?? [];
   const dismissedAttention = data?.dismissed ?? [];
   const resolvedAttention = data?.resolved ?? [];
+  const hiddenKinds = data?.hidden_kinds ?? [];
+  const hiddenKindSet = new Set<AttentionKind>(hiddenKinds);
+  const toggleAttentionKind = (kind: AttentionKind) => {
+    const nextHidden = hiddenKindSet.has(kind)
+      ? hiddenKinds.filter((entry) => entry !== kind)
+      : [...hiddenKinds, kind];
+    updateAttentionPreferences.mutate(nextHidden);
+  };
 
   const profitHint = (() => {
     if (!today || today.units_sold === 0) return "Recorded profit today";
@@ -493,6 +553,51 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
             ) : null}
           </span>
         }
+        actions={
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  aria-label="Choose Needs attention categories"
+                />
+              }
+            >
+              <SlidersHorizontalIcon />
+              <span className="tabular-nums">
+                {hiddenKinds.length > 0
+                  ? `Categories (${ATTENTION_KINDS.length - hiddenKinds.length}/${ATTENTION_KINDS.length})`
+                  : "Categories"}
+              </span>
+            </MenuTrigger>
+            <MenuPopup align="end" width="content">
+              <MenuGroup>
+                <MenuGroupLabel>Show in Needs attention</MenuGroupLabel>
+                {ATTENTION_KINDS.map((kind) => (
+                  <MenuCheckboxItem
+                    key={kind}
+                    variant="switch"
+                    checked={!hiddenKindSet.has(kind)}
+                    closeOnClick={false}
+                    onCheckedChange={() => toggleAttentionKind(kind)}
+                  >
+                    {KIND_MENU_LABELS[kind]}
+                  </MenuCheckboxItem>
+                ))}
+              </MenuGroup>
+              {hiddenKinds.length > 0 ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem onClick={() => updateAttentionPreferences.mutate([])}>
+                    Show all categories
+                  </MenuItem>
+                </>
+              ) : null}
+            </MenuPopup>
+          </Menu>
+        }
       >
         <WorkspaceTabs
           label="Needs attention views"
@@ -503,9 +608,27 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
           {attentionTab === "Active" ? (
             activeAttention.length === 0 ? (
               <EmptyRow>
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex flex-wrap items-center gap-1.5">
                   <CheckCircle2Icon className="size-3.5 text-success" />
-                  All caught up. Nothing needs attention right now.
+                  {hiddenKinds.length > 0 ? (
+                    <>
+                      <span>
+                        All caught up. {hiddenKinds.length}{" "}
+                        {hiddenKinds.length === 1 ? "category is" : "categories are"} hidden.
+                      </span>
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="xs"
+                        className="h-auto p-0 text-xs"
+                        onClick={() => updateAttentionPreferences.mutate([])}
+                      >
+                        Show all
+                      </Button>
+                    </>
+                  ) : (
+                    <span>All caught up. Nothing needs attention right now.</span>
+                  )}
                 </span>
               </EmptyRow>
             ) : (

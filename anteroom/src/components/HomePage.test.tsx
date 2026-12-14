@@ -15,6 +15,7 @@ const { api } = vi.hoisted(() => ({
       dismissAttention: vi.fn(),
       resolveAttention: vi.fn(),
       restoreAttention: vi.fn(),
+      setAttentionPreferences: vi.fn(),
     },
     conversations: {
       get: vi.fn(),
@@ -840,6 +841,151 @@ describe("HomePage", () => {
     });
     await settle();
     expect(container.textContent).not.toContain("Getting started");
+  });
+
+  it("lets the seller hide and restore Needs attention categories from the Categories menu", async () => {
+    const unsentItem = {
+      key: "unsent:conv_2",
+      kind: "unsent_edits" as const,
+      priority: "low" as const,
+      title: "Cashmere Sweater has unsent edits",
+      detail: "Send updates to eBay.",
+      action_label: "Open listing",
+      target: { view: "listings" as const, conversation_id: "conv_2" },
+      occurred_at: "2026-11-22T08:00:00Z",
+    };
+    const homeWithUnsent: HomeSummaryResponse = {
+      ...sampleHome,
+      needs_attention: [unsentItem],
+      dismissed: [],
+      resolved: [],
+      hidden_kinds: [],
+      counts: { active: 1, dismissed: 0, resolved: 0, by_kind: { unsent_edits: 1 } },
+    };
+    api.home.summary.mockResolvedValue(homeWithUnsent);
+    api.home.setAttentionPreferences.mockImplementation(async (hiddenKinds: string[]) => ({
+      ok: true,
+      hidden_kinds: hiddenKinds,
+      inbox: {
+        needs_attention: hiddenKinds.includes("unsent_edits") ? [] : [unsentItem],
+        dismissed: [],
+        resolved: [],
+        hidden_kinds: hiddenKinds,
+        counts: {
+          active: hiddenKinds.includes("unsent_edits") ? 0 : 1,
+          dismissed: 0,
+          resolved: 0,
+          by_kind: hiddenKinds.includes("unsent_edits") ? {} : { unsent_edits: 1 },
+        },
+      },
+    }));
+
+    await renderHome();
+    expect(container.textContent).toContain("Cashmere Sweater has unsent edits");
+
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Choose Needs attention categories"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.click();
+    });
+    await settle();
+
+    const unsentToggle = [...document.body.querySelectorAll('[role="menuitemcheckbox"]')].find((el) =>
+      el.textContent?.includes("Unsent edits"),
+    ) as HTMLElement | undefined;
+    expect(unsentToggle).toBeDefined();
+    await act(async () => {
+      unsentToggle!.click();
+    });
+    await settle();
+
+    expect(api.home.setAttentionPreferences).toHaveBeenCalledWith(["unsent_edits"]);
+    expect(container.textContent).not.toContain("Cashmere Sweater has unsent edits");
+    expect(container.textContent).toContain("Categories (6/7)");
+    expect(container.textContent).toContain("1 category is hidden.");
+
+    const showAllBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Show all");
+    expect(showAllBtn).toBeDefined();
+    await act(async () => {
+      showAllBtn!.click();
+    });
+    await settle();
+
+    expect(api.home.setAttentionPreferences).toHaveBeenLastCalledWith([]);
+    expect(container.textContent).toContain("Cashmere Sweater has unsent edits");
+  });
+
+  it("does not overwrite a concurrent snooze when an older preferences response arrives", async () => {
+    const stillItem = sampleHome.needs_attention[0]!;
+    const unsentItem = {
+      key: "unsent:conv_2",
+      kind: "unsent_edits" as const,
+      priority: "low" as const,
+      title: "Cashmere Sweater has unsent edits",
+      detail: "Send updates to eBay.",
+      action_label: "Open listing",
+      target: { view: "listings" as const, conversation_id: "conv_2" },
+      occurred_at: "2026-11-22T08:00:00Z",
+    };
+    const initialHome: HomeSummaryResponse = {
+      ...sampleHome,
+      needs_attention: [stillItem, unsentItem],
+      dismissed: [],
+      resolved: [],
+      hidden_kinds: [],
+      counts: { active: 2, dismissed: 0, resolved: 0, by_kind: { still_listed: 1, unsent_edits: 1 } },
+    };
+    const refreshedHome: HomeSummaryResponse = {
+      ...initialHome,
+      needs_attention: [],
+      dismissed: [{ ...stillItem, dismissed_at: "2026-11-22T12:00:00Z", expires_at: "2026-11-29T12:00:00Z", reappears_in_days: 7 }],
+      hidden_kinds: ["unsent_edits"],
+      counts: { active: 0, dismissed: 1, resolved: 0, by_kind: {} },
+    };
+    api.home.summary.mockResolvedValueOnce(initialHome).mockResolvedValue(refreshedHome);
+
+    let resolvePrefs!: (value: unknown) => void;
+    api.home.setAttentionPreferences.mockReturnValue(new Promise((resolve) => { resolvePrefs = resolve; }));
+    api.home.dismissAttention.mockResolvedValue({
+      ok: true,
+      dismissal: { item_key: stillItem.key, dismissed_at: "2026-11-22T12:00:00Z", expires_at: "2026-11-29T12:00:00Z", reappears_in_days: 7 },
+    });
+
+    await renderHome();
+
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Choose Needs attention categories"]')!;
+    await act(async () => { trigger.click(); });
+    await settle();
+    const unsentToggle = [...document.body.querySelectorAll('[role="menuitemcheckbox"]')].find((el) =>
+      el.textContent?.includes("Unsent edits"),
+    ) as HTMLElement;
+    await act(async () => { unsentToggle.click(); });
+    await settle();
+
+    // Snooze the remaining alert while the preferences save is still in flight.
+    const snoozeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="Snooze ${stillItem.title} for 7 days"]`)!;
+    await act(async () => { snoozeBtn.click(); });
+    await settle();
+    expect(container.textContent).not.toContain(stillItem.title);
+
+    // Now the stale preferences response arrives still containing the snoozed alert as active.
+    await act(async () => {
+      resolvePrefs({
+        ok: true,
+        hidden_kinds: ["unsent_edits"],
+        inbox: {
+          needs_attention: [stillItem],
+          dismissed: [],
+          resolved: [],
+          hidden_kinds: ["unsent_edits"],
+          counts: { active: 1, dismissed: 0, resolved: 0, by_kind: { still_listed: 1 } },
+        },
+      });
+    });
+    await settle();
+
+    expect(container.textContent).not.toContain(stillItem.title);
+    expect(api.home.summary).toHaveBeenCalledTimes(2);
   });
 
 });

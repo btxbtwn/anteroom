@@ -12,6 +12,8 @@ from anteroom.routes.api_contract import (
     GOAL_NOT_FOUND,
     NOT_FOUND,
     AttentionInbox,
+    AttentionPreferencesInput,
+    AttentionPreferencesResult,
     AttentionResolveInput,
     AttentionResolveResult,
     AttentionRestoreInput,
@@ -164,3 +166,15 @@ def restore_attention(
 ):
     restored = home_dashboard.restore_attention_item(db, item_key=body.item_key)
     return {"ok": True, "restored": restored, "item_key": body.item_key}
+
+
+@router.put("/attention/preferences", response_model=AttentionPreferencesResult)
+def update_attention_preferences(
+    body: AttentionPreferencesInput,
+    db: Session = Depends(get_db, scope="function"),
+):
+    try:
+        hidden_kinds = home_dashboard.set_hidden_attention_kinds(db, list(body.hidden_kinds))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True, "hidden_kinds": hidden_kinds, "inbox": home_dashboard.attention_inbox(db)}

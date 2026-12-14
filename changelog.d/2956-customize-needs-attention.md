@@ -1,0 +1,1 @@
+- Added a **Categories** menu to Today → Needs attention so sellers can hide alert types they do not want in their inbox or badge count (such as Unsent edits) and restore them at any time.

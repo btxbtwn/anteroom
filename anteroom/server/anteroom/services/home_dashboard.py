@@ -33,6 +33,7 @@ from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.ownership import LOCAL_USER_ID
+from anteroom.models.user_preference import UserPreference
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
 
 DISMISS_TTL_DAYS = 7
@@ -40,6 +41,17 @@ _RELIST_ALERT_LOOKBACK_DAYS = 30
 # A resolved duplicate pair is recorded as a "not the same" review, the same
 # record Settings → Similar items keeps, so both places agree.
 _DUPLICATE_KIND = "duplicate_listing"
+ATTENTION_KINDS = (
+    "still_listed",
+    "expired_session",
+    "failed_job",
+    "unsent_edits",
+    "pending_approval",
+    "relist_gap",
+    "duplicate_listing",
+)
+_ATTENTION_KIND_SET = frozenset(ATTENTION_KINDS)
+_HIDDEN_KINDS_PREF_KEY = "attention_hidden_kinds"
 _SENT_PROMOTION_STATES = ("sent", "confirmed", "completed")
 _DISCONNECTED_CLOUD_STATES = ("expired", "error", "revoked")
 _FAILED_LISTING_STATES = ("failed", "error", "unknown")
@@ -1165,6 +1177,39 @@ def email_attention_items(
     ]
 
 
+def _normalize_hidden_kinds(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    chosen = {str(kind) for kind in raw if isinstance(kind, str) and kind in _ATTENTION_KIND_SET}
+    return [kind for kind in ATTENTION_KINDS if kind in chosen]
+
+
+def get_hidden_attention_kinds(db: Session) -> list[str]:
+    """Alert categories the seller chose to hide from Today → Needs attention."""
+    value = db.scalar(select(UserPreference.value).where(UserPreference.key == _HIDDEN_KINDS_PREF_KEY))
+    return _normalize_hidden_kinds(value)
+
+
+def set_hidden_attention_kinds(db: Session, hidden_kinds: list[str]) -> list[str]:
+    """Save which alert categories to hide from Today → Needs attention."""
+    invalid = [kind for kind in hidden_kinds if kind not in _ATTENTION_KIND_SET]
+    if invalid:
+        raise ValueError(f"Unsupported attention category: {', '.join(invalid)}")
+    cleaned = _normalize_hidden_kinds(hidden_kinds)
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    statement = insert(UserPreference).values(
+        user_id=getattr(db, "user_id", LOCAL_USER_ID),
+        key=_HIDDEN_KINDS_PREF_KEY,
+        value=cleaned,
+    )
+    db.execute(statement.on_conflict_do_update(
+        index_elements=[UserPreference.user_id, UserPreference.key],
+        set_={"value": cleaned},
+    ))
+    db.commit()
+    return cleaned
+
+
 def attention_inbox(
     db: Session,
     *,
@@ -1176,6 +1221,8 @@ def attention_inbox(
     from anteroom.models.similar_item import SimilarItemReview
 
     clock = _utc(now) or datetime.now(UTC)
+    hidden_kinds = get_hidden_attention_kinds(db)
+    hidden_set = set(hidden_kinds)
     snoozed_rows, resolved_rows = _hidden_rows(db, clock)
     review_rows = (
         db.query(
@@ -1201,6 +1248,8 @@ def attention_inbox(
     by_kind: dict[str, int] = {}
 
     for item in all_items:
+        if item["kind"] in hidden_set:
+            continue
         resolution = resolved_rows.get(item["key"])
         snooze = snoozed_rows.get(item["key"])
         if resolution is not None and resolution.fingerprint == item["fingerprint"]:
@@ -1218,12 +1267,14 @@ def attention_inbox(
         else:
             active_items.append(item)
             by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
-    resolved_items.extend(_resolved_duplicates(db, preloaded_reviews=review_rows))
+    if _DUPLICATE_KIND not in hidden_set:
+        resolved_items.extend(_resolved_duplicates(db, preloaded_reviews=review_rows))
 
     return {
         "needs_attention": active_items,
         "dismissed": snoozed_items,
         "resolved": resolved_items,
+        "hidden_kinds": hidden_kinds,
         "counts": {
             "active": len(active_items),
             "dismissed": len(snoozed_items),

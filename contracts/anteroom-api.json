@@ -152,6 +152,23 @@
             "title": "Dismissed",
             "type": "array"
           },
+          "hidden_kinds": {
+            "description": "Alert categories the seller chose to hide from Today \u2192 Needs attention.",
+            "items": {
+              "enum": [
+                "still_listed",
+                "expired_session",
+                "failed_job",
+                "unsent_edits",
+                "pending_approval",
+                "relist_gap",
+                "duplicate_listing"
+              ],
+              "type": "string"
+            },
+            "title": "Hidden Kinds",
+            "type": "array"
+          },
           "needs_attention": {
             "items": {
               "$ref": "#/components/schemas/AttentionItem"
@@ -296,6 +313,64 @@
           "target"
         ],
         "title": "AttentionItem",
+        "type": "object"
+      },
+      "AttentionPreferencesInput": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden_kinds": {
+            "description": "Alert categories to hide from Today \u2192 Needs attention.",
+            "items": {
+              "enum": [
+                "still_listed",
+                "expired_session",
+                "failed_job",
+                "unsent_edits",
+                "pending_approval",
+                "relist_gap",
+                "duplicate_listing"
+              ],
+              "type": "string"
+            },
+            "title": "Hidden Kinds",
+            "type": "array"
+          }
+        },
+        "title": "AttentionPreferencesInput",
+        "type": "object"
+      },
+      "AttentionPreferencesResult": {
+        "properties": {
+          "hidden_kinds": {
+            "items": {
+              "enum": [
+                "still_listed",
+                "expired_session",
+                "failed_job",
+                "unsent_edits",
+                "pending_approval",
+                "relist_gap",
+                "duplicate_listing"
+              ],
+              "type": "string"
+            },
+            "title": "Hidden Kinds",
+            "type": "array"
+          },
+          "inbox": {
+            "$ref": "#/components/schemas/AttentionInbox"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "hidden_kinds",
+          "inbox"
+        ],
+        "title": "AttentionPreferencesResult",
         "type": "object"
       },
       "AttentionResolution": {
@@ -2726,6 +2801,23 @@
               "$ref": "#/components/schemas/GoalProgress"
             },
             "title": "Goals",
+            "type": "array"
+          },
+          "hidden_kinds": {
+            "description": "Alert categories the seller chose to hide from Today \u2192 Needs attention.",
+            "items": {
+              "enum": [
+                "still_listed",
+                "expired_session",
+                "failed_job",
+                "unsent_edits",
+                "pending_approval",
+                "relist_gap",
+                "duplicate_listing"
+              ],
+              "type": "string"
+            },
+            "title": "Hidden Kinds",
             "type": "array"
           },
           "needs_attention": {
@@ -7209,6 +7301,43 @@
           }
         },
         "summary": "Dismiss Attention"
+      }
+    },
+    "/api/home/attention/preferences": {
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionPreferencesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionPreferencesResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Attention Preferences"
       }
     },
     "/api/home/attention/resolve": {
