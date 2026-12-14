@@ -21,7 +21,7 @@ from anteroom.database import Base, get_db, load_models
 from anteroom.main import app
 from anteroom.models.conversation import Conversation
 from anteroom.models.ebay_action import EbayAction
-from anteroom.services import ebay_actions, ebay_client, ebay_workspace, keychain
+from anteroom.services import ebay_actions, ebay_client, ebay_workspace, keychain, marketplace_connections
 from anteroom.services.vendoo_import import merge_notes
 
 
@@ -77,6 +77,7 @@ def workspace(tmp_path, monkeypatch):
         "vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{ITEM_ID}"},
     })))
     db.commit()
+    marketplace_connections.sync_from_credentials(db, accounts=accounts)
     listing_persistence.save_revision(db, "coat", {"title": "Test wool coat", "price": 50, "cost": 5}, "user")
 
     def test_db():

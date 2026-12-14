@@ -22,7 +22,7 @@ from anteroom.database import Base, get_db
 from anteroom.main import app
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, JobRepo
-from anteroom.services import etsy_listings, native_marketplaces, relay_client, service_context
+from anteroom.services import etsy_listings, marketplace_connections, native_marketplaces, relay_client, service_context
 
 LISTING = {"title": "Private api check - do not publish", "description": "Private draft check.", "price": 12,
            "direct_category_ids": {"etsy": "482"}, "etsy_specifics": {
@@ -47,7 +47,9 @@ class EtsyListingsTest(unittest.TestCase):
             name = f"test-{index}.jpg"
             Path(self.temp, name).write_bytes(b"image")
             listing_persistence.add_photo(self.db, self.conv.id, name, name, "image/jpeg", 5)
-        self.enterContext(patch.object(etsy_listings, "get_marketplace_accounts", return_value={"etsy": {"accountId": "123", "accessToken": "never-expose"}}))
+        etsy_accounts = {"etsy": {"accountId": "123", "accessToken": "never-expose"}}
+        self.enterContext(patch.object(etsy_listings, "get_marketplace_accounts", return_value=etsy_accounts))
+        marketplace_connections.sync_from_credentials(self.db, accounts=etsy_accounts)
         self.enterContext(patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=False)))
         self.bridge = self.enterContext(patch("anteroom.services.native_marketplaces.browser_bridge.request", new_callable=AsyncMock))
         self.calls = []

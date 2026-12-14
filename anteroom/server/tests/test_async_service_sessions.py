@@ -382,7 +382,9 @@ def test_etsy_write_clears_pending_marker_when_canceled_during_journal(monkeypat
     import asyncio
     from unittest.mock import AsyncMock
 
-    from anteroom.services import etsy_listings, marketplace_accounts
+    from anteroom.services import etsy_listings, marketplace_accounts, marketplace_connections
+
+    monkeypatch.setattr(marketplace_connections, "verify_active_account", lambda _db, _m, _a: True)
 
     recorded: list[dict] = []
     dispatched: list[tuple] = []
@@ -424,7 +426,9 @@ def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failin
     import asyncio
     from unittest.mock import AsyncMock
 
-    from anteroom.services import etsy_listings, marketplace_accounts
+    from anteroom.services import etsy_listings, marketplace_accounts, marketplace_connections
+
+    monkeypatch.setattr(marketplace_connections, "verify_active_account", lambda _db, _m, _a: True)
 
     recorded = []
     journaled = False

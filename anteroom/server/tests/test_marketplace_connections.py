@@ -778,3 +778,79 @@ def test_marketplace_timeline_combines_live_history_sales_and_notes_without_dupl
 
     # Missing listing returns 404.
     assert client.get("/api/listings/does-not-exist/marketplace-history").status_code == 404
+
+
+def test_verify_active_account_fails_closed_when_no_connection_row_exists(isolated_accounts, monkeypatch):
+    store, _conn_tokens = isolated_accounts
+    store["ebay"] = {"accountId": "seller-missing", "label": "missing_ebay", "accessToken": "tok-e", "connectedAt": "100"}
+    store["etsy"] = {"accountId": "555", "label": "missing_etsy", "accessToken": "tok-et", "connectedAt": "200"}
+
+    # No MarketplaceConnection rows exist yet -> must fail closed for both eBay and Etsy.
+    with SessionLocal() as db:
+        assert marketplace_connections.verify_active_account(db, "ebay", "seller-missing") is False
+        assert marketplace_connections.verify_active_account(db, "etsy", "555") is False
+
+    with pytest.raises(ebay_client.EbayFailure):
+        ebay_client.assert_identity(("seller-missing", "100"))
+    with pytest.raises(etsy_workspace.EtsyFailure):
+        etsy_workspace.assert_identity(("555", "200"))
+
+    # Etsy listing write path must also refuse before calling Etsy API when no connection row exists.
+    api_calls: list[tuple[str, str]] = []
+
+    async def fake_etsy_api(method: str, path: str, **_kwargs):
+        api_calls.append((method, path))
+        return {"listing_id": 999}
+
+    monkeypatch.setattr(marketplace_accounts, "etsy_api", fake_etsy_api)
+    snapshot = {
+        "title": "Vintage Wool Coat",
+        "description": "Clean vintage coat.",
+        "price": 65.0,
+        "quantity": 1,
+        "etsy_specifics": {
+            "taxonomy_id": 123,
+            "who_made": "someone_else",
+            "when_made": "1990s",
+            "is_supply": False,
+        },
+    }
+    res = asyncio.run(
+        etsy_listings.execute(
+            "save_draft",
+            snapshot,
+            [],
+            {},
+            lambda _patch: None,
+            lambda: True,
+            shipping_profile_id="1",
+            readiness_state_id="2",
+        )
+    )
+    assert res["ok"] is False
+    assert "connected shop changed" in (res.get("error") or "")
+    assert api_calls == []
+
+    # Syncing credentials creates active connection rows -> verification passes for matching IDs only.
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(db, accounts=store)
+        assert marketplace_connections.verify_active_account(db, "ebay", "seller-missing") is True
+        assert marketplace_connections.verify_active_account(db, "ebay", "other-seller") is False
+        assert marketplace_connections.verify_active_account(db, "etsy", "555") is True
+        assert marketplace_connections.verify_active_account(db, "etsy", "999") is False
+
+    ebay_client.assert_identity(("seller-missing", "100"))
+    etsy_workspace.assert_identity(("555", "200"))
+
+    # Disconnecting the connection row fails closed again.
+    with SessionLocal() as db:
+        marketplace_connections.mark_disconnected(db, "ebay", "seller-missing")
+        marketplace_connections.mark_disconnected(db, "etsy", "555")
+        assert marketplace_connections.verify_active_account(db, "ebay", "seller-missing") is False
+        assert marketplace_connections.verify_active_account(db, "etsy", "555") is False
+
+    with pytest.raises(ebay_client.EbayFailure):
+        ebay_client.assert_identity(("seller-missing", "100"))
+    with pytest.raises(etsy_workspace.EtsyFailure):
+        etsy_workspace.assert_identity(("555", "200"))
+

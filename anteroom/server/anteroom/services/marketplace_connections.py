@@ -287,23 +287,17 @@ def mark_disconnected(db: Session, marketplace: str, account_id: str | None = No
 
 
 def verify_active_account(db: Session, marketplace: str, expected_account_id: str) -> bool:
-    """True unless the DB records a missing or mismatched active connection for ``marketplace``.
-
-    When no DB row exists yet (e.g. an isolated unit test with mocked Keychain only),
-    returns True so Keychain-only tests remain compatible until synced.
-    """
+    """True only when the DB records an active connection for ``marketplace`` matching ``expected_account_id``."""
     owner = _owner(db)
-    rows = list(
+    active = list(
         db.scalars(
             select(MarketplaceConnection).where(
                 MarketplaceConnection.user_id == owner,
                 MarketplaceConnection.marketplace == marketplace,
+                MarketplaceConnection.status == "active",
             )
         ).all()
     )
-    if not rows:
-        return True
-    active = [row for row in rows if row.status == "active"]
     return any(row.account_id == str(expected_account_id) for row in active)
 
 
