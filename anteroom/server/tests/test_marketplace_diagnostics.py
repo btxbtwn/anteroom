@@ -209,10 +209,10 @@ def test_a_refused_mercari_preview_reports_the_price_its_item_read_returned(monk
               'price_cents': 150}
     monkeypatch.setattr(browser_bridge, '_request', AsyncMock(return_value=result))
     row = ListingPromotion(marketplace='mercari', action='offer', batch_id='fixture', discount_percent=12)
-    with caplog.at_level(logging.ERROR), pytest.raises(listing_promotions.PromotionError):
+    with caplog.at_level(logging.INFO), pytest.raises(listing_promotions.PromotionError):
         asyncio.run(listing_promotions._review_remote(row, 'm12345678901'))
     records = [r for r in caplog.records if r.name in ('anteroom.marketplaces', 'anteroom.listing_promotions')]
-    assert len(records) == 2
+    assert [r.levelname for r in records] == ['INFO', 'INFO']
     for record in records:
         context = build_report(record)['marketplace_context']
         assert (context['read_price_cents'], context['preview_step']) == (150, 'mercari-eligibility')

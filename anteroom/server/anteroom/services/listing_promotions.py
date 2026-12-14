@@ -439,8 +439,13 @@ async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
         if isinstance(facts.get("like_count"), int):
             row.like_count = facts["like_count"]
         cooldown = mercari_offer_cooldown.preview_wait(
-            row.marketplace, "marketplace.promotion_check", row.action, facts) is not None
-        expected_skip = expected_preview_refusal(row.marketplace, "marketplace.promotion_check", row.action, facts)
+            row.marketplace, "marketplace.promotion_check", check_action, facts) is not None
+        held = offer_preview_refusals.recognized(row.marketplace, "marketplace.promotion_check", row.action, facts)
+        expected_skip = (
+            expected_preview_refusal(row.marketplace, "marketplace.promotion_check", check_action, facts)
+            or held is not None
+            or offer_preview_refusals.expected_unavailable(row.marketplace, "marketplace.promotion_check", check_action, facts)
+        )
         report = log.info if cooldown or expected_skip else log.error
         report("%s %s preview rejected for listing %s, automation %s: %s; %s",
                   row.marketplace, row.action, listing_id, row.automation_id,
@@ -450,7 +455,7 @@ async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
         if cooldown:
             row.finished_at = _now()
             raise PromotionError(409, MERCARI_COOLDOWN_NOTE, "eligibility_cooldown")
-        if held := offer_preview_refusals.recognized(row.marketplace, "marketplace.promotion_check", row.action, facts):
+        if held:
             # The price the marketplace's item read returned before refusing, when the Bridge gives it.
             if isinstance(price := facts.get("price_cents"), int) and not isinstance(price, bool) and price > 0:
                 row.price_cents = price

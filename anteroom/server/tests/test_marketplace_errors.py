@@ -218,3 +218,48 @@ def test_etsy_allow_not_found_returns_none_without_error_alert(monkeypatch, capl
     assert outcome == {"ok": True, "state": "deleted", "already": True}
     assert checked == "deleted"
     assert caplog.records == []
+
+
+def test_marketplace_operation_names_are_not_redacted_as_tokens(caplog):
+    with caplog.at_level(logging.INFO, logger='anteroom.marketplaces'):
+        report_result('depop', 'marketplace.promotion_check', {'ok': False, 'error': 'Unexpected failure', 'error_code': 'rejected'})
+        report_result('depop', 'marketplace.sales_history', {'ok': False, 'error': 'schema_drift'})
+    assert len(caplog.records) == 2
+    assert 'depop marketplace.promotion_check failed' in caplog.records[0].getMessage()
+    assert 'depop marketplace.sales_history failed' in caplog.records[1].getMessage()
+    assert '[redacted]' not in caplog.text
+
+
+def test_transient_background_feed_network_failures_avoid_error_alerts(caplog):
+    with caplog.at_level(logging.INFO, logger='anteroom.marketplaces'):
+        report_result(
+            'depop',
+            'marketplace.like_events',
+            {'ok': False, 'error': 'Depop did not answer.', 'error_code': 'network', 'safe_to_retry': True},
+        )
+        report_result(
+            'depop',
+            'marketplace.sales_history',
+            {'ok': False, 'error': 'network'},
+        )
+        report_result(
+            'depop',
+            'marketplace.sales_history',
+            {'ok': False, 'error': 'Depop did not answer.', 'error_code': 'network', 'safe_to_retry': True},
+        )
+    assert [record.levelname for record in caplog.records] == ['INFO', 'WARNING', 'WARNING']
+    assert 'depop marketplace.sales_history failed (network): network' in caplog.records[1].getMessage()
+
+
+@pytest.mark.parametrize('operation,result', [
+    ('marketplace.like_events', {'ok': False, 'error': 'Feed changed', 'error_code': 'schema_drift', 'safe_to_retry': True}),
+    ('marketplace.like_events', {'ok': False, 'error': 'Depop did not answer.', 'error_code': 'network', 'safe_to_retry': False}),
+    ('marketplace.sales_history', {'ok': False, 'error': 'schema_drift'}),
+    ('marketplace.sales_history', {'ok': False, 'error': 'network', 'safe_to_retry': False}),
+    ('marketplace.execute', {'ok': False, 'error': 'Depop did not answer.', 'error_code': 'network', 'safe_to_retry': True}),
+    ('marketplace.like_events', {'ok': True, 'result': {'ok': False, 'error': 'Depop did not answer.', 'error_code': 'network', 'safe_to_retry': True}}),
+])
+def test_non_transient_or_nested_feed_failures_stay_errors(caplog, operation, result):
+    with caplog.at_level(logging.INFO, logger='anteroom.marketplaces'):
+        report_result('depop', operation, result)
+    assert [record.levelname for record in caplog.records] == ['ERROR']

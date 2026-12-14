@@ -1122,6 +1122,19 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
     return finished
 
 
+# Expected seller/operational blockers when an enabled rule is past next_run_at
+# (seller closed Chrome, round just recovered on reconnect, claim contention,
+# another job holding Chrome, or web replica before its scheduler observed the
+# seller). Real scheduler failures (e.g. scheduler_pass_failed) stay at ERROR.
+EXPECTED_OVERDUE_BLOCKERS = frozenset({
+    "chrome_disconnected",
+    "started_late",
+    "round_not_claimed",
+    "active_job",
+    "scheduler_not_observed_here",
+})
+
+
 @dataclass
 class PromotionTickHistory:
     last_success: datetime | None = None
@@ -1134,8 +1147,9 @@ class PromotionTickHistory:
                 continue
             overdue[identity] = (due, reason)
             if self.blocked.get(identity) != (due, reason):
-                log.error("%s %s automation is overdue: blocker=%s due=%s last_successful_tick=%s",
-                          market, action, reason, _iso(due), _iso(self.last_success) or "unknown")
+                report = log.info if reason in EXPECTED_OVERDUE_BLOCKERS else log.error
+                report("%s %s automation is overdue: blocker=%s due=%s last_successful_tick=%s",
+                       market, action, reason, _iso(due), _iso(self.last_success) or "unknown")
         self.blocked = overdue
 
 
@@ -1425,9 +1439,17 @@ async def check_new_likes(
             feeds[marketplace] = started, answer, use_cloud
         started, answer, use_cloud = feeds[marketplace]
         if answer.get("ok") is not True:
-            log.error("%s automation %s recent-like feed failed: %s", marketplace, automation_id,
-                      scrub(answer.get("error") or "The marketplace did not answer."))
             code = answer.get("error_code")
+            transient_network = (
+                code == "network"
+                and answer.get("safe_to_retry") is True
+                and answer.get("state") is None
+                and not answer.get("errors")
+                and answer.get("statusCode") is None
+            )
+            report = log.warning if transient_network else log.error
+            report("%s automation %s recent-like feed failed: %s", marketplace, automation_id,
+                   scrub(answer.get("error") or "The marketplace did not answer."))
             if code in STOP_CODES | {"schema_drift"} and not (use_cloud and code == "signed_out"):
                 await in_worker_session(
                     _pause_by_id, automation_id, str(answer.get("error") or "The marketplace asked Anteroom to stop."),
