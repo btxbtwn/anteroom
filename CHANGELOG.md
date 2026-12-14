@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1516 — 2026-12-14
+
+- Show clear seller-facing messages when eBay refuses a listing due to a monthly selling limit, minimum selling requirements, policy rules, or an invalid UPC/EAN/ISBN, and keep expected eBay selling-limit refusals out of operator error alerts.
+- Separate hosted error alerts for eBay HTTP 400, 403, and 404 refusals by actual HTTP status without labeling local validation errors as upstream HTTP failures.
+
 ## 0.1.1515 — 2026-12-14
 
 - Keep the original eBay listing live during Auto-Relist when saved photos cannot be read or preserved, and reuse the preserved photo copies on the replacement listing without re-copying.

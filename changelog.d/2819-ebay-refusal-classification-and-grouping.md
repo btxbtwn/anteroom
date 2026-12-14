@@ -1,2 +1,0 @@
-- Show clear seller-facing messages when eBay refuses a listing due to a monthly selling limit, minimum selling requirements, policy rules, or an invalid UPC/EAN/ISBN, and keep expected eBay selling-limit refusals out of operator error alerts.
-- Separate hosted error alerts for eBay HTTP 400, 403, and 404 refusals by actual HTTP status without labeling local validation errors as upstream HTTP failures.
