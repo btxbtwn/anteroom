@@ -1514,7 +1514,10 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
     elif record.get("job_id") == job_id and not has_error and record.get("state") in {*LIVE_STATES, "draft"}:
         repo.update_status(job_id, "completed", job.current_step)
     else:
-        repo.update_status(job_id, "failed", job.current_step, error=record.get("error") or UNKNOWN)
+        error = record.get("error") or UNKNOWN
+        from anteroom.services.ebay_client import is_ebay_account_limit_error
+        failure_log_level = logging.INFO if marketplace == "ebay" and is_ebay_account_limit_error(error) else logging.ERROR
+        repo.update_status(job_id, "failed", job.current_step, error=error, failure_log_level=failure_log_level)
 
 
 async def run_job(
