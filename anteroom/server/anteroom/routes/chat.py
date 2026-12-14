@@ -109,6 +109,8 @@ def _save_stopped_answer(db: Session, conv_id: str, full_text: str, provider_nam
     try:
         ConversationRepo(db).add_message(
             conv_id, "assistant", f"{prose}\n\n{STOPPED_NOTE}", provider=provider_name, model=provider_model)
+    except background_tasks.TaskLeaseExpired:
+        log.info("skipped saving stopped answer for %s after its task lease ended", conv_id)
     except Exception:
         log.exception("failed to keep the stopped answer for %s", conv_id)
 
@@ -116,6 +118,8 @@ def _save_stopped_answer(db: Session, conv_id: str, full_text: str, provider_nam
 def _reset_status(db: Session, conv_id: str, reason: str) -> None:
     try:
         ConversationRepo(db).update_status(conv_id, "draft")
+    except background_tasks.TaskLeaseExpired:
+        log.info("skipped status reset after %s for %s after its task lease ended", reason, conv_id)
     except Exception:
         log.exception("failed to reset status after %s for %s", reason, conv_id)
 

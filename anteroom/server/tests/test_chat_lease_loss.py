@@ -86,3 +86,40 @@ def test_other_save_failures_still_report_error_and_clear_busy_status(conversati
     with sessions() as db:
         assert ConversationRepo(db).get(conv_id).status == "draft"
     assert activity.running(conv_id) == []
+
+
+@pytest.mark.parametrize("failure", [background_tasks.TaskStopped, background_tasks.TaskLeaseExpired])
+def test_stopped_answer_and_reset_skip_error_log_on_revoked_lease(conversation, monkeypatch, caplog, failure):
+    conv_id, sessions = conversation
+
+    def raise_lease_lost(*_args, **_kwargs):
+        raise failure()
+
+    monkeypatch.setattr(ConversationRepo, "add_message", raise_lease_lost)
+    monkeypatch.setattr(ConversationRepo, "update_status", raise_lease_lost)
+
+    with caplog.at_level(logging.WARNING, logger=chat.log.name):
+        with sessions() as db:
+            chat._save_stopped_answer(db, conv_id, "Partial answer", "test", "offline")
+            chat._reset_status(db, conv_id, "chat stream error")
+
+    assert not [record for record in caplog.records if record.name == chat.log.name and record.levelno >= logging.WARNING]
+
+
+def test_stopped_answer_and_reset_still_log_unexpected_errors(conversation, monkeypatch, caplog):
+    conv_id, sessions = conversation
+
+    def raise_unexpected(*_args, **_kwargs):
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(ConversationRepo, "add_message", raise_unexpected)
+    monkeypatch.setattr(ConversationRepo, "update_status", raise_unexpected)
+
+    with caplog.at_level(logging.ERROR, logger=chat.log.name):
+        with sessions() as db:
+            chat._save_stopped_answer(db, conv_id, "Partial answer", "test", "offline")
+            chat._reset_status(db, conv_id, "chat stream error")
+
+    messages = [record.getMessage() for record in caplog.records if record.name == chat.log.name and record.levelno >= logging.ERROR]
+    assert any("failed to keep the stopped answer" in msg for msg in messages)
+    assert any("failed to reset status after chat stream error" in msg for msg in messages)
