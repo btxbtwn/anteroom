@@ -44,6 +44,7 @@ export type BulkPriceDrop = {
   price: number;
   percent: number;
   mode: "percent" | "comps" | "custom";
+  allow_increase?: boolean;
 };
 
 export type BulkPriceSuggestion = BulkPriceDrop;
@@ -53,6 +54,7 @@ export type BulkRegenerateListing = {
   title: string;
   price: number | null;
   revision_id?: string;
+  floor_restart?: { floor: number; base_price: number } | null;
 };
 
 /**
@@ -69,9 +71,9 @@ export function effectiveDropPercent(current: number, price: number): number {
   return Math.round((1 - price / current) * 1000) / 10;
 }
 
-/** The drops to save before rewriting. Keep, and any price that would not fall, are omitted. */
+/** The price changes to save before rewriting. Keep, and any unchanged price, are omitted. */
 export function bulkPriceDrops(
-  listings: readonly Pick<BulkRegenerateListing, "id" | "price" | "revision_id">[],
+  listings: readonly Pick<BulkRegenerateListing, "id" | "price" | "revision_id" | "floor_restart">[],
   choice: BulkPriceChoice,
   suggestions: ReadonlyMap<string, BulkPriceSuggestion | null> = new Map(),
 ): Map<string, BulkPriceDrop> {
@@ -80,7 +82,22 @@ export function bulkPriceDrops(
   for (const listing of listings) {
     const current = listing.price;
     if (current == null || !(current > 0) || !listing.revision_id) continue;
+    const currentCents = Math.round(current * 100);
     if (choice.kind === "percent") {
+      if (listing.floor_restart) {
+        const minFloor = Math.max(1, Math.ceil(listing.floor_restart.floor));
+        const base = Math.max(listing.floor_restart.base_price, current);
+        const price = Math.max(minFloor, priceAfterPercent(base, choice.percent));
+        if (price * 100 === currentCents) continue;
+        drops.set(listing.id, {
+          expected_revision_id: listing.revision_id,
+          price,
+          percent: effectiveDropPercent(base, price),
+          mode: "percent",
+          allow_increase: true,
+        });
+        continue;
+      }
       const price = priceAfterPercent(current, choice.percent);
       if (price >= current) continue;
       drops.set(listing.id, {
@@ -92,7 +109,12 @@ export function bulkPriceDrops(
       continue;
     }
     const suggested = suggestions.get(listing.id);
-    if (!suggested || suggested.expected_revision_id !== listing.revision_id || !(suggested.price > 0) || suggested.price >= current) continue;
+    if (!suggested || suggested.expected_revision_id !== listing.revision_id || !(suggested.price > 0)) continue;
+    if (suggested.allow_increase) {
+      if (suggested.price * 100 === currentCents) continue;
+    } else if (suggested.price >= current) {
+      continue;
+    }
     drops.set(listing.id, suggested);
   }
   return drops;

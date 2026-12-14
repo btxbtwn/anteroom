@@ -65,7 +65,7 @@ def iso(value):
 
 
 def conversation_response(row, listing=None, direct=None, *, notes=None, include_notes=True, missing_sale_data=None, sold=None,
-                          price_drift=None, scheduled_publish_at=None):
+                          price_drift=None, price_floor_hits=None, scheduled_publish_at=None):
     """One inventory row. ``notes`` are the parsed notes when the caller deferred loading them.
 
     ``sold`` is the item's status from its sales: the Sold tab sorts by its
@@ -89,7 +89,8 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
             'sold_at': sold.sold_at.isoformat() if sold and sold.sold_at else None,
             'missing_sale_data': missing_sale_data or [],
             'inactive_marketplaces': [market for market, record in (direct or {}).items() if record.get('inactive')],
-            'price_drift': price_drift or [], 'favorite': bool(row.favorite), **imported_fields(notes, direct or {})}
+            'price_drift': price_drift or [], 'price_floor_hits': price_floor_hits or [],
+            'favorite': bool(row.favorite), **imported_fields(notes, direct or {})}
     if include_notes:
         result['notes'] = row.notes
     return result
@@ -233,9 +234,11 @@ def inventory_response(db):
     with snapshot_step(db, 'unsent'):
         unsent = pending_edit_ids(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
     from anteroom.services.price_consistency import DriftReader
+    from anteroom.services.price_floor import PriceFloorReader
 
     with snapshot_step(db, 'prices'):
         drift = DriftReader(db)
+        floor_hits = PriceFloorReader(db)
     # Ledger validation, cost allocation and hashing are CPU work over loaded
     # values. Keep scarce connections available while that work runs.
     db.close()
@@ -248,9 +251,14 @@ def inventory_response(db):
         missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
         summaries = []
         for row in rows:
+            sold = analytics.statuses.get(row.id)
             summary = conversation_response(row, current.get(row.id), direct.get(row.id), notes=notes.get(row.id, {}), include_notes=False,
-                                            missing_sale_data=missing.get(row.id, []), sold=analytics.statuses.get(row.id),
+                                            missing_sale_data=missing.get(row.id, []), sold=sold,
                                             price_drift=drift.drift(row.id, direct.get(row.id)),
+                                            price_floor_hits=floor_hits.hits(
+                                                row.id, direct.get(row.id),
+                                                sold_marketplaces=sold.sold_on if sold else (),
+                                            ),
                                             scheduled_publish_at=scheduled.get(row.id))
             summary['unsent_edits'] = row.id in unsent
             if row.id in covers:
@@ -280,13 +288,19 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
 
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services.price_consistency import DriftReader
+    from anteroom.services.price_floor import PriceFloorReader
 
     row = conversation(db, identity)
     drift = DriftReader(db, identity)
+    floor_hits = PriceFloorReader(db, identity)
     direct = MarketplaceListingRepo(db).summaries(identity).get(identity, {})
+    sold = status_for(db, identity, parse_notes(row.notes))
     return conversation_response(row, direct=direct, missing_sale_data=missing_by_conversation(db, identity).get(identity, []),
-                                 sold=status_for(db, identity, parse_notes(row.notes)),
+                                 sold=sold,
                                  price_drift=drift.drift(identity, direct),
+                                 price_floor_hits=floor_hits.hits(
+                                     identity, direct, sold_marketplaces=sold.sold_on if sold else (),
+                                 ),
                                  scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity))
 
 

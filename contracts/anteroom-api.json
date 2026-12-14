@@ -748,6 +748,15 @@
             "title": "Price Drift",
             "type": "array"
           },
+          "price_floor_hits": {
+            "default": [],
+            "description": "Live marketplaces where Auto-Relist has reached the rule's configured price floor.",
+            "items": {
+              "$ref": "#/components/schemas/PriceFloorHit"
+            },
+            "title": "Price Floor Hits",
+            "type": "array"
+          },
           "quantity": {
             "anyOf": [
               {
@@ -1164,6 +1173,15 @@
               "$ref": "#/components/schemas/PriceDrift"
             },
             "title": "Price Drift",
+            "type": "array"
+          },
+          "price_floor_hits": {
+            "default": [],
+            "description": "Live marketplaces where Auto-Relist has reached the rule's configured price floor.",
+            "items": {
+              "$ref": "#/components/schemas/PriceFloorHit"
+            },
+            "title": "Price Floor Hits",
             "type": "array"
           },
           "quantity": {
@@ -4488,6 +4506,56 @@
           "source"
         ],
         "title": "PriceDrift",
+        "type": "object"
+      },
+      "PriceFloorHit": {
+        "description": "A live marketplace where Auto-Relist has stepped the listing down to its configured price floor.",
+        "properties": {
+          "floor": {
+            "description": "The Auto-Relist rule's effective price floor for this marketplace.",
+            "title": "Floor",
+            "type": "number"
+          },
+          "hit_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When Auto-Relist last confirmed the listing at or below the floor, in UTC.",
+            "title": "Hit At"
+          },
+          "marketplace": {
+            "title": "Marketplace",
+            "type": "string"
+          },
+          "original_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Highest price observed before Auto-Relist stepped this cycle down.",
+            "title": "Original Price"
+          },
+          "price": {
+            "description": "The live listing's current price at or below the floor.",
+            "title": "Price",
+            "type": "number"
+          }
+        },
+        "required": [
+          "marketplace",
+          "floor",
+          "price"
+        ],
+        "title": "PriceFloorHit",
         "type": "object"
       },
       "ReadyToListInput": {

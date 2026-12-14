@@ -25,7 +25,7 @@ from anteroom.services.service_context import current
 # Snapshots not named here keep the complete feed. Every build also depends
 # on worker-owned busy membership, which can change outside the ORM feed.
 _SIDEBAR_TOPICS = {
-    'inventory': ('listings', 'photos', 'settings', 'sales'),
+    'inventory': ('automations', 'listings', 'photos', 'settings', 'sales'),
     # Sales, stock and listings, and the seller's delist setting: a photo or
     # a job's progress cannot change which sold items are still listed.
     'still_listed': ('listings', 'sales', 'settings'),

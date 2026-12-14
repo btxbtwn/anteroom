@@ -161,6 +161,8 @@ export interface Conversation {
   inactive_marketplaces?: string[];
   /** Marketplace prices that differ from the seller's pricing rules; empty while the rules are off. */
   price_drift?: PriceDrift[];
+  /** Live marketplaces where Auto-Relist has reached the rule's configured price floor. */
+  price_floor_hits?: PriceFloorHit[];
   /** Units sold on Anteroom's sales ledger. An Active row with some sold reads "1 of 3 sold". */
   units_sold?: number;
   /** The most units the item was offered with. */
@@ -250,6 +252,8 @@ export interface ConversationSummary {
   inactive_marketplaces?: string[];
   /** Marketplace prices that differ from the seller's pricing rules; empty while the rules are off. */
   price_drift?: PriceDrift[];
+  /** Live marketplaces where Auto-Relist has reached the rule's configured price floor. */
+  price_floor_hits?: PriceFloorHit[];
   /** Units sold on Anteroom's sales ledger. An Active row with some sold reads "1 of 3 sold". */
   units_sold?: number;
   /** The most units the item was offered with. */
@@ -884,6 +888,19 @@ export interface PriceDrift {
   price: number;
   /** ``override``: a price typed on that marketplace's form. ``live``: the live listing's known price. */
   source: "override" | "live";
+}
+
+/** A live marketplace where Auto-Relist has stepped the listing down to its configured price floor. */
+export interface PriceFloorHit {
+  marketplace: string;
+  /** The Auto-Relist rule's effective price floor for this marketplace. */
+  floor: number;
+  /** The live listing's current price at or below the floor. */
+  price: number;
+  /** Highest price observed before Auto-Relist stepped this cycle down. */
+  original_price?: number | null;
+  /** When Auto-Relist last confirmed the listing at or below the floor, in UTC. */
+  hit_at?: string | null;
 }
 
 export interface ReadyToListInput {

@@ -1279,7 +1279,13 @@ export const api = {
     },
     applyPriceDrop: (
       convId: string,
-      body: { price: number; expected_revision_id: string; percent?: number | null; mode: "percent" | "comps" | "custom" },
+      body: {
+        price: number;
+        expected_revision_id: string;
+        percent?: number | null;
+        mode: "percent" | "comps" | "custom";
+        allow_increase?: boolean;
+      },
     ) =>
       requestWithTimeout<PriceDropApplyResult>(`/conversations/${seg(convId)}/price-drop`, {
         method: "POST",

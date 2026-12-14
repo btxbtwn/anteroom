@@ -175,6 +175,7 @@ class PriceDropApply(BaseModel):
     expected_revision_id: str = Field(min_length=1)
     percent: float | None = None
     mode: Literal["percent", "comps", "custom"] = "custom"
+    allow_increase: bool = False
 
 
 def _current_listing(conv_id: str, db: Session) -> tuple[dict, list]:
@@ -184,17 +185,31 @@ def _current_listing(conv_id: str, db: Session) -> tuple[dict, list]:
         raise HTTPException(exc.status, str(exc)) from exc
 
 
-def _preview_inputs(conv_id: str, db: Session) -> tuple[dict, list, str | None, list, int | None]:
+def _preview_inputs(conv_id: str, db: Session) -> tuple[dict, list, str | None, list, int | None, dict | None]:
+    from anteroom.services.item_status import sold_units
     from anteroom.services.listing_generate import current_photo_analysis
+    from anteroom.services.price_drop import first_listed_price, listing_price
+    from anteroom.services.price_floor import PriceFloorReader, restart_context
     from anteroom.services.sell_through import collect_outcomes, listing_age_days
 
     listing, revisions = _current_listing(conv_id, db)
     conv_repo = ConversationRepo(db)
     analysis = current_photo_analysis(conv_repo, conv_id)
     conv = conv_repo.get(conv_id)
-    age_days = listing_age_days(conv.notes if conv else None,
-                                MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {}))
-    return listing, revisions, analysis, collect_outcomes(db), age_days
+    direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
+    age_days = listing_age_days(conv.notes if conv else None, direct)
+    sold = sold_units(db, [conv] if conv else []).get(conv_id)
+    floor_hits = PriceFloorReader(db, conv_id).hits(
+        conv_id, direct, sold_marketplaces=sold.sold_on if sold else (),
+    )
+    floor_restart = restart_context(
+        db,
+        conv_id,
+        floor_hits,
+        first_price=first_listed_price(revisions),
+        current_price=listing_price(listing) or 0.0,
+    )
+    return listing, revisions, analysis, collect_outcomes(db), age_days, floor_restart
 
 
 @router.post("/api/conversations/{conv_id}/price-drop/preview")
@@ -204,10 +219,18 @@ def preview_price_drop(conv_id: str, db: Session = Depends(get_db, scope="functi
     Sold comps are a web search that can take minutes; the dialog streams them
     from ``/price-drop/comps`` on top of this.
     """
-    listing, revisions, _analysis, outcomes, age_days = _preview_inputs(conv_id, db)
+    listing, revisions, _analysis, outcomes, age_days, floor_restart = _preview_inputs(conv_id, db)
     try:
-        return {**build_preview(listing, revisions, sold_outcomes=outcomes, age_days=age_days),
-                "revision_id": revisions[0].id}
+        return {
+            **build_preview(
+                listing,
+                revisions,
+                sold_outcomes=outcomes,
+                age_days=age_days,
+                price_floor_restart=floor_restart,
+            ),
+            "revision_id": revisions[0].id,
+        }
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -226,7 +249,7 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
     from anteroom.services.price_drop import fields_from_listing
     from anteroom.services.streaming import KEEPALIVE, SSE_HEADERS, sse_event
 
-    listing, revisions, analysis, outcomes, age_days = _preview_inputs(conv_id, db)
+    listing, revisions, analysis, outcomes, age_days, floor_restart = _preview_inputs(conv_id, db)
     evidence = fields_from_listing(listing)
     charge = subscriptions.charge_comps_refresh(db, conv_id) if comps_search_available() else None
     # Sold comps run for minutes; do not pin a pool connection for the stream.
@@ -234,7 +257,12 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
 
     def preview(comps_text: str) -> str:
         return json.dumps({**build_preview(
-            listing, revisions, comps_text=comps_text, sold_outcomes=outcomes, age_days=age_days,
+            listing,
+            revisions,
+            comps_text=comps_text,
+            sold_outcomes=outcomes,
+            age_days=age_days,
+            price_floor_restart=floor_restart,
         ), "revision_id": revisions[0].id})
 
     async def events():
@@ -306,10 +334,14 @@ def stream_price_drop_comps(conv_id: str, db: Session = Depends(get_db, scope="f
 
 @router.post("/api/conversations/{conv_id}/price-drop")
 def apply_price_drop(conv_id: str, body: PriceDropApply, db: Session = Depends(get_db, scope="function")):
-    """Apply a confirmed whole-dollar price; records a ``price_drop`` revision."""
+    """Apply a confirmed whole-dollar price; records a ``price_drop`` (or ``price_restart``) revision."""
     try:
         result = price_markdown.apply_price_drop(
-            conv_id, body.price, db, expected_revision_id=body.expected_revision_id,
+            conv_id,
+            body.price,
+            db,
+            expected_revision_id=body.expected_revision_id,
+            allow_increase=body.allow_increase,
         )
     except PriceDropError as exc:
         raise HTTPException(exc.status, str(exc)) from exc

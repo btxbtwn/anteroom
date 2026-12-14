@@ -21,7 +21,7 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
     "status", "conversations", "conversation", "listing", "listing-fields", "messages", "revisions", "revision",
     "published-versions", "marketplace-listings", "marketplace-history", "marketplace-statuses", "native-marketplaces", "native-editor-form",
     "native-preflight", "listing-videos", "similar-items", "import-reviews", "activity", "analytics", "sales-ledger",
-    "profit-and-loss", "home", "scheduled-draft-cadence", "auto-relist-scheduled",
+    "profit-and-loss", "home", "scheduled-draft-cadence", "auto-relist-scheduled", "price-drop-preview",
   ],
   photos: ["photos", "conversations", "conversation", "listing", "marketplace-media"],
   jobs: ["status", "jobs", "queue", "fill-log", "activity", "conversations", "marketplace-statuses", "home"],
@@ -35,6 +35,7 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   automations: [
     "automations", "automation-approvals", "automation-gaps", "promotion-automations", "promotions",
     "promotion-floors", "ebay-offers", "price-drop-preview", "offer-analytics", "offer-log", "home",
+    "conversations", "conversation",
     "scheduled-draft-cadence", "auto-relist-rules", "auto-relist-cadence", "auto-relist-scheduled", "auto-relist-logs",
   ],
 };

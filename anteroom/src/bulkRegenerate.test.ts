@@ -107,6 +107,33 @@ describe("bulkPriceDrops", () => {
   it("never marks down an unreviewed sidebar price", () => {
     expect(bulkPriceDrops([{ id: "stale", price: 40 }], { kind: "percent", percent: 10 }).size).toBe(0);
   });
+
+  it("allows floor-restart suggestions and percent cuts off original price without dropping below floor", () => {
+    const floored = [{ id: "coat", price: 30, revision_id: "r1", floor_restart: { floor: 30, base_price: 80 } }];
+    const suggestions = new Map([
+      ["coat", { expected_revision_id: "r1", price: 72, percent: 10, mode: "percent" as const, allow_increase: true }],
+    ]);
+    expect(bulkPriceDrops(floored, { kind: "suggested" }, suggestions).get("coat")).toEqual({
+      expected_revision_id: "r1",
+      price: 72,
+      percent: 10,
+      mode: "percent",
+      allow_increase: true,
+    });
+    expect(bulkPriceDrops(floored, { kind: "percent", percent: 20 }).get("coat")).toEqual({
+      expected_revision_id: "r1",
+      price: 64,
+      percent: 20,
+      mode: "percent",
+      allow_increase: true,
+    });
+    // Floor clamping prevents percent cuts from dropping under the floor.
+    const tight = [{ id: "tee", price: 30, revision_id: "r2", floor_restart: { floor: 30, base_price: 32 } }];
+    expect(bulkPriceDrops(tight, { kind: "percent", percent: 20 }).size).toBe(0);
+    // Decimal prices like $30.50 -> $30 are real changes and not dropped by whole-dollar rounding.
+    const decimal = [{ id: "dec", price: 30.5, revision_id: "r3", floor_restart: { floor: 30, base_price: 32 } }];
+    expect(bulkPriceDrops(decimal, { kind: "percent", percent: 20 }).get("dec")?.price).toBe(30);
+  });
   const listings = [
     { id: "priced", price: 40, revision_id: "priced-r1" },
     { id: "small", price: 14, revision_id: "small-r1" },

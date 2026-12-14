@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { BULK_READ_CONCURRENCY, mapWithConcurrency } from "../lib/concurrency";
 import type { PriceDropPreview } from "../api/types";
@@ -26,13 +26,16 @@ function suggestionFromPreview(preview: PriceDropPreview): BulkPriceSuggestion {
     price: preview.suggested_price,
     percent: preview.suggested_effective_percent,
     mode,
+    ...(preview.price_floor_restart ? { allow_increase: true } : {}),
   };
 }
 
 /**
  * Confirm a bulk rewrite, with the option to mark down every priced listing
- * first. Keep prices is the default, so a rewrite that only refreshes the
- * copy does not change what each listing asks.
+ * first — or restart listings that hit their Auto-Relist price floor from
+ * their original price. Keep prices is the default for regular listings; when
+ * every loaded priced listing is at its price floor, Each listing's suggestion
+ * is pre-selected so restarting from the At price floor filter takes one click.
  */
 export function BulkRegeneratePriceDialog({
   listings,
@@ -44,6 +47,7 @@ export function BulkRegeneratePriceDialog({
   onConfirm: (drops: Map<string, BulkPriceDrop>) => void;
 }) {
   const [choice, setChoice] = useState<BulkPriceChoice>({ kind: "keep" });
+  const pickedRef = useRef(false);
   const [suggestions, setSuggestions] = useState<Map<string, BulkPriceSuggestion | null>>(new Map());
   const [loading, setLoading] = useState(true);
   const [previews, setPreviews] = useState<Map<string, PriceDropPreview>>(new Map());
@@ -52,6 +56,11 @@ export function BulkRegeneratePriceDialog({
     () => listings.map((listing) => listing.id),
     [listings],
   );
+
+  const choose = (next: BulkPriceChoice) => {
+    pickedRef.current = true;
+    setChoice(next);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -79,6 +88,13 @@ export function BulkRegeneratePriceDialog({
           ? `${failed} ${failed === 1 ? "listing" : "listings"} could not load a current price and will keep ${failed === 1 ? "its" : "their"} price.`
           : "",
       );
+      if (
+        !pickedRef.current
+        && reviewed.size > 0
+        && [...reviewed.values()].every((preview) => Boolean(preview.price_floor_restart))
+      ) {
+        setChoice({ kind: "suggested" });
+      }
       setLoading(false);
     });
     return () => {
@@ -88,9 +104,20 @@ export function BulkRegeneratePriceDialog({
 
   const reviewedListings = useMemo(() => listings.map((listing) => {
     const preview = previews.get(listing.id);
-    return { ...listing, price: preview?.current_price ?? listing.price, revision_id: preview?.revision_id };
+    return {
+      ...listing,
+      price: preview?.current_price ?? listing.price,
+      revision_id: preview?.revision_id,
+      floor_restart: preview?.price_floor_restart
+        ? { floor: preview.price_floor_restart.floor, base_price: preview.price_floor_restart.base_price }
+        : null,
+    };
   }), [listings, previews]);
 
+  const anyFloorRestart = useMemo(
+    () => reviewedListings.some((listing) => Boolean(listing.floor_restart)),
+    [reviewedListings],
+  );
   const drops = useMemo(
     () => bulkPriceDrops(reviewedListings, choice, suggestions),
     [choice, reviewedListings, suggestions],
@@ -98,11 +125,22 @@ export function BulkRegeneratePriceDialog({
   const warning = bulkRegenerateWarning(listings.length);
   const [title, description] = warning.split("\n");
   const dropping = drops.size > 0;
+  const anyIncrease = useMemo(
+    () => reviewedListings.some((listing) => {
+      const drop = drops.get(listing.id);
+      return Boolean(drop && listing.price != null && drop.price > listing.price);
+    }),
+    [drops, reviewedListings],
+  );
 
   return (
     <PriceDialog
       title={title}
-      description={`${description} Choose a markdown to drop every priced listing before the rewrite, or keep prices.`}
+      description={
+        anyFloorRestart
+          ? `${description} Listings at their Auto-Relist price floor restart from their original price while respecting your floor, or you can keep prices.`
+          : `${description} Choose a markdown to drop every priced listing before the rewrite, or keep prices.`
+      }
       onClose={onClose}
       footer={
         <>
@@ -114,21 +152,21 @@ export function BulkRegeneratePriceDialog({
             disabled={choice.kind !== "keep" && loading}
             onClick={() => onConfirm(drops)}
           >
-            {dropping ? "Drop and rewrite" : "Rewrite"}
+            {anyIncrease ? "Update prices and rewrite" : dropping ? "Drop and rewrite" : "Rewrite"}
           </Button>
         </>
       }
     >
       <PriceSection title="Price">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Price drop">
-          <PriceChip active={choice.kind === "keep"} onClick={() => setChoice({ kind: "keep" })}>
+          <PriceChip active={choice.kind === "keep"} onClick={() => choose({ kind: "keep" })}>
             Keep prices
           </PriceChip>
           {BULK_DROP_PERCENTS.map((percent) => (
             <PriceChip
               key={percent}
               active={choice.kind === "percent" && choice.percent === percent}
-              onClick={() => setChoice({ kind: "percent", percent })}
+              onClick={() => choose({ kind: "percent", percent })}
             >
               −{percent}% each
             </PriceChip>
@@ -136,8 +174,12 @@ export function BulkRegeneratePriceDialog({
           <PriceChip
             wide
             active={choice.kind === "suggested"}
-            note="The same suggestion Regenerate offers on one listing, from its own sales and prior drops."
-            onClick={() => setChoice({ kind: "suggested" })}
+            note={
+              anyFloorRestart
+                ? "Restarts listings at their price floor from their original price, respecting your floor; suggests a markdown for others."
+                : "The same suggestion Regenerate offers on one listing, from its own sales and prior drops."
+            }
+            onClick={() => choose({ kind: "suggested" })}
           >
             Each listing's suggestion
           </PriceChip>

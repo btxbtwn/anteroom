@@ -27,6 +27,7 @@ import {
   missingSaleCount,
   inactiveCount,
   priceDriftCount,
+  atPriceFloorCount,
   missingSkuCount,
   staleCounts,
   statusCounts,
@@ -212,6 +213,7 @@ export function ListingSidebar({
   const { data: listingWarnings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
   const filterPriceDriftCount = useMemo(
     () => (pricingRules?.enabled ? priceDriftCount(facetSource) : undefined), [facetSource, pricingRules?.enabled]);
+  const filterAtPriceFloorCount = useMemo(() => atPriceFloorCount(facetSource), [facetSource]);
   const filterMissingSkuCount = useMemo(
     () => (listingWarnings?.missing_sku ? missingSkuCount(facetSource) : undefined), [facetSource, listingWarnings?.missing_sku]);
   const labels = useMemo(() => labelOptions(conversations || []), [conversations]);
@@ -408,6 +410,7 @@ export function ListingSidebar({
             missingSaleCount={filterMissingSaleCount}
             inactiveCount={filterInactiveCount}
             priceDriftCount={filterPriceDriftCount}
+            atPriceFloorCount={filterAtPriceFloorCount}
             missingSkuCount={filterMissingSkuCount}
             staleCounts={filterStaleCounts}
             onChange={handleFiltersChange}

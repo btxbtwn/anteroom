@@ -4,29 +4,43 @@
  * local listing through the editor's own save; nothing is sent to a
  * marketplace, and a live listing shows unsent edits until the seller updates it.
  */
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { PackageIcon, ScaleIcon, TriangleAlertIcon } from "lucide-react";
+import { PackageIcon, RefreshCwIcon, ScaleIcon, TriangleAlertIcon } from "lucide-react";
 import { api } from "../api/client";
 import { presetSummary } from "../api/listingRules";
+import type { DelistMarketplace } from "../api/marketplaceListings";
 import type { ListingData } from "../api/types";
-import type { PriceDrift } from "../api/contract.gen";
+import type { PriceDrift, PriceFloorHit } from "../api/contract.gen";
+import { useWorkspaceRuntime } from "../app/runtime";
 import { formatMoney } from "./analyticsFormat";
+import { BULK_MARKETPLACES, BulkMarketplaceDialog } from "./BulkMarketplaceDialog";
 import { marketplaceName } from "./marketplaceNames";
 import { Button } from "./ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 
 /** The warning lines this listing shows, in the order the seller reads them. */
-export function guardrailWarnings({ listing, drift, warnMissingSku, inactive }: {
+export function guardrailWarnings({ listing, drift, warnMissingSku, inactive, floorHits = [] }: {
   listing: ListingData;
   drift: readonly PriceDrift[];
   warnMissingSku: boolean;
   inactive: readonly string[];
+  floorHits?: readonly PriceFloorHit[];
 }): { id: string; text: string }[] {
   const warnings: { id: string; text: string }[] = [];
   if (drift.length) {
     warnings.push({
       id: "price",
       text: `Price inconsistency: ${drift.map((row) => `${marketplaceName(row.marketplace)} ${formatMoney(row.price)} (rules say ${formatMoney(row.expected)})`).join(", ")}`,
+    });
+  }
+  if (floorHits.length) {
+    const details = floorHits
+      .map((hit) => `${marketplaceName(hit.marketplace)} (${formatMoney(hit.floor)} floor)`)
+      .join(", ");
+    warnings.push({
+      id: "price-floor",
+      text: `At price floor: ${details}. Regenerate to refresh it, then relist to restart Auto-Relist.`,
     });
   }
   if (warnMissingSku && !String(listing.sku ?? "").trim()) warnings.push({ id: "sku", text: "This item has no SKU." });
@@ -36,14 +50,18 @@ export function guardrailWarnings({ listing, drift, warnMissingSku, inactive }: 
   return warnings;
 }
 
-export function ListingGuardrails({ listing, drift = [], inactive = [], disabled, onChange }: {
+export function ListingGuardrails({ convId, listing, drift = [], floorHits = [], inactive = [], disabled, onChange }: {
+  convId?: string;
   listing: ListingData;
   drift?: readonly PriceDrift[];
+  floorHits?: readonly PriceFloorHit[];
   inactive?: readonly string[];
   disabled: boolean;
   /** The editor's save: the same path as any field edit, with stale-edit protection. */
   onChange: (before: ListingData, after: ListingData, kind: "pricing" | "shipping") => void;
 }) {
+  const runtime = useWorkspaceRuntime();
+  const [relistOpen, setRelistOpen] = useState(false);
   const { data: rules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules });
   const { data: presets } = useQuery({ queryKey: ["settings-shipping-presets"], queryFn: api.settings.shippingPresets });
   const { data: warningSettings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
@@ -55,7 +73,11 @@ export function ListingGuardrails({ listing, drift = [], inactive = [], disabled
     mutationFn: ({ id, before }: { id: string; before: ListingData }) => api.settings.applyShippingPreset(id, before),
     onSuccess: (result, { before }) => onChange(before, result.listing, "shipping"),
   });
-  const warnings = guardrailWarnings({ listing, drift, warnMissingSku: Boolean(warningSettings?.missing_sku), inactive });
+  const warnings = guardrailWarnings({ listing, drift, warnMissingSku: Boolean(warningSettings?.missing_sku), inactive, floorHits });
+  const relistMarketplaces = floorHits
+    .map((hit) => hit.marketplace)
+    .filter((market): market is DelistMarketplace => (BULK_MARKETPLACES as readonly string[]).includes(market));
+  const canRelist = Boolean(convId && relistMarketplaces.length && runtime.features.has("marketplace_actions"));
   const presetList = presets?.presets || [];
   const busy = disabled || applyRules.isPending || applyPreset.isPending;
   const failure = applyRules.error || applyPreset.error;
@@ -69,6 +91,18 @@ export function ListingGuardrails({ listing, drift = [], inactive = [], disabled
         </p>
       ))}
       <div className="flex flex-wrap items-center gap-1.5">
+        {canRelist ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            title="Review taking down and relisting on the marketplaces that hit the price floor."
+            onClick={() => setRelistOpen(true)}
+          >
+            <RefreshCwIcon />
+            Relist…
+          </Button>
+        ) : null}
         {rules?.enabled ? (
           <Button size="xs" variant={drift.length ? "outline" : "ghost-muted"} disabled={busy}
             title="Put every marketplace price back on your pricing rules. Saves locally; sends nothing."
@@ -97,6 +131,14 @@ export function ListingGuardrails({ listing, drift = [], inactive = [], disabled
         ) : null}
       </div>
       {failure ? <p role="alert" className="text-xs text-destructive-foreground">{failure.message}</p> : null}
+      {relistOpen && convId ? (
+        <BulkMarketplaceDialog
+          conversationIds={[convId]}
+          initialAction="relist"
+          initialMarketplaces={relistMarketplaces}
+          onClose={() => setRelistOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

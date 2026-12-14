@@ -561,15 +561,17 @@ const OverviewDesktopRow = memo(function OverviewDesktopRow({
 
 function hasRowWarnings(listing: Listing, warnMissingSku: boolean): boolean {
   const hasDrift = Boolean(listing.price_drift?.length);
+  const hasFloor = listing.status !== "sold" && Boolean(listing.price_floor_hits?.length);
   const noSku = warnMissingSku && listing.status !== "sold" && !listing.sku?.trim();
-  return hasDrift || noSku;
+  return hasDrift || hasFloor || noSku;
 }
 
-/** Guardrail warnings under the item's name: no SKU, prices off the pricing rules. */
+/** Guardrail warnings under the item's name: no SKU, prices off the pricing rules, or Auto-Relist price floor hits. */
 function RowWarnings({ listing, warnMissingSku }: { listing: Listing; warnMissingSku: boolean }) {
   const drift = listing.price_drift || [];
+  const floorHits = listing.status !== "sold" ? (listing.price_floor_hits || []) : [];
   const noSku = warnMissingSku && listing.status !== "sold" && !listing.sku?.trim();
-  if (!drift.length && !noSku) return null;
+  if (!drift.length && !floorHits.length && !noSku) return null;
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs font-medium text-warning-foreground">
       {noSku ? <span>No SKU</span> : null}
@@ -591,6 +593,33 @@ function RowWarnings({ listing, warnMissingSku }: { listing: Listing; warnMissin
                     <span className="font-medium text-foreground">{marketplaceName(row.marketplace)}</span>
                     <span>
                       {formatMoney(row.price)} (rules say {formatMoney(row.expected)})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </PopoverPopup>
+        </Popover>
+      ) : null}
+      {floorHits.length ? (
+        <Popover>
+          <PopoverTrigger
+            type="button"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-8 pointer-coarse:px-1 pointer-coarse:-mx-1"
+          >
+            <CircleAlertIcon className="size-3 shrink-0" aria-hidden="true" />
+            At price floor
+          </PopoverTrigger>
+          <PopoverPopup side="bottom" align="start" touchBackdrop padding="compact" className="max-w-72">
+            <div className="flex flex-col gap-1.5 text-xs">
+              <p className="font-medium text-foreground">At price floor</p>
+              <ul className="flex flex-col gap-1 text-muted-foreground">
+                {floorHits.map((hit) => (
+                  <li key={hit.marketplace} className="flex items-baseline justify-between gap-3 tabular-nums">
+                    <span className="font-medium text-foreground">{marketplaceName(hit.marketplace)}</span>
+                    <span>
+                      {formatMoney(hit.price)} (floor {formatMoney(hit.floor)}
+                      {hit.original_price && hit.original_price > hit.price ? ` · was ${formatMoney(hit.original_price)}` : ""})
                     </span>
                   </li>
                 ))}

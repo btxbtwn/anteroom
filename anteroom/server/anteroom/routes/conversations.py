@@ -84,12 +84,18 @@ def list_conversations(db: Session = Depends(get_db)):
     analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
     missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
     from anteroom.services.price_consistency import DriftReader
+    from anteroom.services.price_floor import PriceFloorReader
 
     drift = DriftReader(db)
+    floor_hits = PriceFloorReader(db)
     return [
         _conv_response(c, _extras(
             _cover_photo_url(covers.get(c.id)), facets.get(c.id), revisions.get(c.id), c.id in unsent,
             direct.get(c.id, {}), sold.get(c.id), missing.get(c.id, []), drift.drift(c.id, direct.get(c.id, {})),
+            floor_hits.hits(
+                c.id, direct.get(c.id, {}),
+                sold_marketplaces=sold[c.id].sold_on if c.id in sold else (),
+            ),
         ))
         for c in conversations
     ]
@@ -539,10 +545,12 @@ def _extras(
     sold=None,
     missing_sale_data: list[str] | None = None,
     price_drift: list[dict] | None = None,
+    price_floor_hits: list[dict] | None = None,
 ) -> dict:
     """The per-row fields the sidebar needs alongside the conversation itself."""
     return {
         "price_drift": price_drift or [],
+        "price_floor_hits": price_floor_hits or [],
         "cover_photo_url": cover_photo_url,
         "sku": (facet or {}).get("sku"),
         "price": (facet or {}).get("price"),
@@ -569,18 +577,23 @@ def _extras_for(db: Session, conv_id: str) -> dict:
 
     from anteroom.services.item_status import sold_units
     from anteroom.services.price_consistency import DriftReader
+    from anteroom.services.price_floor import PriceFloorReader
     from anteroom.services.sales_records import missing_by_conversation
 
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
+    sold = sold_units(db, [conv] if conv else []).get(conv_id)
     return _extras(
         _cover_photo_url(repo.cover_photo(conv_id)),
         inventory_facets.listing_facet(repo.db, conv_id),
         revision_id,
         conv_id in unsent,
         direct,
-        sold_units(db, [conv] if conv else []).get(conv_id),
+        sold,
         missing_by_conversation(db, conv_id).get(conv_id, []),
         DriftReader(db, conv_id).drift(conv_id, direct),
+        PriceFloorReader(db, conv_id).hits(
+            conv_id, direct, sold_marketplaces=sold.sold_on if sold else (),
+        ),
     )
 
 
@@ -618,6 +631,7 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         etsy_eligible=bool(row.get("etsy_eligible", True)),
         inactive_marketplaces=_inactive(row.get("direct_records") or {}),
         price_drift=row.get("price_drift") or [],
+        price_floor_hits=row.get("price_floor_hits") or [],
         favorite=bool(conv.favorite),
         **imported_fields(parse_notes(conv.notes), row.get("direct_records") or {}),
     )

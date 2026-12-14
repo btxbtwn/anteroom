@@ -500,6 +500,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: ["marketplace-history", convId] });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["conversation", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
       void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
       void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
@@ -606,6 +608,8 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["conversation", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
       void queryClient.invalidateQueries({ queryKey: ["home"] });
       void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
       void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });

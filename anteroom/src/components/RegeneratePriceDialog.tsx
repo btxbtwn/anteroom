@@ -175,13 +175,21 @@ export function RegeneratePriceDialog({
       if (selectedPrice == null || !selectionPreview) {
         throw new Error("Choose a price first.");
       }
+      const allowIncrease = Boolean(selectionPreview.price_floor_restart);
+      const currentCents = Math.round(selectionPreview.current_price * 100);
       // Typing the current price back in is a rewrite at today's price, not an
       // error: there is nothing to record, so skip straight to the rewrite.
-      if (selectedPrice >= selectionPreview.current_price) return null;
+      if (selectedPrice * 100 === currentCents) return null;
+      if (!allowIncrease && selectedPrice >= selectionPreview.current_price) return null;
+      const pricingBase = selectionPreview.price_floor_restart
+        ? selectionPreview.price_floor_restart.base_price
+        : selectionPreview.current_price;
       const percent =
         selection?.kind === "percent"
           ? selection.percent
-          : Math.round((1 - selectedPrice / selectionPreview.current_price) * 1000) / 10;
+          : pricingBase > 0 && selectedPrice < pricingBase
+            ? Math.round((1 - selectedPrice / pricingBase) * 1000) / 10
+            : 0;
       const mode =
         selection?.kind === "comps"
           ? "comps"
@@ -193,7 +201,11 @@ export function RegeneratePriceDialog({
                 ? "percent"
                 : "custom";
       return api.listings.applyPriceDrop(convId, {
-        price: selectedPrice, percent, mode, expected_revision_id: selectionPreview.revision_id,
+        price: selectedPrice,
+        percent,
+        mode,
+        expected_revision_id: selectionPreview.revision_id,
+        ...(allowIncrease ? { allow_increase: true } : {}),
       });
     },
     onSuccess: (result) => {
@@ -203,9 +215,10 @@ export function RegeneratePriceDialog({
       void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
       onDropped?.();
       if (result) {
+        const raised = result.previous_price != null && result.price > result.previous_price;
         toastManager.add({
           type: "success",
-          title: "Price dropped",
+          title: raised ? "Restart price saved" : "Price dropped",
           description: `${money(result.previous_price)} → ${money(result.price)}. Rewriting the listing at the new price.`,
         });
       }
@@ -215,7 +228,7 @@ export function RegeneratePriceDialog({
     onError: (err: Error) => {
       toastManager.add({
         type: "error",
-        title: "Could not drop price",
+        title: selectionPreview?.price_floor_restart ? "Could not update price" : "Could not drop price",
         description: err.message || "The price could not be updated.",
       });
     },
@@ -223,15 +236,31 @@ export function RegeneratePriceDialog({
 
   if (!open) return null;
 
+  const restart = preview?.price_floor_restart ?? null;
+  const pricingBase = restart ? restart.base_price : (preview?.current_price ?? 0);
+  const floorMin = restart ? Math.max(1, Math.ceil(restart.floor)) : null;
+  const originalRestartPrice =
+    restart && Math.round(restart.base_price) > Math.round(preview?.current_price ?? 0)
+      ? Math.round(restart.base_price)
+      : null;
+
   const belowComps =
     preview?.comps.target_price != null &&
     selectedPrice != null &&
     selectedPrice < preview.comps.target_price;
+  const belowFloor =
+    floorMin != null &&
+    selectedPrice != null &&
+    selectedPrice < floorMin;
 
   return (
     <PriceDialog
       title="Regenerate"
-      description="Confirm drops the price and rewrites the listing from scratch at the new price. Chat and generated fields are discarded; measurements, flaws, COG, labels and notes are kept."
+      description={
+        restart
+          ? `This listing hit its ${money(restart.floor)} Auto-Relist price floor. Confirm sets the restart price and rewrites the listing from scratch. Chat and generated fields are discarded; measurements, flaws, COG, labels and notes are kept.`
+          : "Confirm drops the price and rewrites the listing from scratch at the new price. Chat and generated fields are discarded; measurements, flaws, COG, labels and notes are kept."
+      }
       onClose={onClose}
       busy={apply.isPending}
       footer={
@@ -259,8 +288,8 @@ export function RegeneratePriceDialog({
         <>
           <div className="grid grid-cols-3 divide-x overflow-hidden rounded-xl border bg-card">
             {([
-              ["Current", preview.current_price],
-              ["First listed", preview.first_price],
+              [restart ? `Current · ${money(restart.floor)} floor` : "Current", preview.current_price],
+              [restart ? "Original" : "First listed", restart ? restart.base_price : preview.first_price],
               ["Selected", selectedPrice],
             ] as const).map(([label, value]) => (
               <div key={label} className="flex flex-col gap-0.5 px-3 py-2">
@@ -277,7 +306,12 @@ export function RegeneratePriceDialog({
               note={preview.suggested_reason}
               onClick={() => choose({ kind: "suggested", price: preview.suggested_price })}
             >
-              {money(preview.suggested_price)} · −{percentLabel(preview.suggested_effective_percent)}%
+              {money(preview.suggested_price)}
+              {preview.suggested_effective_percent > 0
+                ? ` · −${percentLabel(preview.suggested_effective_percent)}%${restart ? ` from ${money(restart.base_price)}` : ""}`
+                : restart
+                  ? " · at price floor"
+                  : ""}
             </PriceChip>
           </PriceSection>
 
@@ -300,9 +334,17 @@ export function RegeneratePriceDialog({
             </p>
           ) : null}
 
-          {otherCuts.length ? (
-            <PriceSection title="Other cuts">
+          {otherCuts.length || (originalRestartPrice != null && originalRestartPrice !== preview.suggested_price) ? (
+            <PriceSection title={restart ? "Other restart prices" : "Other cuts"}>
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Price drop options">
+                {originalRestartPrice != null && originalRestartPrice !== preview.suggested_price ? (
+                  <PriceChip
+                    active={selection?.kind === "custom" && selectedPrice === originalRestartPrice}
+                    onClick={() => choose({ kind: "custom", price: originalRestartPrice })}
+                  >
+                    Original {money(originalRestartPrice)}
+                  </PriceChip>
+                ) : null}
                 {otherCuts.map((option) => (
                   <PriceChip
                     key={option.price}
@@ -316,13 +358,14 @@ export function RegeneratePriceDialog({
                     }
                   >
                     {money(option.price)} · −{percentLabel(option.effective_percent)}%
+                    {restart ? ` from ${money(restart.base_price)}` : ""}
                   </PriceChip>
                 ))}
               </div>
             </PriceSection>
           ) : null}
 
-          {preview.comps.target_price != null && preview.comps.target_price < preview.current_price ? (
+          {preview.comps.target_price != null && preview.comps.target_price < pricingBase ? (
             <PriceSection title="Live comps">
               <PriceChip
                 wide
@@ -332,10 +375,11 @@ export function RegeneratePriceDialog({
                 Comps target {money(preview.comps.target_price)} · −
                 {percentLabel(
                   Math.round(
-                    (1 - preview.comps.target_price / preview.current_price) * 1000,
+                    (1 - preview.comps.target_price / pricingBase) * 1000,
                   ) / 10,
                 )}
-                %{preview.comps.market ? ` · market ${preview.comps.market}` : ""}
+                %{restart ? ` from ${money(restart.base_price)}` : ""}
+                {preview.comps.market ? ` · market ${preview.comps.market}` : ""}
               </PriceChip>
             </PriceSection>
           ) : !preview.comps.available ? (
@@ -393,6 +437,11 @@ export function RegeneratePriceDialog({
                 )
               }
             />
+            {belowFloor && restart ? (
+              <PriceStatus>
+                Below your Auto-Relist price floor ({money(restart.floor)}). You can still apply it.
+              </PriceStatus>
+            ) : null}
             {belowComps ? (
               <PriceStatus>
                 Below the comps formula floor ({money(preview.comps.target_price)}). You can still apply it.

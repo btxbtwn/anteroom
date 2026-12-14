@@ -99,6 +99,7 @@ export function useBulkRegenerate(chatOpen: (id: string) => boolean) {
             expected_revision_id: drop.expected_revision_id,
             percent: drop.percent,
             mode: drop.mode,
+            ...(drop.allow_increase ? { allow_increase: true } : {}),
           });
           void queryClient.invalidateQueries({ queryKey: ["listing", id] });
           void queryClient.invalidateQueries({ queryKey: ["conversations"] });
