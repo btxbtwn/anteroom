@@ -1,7 +1,7 @@
 """Sale returns: reason, restock, and return shipping.
 
 Revision ID: b7e4c2d9a1f3
-Revises: a2f6c9d4e812
+Revises: c9f1d2e3a4b5
 Create Date: 2026-12-15 03:30:00.000000
 """
 
@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "b7e4c2d9a1f3"
-down_revision = "a2f6c9d4e812"
+down_revision = "c9f1d2e3a4b5"
 branch_labels = None
 depends_on = None
 
