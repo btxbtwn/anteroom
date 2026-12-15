@@ -217,6 +217,8 @@ class EmailDelivery:
                 fingerprint = report['severity'] + ':' + report['fingerprint']
                 issue = transaction.get_issue(fingerprint)
                 group, last = (issue.payload, issue.last_sent) if issue else (None, None)
+                if group is None and last is not None and last <= now - DAY:
+                    last = None
                 occurred = datetime.fromisoformat(report['occurred_at']).timestamp()
                 release = report_release(report)
                 warning = report['severity'] == 'WARNING'

@@ -297,6 +297,7 @@ class ConversationRepo:
         from anteroom.services.streaming import active_generation
 
         changed = False
+        reopen_ids: set[str] = set()
         for conv in conversations:
             if conv.status == "in_progress" and (
                 active_generation(conv.id) is not None or activity.running(conv.id)
@@ -311,10 +312,29 @@ class ConversationRepo:
                 conv.status not in LISTING_STATUSES or own[conv.id].own
                 or notes[conv.id].get("vendooStatus") in LISTING_STATUSES
             ):
+                if conv.status == "sold" and item_status != "sold" and not conv.settled_by_seller:
+                    # Undo automatic settlement when a sale is cancelled or refunded;
+                    # do not set unsettled_at so a later sale can still settle it.
+                    # Clear via conditional UPDATE below so a concurrent seller Finish
+                    # (settled_by_seller=True) is never overwritten.
+                    reopen_ids.add(conv.id)
                 conv.status = item_status
                 changed = True
             if _sync_settlement(conv, conv.status, backfill=True):
                 changed = True
+        if reopen_ids:
+            self.db.flush()
+            self.db.execute(
+                update(Conversation)
+                .where(
+                    Conversation.id.in_(reopen_ids),
+                    Conversation.settled_by_seller.is_(False),
+                )
+                .values(settled_at=None)
+            )
+            for conv in conversations:
+                if conv.id in reopen_ids:
+                    self.db.expire(conv, ["settled_at", "settled_by_seller"])
         if changed:
             self.db.commit()
         return changed

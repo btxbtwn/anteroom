@@ -339,13 +339,13 @@ def identity() -> tuple[str, str]:
 
 def assert_identity(expected: tuple[str, str]) -> None:
     if identity() != expected:
-        raise EbayFailure("The eBay connection changed. Review the action again.", 409)
+        raise EbayFailure("The eBay connection changed. Review the action again.", 409, code="rejected")
     from anteroom.database import SessionLocal
     from anteroom.services import marketplace_connections
 
     with SessionLocal() as db:
         if not marketplace_connections.verify_active_account(db, "ebay", expected[0]):
-            raise EbayFailure("The eBay connection changed. Review the action again.", 409)
+            raise EbayFailure("The eBay connection changed. Review the action again.", 409, code="rejected")
 
 
 class EbayClient:

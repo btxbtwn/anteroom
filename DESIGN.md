@@ -112,7 +112,7 @@ title, keep an `sr-only` `<h1>`.
 
 **Page width.** Every page uses one of two widths from `PAGE_WIDTH` in
 `WorkspacePage.tsx`. `readable` (896px, the default) is for forms, settings
-and lists read top to bottom: Sourcing, Settings, Automations. `expanded`
+and lists read top to bottom: Settings, Automations. `expanded`
 (1280px) is only for pages built around a table, calendar or chart:
 Analytics. Do not add a third width or a page-local `max-w-*`.
 

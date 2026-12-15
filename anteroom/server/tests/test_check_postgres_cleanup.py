@@ -72,6 +72,9 @@ else:
         capture_output=True,
         text=True,
         timeout=15,
+        # Background non-interactive shells inherit SIGINT as SIG_IGN, which
+        # stops Python from installing its KeyboardInterrupt handler.
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )
     assert result.returncode == expected, result.stderr
     assert cleanup.exists(), result.stderr

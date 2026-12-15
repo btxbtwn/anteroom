@@ -656,6 +656,35 @@ def test_first_ad_batch_http_conflict_requires_reconciliation(workspace):
     assert len(workspace.remote.writes) == 1
 
 
+def test_remote_409_on_refund_marks_action_unknown_and_blocks_repeat(workspace):
+    payload = action_cases()["refund"]
+    review = preview(workspace, "refund", payload)
+    workspace.remote.write_error = 409
+    response = confirm(workspace, review, "refund", payload)
+    assert response.status_code == 200
+    assert response.json()["state"] == "unknown"
+    assert workspace.client.post("/api/ebay/actions/preview", json={"kind": "refund", "payload": payload}).status_code == 409
+    assert len(workspace.remote.writes) == 1
+
+
+def test_pre_send_connection_change_409_fails_definitely_without_blocking(workspace, monkeypatch):
+    payload = action_cases()["refund"]
+    review = preview(workspace, "refund", payload)
+    original_request = ebay_client.EbayClient.request
+
+    async def request_with_changed_connection(self, method, path, **kwargs):
+        if path.endswith("/issue_refund"):
+            workspace.accounts["ebay"]["connectedAt"] = 2
+        return await original_request(self, method, path, **kwargs)
+
+    monkeypatch.setattr(ebay_client.EbayClient, "request", request_with_changed_connection)
+    response = confirm(workspace, review, "refund", payload)
+    assert response.status_code == 409
+    assert not workspace.remote.writes
+    with workspace.sessions() as db:
+        assert db.get(EbayAction, review["id"]).state == "failed"
+
+
 @pytest.mark.parametrize("returned", [600, 620])
 def test_incomplete_terminal_ad_inventory_is_rejected(workspace, returned):
     payload = action_cases()["ad"]

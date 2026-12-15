@@ -396,7 +396,7 @@ async def send(attempt_id: str, *, automatic: bool = False, policy_approval: str
             outcome = {
                 "state": "failed",
                 "note": str(exc),
-                # Keep the 24h cooldown on automatic per-listing rejections (including HTTP 409)
+                # Keep the 24h cooldown on automatic per-listing rejections
                 # so one rejected listing is not retried every 15 minutes and does not pause the whole policy.
                 "restore": (not automatic) or rate_limited,
                 "pause_rule": automatic and not policy_approval and not rate_limited,
