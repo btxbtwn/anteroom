@@ -28,7 +28,7 @@ from anteroom.routes import ebay_offers, listing_promotions, promotion_automatio
 from anteroom.routes import account_move, ebay
 from anteroom.routes import chrome_import, import_reviews, similar_items
 from anteroom.routes import plaid
-from anteroom.routes import ai_keys, business_expenses, sales_ledger, bulk_delete, bulk_edit, bulk_marketplace, listing_copies, listing_templates
+from anteroom.routes import ai_keys, business_expenses, sales_ledger, bulk_delete, bulk_edit, bulk_marketplace, listing_copies, listing_templates, bundles
 from anteroom.routes import automations as automations_route
 from anteroom.routes.error_reports import router as error_reports_router
 from anteroom.routes import errors as errors_route
@@ -289,6 +289,7 @@ app.include_router(chat.router)
 app.include_router(catalog.router)
 app.include_router(analytics.router)
 app.include_router(sales_ledger.router)
+app.include_router(bundles.router)
 app.include_router(business_expenses.router)
 app.include_router(plaid.router)
 app.include_router(bulk_edit.router)
