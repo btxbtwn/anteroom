@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1529 — 2026-12-15
+
+- Hardened Anteroom's engineering guardrails with inline lint/type suppression ratchets, a one-command sandbox visual evidence capture CLI, a TLA+ formal model for post-sale auto-delist follow-ups, agent rule ablation support, and actionable outcome-loop check promotion recommendations.
+
 ## 0.1.1528 — 2026-12-15
 
 - You can now delete unsold drafts that were previously listed and unlisted or failed to publish, from the sidebar, bulk select, or the listing editor's menu. Deletion uses a two-step review and confirmation, warns when a private marketplace draft may still exist, and continues to block sold or live items so sales records and active listings stay protected.

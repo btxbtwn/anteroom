@@ -1,1 +1,0 @@
-- Hardened Anteroom's engineering guardrails with inline lint/type suppression ratchets, a one-command sandbox visual evidence capture CLI, a TLA+ formal model for post-sale auto-delist follow-ups, agent rule ablation support, and actionable outcome-loop check promotion recommendations.
