@@ -35,3 +35,6 @@ research/
 
 # Prepared staging configuration is machine-specific public configuration.
 deploy/fly/staging.generated.toml
+
+# Local formal verification outputs from the code-proof skill (Breeze/Flight).
+.code-proof/
