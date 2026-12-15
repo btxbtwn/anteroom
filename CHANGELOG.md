@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1531 — 2026-12-15
+
+- Retry a draft generation that OpenRouter temporarily refuses because too many requests are in flight, waiting only for a valid bounded Retry-After and leaving real credit or key failures alone.
+- Tell the seller to try again later when OpenRouter's temporary in-flight wait is too long or retries are exhausted, without changing the saved draft.
+
 ## 0.1.1530 — 2026-12-15
 
 - Default Mercari pricing rules now use Mercari's flat 10% fee with no fixed $0.50 charge, and the Mercari note says so.

@@ -1,2 +1,0 @@
-- Retry a draft generation that OpenRouter temporarily refuses because too many requests are in flight, waiting only for a valid bounded Retry-After and leaving real credit or key failures alone.
-- Tell the seller to try again later when OpenRouter's temporary in-flight wait is too long or retries are exhausted, without changing the saved draft.
