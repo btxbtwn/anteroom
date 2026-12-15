@@ -7,11 +7,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from anteroom.database import Base, get_db, load_models
+from anteroom.database import get_db, load_models
 from anteroom.main import app
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
@@ -30,7 +28,7 @@ from anteroom.services.order_history import Line, Order
 
 
 @pytest.fixture
-def returns_env(monkeypatch):
+def returns_env(monkeypatch, migrated_engine):
     from anteroom.services import user_settings
 
     settings = {}
@@ -39,10 +37,7 @@ def returns_env(monkeypatch):
         user_settings, "update_settings", lambda mutate: mutate(settings)
     )
     load_models()
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
+    engine = migrated_engine
     db = sessionmaker(bind=engine)()
     today = datetime.now(UTC).replace(tzinfo=None)
     conv = Conversation(id="coat", title="Wool coat", status="active", notes="{}")
@@ -110,7 +105,6 @@ def returns_env(monkeypatch):
     client.close()
     app.dependency_overrides.pop(get_db, None)
     db.close()
-    engine.dispose()
 
 
 def _settle(env, sale_status="paid"):
