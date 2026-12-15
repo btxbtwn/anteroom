@@ -1,5 +1,6 @@
 import { SalesLedger } from "./SalesLedger";
 import { AccountingChoice, BusinessExpenses, expenseMoney, type AccountingMode } from "./BusinessExpenses";
+import { TaxReportView } from "./TaxReportView";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { memo, useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -51,11 +52,12 @@ export function AnalyticsPage({ onOpenListing }: Props) {
       ? "Expenses" : "Sales records",
   );
   const [mode, setMode] = useState<AccountingMode>("accrual");
-  return <WorkspacePage width="expanded"><h1 className="sr-only">Analytics</h1><WorkspaceTabs label="Analytics views" main items={["Sales records", "Inventory analytics", "Expenses", "Profit & loss"]} value={view} onChange={setView}>
+  return <WorkspacePage width="expanded"><h1 className="sr-only">Analytics</h1><WorkspaceTabs label="Analytics views" main items={["Sales records", "Inventory analytics", "Expenses", "Profit & loss", "Tax"]} value={view} onChange={setView}>
     {view === "Sales records"
       ? <SalesLedger onOpenListing={onOpenListing} />
       : view === "Inventory analytics" ? <InventoryAnalyticsView onOpenListing={onOpenListing} mode={mode} setMode={setMode} />
-        : <BusinessExpenses key={view} report={view === "Profit & loss"} mode={mode} setMode={setMode} />}
+        : view === "Tax" ? <TaxReportView />
+          : <BusinessExpenses key={view} report={view === "Profit & loss"} mode={mode} setMode={setMode} />}
   </WorkspaceTabs></WorkspacePage>;
 }
 
