@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1541 — 2026-12-15
+
+- Seller email alerts can now include an opt-in weekly business review on your chosen weekday, time and timezone. It covers sales and profit, goals and pace, sell-through and stale inventory, missing data, duplicate candidates, price-floor hits, unresolved returns and offers, and Needs attention, saves the report in an Assistant thread, calls no marketplace, and emails once per week.
+
 ## 0.1.1540 — 2026-12-15
 
 - Analytics now has a Tax summary by year or quarter with gross sales, refunds, fees, shipping, COGS or inventory purchases, operating expenses mapped to common US and Canadian lines, unsold inventory cost, optional 1099-K reconciliation, warnings for missing figures, and a CSV export.
