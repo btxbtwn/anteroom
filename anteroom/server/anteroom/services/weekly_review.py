@@ -256,7 +256,7 @@ def build(db: Session, owner: str, now: datetime, preferences: SellerEmailPrefer
     sold_count = sum(1 for row in rows if row.status == "sold" and row.sold_at is not None)
     sell_through = round((sold_count / (sold_count + len(active))) * 100.0, 1) if sold_count + len(active) else 0.0
     missing_active_cost = sum(1 for row in active if not row.has_cost)
-    stale_value_cents = sum(_cents(round(row.price * 100)) for row, _days in stale)
+    stale_value_cents = sum(_cents(row.price) for row, _days in stale)
 
     goal_lines, goal_notes = _goal_lines(db, rows, clock, today, tz, preferences.include_prices)
     duplicate_scan_failed = False
@@ -272,7 +272,7 @@ def build(db: Session, owner: str, now: datetime, preferences: SellerEmailPrefer
     ).all()
     floor_hits = sorted({
         conv_id for conv_id, floor_cents in floors
-        if conv_id in active_prices and floor_cents >= _cents(round(active_prices[conv_id] * 100))
+        if conv_id in active_prices and floor_cents >= _cents(active_prices[conv_id])
     })
     unresolved_offers = db.query(ListingPromotion).filter(
         ListingPromotion.state.in_(_UNRESOLVED_PROMOTION_STATES),

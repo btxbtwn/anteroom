@@ -249,6 +249,38 @@ def test_weekly_review_discloses_duplicate_scan_failure(alerts_db, monkeypatch):
     assert "unknown, not zero" in mail.text
 
 
+def test_weekly_review_stale_value_and_floor_match_use_price_cents_once(alerts_db):
+    from anteroom.models.listing_promotion import MarketplaceOfferFloor
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services import listing_persistence
+
+    _set_preferences(
+        alerts_db, enabled=True, kinds={"weekly_review": "weekly"}, weekly_review_day=2,
+        digest_hour=8, timezone="UTC", format="plain", include_prices=True,
+    )
+    with alerts_db() as db:
+        db.add(Conversation(id="stale-item", user_id=OWNER, title="Stale coat", status="active"))
+        db.flush()
+        listing_persistence.save_revision(
+            db, "stale-item", {"title": "Stale coat", "price": 80, "quantity": 1, "cost": 20}, "test", commit=False,
+        )
+        db.add(MarketplaceListing(
+            user_id=OWNER, conversation_id="stale-item", marketplace="ebay", state="published",
+            listing_id="stale-listing", listed_at=NOW - timedelta(days=120),
+        ))
+        db.add(MarketplaceOfferFloor(
+            user_id=OWNER, conversation_id="stale-item", marketplace="ebay", listing_id="stale-listing",
+            floor_cents=8000,
+        ))
+        db.commit()
+    calls, _ = _send(alerts_db, [NOW])
+    assert len(calls) == 1
+    mail = calls[0].kwargs["message"]
+    assert "USD 80.00 asking value" in mail.text
+    assert "USD 8,000.00" not in mail.text
+    assert "1 at/below an offer floor" in mail.text
+
+
 def _sale(sale_id: str, at: datetime, **overrides):
     fields = {
         "id": sale_id, "user_id": OWNER, "marketplace": "ebay", "order_id": f"buyer-private-{sale_id}",
