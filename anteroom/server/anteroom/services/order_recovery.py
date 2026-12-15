@@ -282,6 +282,8 @@ def _save(
     *,
     connection_id: str | None = None,
 ) -> dict:
+    from anteroom.models.sale_return import SaleReturn
+
     counts = {"recorded": 0, "updated": 0, "unchanged": 0, "conflicts": 0}
     unique = {}
     for line in lines:
@@ -324,6 +326,10 @@ def _save(
             continue
         if connection_id is not None and sale.connection_id is None:
             sale.connection_id = connection_id
+        returned = db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None
+        if returned:
+            counts["unchanged"] += 1
+            continue
         if ((sale.order_observed_at and sale.order_observed_at > observed)
                 or (sale.order_updated_at and line.modified_at and line.modified_at < sale.order_updated_at)
                 or (sale.order_status in {"cancelled", "refunded"} and line.status not in {"cancelled", "refunded"}

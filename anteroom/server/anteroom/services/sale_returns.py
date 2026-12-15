@@ -156,7 +156,7 @@ def _sync_shipping_expense(
 def record_return(db: Session, sale_id: str, body: ReturnInput) -> dict:
     """Record a return against one sale, restock or retire the item, and link return shipping."""
     from anteroom.services.item_status import status_for
-    from anteroom.services.vendoo_import import parse_notes
+    from anteroom.services.vendoo_import import merge_notes, parse_notes
 
     with start_gate():
         sale = (
@@ -203,7 +203,8 @@ def record_return(db: Session, sale_id: str, body: ReturnInput) -> dict:
         row = get_return(db, sale_id)
         sale_changed = False
         if body.refund_cents is not None and refund_cents != existing_refunds:
-            if sale.source != "seller" and sale.order_status not in PAID_STATUSES:
+            seller_entered = sale.source == "seller" or raw.get("source") == "seller"
+            if not seller_entered and sale.order_status not in PAID_STATUSES:
                 raise sales_ledger.LedgerError(
                     "The marketplace already recorded a different refund. Edit the sale amounts or record it there first.",
                     422,
@@ -251,7 +252,11 @@ def record_return(db: Session, sale_id: str, body: ReturnInput) -> dict:
                 sales_ledger.clear_returned_sold_mark(
                     db, conv, sale.marketplace, sale.id, sale.received_at
                 )
-                status = status_for(db, conv.id, parse_notes(conv.notes)).status
+                notes = parse_notes(conv.notes)
+                if notes.get("vendooStatus") == "sold":
+                    conv.notes = merge_notes(conv.notes, {"vendooStatus": "draft"})
+                    notes = parse_notes(conv.notes)
+                status = status_for(db, conv.id, notes).status
                 conv.status = status
                 if status != "sold":
                     conv.settled_at = None
@@ -274,7 +279,7 @@ def reconcile_refunded_items(db: Session, conversation_ids: set[str]) -> None:
     """Reopen automatically settled items whose last paid sale was refunded/cancelled."""
     from anteroom.repositories.queries import LISTING_STATUSES
     from anteroom.services.item_status import status_for
-    from anteroom.services.vendoo_import import parse_notes
+    from anteroom.services.vendoo_import import merge_notes, parse_notes
 
     if not conversation_ids:
         return
@@ -304,7 +309,11 @@ def reconcile_refunded_items(db: Session, conversation_ids: set[str]) -> None:
             sales_ledger.clear_returned_sold_mark(
                 db, conv, sale.marketplace, sale.id, sale.received_at
             )
-        status = status_for(db, conv.id, parse_notes(conv.notes)).status
+        notes = parse_notes(conv.notes)
+        if notes.get("vendooStatus") == "sold":
+            conv.notes = merge_notes(conv.notes, {"vendooStatus": "draft"})
+            notes = parse_notes(conv.notes)
+        status = status_for(db, conv.id, notes).status
         if status != "sold" and conv.status in LISTING_STATUSES:
             conv.status = status
             conv.settled_at = None

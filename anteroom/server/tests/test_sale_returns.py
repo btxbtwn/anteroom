@@ -198,6 +198,34 @@ def test_restocked_return_reopens_item_and_reflects_refund_and_return_shipping(
         {"reason": "damaged", "label": "Damaged", "count": 1}
     ]
     assert page["rows"][0]["return"]["reason"] == "damaged"
+    paid_order = Order(
+        returns_env.sale.order_id,
+        "paid",
+        False,
+        returns_env.sale.sold_at,
+        "USD",
+        {
+            field: Decimal("0.00")
+            for field in (
+                "item_revenue",
+                "shipping_credit",
+                "refunds",
+                "fees",
+                "shipping_cost",
+            )
+        },
+        (Line(returns_env.sale.line_id, "123456789012", (), Decimal("1"), None),),
+    )
+    order_history.save_orders(
+        db, "ebay", [paid_order], datetime.now(UTC).replace(tzinfo=None)
+    )
+    db.expire_all()
+    synced_sale = db.get(MarketplaceSale, returns_env.sale.id)
+    synced_conv = db.get(Conversation, "coat")
+    assert synced_sale.order_status == "refunded"
+    assert synced_sale.financials["source"] == "seller"
+    assert synced_sale.financial_revision == body["sale"]["financial_revision"]
+    assert synced_conv.status != "sold" and synced_conv.settled_at is None
     filtered = returns_env.client.get(
         "/api/sales-ledger",
         params={
@@ -427,3 +455,111 @@ def test_deleting_sale_removes_return_expense(returns_env):
     assert deleted.status_code == 200, deleted.text
     assert returns_env.db.query(SaleReturn).count() == 0
     assert returns_env.db.query(BusinessExpense).count() == 0
+
+
+def test_restocked_imported_sold_item_is_not_stuck_sold(returns_env):
+    returns_env.conv.notes = json.dumps({"vendooStatus": "sold"})
+    returns_env.db.commit()
+    _settle(returns_env)
+    response = _return(returns_env, refund_cents=4550, return_shipping_cents=0)
+    assert response.status_code == 200, response.text
+    returns_env.db.expire_all()
+    conv = returns_env.db.get(Conversation, "coat")
+    assert conv.status != "sold"
+    assert conv.settled_at is None
+    assert json.loads(conv.notes or "{}")["vendooStatus"] != "sold"
+
+
+def test_seller_entered_marketplace_return_refund_can_be_corrected(returns_env):
+    _settle(returns_env)
+    returns_env.sale.financials = {
+        **returns_env.sale.financials,
+        "source": "marketplace",
+        "order_basis": sales_ledger.order_basis(returns_env.sale),
+    }
+    returns_env.db.commit()
+    first = _return(returns_env, refund_cents=4550, return_shipping_cents=0)
+    assert first.status_code == 200, first.text
+    corrected = returns_env.client.post(
+        f"/api/sales-ledger/{returns_env.sale.id}/return",
+        json={
+            "reason": "damaged",
+            "restock": True,
+            "refund_cents": 4000,
+            "return_shipping_cents": 0,
+            "expected_revision": first.json()["sale"]["financial_revision"],
+        },
+    )
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["sale"]["financials"]["refunds"] == "40.00"
+
+
+def test_marketplace_provided_refund_still_cannot_be_overwritten(returns_env):
+    _settle(returns_env, sale_status="refunded")
+    returns_env.sale.source = "marketplace"
+    returns_env.sale.financials = {
+        **returns_env.sale.financials,
+        "source": "marketplace",
+        "refunds": "10.00",
+        "order_basis": sales_ledger.order_basis(returns_env.sale),
+    }
+    returns_env.db.commit()
+    response = _return(
+        returns_env,
+        expected_revision=returns_env.sale.financial_revision,
+        refund_cents=2000,
+        return_shipping_cents=0,
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_marketplace_sync_cannot_undo_return_with_marketplace_financials(
+    returns_env,
+):
+    _settle(returns_env, sale_status="refunded")
+    returns_env.sale.source = "marketplace"
+    returns_env.sale.financials = {
+        **returns_env.sale.financials,
+        "source": "marketplace",
+        "refunds": "10.00",
+        "order_basis": sales_ledger.order_basis(returns_env.sale),
+    }
+    returns_env.db.commit()
+    response = _return(
+        returns_env,
+        refund_cents=None,
+        return_shipping_cents=0,
+        expected_revision=returns_env.sale.financial_revision,
+    )
+    assert response.status_code == 200, response.text
+    paid_order = Order(
+        returns_env.sale.order_id,
+        "paid",
+        False,
+        returns_env.sale.sold_at,
+        "USD",
+        {
+            field: Decimal("0.00")
+            for field in (
+                "item_revenue",
+                "shipping_credit",
+                "refunds",
+                "fees",
+                "shipping_cost",
+            )
+        },
+        (Line(returns_env.sale.line_id, "123456789012", (), Decimal("1"), None),),
+    )
+    order_history.save_orders(
+        returns_env.db,
+        "ebay",
+        [paid_order],
+        datetime.now(UTC).replace(tzinfo=None),
+    )
+    returns_env.db.expire_all()
+    sale = returns_env.db.get(MarketplaceSale, returns_env.sale.id)
+    conv = returns_env.db.get(Conversation, "coat")
+    assert sale.order_status == "refunded"
+    assert sale.financials["refunds"] == "10.00"
+    assert sale.financials["order_basis"] == sales_ledger.order_basis(sale)
+    assert conv.status != "sold" and conv.settled_at is None

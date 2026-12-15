@@ -283,6 +283,7 @@ def save_orders(
     from anteroom.services.sale_matching import carry_over, replace_stand_in
     from anteroom.services.hosted_database import note_changes
     from anteroom.services.sales_ledger import edit_basis, financial_values, order_basis
+    from anteroom.models.sale_return import SaleReturn
 
     counts = {"recorded": 0, "updated": 0, "replaced": 0}
     announce: list[str] = []
@@ -305,6 +306,11 @@ def save_orders(
                 db.delete(row)
             db.flush()
             fresh = sale is None
+            if not fresh and db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None:
+                # A seller-recorded return owns the local disposition and amounts.
+                # Leave the whole order basis untouched so a paid order cannot undo it or stale it.
+                counts["updated"] += 1
+                continue
             before = None if sale is None else (edit_basis(sale), sale.sold_at)
             was_stale = sale is not None and financial_values(sale)[1]
             if sale is None:
