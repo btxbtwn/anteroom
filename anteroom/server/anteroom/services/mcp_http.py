@@ -133,9 +133,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, str]] = {
     "get_offer_activity": ("analytics", "read"),
     "run_etsy_audit": ("analytics", "read"),
     "get_needs_attention": ("attention", "read"),
-    "dismiss_attention_items": ("attention", "write"),
-    "resolve_attention_items": ("attention", "write"),
-    "restore_attention_items": ("attention", "write"),
+    "manage_attention_items": ("attention", "write"),
     **mcp_favorite_tools.PERMISSIONS,
     **mcp_catalog_tools.PERMISSIONS,
     **mcp_import_match_tools.PERMISSIONS,
@@ -294,33 +292,20 @@ def tool_definitions() -> list[dict[str, Any]]:
             {"timezone": prop("string", "IANA timezone name, e.g. America/Chicago.", default="UTC")},
         ),
         tool_def(
-            "dismiss_attention_items",
-            "Snooze attention items",
-            "Snooze Needs Attention items by their key (from get_needs_attention). "
-            f"A snoozed item comes back after {home_dashboard.DISMISS_TTL_DAYS} days if it "
-            "still applies. Only hides the alert in Anteroom: it never changes a listing "
-            "or anything on a marketplace.",
-            attn_keys,
-            required=["item_keys"],
-            annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
-        ),
-        tool_def(
-            "resolve_attention_items",
-            "Resolve attention items",
-            "Resolve Needs Attention items by key (from get_needs_attention) once handled. "
-            "Duplicate pairs are marked not duplicates permanently; other alerts stay hidden "
-            "until their state changes. Only hides alerts in Anteroom and never changes listings "
-            "or marketplaces.",
-            attn_keys,
-            required=["item_keys"],
-            annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
-        ),
-        tool_def(
-            "restore_attention_items",
-            "Restore attention items",
-            "Bring snoozed or resolved Needs Attention items back into the inbox by their key.",
-            attn_keys,
-            required=["item_keys"],
+            "manage_attention_items",
+            "Manage Needs Attention items",
+            "Act on Needs Attention alerts in Anteroom (never changes listings or marketplaces). "
+            f"dismiss snoozes item_keys for {home_dashboard.DISMISS_TTL_DAYS} days; resolve hides handled "
+            "item_keys; restore returns hidden item_keys; mark_not_duplicate marks a pair distinct "
+            "(item_key='duplicate:…' or first_id+second_id).",
+            {
+                "action": prop("string", "Action to perform.", enum=["dismiss", "resolve", "restore", "mark_not_duplicate"]),
+                **attn_keys,
+                "item_key": prop("string", "For mark_not_duplicate: potential duplicate alert key (duplicate:…).", max_length=200),
+                "first_id": prop("string", "For mark_not_duplicate: first listing conversation_id.", max_length=200),
+                "second_id": prop("string", "For mark_not_duplicate: second listing conversation_id.", max_length=200),
+            },
+            required=["action"],
             annotations=_IDEMPOTENT_WRITE_ANNOTATIONS,
         ),
         tool_def(
@@ -695,9 +680,7 @@ def _dispatch_tool(
         "get_offer_activity": _tool_get_offer_activity,
         "run_etsy_audit": _tool_run_etsy_audit,
         "get_needs_attention": _tool_get_needs_attention,
-        "dismiss_attention_items": _tool_dismiss_attention_items,
-        "resolve_attention_items": _tool_resolve_attention_items,
-        "restore_attention_items": _tool_restore_attention_items,
+        "manage_attention_items": _tool_manage_attention_items,
         "create_draft_listing": _tool_create_draft_listing,
         "edit_listing": _tool_edit_listing,
         "manage_listing_photos": _tool_manage_listing_photos,
@@ -1168,6 +1151,50 @@ def _tool_restore_attention_items(db: Session, args: dict[str, Any], **_kw: Any)
     keys = _attention_keys(args)
     restored = [key for key in keys if home_dashboard.restore_attention_item(db, item_key=key)]
     return {"restored": restored, "not_hidden": [key for key in keys if key not in restored]}
+
+
+def _nonempty_id(args: dict[str, Any], key: str) -> str:
+    value = args.get(key)
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 200:
+        raise McpToolError(f"{key} is required: a non-empty string of at most 200 characters.")
+    return value.strip()
+
+
+def _tool_mark_not_duplicate(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    """The same decision as Resolve → Not duplicates on Home: listed under Resolved for good."""
+    from anteroom.services import similar_items
+
+    key = args.get("item_key")
+    if key is not None:
+        prefix, _, rest = _nonempty_id(args, "item_key").partition(":")
+        first, _, second = rest.partition(":")
+        if prefix != "duplicate" or not first or not second:
+            raise McpToolError("item_key must be a potential duplicate's key from get_needs_attention (duplicate:…).")
+    else:
+        first, second = _nonempty_id(args, "first_id"), _nonempty_id(args, "second_id")
+    first, second = sorted((first, second))
+    if first == second:
+        raise McpToolError("first_id and second_id must name two different items.")
+    try:
+        home_dashboard.resolve_attention_item(
+            db, item_key=f"duplicate:{first}:{second}", kind="duplicate_listing", fingerprint="",
+        )
+    except similar_items.MergeError as exc:
+        raise McpToolError(str(exc)) from exc
+    return {"ok": True, "first_id": first, "second_id": second, "not_duplicate": True}
+
+
+def _tool_manage_attention_items(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    action = args.get("action")
+    if action == "dismiss":
+        return _tool_dismiss_attention_items(db, args, **kw)
+    if action == "resolve":
+        return _tool_resolve_attention_items(db, args, **kw)
+    if action == "restore":
+        return _tool_restore_attention_items(db, args, **kw)
+    if action == "mark_not_duplicate":
+        return _tool_mark_not_duplicate(db, args, **kw)
+    raise McpToolError("action is required and must be one of: dismiss, resolve, restore, mark_not_duplicate.")
 
 
 # ---------------------------------------------------------------------------

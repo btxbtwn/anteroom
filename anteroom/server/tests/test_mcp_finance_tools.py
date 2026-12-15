@@ -32,7 +32,7 @@ FINANCE_READ_TOOLS = {
     "search_orders", "get_profit_and_loss", "search_expenses",
     "get_inventory_summary", "export_inventory_csv",
 }
-FINANCE_WRITE_TOOLS = {"create_expense", "update_expense", "delete_expense"}
+FINANCE_WRITE_TOOLS = {"manage_expense"}
 FINANCE_TOOLS = FINANCE_READ_TOOLS | FINANCE_WRITE_TOOLS
 TODAY = datetime.now(UTC).date()
 NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -127,7 +127,7 @@ def test_finance_tools_are_analytics_tools_with_titles_and_guidance():
         assert mcp_http.TOOL_PERMISSIONS[name] == ("analytics", "write")
         tool = definitions[name]
         assert tool["annotations"]["readOnlyHint"] is False
-        assert tool["annotations"]["destructiveHint"] is (name == "delete_expense")
+        assert tool["annotations"]["destructiveHint"] is True
         assert tool["annotations"]["title"] == tool["title"]
         assert tool["inputSchema"]["additionalProperties"] is False
     # Each description points the agent at the right tool for neighbouring questions.
@@ -410,7 +410,8 @@ def test_export_inventory_csv_filters_sanitizes_and_paginates():
 def test_create_update_and_delete_expense_round_trip():
     client = TestClient(app)
 
-    created, err = _call(client, "create_expense", {
+    created, err = _call(client, "manage_expense", {
+        "operation": "create",
         "date": TODAY.isoformat(),
         "amount": 91.44,
         "category": "inventory_purchases",
@@ -438,7 +439,8 @@ def test_create_update_and_delete_expense_round_trip():
     assert found["expenses"][0]["revision"] == 1
 
     # Partial update bumps revision and preserves unspecified fields.
-    updated, err = _call(client, "update_expense", {
+    updated, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": exp["id"],
         "expected_revision": 1,
         "amount": 95.0,
@@ -453,7 +455,8 @@ def test_create_update_and_delete_expense_round_trip():
     assert updated["expense"]["revision"] == 2
 
     # Stale revision is rejected.
-    stale, err = _call(client, "update_expense", {
+    stale, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": exp["id"],
         "expected_revision": 1,
         "vendor": "Stale",
@@ -461,7 +464,8 @@ def test_create_update_and_delete_expense_round_trip():
     assert err and "changed elsewhere" in stale["error"]
 
     # clear_label removes the linked inventory label.
-    unlinked, err = _call(client, "update_expense", {
+    unlinked, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": exp["id"],
         "expected_revision": 2,
         "clear_label": True,
@@ -470,22 +474,25 @@ def test_create_update_and_delete_expense_round_trip():
     assert unlinked["expense"]["label"] is None
     assert unlinked["expense"]["revision"] == 3
 
-    # delete_expense requires confirm=true and matching revision.
-    no_confirm, err = _call(client, "delete_expense", {
+    # delete requires confirm=true and matching revision.
+    no_confirm, err = _call(client, "manage_expense", {
+        "operation": "delete",
         "expense_id": exp["id"],
         "expected_revision": 3,
         "confirm": False,
     })
     assert err and "confirm=true" in no_confirm["error"]
 
-    stale_del, err = _call(client, "delete_expense", {
+    stale_del, err = _call(client, "manage_expense", {
+        "operation": "delete",
         "expense_id": exp["id"],
         "expected_revision": 2,
         "confirm": True,
     })
     assert err and "changed elsewhere" in stale_del["error"]
 
-    deleted, err = _call(client, "delete_expense", {
+    deleted, err = _call(client, "manage_expense", {
+        "operation": "delete",
         "expense_id": exp["id"],
         "expected_revision": 3,
         "confirm": True,
@@ -502,7 +509,8 @@ def test_create_and_update_expense_validation_and_mileage():
     client = TestClient(app)
 
     # Mileage expense computes amount_cents from distance * mileage_rate_cents when amount is omitted.
-    trip, err = _call(client, "create_expense", {
+    trip, err = _call(client, "manage_expense", {
+        "operation": "create",
         "date": TODAY.isoformat(),
         "category": "mileage",
         "distance": 12.5,
@@ -517,7 +525,8 @@ def test_create_and_update_expense_validation_and_mileage():
     assert trip["expense"]["origin_destination"] == "Home to Salvation Army"
 
     # Switching a mileage expense to another category clears trip fields cleanly.
-    converted, err = _call(client, "update_expense", {
+    converted, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": trip["expense"]["id"],
         "expected_revision": trip["expense"]["revision"],
         "category": "sourcing_transportation",
@@ -529,7 +538,8 @@ def test_create_and_update_expense_validation_and_mileage():
     assert converted["expense"]["amount_cents"] == 1500
 
     # Negative amount (refund/credit) is allowed for non-mileage expenses.
-    refund, err = _call(client, "create_expense", {
+    refund, err = _call(client, "manage_expense", {
+        "operation": "create",
         "date": TODAY.isoformat(),
         "amount": -12.5,
         "category": "shipping_supplies",
@@ -550,7 +560,7 @@ def test_create_and_update_expense_validation_and_mileage():
         ({"date": TODAY.isoformat(), "category": "inventory_purchases", "amount": 10, "label": "bad,label"}, "comma"),
         ({"date": TODAY.isoformat(), "category": "other", "amount": 10, "currency": "US"}, "currency"),
     ):
-        resp, err = _call(client, "create_expense", bad_args)
+        resp, err = _call(client, "manage_expense", {"operation": "create", **bad_args})
         assert err, (bad_args, resp)
         assert expected_fragment in resp["error"].lower(), (bad_args, resp)
 
@@ -573,7 +583,8 @@ def test_hosted_expense_write_tools_enforce_seller_isolation(cloud, signing_keys
     alice_bearer = {"Authorization": f"Bearer {alice_writer['token']}"}
     bob_bearer = {"Authorization": f"Bearer {bob_writer['token']}"}
 
-    created, err = _call(client, "create_expense", {
+    created, err = _call(client, "manage_expense", {
+        "operation": "create",
         "date": TODAY.isoformat(),
         "amount": 36.0,
         "category": "inventory_purchases",
@@ -587,14 +598,16 @@ def test_hosted_expense_write_tools_enforce_seller_isolation(cloud, signing_keys
     bob_list, err = _call(client, "search_expenses", {}, extra_headers=bob_bearer)
     assert not err and bob_list["total"] == 0
 
-    bob_upd, err = _call(client, "update_expense", {
+    bob_upd, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": alice_id,
         "expected_revision": 1,
         "vendor": "Stolen",
     }, extra_headers=bob_bearer)
     assert err and "not found" in bob_upd["error"].lower()
 
-    bob_del, err = _call(client, "delete_expense", {
+    bob_del, err = _call(client, "manage_expense", {
+        "operation": "delete",
         "expense_id": alice_id,
         "expected_revision": 1,
         "confirm": True,
@@ -602,14 +615,16 @@ def test_hosted_expense_write_tools_enforce_seller_isolation(cloud, signing_keys
     assert err and "not found" in bob_del["error"].lower()
 
     # Alice can update and delete her own expense.
-    alice_upd, err = _call(client, "update_expense", {
+    alice_upd, err = _call(client, "manage_expense", {
+        "operation": "update",
         "expense_id": alice_id,
         "expected_revision": 1,
         "amount": 44.0,
     }, extra_headers=alice_bearer)
     assert not err and alice_upd["expense"]["amount_cents"] == 4400
 
-    alice_del, err = _call(client, "delete_expense", {
+    alice_del, err = _call(client, "manage_expense", {
+        "operation": "delete",
         "expense_id": alice_id,
         "expected_revision": 2,
         "confirm": True,

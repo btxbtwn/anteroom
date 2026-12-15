@@ -26,7 +26,7 @@ from anteroom.models.mcp_token import McpAccessToken
 from anteroom.services import listing_provider, measure_read, mcp_http, mcp_reading_tools, mcp_tokens
 from anteroom.services.vendoo_import import parse_notes
 
-READING_TOOLS = {"read_size_tag", "read_measurements"}
+READING_TOOLS = {"read_listing_details"}
 
 
 @pytest.fixture(autouse=True)
@@ -147,8 +147,8 @@ def test_readings_get_a_longer_call_deadline():
     def call(name):
         return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}}
 
-    assert mcp_reading_tools.call_timeout(call("read_size_tag"), 30.0) == mcp_reading_tools.CALL_DEADLINE_SECONDS
-    assert mcp_reading_tools.call_timeout([call("get_listing"), call("read_measurements")], 30.0) > 30.0
+    assert mcp_reading_tools.call_timeout(call("read_listing_details"), 30.0) == mcp_reading_tools.CALL_DEADLINE_SECONDS
+    assert mcp_reading_tools.call_timeout([call("get_listing"), call("read_listing_details")], 30.0) > 30.0
     assert mcp_reading_tools.call_timeout(call("get_listing"), 30.0) == 30.0
     assert mcp_reading_tools.call_timeout(None, 30.0) == 30.0
 
@@ -163,7 +163,7 @@ def test_read_size_tag_fills_a_blank_size_in_item_details(model):
     conv_id = _draft(client)
     provider = model(FakeProvider([_found("M"), _found("m")]))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert not error, read
     assert (read["status"], read["size"], read["saved"], read["photos_read"]) == ("accepted", "M", True, 2)
     assert read["item_details_size"] == "M" and read["pushed_to_marketplaces"] is False
@@ -189,7 +189,7 @@ def test_read_size_tag_saves_canonical_size_to_item_details(model, first, second
     conv_id = _draft(client)
     model(FakeProvider([_found(first), _found(second)]))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert not error, read
     assert (read["status"], read["size"], read["saved"]) == ("accepted", expected, True)
     assert read["item_details_size"] == expected
@@ -202,7 +202,7 @@ def test_read_size_tag_keeps_a_size_already_set(model):
     _set_notes(conv_id, {"size": "L", "sku": "A4-1"})
     model(FakeProvider([_found("M"), _found("M")]))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert not error, read
     assert read["saved"] is False and read["item_details_size"] == "L"
     assert "tag reads M" in read["note"]
@@ -216,7 +216,7 @@ def test_read_size_tag_keeps_a_size_set_on_the_listing(model):
     assert not error, edited
     model(FakeProvider([_found("M"), _found("M")]))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert not error, read
     assert read["saved"] is False and read["item_details_size"] == "XL"
     assert not _notes(conv_id).get("size")
@@ -231,7 +231,7 @@ def test_read_size_tag_never_guesses(model, answers, status):
     conv_id = _draft(client)
     model(FakeProvider(answers))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert not error, read
     assert (read["status"], read["size"], read["saved"]) == (status, None, False)
     assert "Nothing was saved" in read["note"]
@@ -243,7 +243,7 @@ def test_read_size_tag_without_save_only_reports(model):
     conv_id = _draft(client)
     model(FakeProvider([_found("S"), _found("S")]))
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id, "save": False})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag", "save": False})
     assert not error, read
     assert (read["size"], read["saved"], read["item_details_size"]) == ("S", False, None)
     assert not _notes(conv_id).get("size")
@@ -253,14 +253,14 @@ def test_read_size_tag_refusals(model):
     client = TestClient(app)
     bare = _draft(client, photos=0)
     model(FakeProvider([]))
-    refused, error = _call(client, "read_size_tag", {"conversation_id": bare})
+    refused, error = _call(client, "read_listing_details", {"conversation_id": bare, "kind": "size_tag"})
     assert error and "no photos" in refused["error"]
-    refused, error = _call(client, "read_size_tag", {"conversation_id": "missing"})
+    refused, error = _call(client, "read_listing_details", {"conversation_id": "missing", "kind": "size_tag"})
     assert error and "not found" in refused["error"]
 
     model(None)
     conv_id = _draft(client)
-    refused, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    refused, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert error and "Connect a model" in refused["error"]
 
 
@@ -275,7 +275,7 @@ def test_a_stalled_model_is_named_and_nothing_is_saved(model):
     client = TestClient(app)
     conv_id = _draft(client)
     model(Stalled())
-    refused, error = _call(client, "read_size_tag", {"conversation_id": conv_id})
+    refused, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"})
     assert error and "OpenRouter stopped answering" in refused["error"] and "Nothing was saved" in refused["error"]
     assert not _notes(conv_id).get("size")
 
@@ -307,7 +307,7 @@ def test_read_measurements_fills_blank_fields_and_names_the_rest(model, monkeypa
         "sleeve": {"status": "accepted", "value": 10.0, "reads": [10, 10]},
     })
 
-    read, error = _call(client, "read_measurements", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements"})
     assert not error, read
     # The garment Item Details shows, read from every saved photo in order.
     assert seen == {"garment": "top", "photos": 2, "conversation_id": conv_id}
@@ -329,14 +329,14 @@ def test_read_measurements_for_a_named_garment(model, monkeypatch):
         "inseam": {"status": "accepted", "value": 30.5},
     })
 
-    read, error = _call(client, "read_measurements", {"conversation_id": conv_id, "garment": "pants"})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements", "garment": "pants"})
     assert not error, read
     assert seen["garment"] == "pants"
     assert read["saved"] == {"waist": "16", "inseam": "30.5"}
     assert read["measure_by_hand"] == ["Rise", "Leg Opening"]
     assert _notes(conv_id)["measurements"]["pants"] == {"waist": "16", "inseam": "30.5"}
 
-    refused, error = _call(client, "read_measurements", {"conversation_id": conv_id, "garment": "hat"})
+    refused, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements", "garment": "hat"})
     assert error and "garment must be one of" in refused["error"]
 
 
@@ -346,7 +346,7 @@ def test_read_measurements_without_a_yardstick_saves_nothing(model, monkeypatch)
     model(FakeProvider([]))
     _measured(monkeypatch, {}, photos_read=0)
 
-    read, error = _call(client, "read_measurements", {"conversation_id": conv_id})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements"})
     assert not error, read
     assert read["saved"] == {} and "No yardstick photo" in read["note"]
     assert "measurements" not in _notes(conv_id)
@@ -358,7 +358,7 @@ def test_read_measurements_without_save_only_reports(model, monkeypatch):
     model(FakeProvider([]))
     _measured(monkeypatch, {"pitToPit": {"status": "accepted", "value": 20.0}})
 
-    read, error = _call(client, "read_measurements", {"conversation_id": conv_id, "save": False})
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements", "save": False})
     assert not error, read
     assert read["read"] == {"pitToPit": "20"} and read["saved"] == {}
     assert "measurements" not in _notes(conv_id)
@@ -373,9 +373,9 @@ def test_both_readings_in_one_batch_keep_each_others_fields(model, monkeypatch):
 
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-         "params": {"name": "read_size_tag", "arguments": {"conversation_id": conv_id}}},
+         "params": {"name": "read_listing_details", "arguments": {"conversation_id": conv_id, "kind": "size_tag"}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-         "params": {"name": "read_measurements", "arguments": {"conversation_id": conv_id, "garment": "top"}}},
+         "params": {"name": "read_listing_details", "arguments": {"conversation_id": conv_id, "kind": "measurements", "garment": "top"}}},
     ]
     resp = client.post("/api/mcp", json=batch)
     assert resp.status_code == 200, resp.text
@@ -452,11 +452,11 @@ def test_hosted_reads_the_sellers_own_photos_and_saves_to_their_item_details(  #
     conv_id = _draft(client, extra_headers=alice)
     provider = model(FakeProvider([_found("M"), _found("M")]))
 
-    refused, error = _call(client, "read_size_tag", {"conversation_id": conv_id}, bob)
+    refused, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"}, bob)
     assert error and "not found" in refused["error"].lower()
     assert provider.calls == 0
 
-    read, error = _call(client, "read_size_tag", {"conversation_id": conv_id}, alice)
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "size_tag"}, alice)
     assert not error, read
     assert (read["size"], read["saved"], read["photos_read"]) == ("M", True, 2)
     assert _notes(conv_id, engine)["size"] == "M"

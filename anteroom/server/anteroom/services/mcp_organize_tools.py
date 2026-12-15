@@ -11,11 +11,10 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from anteroom.services import home_dashboard, inventory_labels, label_costs, pending_edits, similar_items
+from anteroom.services import inventory_labels, label_costs, pending_edits
 from anteroom.services.hosted_listing_contract import MARKETS, stored_listing_fields
 from anteroom.services.mcp_schema import (
     DELETE_ANNOTATIONS,
-    IDEMPOTENT_WRITE_ANNOTATIONS,
     prop,
     tool_def,
 )
@@ -64,33 +63,19 @@ TOOLS: list[dict[str, Any]] = [
         "cost of goods, returned proceeds, profit, ROI and any warnings.",
     ),
     tool_def(
-        "rename_label",
-        "Rename label",
-        "Rename a label on every item that wears it and on any linked inventory purchase "
-        "expenses, in one step (case-insensitive). An item that already has the new label "
-        "keeps one. To add a label to items, use manage_labels_and_notes. Labels are private "
-        "and never sent to marketplaces.",
-        {"label": _LABEL, "new_label": _LABEL},
-        required=["label", "new_label"],
-        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
-    ),
-    tool_def(
-        "delete_label",
-        "Delete label",
-        "Remove a label from every item that wears it, in one step (case-insensitive). The "
-        "items are untouched otherwise. Requires confirm=true.",
-        {"label": _LABEL, "confirm": prop("boolean")},
-        required=["label", "confirm"],
+        "manage_label",
+        "Rename or delete label",
+        "Rename or delete a private inventory label across all matching items (case-insensitive; never "
+        "sent to marketplaces). action='rename' needs new_label and updates linked inventory expenses. "
+        "action='delete' needs confirm=true. To add labels to an item, use manage_labels_and_notes.",
+        {
+            "action": prop("string", "Action to perform.", enum=["rename", "delete"]),
+            "label": _LABEL,
+            "new_label": _LABEL,
+            "confirm": prop("boolean", "For action='delete': must be true to remove the label."),
+        },
+        required=["action", "label"],
         annotations=DELETE_ANNOTATIONS,
-    ),
-    tool_def(
-        "mark_not_duplicate",
-        "Mark items as not duplicates",
-        "Record that two items are different, so the pair never shows as a potential "
-        "duplicate again, the same as resolve_attention_items on a duplicate alert. Pass the "
-        "duplicate alert's item_key from get_needs_attention, or first_id and second_id.",
-        {"item_key": _ID, "first_id": _ID, "second_id": _ID},
-        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
     ),
 ]
 # The permission area and level each tool needs (``services/mcp_tokens.py``).
@@ -98,9 +83,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "get_pending_edits": ("listings", "read"),
     "discard_pending_edits": ("listings", "write"),
     "get_labels": ("listings", "read"),
-    "rename_label": ("listings", "write"),
-    "delete_label": ("listings", "write"),
-    "mark_not_duplicate": ("attention", "write"),
+    "manage_label": ("listings", "write"),
 }
 
 
@@ -190,32 +173,18 @@ def _delete_label(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, An
     return {"ok": True, **inventory_labels.delete_label(db, args.get("label")), "pushed_to_marketplaces": False}
 
 
-def _mark_not_duplicate(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    """The same decision as Resolve → Not duplicates on Home: listed under Resolved for good."""
-    key = args.get("item_key")
-    if key is not None:
-        prefix, _, rest = _text(args, "item_key").partition(":")
-        first, _, second = rest.partition(":")
-        if prefix != "duplicate" or not first or not second:
-            raise ValueError("item_key must be a potential duplicate's key from get_needs_attention (duplicate:…).")
-    else:
-        first, second = _text(args, "first_id"), _text(args, "second_id")
-    first, second = sorted((first, second))
-    if first == second:
-        raise ValueError("first_id and second_id must name two different items.")
-    try:
-        home_dashboard.resolve_attention_item(db, item_key=f"duplicate:{first}:{second}", kind="duplicate_listing",
-                                              fingerprint="")
-    except similar_items.MergeError as exc:
-        raise ValueError(str(exc)) from exc
-    return {"ok": True, "first_id": first, "second_id": second, "not_duplicate": True}
+def _manage_label(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    action = args.get("action")
+    if action == "rename":
+        return _rename_label(db, args, **kw)
+    if action == "delete":
+        return _delete_label(db, args, **kw)
+    raise ValueError("action is required and must be 'rename' or 'delete'.")
 
 
 HANDLERS = {
     "get_pending_edits": _get_pending_edits,
     "discard_pending_edits": _discard_pending_edits,
     "get_labels": _get_labels,
-    "rename_label": _rename_label,
-    "delete_label": _delete_label,
-    "mark_not_duplicate": _mark_not_duplicate,
+    "manage_label": _manage_label,
 }

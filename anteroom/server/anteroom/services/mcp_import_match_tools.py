@@ -34,39 +34,30 @@ TOOLS: list[dict[str, Any]] = [
         "List marketplace listings an import left for review because they look like an item already "
         "in Anteroom. Each has the listing (marketplace, title, price, link), the suggested existing "
         "item (conversation_id, title, price, photo count) and why it matched. Compare them, e.g. with "
-        "get_listing and get_listing_photos, then call confirm_import_match or reject_import_match.",
+        "get_listing and get_listing_photos, then call review_import_match.",
         {
             "marketplace": prop("string", "Only listings from this marketplace.", enum=import_reviews.MARKETPLACES),
             "limit": prop("integer", minimum=1, maximum=100, default=50),
         },
     ),
     tool_def(
-        "confirm_import_match",
-        "Confirm import look-alike",
-        "The listing and the suggested item are the same product: link the marketplace listing to that "
-        "existing Anteroom item, exactly like Link to this item in Anteroom. The item's edits and photos "
-        "are kept. Anteroom first reads the marketplace to check the listing is still the seller's and "
-        "still for sale; nothing is listed, changed or delisted on any marketplace.",
-        {"review_id": _REVIEW_ID},
-        required=["review_id"],
-        annotations=WRITE_ANNOTATIONS,
-    ),
-    tool_def(
-        "reject_import_match",
-        "Reject import look-alike",
-        "The listing and the suggested item are different products. Anteroom stops suggesting that item "
-        "for the listing, and the seller's next Import all brings the listing in as its own item (or they "
-        "import it from Import from <marketplace>). Only changes Anteroom.",
-        {"review_id": _REVIEW_ID},
-        required=["review_id"],
+        "review_import_match",
+        "Confirm or reject import look-alike",
+        "Decide whether an imported marketplace listing matches its suggested Anteroom item. "
+        "decision='confirm' links it to that item after checking the marketplace (read-only; keeps item edits/photos). "
+        "decision='reject' marks them as different products so the next Import all imports it separately.",
+        {
+            "review_id": _REVIEW_ID,
+            "decision": prop("string", "Whether to link ('confirm') or separate ('reject') the match.", enum=["confirm", "reject"]),
+        },
+        required=["review_id", "decision"],
         annotations=WRITE_ANNOTATIONS,
     ),
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {
     "get_import_matches": ("listings", "read"),
-    "confirm_import_match": ("listings", "write"),
-    "reject_import_match": ("listings", "write"),
+    "review_import_match": ("listings", "write"),
 }
 
 
@@ -107,10 +98,18 @@ def _reject_import_match(db: Session, args: dict[str, Any], **_kw: Any) -> dict[
         raise ValueError(str(exc)) from exc
 
 
+def _review_import_match(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    decision = args.get("decision")
+    if decision == "confirm":
+        return _confirm_import_match(db, args, **kw)
+    if decision == "reject":
+        return _reject_import_match(db, args, **kw)
+    raise ValueError("decision is required and must be 'confirm' or 'reject'.")
+
+
 HANDLERS = {
     "get_import_matches": _get_import_matches,
-    "confirm_import_match": _confirm_import_match,
-    "reject_import_match": _reject_import_match,
+    "review_import_match": _review_import_match,
 }
 
 

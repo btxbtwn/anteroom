@@ -70,42 +70,31 @@ TOOLS: list[dict[str, Any]] = [
         annotations=READ_ANNOTATIONS,
     ),
     tool_def(
-        "read_size_tag",
-        "Read the size tag",
-        "Read the clothing size from tag photos on a listing. Two independent reads must agree; "
-        "otherwise nothing is saved. With save=true (default), fills blank Item Details Size "
-        "without overwriting an existing value and reports disagreements. Run before generating; "
-        "can take up to two minutes. Never touches marketplaces.",
-        {"conversation_id": _CONVERSATION_SCHEMA, "save": _SAVE_SCHEMA},
-        required=["conversation_id"],
-        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
-    ),
-    tool_def(
-        "read_measurements",
-        "Read measurements",
-        "Read garment measurements in inches from yardstick photos (top: pitToPit/length/sleeve; "
-        "pants: waist/rise/inseam/legOpening; skirt: waist/hip/length). Only agreed reads are "
-        "accepted; save=true fills blank Item Details fields only and lists unreadable ones. "
-        "Run before generating; up to two minutes. Never touches marketplaces.",
+        "read_listing_details",
+        "Read size tag or measurements from photos",
+        "Read clothing size tags (kind='size_tag') or garment yardstick measurements in inches "
+        "(kind='measurements') from a listing's photos. Two independent reads must agree; save=true "
+        "(default) fills blank Item Details fields only. Run before generating; up to 2 minutes. "
+        "Never touches marketplaces.",
         {
             "conversation_id": _CONVERSATION_SCHEMA,
+            "kind": prop("string", "Which photo reading to run.", enum=["size_tag", "measurements"]),
             "garment": prop(
                 "string",
-                "Which measurements to read. Default: the garment Item Details shows for this listing.",
+                "For kind='measurements': which garment measurements to read. Default: what Item Details shows.",
                 enum=_GARMENTS,
             ),
             "save": _SAVE_SCHEMA,
         },
-        required=["conversation_id"],
+        required=["conversation_id", "kind"],
         annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
     ),
 ]
 
-# Saving changes the listing's Item Details, so both need Listings write access.
+# Saving changes the listing's Item Details, so reading needs Listings write access.
 PERMISSIONS: dict[str, tuple[str, str]] = {
     "review_draft_photos": ("listings", "read"),
-    "read_size_tag": ("listings", "write"),
-    "read_measurements": ("listings", "write"),
+    "read_listing_details": ("listings", "write"),
 }
 
 
@@ -193,10 +182,18 @@ def _review_draft(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, An
     return {"_after": [{_PLACEHOLDER: draft_photo_review.prepare(db, _conversation_id(args))}]}
 
 
+def _read_listing_details(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    kind = args.get("kind")
+    if kind == "size_tag":
+        return _read_size_tag(db, args, **kw)
+    if kind == "measurements":
+        return _read_measurements(db, args, **kw)
+    raise ReadingToolError("kind is required and must be 'size_tag' or 'measurements'.")
+
+
 HANDLERS = {
     "review_draft_photos": _review_draft,
-    "read_size_tag": _read_size_tag,
-    "read_measurements": _read_measurements,
+    "read_listing_details": _read_listing_details,
 }
 
 
