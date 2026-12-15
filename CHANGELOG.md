@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1525 — 2026-12-15
+
+- Updated frontend build dependencies to Vite 8.4.3 and patched the `ws` security advisory (`GHSA-37g9-w4hg-h9qr`).
+
 ## 0.1.1524 — 2026-12-15
 
 - Support optional environment-driven Google Analytics 4, Microsoft Clarity, and search-engine verification meta tags on the signed-out `myanteroom.com` landing page without loading analytics inside signed-in seller workspaces.
