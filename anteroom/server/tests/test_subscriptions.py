@@ -176,6 +176,7 @@ def test_ai_listing_generation_charges_and_enforces_free_tier_when_enabled(db, m
             db.commit()
             task = background_tasks.enqueue(db, conv.id, "generate", {"text": ""})
             assert task.kind == "generate"
+            assert subscriptions.charge_ai_listing(db, conv.id, reference_id=task.id) == 0
 
         assert subscriptions.seller_subscription_summary(db, SELLER_A)["credits"]["used"] == 25
 
@@ -1177,3 +1178,97 @@ def test_comps_refresh_and_feature_entitlements(db, monkeypatch):
         subscriptions.require_feature(db, "growth_automations")
         subscriptions.require_feature(db, "plaid_expenses")
         subscriptions.require_feature(db, "mcp_access")
+
+
+def test_preparation_credit_replay_across_months_and_allowances(db, monkeypatch):
+    from datetime import UTC, datetime
+
+    from anteroom.database import SessionLocal
+
+    nov = datetime(2026, 11, 30, tzinfo=UTC)
+    dec = datetime(2026, 12, 1, tzinfo=UTC)
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        assert subscriptions.charge_ai_listing(db, "draft", reference_id="prep", now=nov) == 5
+        assert subscriptions.reserve_comps_refresh(db, "draft", reference_id="prep", now=nov) is not None
+        db.rollback()
+        assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 0
+        assert subscriptions.charge_ai_listing(db, "draft", reference_id="prep", now=nov) == 5
+        charge = subscriptions.charge_comps_refresh(db, "draft", reference_id="prep", now=nov)
+        assert charge is not None
+        for _ in range(4):
+            subscriptions.charge_ai_listing(db, "draft", now=nov)
+        db.commit()
+        monkeypatch.setattr(subscriptions, "PLAN_LIMITS_ENFORCED", True)
+        assert subscriptions.charge_ai_listing(db, "draft", reference_id="prep", now=dec) == 0
+        assert subscriptions.charge_comps_refresh(db, "draft", reference_id="prep", now=dec) == charge
+        with pytest.raises(ValueError, match="conversation"):
+            subscriptions.charge_ai_listing(db, "other", reference_id="prep", now=dec)
+        subscriptions.refund_comps_refresh(db, "draft", charge, now=dec)
+        subscriptions.refund_comps_refresh(db, "draft", charge, now=dec)
+        assert subscriptions.credits_used(db, SELLER_A, "2026-11") == 25
+        assert subscriptions.credits_used(db, SELLER_A, "2026-12") == 0
+        plan, _ = subscriptions.resolve_plan(db, SELLER_A)
+        assert subscriptions.credits_used_for_plan(db, SELLER_A, plan, "2026-12") == 25
+        assert subscriptions.charge_comps_refresh(db, "draft", reference_id="prep", now=dec) == charge
+
+    with service_context.use(_ctx(SELLER_B, SessionLocal)):
+        with pytest.raises(ValueError, match="seller"):
+            subscriptions.refund_comps_refresh(db, "draft", charge, now=dec)
+        assert subscriptions.charge_ai_listing(db, "other", reference_id="prep", now=dec) == 5
+        db.commit()
+
+
+def test_manual_comps_searches_are_independent(db):
+    from anteroom.database import SessionLocal
+
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        first = subscriptions.charge_comps_refresh(db, "draft")
+        second = subscriptions.charge_comps_refresh(db, "draft")
+        assert first is not None and second is not None and first != second
+        subscriptions.refund_comps_refresh(db, "draft", first)
+        subscriptions.refund_comps_refresh(db, "draft", first)
+        assert subscriptions.credits_used(db, SELLER_A, first.period) == 2
+
+
+def test_concurrent_comps_charge_and_refund(db):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from anteroom.database import SessionLocal
+
+    def reserve(_):
+        with service_context.use(_ctx(SELLER_A, SessionLocal)), SessionLocal() as session:
+            return subscriptions.charge_comps_refresh(session, "draft", reference_id="prep")
+
+    def refund(charge):
+        with service_context.use(_ctx(SELLER_A, SessionLocal)), SessionLocal() as session:
+            subscriptions.refund_comps_refresh(session, "draft", charge)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        charges = list(pool.map(reserve, range(4)))
+        assert charges[0] is not None and len(set(charges)) == 1
+        list(pool.map(refund, charges))
+    assert sorted(db.scalars(select(PlanUsageEvent.credits))) == [-2, 2]
+
+
+def test_preparation_index_upgrades_existing_ledger(engine_at_revision):
+    from anteroom.services import schema_migrations
+
+    engine = engine_at_revision("a2f6c9d4e812")
+    ledger = PlanUsageEvent.__table__
+    with engine.begin() as connection:
+        for kind in ("ai_listing", "comps_refresh", "comps_refund", "measurement_read", "photo_studio"):
+            connection.execute(ledger.insert().values(
+                user_id=SELLER_A, period="2026-11", kind=kind, reference_id="shared",
+            ))
+    schema_migrations.ensure_schema(engine)
+    for kind in ("ai_listing", "comps_refresh", "comps_refund"):
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
+            connection.execute(ledger.insert().values(
+                user_id=SELLER_A, period="2026-12", kind=kind, reference_id="shared",
+            ))
+    with engine.begin() as connection:
+        for kind in ("measurement_read", "photo_studio"):
+            connection.execute(ledger.insert().values(
+                user_id=SELLER_A, period="2026-11", kind=kind, reference_id="shared",
+            ))
+        assert connection.scalar(select(sa.func.count()).select_from(ledger)) == 7

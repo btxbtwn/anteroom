@@ -725,6 +725,7 @@ async def reconcile_removals(*, force_chrome_waiting: bool = False) -> None:
 async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expected: dict[str, str] | None = None,
                  sale_id: str | None = None, relist_rule_id: str | None = None,
                  requested_by: str | None = None, expected_revision_id: str | None = None,
+                 candidate_id: str | None = None,
                  expected_photo_versions: tuple[tuple[str, str, str], ...] | None = None) -> dict:
     """Delete the named listings. Runs as a job holding the automation slot, so no Send starts into Chrome meanwhile.
 
@@ -777,20 +778,27 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
             base = {"listing_id": entry["listing_id"], "url": entry["url"], "at": _now(),
                     "attempts": _attempt(entry), "check_job": job_id, "cloud": name in cloud_names}
             replacement = None
+            if candidate_id:
+                base["candidate_id"] = candidate_id
             if name == "mercari" and relist_rule_id is not None:
                 from anteroom.services.native_marketplaces import NativeMarketplaceError, prepare_mercari_relist
 
                 if not expected_revision_id:
                     raise DelistError(409, "Mercari Auto-Relist requires a saved replacement revision.")
                 try:
-                    replacement = await prepare_mercari_relist(conv_id, expected_revision_id, job_id)
+                    if candidate_id:
+                        replacement = await prepare_mercari_relist(
+                            conv_id, expected_revision_id, job_id, candidate_id, relist_rule_id,
+                        )
+                    else:
+                        replacement = await prepare_mercari_relist(conv_id, expected_revision_id, job_id)
                 except NativeMarketplaceError as exc:
                     raise DelistError(exc.status_code, str(exc), reason=exc.reason) from exc
             try:
                 if sale_id is None:
                     ebay_record = await in_worker_session(
                         _start_delete, conv_id, name, base, job_id, relist_rule_id, expected_revision_id,
-                        expected_photo_versions,
+                        expected_photo_versions, candidate_id,
                     )
                 else:
                     ebay_record = await in_worker_session(_start_followup_delete, conv_id, name, base, job_id, sale_id)
@@ -1033,10 +1041,19 @@ def _start_followup_delete(db: Session, conv_id: str, name: str, base: dict, job
 
 def _start_delete(db: Session, conv_id: str, name: str, base: dict, job_id: str,
                   relist_rule_id: str | None = None, expected_revision_id: str | None = None,
-                  expected_photo_versions: tuple[tuple[str, str, str], ...] | None = None) -> dict | None:
+                  expected_photo_versions: tuple[tuple[str, str, str], ...] | None = None,
+                  candidate_id: str | None = None) -> dict | None:
     if relist_rule_id is not None:
         with start_gate(db):
             _require_relist_rule(db, relist_rule_id, name)
+            if candidate_id:
+                from anteroom.services.native_marketplaces import ListRequest, NativeMarketplaceError, replacement_preflight
+
+                try:
+                    replacement_preflight(db, conv_id, name, ListRequest(revision_id=expected_revision_id or ""),
+                                          candidate_id, relist_rule_id, publishing=False)
+                except NativeMarketplaceError as exc:
+                    raise DelistError(409, str(exc), reason="listing_changed") from exc
             if expected_revision_id is not None:
                 listing = ListingRepo(db).get_current(conv_id)
                 if not listing or listing.current_revision_id != expected_revision_id:

@@ -103,6 +103,22 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
     expect(html).toContain("Scheduled publish history (1)");
   });
 
+  it("shows refresh progress, review reasons and one extra action only at the cycle limit", () => {
+    useQuery.mockImplementation(({ queryKey }) => ({
+      data: queryKey[0] === "auto-relist-refreshes" ? [
+        { id: "1", title: "Leather boots", marketplace: "ebay", status: "review_needed", reason: "cycle_cap_reached", cycles: 2 },
+        { id: "2", title: "Cotton shirt", marketplace: "depop", status: "review_needed", cycles: 0, reason: "locked_copy" },
+      ] : [],
+    }));
+    const html = renderToStaticMarkup(<AutoRelistSection />);
+    expect(html).toContain("Leather boots");
+    expect(html).toContain("2 cycles");
+    expect(html).toContain("General text is locked");
+    expect(html.match(/Run one more refresh/g)).toHaveLength(1);
+    expect(html.match(/Keep relisting at floor/g)).toHaveLength(1);
+    expect(html).not.toContain("cycle_cap_reached");
+  });
+
   it("renders AutoRelistSection with per-marketplace controls OFF by default and eBay renewal timing", () => {
     useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => {
       if (queryKey[0] === "auto-relist-rules") {

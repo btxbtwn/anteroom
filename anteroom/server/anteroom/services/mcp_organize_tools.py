@@ -31,8 +31,8 @@ TOOLS: list[dict[str, Any]] = [
         "List items with Anteroom edits not yet sent to their live marketplaces: which live "
         "marketplaces are behind, and for each changed field the value live now and the new "
         "saved value (changes is null when Anteroom does not know which version a marketplace "
-        "has). These edits stay in Anteroom until sent (via send_unsent_edits when allowed, "
-        "or in Anteroom).",
+        "has). Each marketplace's classification is manual_pending for edits needing review "
+        "or refresh_pending when Auto-Relist is handling all changes.",
         {
             "conversation_id": {**_ID, "description": "Only this item."},
             "limit": prop("integer", minimum=1, maximum=MAX_PENDING_ITEMS, default=25),
@@ -42,11 +42,10 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "discard_pending_edits",
         "Discard unsent edits",
-        "Put an item back to the version last sent to its live marketplaces, dropping unsent "
-        "Anteroom edits that were never sent. Never contacts a marketplace. Pass the item's current "
-        "revision_id (from get_listing or get_pending_edits). A scheduled draft is unscheduled "
-        "like after any edit. When marketplaces were sent different versions, the newest is "
-        "used unless marketplace names the one to match.",
+        "Pass marketplace to restore only its fields, category, photos and overrides while keeping General intact. "
+        "Omit it to restore each live marketplace from its sent version and shared General fields only when all live "
+        "versions agree. Returns remaining diffs. Pass expected_revision_id from get_listing or get_pending_edits. "
+        "Unschedules scheduled drafts. Never contacts marketplaces.",
         {
             "conversation_id": _ID,
             "expected_revision_id": {**_ID, "description": "The item's current revision ID."},
@@ -125,17 +124,23 @@ def _discard_pending_edits(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         raise ValueError(f"marketplace must be one of: {', '.join(sorted(MARKETS))}.")
     result = pending_edits.discard_pending_edits(db, conv_id, expected_revision_id=expected, marketplace=marketplace)
     result["listing"] = stored_listing_fields(result["listing"])
-    still = pending_edits.pending_edits(db, conv_id)
+    remaining = {
+        row["marketplace"]: [change["field"] for change in row["changes"]] if row["changes"] is not None else None
+        for item in pending_edits.pending_edits(db, conv_id) for row in item["marketplaces"]
+    }
+    note = "Restored saved fields." if result["discarded"] else "No fields changed."
+    if marketplace:
+        note += " General fields were kept."
+    if remaining:
+        note += " See remaining_changes for differences or unknown sent versions."
     return {
         "ok": True,
         "conversation_id": conv_id,
         **result,
-        "marketplaces_still_behind": [row["marketplace"] for item in still for row in item["marketplaces"]],
+        "marketplaces_still_behind": list(remaining),
+        "remaining_changes": remaining,
         "pushed_to_marketplaces": False,
-        "note": (
-            "The saved Anteroom item now matches what its marketplaces show. No marketplace was contacted."
-            if result["discarded"] else "Nothing to discard: the item already matches what was sent."
-        ),
+        "note": note + " No marketplace was contacted.",
     }
 
 

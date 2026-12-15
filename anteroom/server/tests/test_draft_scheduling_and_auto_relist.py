@@ -2078,6 +2078,131 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(self.db.get(MarketplaceRelistLog, attempt.id).status, "failed")
         self._assert_prices_put_back(conv, before)
 
+    def test_refresh_reconnect_uses_same_candidate_and_late_confirmation_preserves_edits(self):
+        from anteroom.models.job import Job
+        from anteroom.services import native_marketplaces as native
+
+        conv, rev, _ = self._stale_poshmark_draft(general=30, listed_price=30, drop=None)
+        conv_id, source = conv.id, rev.id
+        moment = _now()
+        candidate = auto_relist.RelistCandidate(
+            conv_id, "poshmark", "5f00000000000000000000a1", source, "refresh-2",
+            "Updated coat", "A freshly described coat", 42,
+        )
+        self.enterContext(patch("anteroom.services.extension_connection.marketplace_actions_refusal", return_value=None))
+        self.enterContext(patch("anteroom.services.direct_preflight.gaps", return_value=[]))
+
+        async def delete(item, market):
+            with self.Session() as db:
+                row = db.query(MarketplaceListing).filter_by(conversation_id=item).one()
+                attempt = db.query(MarketplaceRelistLog).filter_by(conversation_id=item).one()
+                row.state, row.listing_id = "deleted", None
+                marketplace_delist._record_delete(db, item, market, {
+                    "state": "deleted", "listing_id": candidate.old_listing_id, "at": moment.isoformat(),
+                    "candidate_id": attempt.id,
+                })
+            return {"ok": True}
+
+        disconnect = AsyncMock(return_value={"ok": False, "error": "Connect Chrome first."})
+        first = asyncio.run(auto_relist.run_auto_relist(
+            now=moment, candidate=candidate, delister=delete, lister=disconnect,
+        ))
+        self.assertEqual(first[0]["status"], "down_needs_relist")
+        self.db.expire_all()
+        attempt = self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv_id).one()
+        [resume] = auto_relist._load_chrome_interrupted_relist_resumes(self.db, moment + timedelta(minutes=2))
+        self.assertTrue(resume["candidate"])
+        self.assertEqual(resume["attempt_id"], attempt.id)
+        request = native.ListRequest(revision_id=source, confirm=True)
+        with self.assertRaises(native.NativeMarketplaceError):
+            native.replacement_preflight(self.db, conv_id, "poshmark", request, "wrong", resume["rule_id"], publishing=True)
+        snapshot, _ = native.replacement_preflight(
+            self.db, conv_id, "poshmark", request, attempt.id, resume["rule_id"], publishing=True,
+        )
+        self.assertIn("Updated coat", snapshot["title"])
+        job = Job(id=new_id(), conversation_id=conv_id, approved_revision_id=source,
+                  listing_snapshot=snapshot, status="failed")
+        self.db.add(job)
+        attempt.native_job_id = job.id
+        row = self.db.query(MarketplaceListing).filter_by(conversation_id=conv_id).one()
+        row.state, row.job_id = "unknown", job.id
+        self.db.commit()
+        pending = auto_relist._reconcile_pending_relists(self.db, moment, "poshmark")
+        self.assertIn((conv_id, "poshmark"), pending)
+        self.assertFalse(auto_relist._load_chrome_interrupted_relist_resumes(self.db, moment))
+        edit = listing_persistence.save_revision(
+            self.db, conv_id, {**rev.listing_json, "title": "Seller edit"}, "manual", expected_revision_id=source,
+        )
+        job.status = "completed"
+        row.state, row.listing_id = "published", "5f00000000000000000000b2"
+        self.db.commit()
+        for _ in range(2):
+            self.assertFalse(auto_relist._reconcile_pending_relists(self.db, moment, "poshmark"))
+        self.db.expire_all()
+        self.assertEqual(attempt.status, "completed")
+        saved = self.db.get(ListingRevision, row.revision_id)
+        listing = self.db.get(Listing, conv_id)
+        assert saved and listing
+        self.assertEqual(saved.listing_json["title"], candidate.title)
+        self.assertEqual(listing.current_revision_id, edit.id)
+        self.assertEqual(self.db.query(ListingRevision).filter_by(conversation_id=conv_id).count(), 3)
+
+    def test_refresh_candidate_preserves_locks_and_rule_floor_before_delete(self):
+        conv, rev, _ = self._stale_poshmark_draft(general=30, listed_price=30, drop=5)
+        rule = self.db.query(MarketplaceRelistRule).filter_by(marketplace="poshmark").one()
+        rule.price_floor = 25
+        self.db.commit()
+        for price, locks in [(10, []), (42, ["title"]), (42, ["price"])]:
+            rev.listing_json = {**rev.listing_json, "seller_fields": locks}
+            self.db.commit()
+            candidate = auto_relist.RelistCandidate(
+                conv.id, "poshmark", "5f00000000000000000000a1", rev.id, "r", "New copy", "Description", price,
+            )
+            delete = AsyncMock(return_value={"ok": False})
+            with patch("anteroom.services.direct_preflight.gaps", return_value=[]), patch(
+                "anteroom.services.extension_connection.marketplace_actions_refusal", return_value=None,
+            ):
+                results = asyncio.run(auto_relist.run_auto_relist(
+                    now=_now(), candidate=candidate, delister=delete, respect_backoff=False,
+                ))
+            delete.assert_not_awaited()
+            self.assertEqual(results[0]["status"], "failed")
+
+    def test_refresh_candidate_is_only_materialized_after_confirmation(self):
+        conv, rev, _ = self._stale_poshmark_draft(general=30, listed_price=30, drop=None)
+        source = rev.id
+        candidate = auto_relist.RelistCandidate(
+            conv.id, "poshmark", "5f00000000000000000000a1", source, "refresh-1",
+            "Updated coat", "A freshly described coat", 42,
+        )
+
+        async def check_source(*args):
+            self.db.expire_all()
+            listing = self.db.get(Listing, conv.id)
+            assert listing is not None
+            self.assertEqual(listing.current_revision_id, source)
+            attempt = self.db.query(MarketplaceRelistLog).filter_by(conversation_id=conv.id).one()
+            assert attempt.candidate
+            self.assertEqual(attempt.candidate["listing"]["title"], "Updated coat")
+            return {"ok": True, "listing_id": "5f00000000000000000000b2"}
+
+        with patch("anteroom.services.direct_preflight.gaps", return_value=[]), patch(
+            "anteroom.services.extension_connection.marketplace_actions_refusal", return_value=None,
+        ):
+            outcomes = asyncio.run(auto_relist.run_auto_relist(
+                now=_now(), candidate=candidate, delister=check_source, lister=check_source,
+            ))
+        self.assertEqual(outcomes[0]["status"], "completed", outcomes)
+        self.db.expire_all()
+        listing = self.db.get(Listing, conv.id)
+        assert listing is not None
+        saved = self.db.get(ListingRevision, listing.current_revision_id)
+        assert saved is not None
+        self.assertEqual(saved.listing_json["title"], "Updated coat")
+        self.assertEqual(saved.listing_json["price"], 42)
+        self.assertEqual(saved.parent_revision_id, source)
+        self.assertEqual(self.db.query(MarketplaceListing).filter_by(conversation_id=conv.id).one().revision_id, saved.id)
+
     def test_a_reserved_relist_records_the_price_revision_it_saved(self):
         conv, rev, _before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
         delister = AsyncMock(side_effect=RuntimeError("Chrome went away"))
@@ -2309,6 +2434,66 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         manager = SimpleNamespace(connected=True, capabilities={"marketplace.actions"})
         self.enterContext(patch("anteroom.services.extension_connection.extension_manager", manager))
         self.enterContext(patch("anteroom.services.browser_bridge.request", side_effect=respond))
+
+    def test_mercari_refresh_uses_verified_candidate_through_bridge(self):
+        conv_id, source = self._mercari_due("Coat", "m123456781")
+        from anteroom.models.automation import MarketplaceRefresh
+        from anteroom.models.background_task import BackgroundTask
+        from anteroom.services import listing_refresh, refresh_research
+
+        auto_relist.save_rule(self.db, "mercari", {
+            "enabled": True, "refresh_enabled": True, "price_adjust_mode": "amount",
+            "price_adjust_value": 2, "price_floor": 58,
+        }, confirm=True)
+        self.db.query(MarketplaceListing).filter_by(conversation_id=conv_id).one().revision_id = source
+        self.db.add(MarketplaceRelistLog(
+            conversation_id=conv_id, marketplace="mercari", status="completed", new_listing_id="m123456781",
+            new_price=58, created_at=_now() - timedelta(days=45), price_revision_id=source,
+        ))
+        self.db.add(MarketplaceListing(
+            conversation_id=conv_id, marketplace="poshmark", state="published", revision_id=source,
+            listing_id="5f00000000000000000000a1", listed_price=58, listed_at=_now(),
+        ))
+        self.db.commit()
+        listing_refresh.discover(self.db, self.db.query(MarketplaceRelistRule).all(), _now())
+        self.db.commit()
+        task = self.db.query(BackgroundTask).filter_by(kind="floor_refresh").one()
+        copy = {"title": "Patagonia L Updated coat", "description": "Coat", "tags": ["coat"]}
+        with patch.object(refresh_research, "sold_prices", return_value=(75, 80)), patch.object(
+            refresh_research, "rewrite", return_value=copy,
+        ):
+            asyncio.run(listing_refresh.run_desktop(task.id))
+        actions = []
+        draft = "https://www.mercari.com/sell/draft/ready123/"
+
+        async def respond(job, message, payload, **kwargs):
+            actions.append(payload["action"])
+            self.db.expire_all()
+            listing = self.db.get(Listing, conv_id)
+            assert listing
+            self.assertEqual(listing.current_revision_id, source)
+            if payload["action"] == "prepare_relist":
+                self.assertIn("Updated coat", payload["listing"]["title"])
+                return {"ok": True, "state": "draft", "draft_url": draft, "photo_ids": ["p1"]}
+            self.assertEqual(payload["draft_url"], draft)
+            self.assertEqual(payload["expected_photo_ids"], ["p1"])
+            if payload["action"] == "delete_for_relist":
+                return {"ok": True, "state": "deleted"}
+            return {"ok": True, "state": "published", "draft_url": draft,
+                    "listing_url": "https://www.mercari.com/us/item/m123456789/"}
+
+        self._connect_mercari_bridge(respond)
+        with patch("anteroom.services.direct_preflight.gaps", return_value=[]):
+            results = asyncio.run(auto_relist.run_auto_relist(now=_now(), scheduled=True))
+        self.assertEqual(results[0]["status"], "completed", results)
+        self.assertEqual(actions, ["prepare_relist", "delete_for_relist", "publish_relist"])
+        self.db.expire_all()
+        rows = {r.marketplace: r for r in self.db.query(MarketplaceListing).filter_by(conversation_id=conv_id)}
+        self.assertEqual(rows["poshmark"].revision_id, source)
+        self.assertEqual(rows["poshmark"].listed_price, 58)
+        self.assertNotEqual(rows["mercari"].revision_id, source)
+        self.assertEqual(rows["mercari"].listed_price, 80)
+        self.assertEqual(self.db.query(MarketplaceRefresh).one().cycles, 1)
 
     def test_mercari_relist_keeps_refused_item_up_and_publishes_next_ready_draft(self):
         first, _ = self._mercari_due("Coat", "m123456781", age_days=50)

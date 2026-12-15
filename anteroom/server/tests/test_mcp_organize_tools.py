@@ -115,6 +115,66 @@ def test_tools_need_the_right_permission():
     assert _tool_names(client, nothing).isdisjoint({"get_pending_edits", "get_labels", "manage_attention_items"})
 
 
+def test_refresh_must_explain_every_live_field_and_its_previous_value():
+    from anteroom.services.pending_edits import classify_marketplace_changes, marketplace_changes
+
+    refreshed = {**SENT, "title": "Updated title"}
+    delta = marketplace_changes(SENT, refreshed, "ebay")
+    assert classify_marketplace_changes([], delta) == "synced"
+    assert classify_marketplace_changes(None, delta) == "manual_pending"
+    assert classify_marketplace_changes(delta, delta) == "refresh_pending"
+    for live in ({**SENT, "price": 70}, {**SENT, "title": "Earlier title"}):
+        changes = marketplace_changes(live, refreshed, "ebay")
+        assert classify_marketplace_changes(changes, delta) == "manual_pending"
+
+
+def test_refresh_pending_is_inspectable_and_rechecks_authorization_on_cached_reads():
+    from anteroom.models.automation import ListingRefresh, MarketplaceRefresh, MarketplaceRelistRule
+    from anteroom.services.pending_edits import pending_edit_ids, pending_edits
+
+    with SessionLocal() as db:
+        _seed_item(db, "refresh", current=EDITED, live_on=("ebay",))
+        current = db.query(ListingRevision).filter_by(id="refresh-new").one()
+        current.source = "auto_relist_refresh"
+        rule = MarketplaceRelistRule(marketplace="ebay", enabled=True, refresh_enabled=True)
+        refresh = ListingRefresh(conversation_id="refresh", source_revision_id="refresh-sent",
+                                 input_fingerprint="test", status="published", published_revision_id=current.id)
+        db.add_all([rule, refresh])
+        db.flush()
+        market = MarketplaceRefresh(conversation_id="refresh", marketplace="ebay", listing_id="refresh-ebay",
+                                    refresh_id=refresh.id, source_revision_id=current.id, status="queued")
+        db.add(market)
+        convs = db.query(Conversation).filter_by(id="refresh").all()
+
+        def check(expected):
+            db.flush()
+            ids = pending_edit_ids(db, convs, {"refresh": current.id})
+            assert ids == ({"refresh"} if expected == "manual_pending" else set())
+            [item] = pending_edits(db, "refresh")
+            [row] = item["marketplaces"]
+            assert row["classification"] == expected
+
+        for status in ("queued", "preparing", "staged", "executing"):
+            market.status = status
+            check("refresh_pending")
+        live = db.query(MarketplaceListing).filter_by(conversation_id="refresh").one()
+        for obj, field, invalid in (
+            (live, "listing_id", None), (live, "revision_id", None),
+            (rule, "enabled", False), (rule, "refresh_enabled", False),
+            (market, "status", "failed"), (market, "listing_id", "replaced"),
+            (market, "source_revision_id", "refresh-sent"), (refresh, "published_revision_id", None),
+            (current, "source", "user_form"), (current, "parent_revision_id", None),
+        ):
+            original = getattr(obj, field)
+            setattr(obj, field, invalid)
+            check("manual_pending")
+            setattr(obj, field, original)
+        db.add(ListingRevision(id="before-refresh", conversation_id="refresh", source="user_form",
+                               listing_json={**SENT, "price": 75}))
+        current.parent_revision_id = "before-refresh"
+        check("manual_pending")
+
+
 def test_pending_edits_name_the_marketplaces_behind_and_each_changed_field():
     client = TestClient(app)
     with SessionLocal() as db:
@@ -132,6 +192,7 @@ def test_pending_edits_name_the_marketplaces_behind_and_each_changed_field():
     assert item["revision_id"] == "edited-new"
     behind = {row["marketplace"]: row for row in item["marketplaces"]}
     assert set(behind) == {"ebay", "poshmark"}
+    assert behind["ebay"]["classification"] == "manual_pending"
     ebay = {change["field"]: change for change in behind["ebay"]["changes"]}
     assert ebay["title"] == {"field": "title", "live": "Vintage Brass Teapot", "new": "Antique Brass Teapot"}
     assert ebay["price"]["live"] == 65.0 and ebay["price"]["new"] == 59.0
@@ -248,6 +309,76 @@ def test_discard_puts_the_item_back_to_what_is_live_without_touching_marketplace
     again, is_error = _call_tool(client, "discard_pending_edits",
                                  {"conversation_id": "edited", "expected_revision_id": done["revision_id"]})
     assert not is_error and again["discarded"] is False
+
+
+def test_scoped_discard_keeps_general_and_other_market_edits():
+    current = {
+        **EDITED, "ebay_specifics": {"price": 77, "title": "Local"},
+        "poshmark_specifics": {"poshmarkPrice": 80},
+        "direct_category_ids": {"ebay": "2", "ebay_suggested": True, "poshmark": "3"},
+        "marketplace_photos": {"ebay": ["back"], "poshmark": ["front"]},
+        "seller_fields": ["title", "ebay_specifics.price", "poshmark_specifics.poshmarkPrice"],
+        "_price_followers": {"ebay_specifics.price": 77, "mercari_specifics.price": 55},
+    }
+    with SessionLocal() as db:
+        _seed_item(db, "scope", current=current)
+        db.get(ListingRevision, "scope-sent").listing_json = {
+            **SENT, "direct_category_ids": {"ebay": "1", "ebay_path": "Home"},
+            "marketplace_photos": {"ebay": ["front"]}, "seller_fields": ["ebay_specifics.Material"],
+        }
+        db.commit()
+    client = TestClient(app)
+    args = {"conversation_id": "scope", "expected_revision_id": "scope-new", "marketplace": "ebay"}
+    done, error = _call_tool(client, "discard_pending_edits", args)
+    assert not error, done
+    assert done["listing"] == {
+        **{k: v for k, v in current.items() if not k.startswith("_")},
+        "ebay_specifics": SENT["ebay_specifics"],
+        "direct_category_ids": {"ebay": "1", "ebay_path": "Home", "poshmark": "3"},
+        "marketplace_photos": {"ebay": ["front"], "poshmark": ["front"]},
+        "seller_fields": ["ebay_specifics.Material", "poshmark_specifics.poshmarkPrice", "title"],
+    }
+    with SessionLocal() as db:
+        assert db.get(ListingRevision, done["revision_id"]).listing_json["_price_followers"] == {
+            "mercari_specifics.price": 55}
+    assert done["marketplaces_still_behind"] == ["ebay", "poshmark"]
+    assert done["remaining_changes"]["ebay"] == ["price", "title"]
+    again, error = _call_tool(client, "discard_pending_edits", {**args, "expected_revision_id": done["revision_id"]})
+    assert not error and not again["discarded"]
+    assert "General" in again["note"]
+
+
+def test_discard_uses_each_sent_version_and_only_agreed_general_fields():
+    current = {**EDITED, "mercari_specifics": {"price": 72}, "seller_fields": ["price", "title", "cost"]}
+    with SessionLocal() as db:
+        _seed_item(db, "split", current=current)
+        db.add(ListingRevision(id="other", conversation_id="split", source="test", listing_json={
+            **SENT, "title": "Other", "ebay_specifics": {}, "poshmark_specifics": {"poshmarkPrice": 75},
+        }))
+        db.flush()
+        db.query(MarketplaceListing).filter_by(marketplace="poshmark").one().revision_id = "other"
+        db.commit()
+    done, error = _call_tool(TestClient(app), "discard_pending_edits",
+                             {"conversation_id": "split", "expected_revision_id": "split-new"})
+    assert not error, done
+    assert done["listing"] == {
+        **current, "price": 65, "ebay_specifics": SENT["ebay_specifics"],
+        "poshmark_specifics": {"poshmarkPrice": 75}, "seller_fields": ["cost", "title"],
+    }
+    assert done["restored_from_revision_ids"] == {"ebay": "split-sent", "poshmark": "other"}
+    assert done["remaining_changes"] == {"ebay": ["title"], "poshmark": ["title"]}
+
+
+def test_unknown_sent_version_prevents_general_restore():
+    with SessionLocal() as db:
+        _seed_item(db, "unknown", current=EDITED)
+        db.query(MarketplaceListing).filter_by(marketplace="poshmark").one().revision_id = None
+        db.commit()
+    done, error = _call_tool(TestClient(app), "discard_pending_edits",
+                             {"conversation_id": "unknown", "expected_revision_id": "unknown-new"})
+    assert not error, done
+    assert done["listing"] == {**EDITED, "ebay_specifics": SENT["ebay_specifics"]}
+    assert done["remaining_changes"] == {"ebay": ["price", "title"], "poshmark": None}
 
 
 def test_discard_keeps_the_items_labels_and_cost():

@@ -502,7 +502,8 @@ def _plan(marketplace: str, kind: str, record: dict, revision_id: str) -> list[s
     return ["publish"] if current else ["save_draft", "publish"]
 
 
-def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -> tuple[dict, list]:
+def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest,
+               candidate_listing: dict | None = None) -> tuple[dict, list]:
     from anteroom.services.extension_connection import is_chrome_disconnected_refusal, marketplace_actions_refusal
     from anteroom.services import activity
     from anteroom.services.streaming import active_generation
@@ -518,7 +519,7 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
     revision = ListingRepo(db).get_revision(body.revision_id)
     if revision is None:
         raise NativeMarketplaceError(409, "The listing changed. Refresh it before continuing.")
-    snapshot = revision.listing_json
+    snapshot = revision.listing_json if candidate_listing is None else copy.deepcopy(candidate_listing)
     if not isinstance(snapshot, dict):
         raise NativeMarketplaceError(400, "The saved listing could not be read.")
     from anteroom.services.pricing_rules import SNAPSHOT_RULES, freeze_active_rules
@@ -562,6 +563,31 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
     else:
         all_photos = sorted(scheduled_media[0], key=lambda photo: photo.marketplace is not None)
         photos, _ = marketplace_media.photos_for(snapshot, all_photos, marketplace)
+    return snapshot, photos
+
+
+def preflight_snapshot(db: Session, conv_id: str, marketplace: str, body: ListRequest,
+                       listing: dict | None = None) -> tuple[dict, list]:
+    return _preflight(db, conv_id, marketplace, body, listing)
+
+
+def replacement_preflight(db: Session, conv_id: str, market: str, body: ListRequest,
+                          candidate_id: str | None, rule_id: str | None, *, publishing: bool) -> tuple[dict, list]:
+    if candidate_id is None:
+        return _preflight(db, conv_id, market, body)
+    from anteroom.services import relist_candidate
+
+    try:
+        row = relist_candidate.load(db, candidate_id, conv_id, market, body.revision_id, rule_id or "",
+                                    publishing=publishing)
+    except ListingProblem as exc:
+        raise NativeMarketplaceError(409, str(exc)) from exc
+    frozen = row.candidate
+    assert frozen is not None
+    snapshot, photos = _preflight(db, conv_id, market, body, frozen["listing"])
+    if (relist_candidate.digest(snapshot) != frozen["snapshot_hash"]
+            or relist_candidate.digest(photo_versions(photos)) != frozen["photos"]):
+        raise NativeMarketplaceError(409, "The prepared listing or its photos changed. Review the replacement.")
     return snapshot, photos
 
 
@@ -631,7 +657,7 @@ class PreparedEbayPhotos:
     consumed: bool = False
 
 
-def _photo_versions(photos: list) -> tuple[tuple[str, str, str], ...]:
+def photo_versions(photos: list) -> tuple[tuple[str, str, str], ...]:
     return tuple((str(photo.id), str(photo.stored_filename), str(photo.checksum or "")) for photo in photos)
 
 
@@ -645,7 +671,7 @@ def current_ebay_photo_versions(
     if revision is None or not isinstance(revision.listing_json, dict):
         return None
     photos, _ = _photos(db, conv_id, revision.listing_json, "ebay")
-    return _photo_versions(photos)
+    return photo_versions(photos)
 
 
 def release_prepared_photos(prepared: PreparedEbayPhotos | None) -> None:
@@ -672,7 +698,8 @@ async def _require_ebay() -> tuple[str, str]:
     return ("", "")
 
 
-async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> PreparedEbayPhotos:
+async def prepare_ebay_relist_photos(conv_id: str, revision_id: str, candidate_id: str | None = None,
+                                     rule_id: str | None = None) -> PreparedEbayPhotos:
     """Verify the eBay account and preserve approved photos before ending the live listing.
 
     Runs outside any open DB connection and is bounded by ``EBAY_PHOTO_PREPARE_TIMEOUT_S``.
@@ -680,7 +707,9 @@ async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> Prepared
     from types import SimpleNamespace
 
     def _load_photos(db: Session) -> list[SimpleNamespace]:
-        _snapshot, rows = _preflight(db, conv_id, "ebay", ListRequest(revision_id=revision_id, confirm=True))
+        _snapshot, rows = replacement_preflight(
+            db, conv_id, "ebay", ListRequest(revision_id=revision_id, confirm=True), candidate_id, rule_id, publishing=False,
+        )
         return [
             SimpleNamespace(
                 id=photo.id,
@@ -703,7 +732,7 @@ async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> Prepared
         conv_id=conv_id,
         revision_id=revision_id,
         seller=seller,
-        expected_versions=_photo_versions(photos),
+        expected_versions=photo_versions(photos),
         manifest=manifest,
     )
 
@@ -723,6 +752,7 @@ def _photos(db: Session, conv_id: str, snapshot: dict, marketplace: str) -> tupl
 async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
                  relist_rule_id: str | None = None, requested_by: str | None = None, *,
                  promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True,
+                 candidate_id: str | None = None,
                  prepared_photos: PreparedEbayPhotos | None = None,
                  automation: bool = False) -> dict:
     """Check, ask Chrome or eBay, then open the job. Each database step runs on a worker thread
@@ -740,7 +770,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         and not subscriptions.is_listed_item_exempt()
     )
     snapshot, photos, deleted_here = await in_worker_session(
-        _check_start, conv_id, marketplace, body, kind, enforced_plan_listing,
+        _check_start, conv_id, marketplace, body, kind, enforced_plan_listing, candidate_id, relist_rule_id,
     )
     verified_ebay_seller: tuple[str, str] | None = None
     if marketplace == "ebay":
@@ -761,7 +791,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         await _require_etsy()
     from anteroom.services.chrome_catalog import live_preview
 
-    preview = await live_preview(snapshot) if marketplace in {"poshmark", "depop"} else None
+    preview = await live_preview(snapshot) if not candidate_id and marketplace in {"poshmark", "depop"} else None
     options = await in_worker_session(_after_preview, marketplace, body, snapshot, preview)
     from anteroom.services import approved_photos
 
@@ -774,7 +804,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         if (
             prepared_photos.conv_id != conv_id
             or prepared_photos.revision_id != body.revision_id
-            or prepared_photos.expected_versions != _photo_versions(photos)
+            or prepared_photos.expected_versions != photo_versions(photos)
         ):
             await asyncio.to_thread(release_prepared_photos, prepared_photos)
             raise NativeMarketplaceError(409, "The listing or its photos changed during relist. Review them and try again.")
@@ -795,6 +825,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         record, job_id, steps = await in_worker_session(
             _open_job, conv_id, marketplace, body, kind, snapshot, photos, deleted_here,
             relist_rule_id, requested_by, enforced_plan_listing, automation or scheduled_confirmed is not None,
+            candidate_id,
         )
         try:
             _launch(run_job(
@@ -822,7 +853,8 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
 
 
 def _check_start(db: Session, conv_id: str, marketplace: str, body: ListRequest, kind: str,
-                 check_plan_listing: bool = False) -> tuple[dict, list, bool]:
+                 check_plan_listing: bool = False, candidate_id: str | None = None,
+                 rule_id: str | None = None) -> tuple[dict, list, bool]:
     name = NAMES[marketplace]
     if kind == "save_draft" and marketplace not in DRAFT_MARKETPLACES:
         raise NativeMarketplaceError(400, f"Saving a private {name} draft is not supported.")
@@ -849,7 +881,7 @@ def _check_start(db: Session, conv_id: str, marketplace: str, body: ListRequest,
             subscriptions.check_listed_item_allowance(db, conv_id)
         except subscriptions.PlanLimitError as exc:
             raise NativeMarketplaceError(402, str(exc.detail), reason=exc.reason) from None
-    snapshot, photos = _preflight(db, conv_id, marketplace, body)
+    snapshot, photos = replacement_preflight(db, conv_id, marketplace, body, candidate_id, rule_id, publishing=True)
     return snapshot, photos, deleted_here
 
 
@@ -878,7 +910,8 @@ def _after_preview(db: Session, marketplace: str, body: ListRequest, snapshot: d
 def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, kind: str, snapshot: dict,
               photos: list, deleted_here: bool, relist_rule_id: str | None = None,
               requested_by: str | None = None, record_plan_listing: bool = False,
-              automation: bool = False) -> tuple[dict, str, list[str]]:
+              automation: bool = False,
+              candidate_id: str | None = None) -> tuple[dict, str, list[str]]:
     from anteroom.services import approved_photos
     from anteroom.services.pricing_rules import SNAPSHOT_RULES
 
@@ -893,6 +926,14 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                 rule = db.get(MarketplaceRelistRule, relist_rule_id, with_for_update=True)
                 if not rule or rule.marketplace != marketplace or not rule.enabled:
                     raise NativeMarketplaceError(409, "The relist rule was turned off.", reason="relist_rule_disabled")
+            attempt = None
+            if candidate_id:
+                from anteroom.models.automation import MarketplaceRelistLog
+
+                replacement_preflight(db, conv_id, marketplace, body, candidate_id, relist_rule_id, publishing=True)
+                attempt = db.get(MarketplaceRelistLog, candidate_id)
+                if attempt is None:
+                    raise NativeMarketplaceError(409, "The replacement attempt is missing.")
             known: dict = {}
             if kind in {"list", "save_draft"}:
                 from anteroom.models.conversation import Conversation
@@ -967,11 +1008,13 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                     SNAPSHOT_RULES not in previous_snapshot
                     or price_for(previous_snapshot, marketplace) != price_for(snapshot, marketplace)
                 )
-                if previous_versions != current_versions or pricing_changed:
+                previous_candidate = (previous_snapshot.get("_mercari_replacement") or {}).get("candidate_id")
+                if previous_versions != current_versions or pricing_changed or previous_candidate != candidate_id:
                     steps = ["save_draft", "publish"]
                 if marketplace == "mercari" and relist_rule_id:
                     receipt = previous_snapshot.get("_mercari_replacement") or {}
                     if (not previous_job or previous_job.approved_revision_id != body.revision_id
+                            or receipt.get("candidate_id") != candidate_id
                             or not receipt.get("photo_ids") or receipt.get("draft_url") != record.get("draft_url")):
                         raise NativeMarketplaceError(409, "Mercari replacement photo verification is missing. Review the saved draft.")
                     snapshot["_mercari_replacement"] = receipt
@@ -993,7 +1036,11 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
 
                 executor = "cloud" if cloud_sessions.has_active_write_session(marketplace, db) else "chrome"
             job = repo.create(conv_id, body.revision_id, snapshot, status="dispatched",
-                              current_step=f"native_{marketplace}_{steps[0]}", requested_by=requested_by)
+                              current_step=f"native_{marketplace}_{steps[0]}", requested_by=requested_by,
+                              commit=attempt is None)
+            if attempt is not None:
+                attempt.native_job_id = job.id
+                db.commit()
             claim_api_job(db, job.id)
             record = _store(db, conv_id, marketplace, {
                 **extra, **_CLEARED_ERROR, "state": STEP_STATE[steps[0]], "action": steps[0], "job_id": job.id,
@@ -1187,6 +1234,7 @@ async def shared_preflight(conv_id: str, revision_id: str | None = None) -> dict
 
 async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
                    relist_rule_id: str | None = None, requested_by: str | None = None,
+                   candidate_id: str | None = None,
                    promotion_mode: Literal["confirm", "leave"] = "confirm",
                    count_for_plan: bool = True,
                    prepared_photos: PreparedEbayPhotos | None = None,
@@ -1199,7 +1247,7 @@ async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
     return await _start(
         conv_id, marketplace, body, "list", relist_rule_id, requested_by,
         promotion_mode=mode, count_for_plan=count_for_plan, prepared_photos=prepared_photos,
-        automation=automation,
+        automation=automation, candidate_id=candidate_id,
     )
 
 
@@ -1216,12 +1264,16 @@ async def save_draft(conv_id: str, marketplace: Marketplace, revision_id: str, *
                         requested_by=requested_by)
 
 
-async def prepare_mercari_relist(conv_id: str, revision_id: str, job_id: str) -> dict:
+async def prepare_mercari_relist(conv_id: str, revision_id: str, job_id: str,
+                                 candidate_id: str | None = None, rule_id: str | None = None) -> dict:
     """Use the delist job's photo approval without overwriting the still-live Mercari record."""
     from anteroom.services import approved_photos
     from anteroom.services.native_contract import KEY as FORM_CONTRACTS
 
-    snapshot, photos = await in_worker_session(_preflight, conv_id, "mercari", ListRequest(revision_id=revision_id))
+    snapshot, photos = await in_worker_session(
+        lambda db: replacement_preflight(db, conv_id, "mercari", ListRequest(revision_id=revision_id),
+                                         candidate_id, rule_id, publishing=False)
+    )
     binding = {"operation_id": job_id, "revision_id": revision_id}
     payload = await asyncio.to_thread(_execute_payload, "mercari", "prepare_relist", binding, snapshot, photos)
 
@@ -1265,7 +1317,10 @@ async def prepare_mercari_relist(conv_id: str, revision_id: str, job_id: str) ->
             if job is None:
                 raise NativeMarketplaceError(409, "The Mercari relist job is missing.")
             if ready:
-                job.listing_snapshot = {**(job.listing_snapshot or {}), "_mercari_replacement": {"draft_url": link, "photo_ids": ids}}
+                receipt = {"draft_url": link, "photo_ids": ids}
+                if candidate_id:
+                    receipt["candidate_id"] = candidate_id
+                job.listing_snapshot = {**(job.listing_snapshot or {}), "_mercari_replacement": receipt}
             repo.add_event(job_id, "native_result", "native_mercari_prepare_relist", {"draft_url": link, "ready": ready})
 
         await _joined_worker_session(record_draft)
@@ -1358,7 +1413,8 @@ async def check_depop_relist_size_and_shipping(conv_id: str, revision_id: str, p
     raise NativeMarketplaceError(409, message or "Depop did not confirm the replacement's size and shipping options.", reason=code)
 
 
-async def check_ebay_relist_readiness(conv_id: str, revision_id: str, proposed_price: float | None) -> None:
+async def check_ebay_relist_readiness(conv_id: str, revision_id: str, proposed_price: float | None,
+                                     candidate_listing: dict | None = None) -> None:
     """Check eBay required item specifics and SKU ownership before Auto-Relist ends the original listing."""
     from anteroom.services import ebay_listings
     from anteroom.services.ebay_client import EbayFailure
@@ -1373,7 +1429,7 @@ async def check_ebay_relist_readiness(conv_id: str, revision_id: str, proposed_p
         if revision is None or not isinstance(revision.listing_json, dict):
             raise NativeMarketplaceError(409, "The listing changed. Refresh it before continuing.")
         with freeze_active_rules() as rules:
-            snapshot = direct_preflight.prepare(db, conv, dict(revision.listing_json), "ebay")
+            snapshot = direct_preflight.prepare(db, conv, copy.deepcopy(candidate_listing or revision.listing_json), "ebay")
             snapshot[SNAPSHOT_RULES] = rules
         if proposed_price is not None:
             snapshot["price"] = proposed_price

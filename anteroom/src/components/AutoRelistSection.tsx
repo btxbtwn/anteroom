@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightIcon, ChevronDownIcon, RefreshCwIcon } from "lucide-react";
 
 import { api } from "../api/client";
+import { IDLE_POLL_MS, pollMs } from "../api/polling";
 import {
   autoRelistCadenceQuery,
   autoRelistRulesQuery,
@@ -12,6 +13,7 @@ import type {
   AutoRelistMarketplace,
   AutoRelistRule,
   AutoRelistRuleBody,
+  RelistRefresh,
   RelistScheduleCadence,
   RelistScheduleCadenceBody,
 } from "../api/automations";
@@ -40,6 +42,7 @@ import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspaceP
 const KEY = autoRelistRulesQuery.queryKey;
 const SCHEDULED_KEY = autoRelistScheduledQuery.queryKey;
 const LOGS_KEY = ["auto-relist-logs"] as const;
+const REFRESHES_KEY = ["auto-relist-refreshes"] as const;
 
 const STATUS_LABELS = new Map([
   ["completed", "Relisted"],
@@ -58,6 +61,10 @@ interface RuleFormState {
   priceMode: "none" | "percent" | "amount";
   priceValue: string;
   priceFloor: string;
+  refreshEnabled: boolean;
+  replaceLockedCopy: boolean;
+  refreshCycles: string;
+  regenerations: string;
   minLikes: string;
   maxLikes: string;
   minPrice: string;
@@ -79,6 +86,10 @@ function formFromRule(rule: AutoRelistRule): RuleFormState {
     priceMode: rule.price_adjust_mode ?? "none",
     priceValue: rule.price_adjust_value != null ? String(rule.price_adjust_value) : "",
     priceFloor: rule.price_floor != null ? String(rule.price_floor) : "",
+    refreshEnabled: rule.refresh_enabled ?? false,
+    replaceLockedCopy: rule.replace_locked_copy ?? true,
+    refreshCycles: String(rule.max_refresh_cycles ?? 1),
+    regenerations: String(rule.max_regenerations_per_day ?? 1),
     minLikes: rule.filters.min_likes != null ? String(rule.filters.min_likes) : "",
     maxLikes: rule.filters.max_likes != null ? String(rule.filters.max_likes) : "",
     minPrice: rule.filters.min_price != null ? String(rule.filters.min_price) : "",
@@ -116,6 +127,10 @@ function bodyFromRuleForm(
     min_age_days: Number(form.minAgeDays) || 30,
     ebay_recreate_before_gtc_minutes: marketplace === "ebay" ? Number(form.ebayGtcMinutes) || 30 : null,
     daily_cap: Number(form.dailyCap) || 25,
+    refresh_enabled: enabled && form.refreshEnabled,
+    replace_locked_copy: form.replaceLockedCopy,
+    max_refresh_cycles: form.refreshEnabled ? Number(form.refreshCycles) : 1,
+    max_regenerations_per_day: form.refreshEnabled ? Number(form.regenerations) : 1,
     price_adjust_mode: form.priceMode === "none" ? null : form.priceMode,
     price_adjust_value: form.priceMode === "none" ? null : Number(form.priceValue) || null,
     price_floor: form.priceFloor.trim() ? Number(form.priceFloor) : null,
@@ -133,7 +148,99 @@ function ruleSummary(rule: AutoRelistRule, cadenceEnabled: boolean): string {
   const price = rule.price_adjust_mode && rule.price_adjust_value
     ? ` · Drop ${rule.price_adjust_mode === "percent" ? `${rule.price_adjust_value}%` : `$${rule.price_adjust_value}`}${rule.price_floor != null ? ` (floor $${rule.price_floor})` : ""}`
     : "";
-  return `${cadence} · ${rule.relisted_today} of ${rule.daily_cap} relisted today${scheduled}${price}`;
+  return `${cadence} · ${rule.relisted_today} of ${rule.daily_cap} relisted today${scheduled}${price}${rule.refresh_enabled ? " · Refresh at floor" : ""}`;
+}
+
+function refreshError(form: RuleFormState, enabled: boolean) {
+  if (!enabled || form.priceMode === "none" || !(Number(form.priceValue) > 0) || !(Number(form.priceFloor) > 0)) {
+    return "Turn on Auto-Relist and set a price drop and floor before enabling refresh.";
+  }
+  if (!form.refreshEnabled) return "";
+  const cycles = Number(form.refreshCycles);
+  if (!Number.isInteger(cycles) || cycles < 1 || cycles > 3) return "Choose 1 to 3 cycles per listing.";
+  const limit = Number(form.regenerations);
+  if (!Number.isInteger(limit) || limit < 1 || limit > Number(form.dailyCap)) {
+    return "Enter at least 1 regeneration per day, up to the daily listing limit.";
+  }
+  return "";
+}
+
+const refreshLabels = new Map([
+  ["queued", "Waiting to refresh"],
+  ["preparing", "Preparing listing"],
+  ["staged", "Ready to relist"],
+  ["executing", "Relisting"],
+  ["completed", "Relisted"],
+  ["keep_at_floor", "Keeping the floor price"],
+  ["review_needed", "Needs review"],
+]);
+
+const reviewReasons = new Map([
+  ["cycle_cap_reached", "Cycle limit reached"],
+  ["manual_pending", "Review pending edits"],
+  ["locked_copy", "General text is locked"],
+  ["locked_price", "General price is locked"],
+  ["comps_below_threshold", "Comparable prices are too close to the floor"],
+  ["preparation_stopped", "Preparation stopped"],
+  ["listing_changed", "The listing changed during preparation"],
+  ["comps_unavailable", "Comparable sales are unavailable"],
+  ["rewrite_failed", "Could not rewrite the listing"],
+  ["credit_limit", "Smart Credit limit reached"],
+  ["validation_failed", "Check required marketplace fields"],
+  ["replacement_failed", "Review the marketplace replacement"],
+]);
+
+function RefreshRow({ item, onOpenListing }: { item: RelistRefresh; onOpenListing?: (id: string) => void }) {
+  const client = useQueryClient();
+  const extra = useMutation({
+    mutationFn: (action: "keep" | "extra") => action === "keep"
+      ? api.automations.keepRelistingAtFloor(item.id) : api.automations.extraRelistCycle(item.id),
+    onSettled: () => client.invalidateQueries({ queryKey: REFRESHES_KEY }),
+  });
+  const title = item.title || "Untitled listing";
+  const marketplace = marketplaceName(item.marketplace);
+  const reason = item.reason && (reviewReasons.get(item.reason) ?? item.reason.replace(/_/g, " "));
+  const retry = ["comps_unavailable", "rewrite_failed", "credit_limit", "preparation_stopped", "validation_failed", "listing_changed"].includes(item.reason ?? "");
+  const actionLabel = retry ? "Retry preparation" : "Run one more refresh";
+  const confirmExtra = async () => {
+    if (await confirmDialog(
+      retry ? `Retry preparation for “${title}” on ${marketplace}? This can use Smart Credits.` :
+      `Allow one more refresh for “${title}” on ${marketplace}? Auto-Relist can replace the listing and end open offers.`,
+      { confirmLabel: actionLabel },
+    )) extra.mutate("extra");
+  };
+  const confirmKeep = async () => {
+    if (await confirmDialog(
+      `Keep relisting “${title}” on ${marketplace} at the floor without regeneration? Relisting ends open offers.`,
+      { confirmLabel: "Keep relisting at floor" },
+    )) extra.mutate("keep");
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <div className="min-w-0 flex-1 basis-48">
+        <p className="truncate text-sm font-medium">{title}</p>
+        <p role="status" className="text-xs text-muted-foreground tabular-nums">
+          {marketplace} · {refreshLabels.get(item.status) ?? "Refresh status unavailable"} · {item.cycles} {item.cycles === 1 ? "cycle" : "cycles"}
+          {reason ? ` · ${reason}` : ""}
+        </p>
+        {extra.error ? <PageError message={extra.error.message} /> : null}
+      </div>
+      {onOpenListing ? (
+        <Button size="xs" variant="outline" onClick={() => onOpenListing(item.conversation_id)}>Open listing</Button>
+      ) : null}
+      {item.status === "review_needed" && ["cycle_cap_reached", "comps_below_threshold"].includes(item.reason ?? "") ? (
+        <Button size="xs" variant="outline" disabled={extra.isPending} onClick={confirmKeep}>
+          Keep relisting at floor
+        </Button>
+      ) : null}
+      {item.status === "review_needed" && (retry || item.reason === "cycle_cap_reached") ? (
+        <Button size="xs" variant="outline" disabled={extra.isPending} onClick={confirmExtra}>
+          {extra.isPending ? <Spinner size="sm" /> : null}
+          {actionLabel}
+        </Button>
+      ) : null}
+    </div>
+  );
 }
 
 export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: string) => void } = {}) {
@@ -142,12 +249,18 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   const rulesQuery = useQuery(autoRelistRulesQuery);
   const cadenceQuery = useQuery(autoRelistCadenceQuery(timezone));
   const scheduledQuery = useQuery(autoRelistScheduledQuery);
+  const refreshes = useQuery({
+    queryKey: REFRESHES_KEY,
+    queryFn: ({ signal }) => api.automations.autoRelistRefreshes({ signal }),
+    refetchInterval: (query) => pollMs(IDLE_POLL_MS, query),
+  });
   const logsQuery = useQuery({
     queryKey: LOGS_KEY,
     queryFn: () => api.automations.autoRelistLogs(undefined, 30),
   });
   const [editing, setEditing] = useState<AutoRelistMarketplace | null>(null);
   const [editingCadence, setEditingCadence] = useState(false);
+  const [preparationLimit, setPreparationLimit] = useState<string | null>(null);
   const [cadenceForm, setCadenceForm] = useState<CadenceWindowFormState>(() => formFromCadence(undefined));
   const { data: dropdowns } = useQuery({
     queryKey: ["catalog-dropdown-options"], queryFn: api.catalog.dropdownOptions,
@@ -168,6 +281,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
 
   const cadence = cadenceQuery.data && typeof cadenceQuery.data.enabled === "boolean" ? cadenceQuery.data : undefined;
   const cadenceEnabled = Boolean(cadence?.enabled);
+  const preparationCap = cadence?.preparation_daily_cap ?? 10;
   const cadenceUnavailable = cadenceQuery.isPending || cadenceQuery.isError || !cadence;
   const scheduled = Array.isArray(scheduledQuery.data) ? scheduledQuery.data : [];
 
@@ -176,6 +290,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
     void queryClient.invalidateQueries({ queryKey: SCHEDULED_KEY });
     void queryClient.invalidateQueries({ queryKey: ["auto-relist-cadence"] });
     void queryClient.invalidateQueries({ queryKey: LOGS_KEY });
+    void queryClient.invalidateQueries({ queryKey: REFRESHES_KEY });
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     void queryClient.invalidateQueries({ queryKey: ["conversation"] });
     void queryClient.invalidateQueries({ queryKey: ["price-drop-preview"] });
@@ -185,7 +300,10 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
     mutationFn: (body: RelistScheduleCadenceBody) => api.automations.saveAutoRelistCadence(body),
     onSuccess: (res) => {
       const moved = res.reflowed_count ?? 0;
-      if (!res.enabled) {
+      if (preparationLimit !== null) {
+        setNotice("Daily preparation limit saved.");
+        setPreparationLimit(null);
+      } else if (!res.enabled) {
         setNotice("Relist cadence turned off.");
       } else if (moved > 0) {
         setNotice(`Relist cadence saved · adjusted ${moved} scheduled ${moved === 1 ? "relist" : "relists"}.`);
@@ -258,15 +376,16 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
     setEditingCadence(true);
   };
 
-  const toggleCadence = (nextEnabled: boolean) => {
+  const saveCadenceOptions = (nextEnabled: boolean) => {
     if (!cadence) return;
     setError("");
     saveCadence.mutate({
       enabled: nextEnabled,
+      preparation_daily_cap: preparationLimit === null ? preparationCap : Number(preparationLimit),
       window_start: cadence.window_start,
       window_end: cadence.window_end,
       weekdays: cadence.weekdays.length ? cadence.weekdays : [0, 1, 2, 3, 4, 5, 6],
-      timezone,
+      timezone: preparationLimit !== null ? cadence.timezone : timezone,
       start_next_day: cadence.start_next_day,
     });
   };
@@ -280,6 +399,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
     setError("");
     saveCadence.mutate({
       enabled: true,
+      preparation_daily_cap: preparationCap,
       window_start: cadenceForm.windowStart,
       window_end: cadenceForm.windowEnd,
       weekdays: cadenceForm.weekdays,
@@ -365,14 +485,14 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
         editing={editingCadence}
         busy={busy}
         saving={saveCadence.isPending}
-        editDisabled={cadenceUnavailable}
+        editDisabled={cadenceUnavailable || preparationLimit !== null}
         headerExtra={
           <Switch
             size="sm"
             checked={cadenceEnabled}
-            disabled={busy || cadenceUnavailable}
+            disabled={busy || cadenceUnavailable || preparationLimit !== null}
             aria-label="Spread auto-relists across cadence"
-            onCheckedChange={toggleCadence}
+            onCheckedChange={saveCadenceOptions}
           />
         }
         form={cadenceForm}
@@ -391,6 +511,36 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
         onSave={handleSaveCadence}
         onChange={setCadenceForm}
       />
+
+      {cadence ? (
+        <Panel divided={false}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1 basis-48">
+              <p className="text-sm font-medium">Daily preparation limit</p>
+              <p className="text-xs text-muted-foreground">
+                Prepare up to {preparationCap} {preparationCap === 1 ? "refresh" : "refreshes"} per day across all marketplaces, even with cadence off.
+              </p>
+            </div>
+            {preparationLimit === null ? (
+              <Button size="xs" variant="outline" disabled={busy || editingCadence}
+                onClick={() => setPreparationLimit(String(preparationCap))}>Edit limit</Button>
+            ) : (
+              <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                saveCadenceOptions(cadenceEnabled);
+              }}>
+                <FormField label="Preparations per day">
+                  <Input className="w-24" type="number" required min={1} max={2147483647} disabled={busy} value={preparationLimit}
+                    onChange={(event) => setPreparationLimit(event.target.value)} />
+                </FormField>
+                <Button type="submit" size="xs" disabled={busy}>Save limit</Button>
+                <Button type="button" size="xs" variant="ghost" disabled={busy}
+                  onClick={() => setPreparationLimit(null)}>Cancel</Button>
+              </form>
+            )}
+          </div>
+        </Panel>
+      ) : null}
 
       {rulesQuery.isError ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -416,6 +566,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
         ) : null}
         {rules.map((rule) => {
           const isEditing = editing === rule.marketplace && form !== null;
+          const issue = isEditing ? refreshError(form, rule.enabled) : "";
           return (
             <div key={rule.marketplace} className="px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -513,7 +664,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
                           onChange={(e) => setForm({ ...form, priceValue: e.target.value })}
                         />
                       </FormField>
-                      <FormField label="Price floor ($, optional)">
+                      <FormField label={form.refreshEnabled ? "Price floor ($)" : "Price floor ($, optional)"}>
                         <Input
                           type="number"
                           min="0"
@@ -525,6 +676,39 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
                       </FormField>
                     </div>
                   ) : null}
+
+                  <div className="space-y-2 border-y border-border/50 py-3">
+                    <label className="flex items-center justify-between gap-3 font-medium">
+                      Regenerate before relisting
+                      <Switch size="sm" aria-label="Regenerate before relisting" checked={form.refreshEnabled}
+                        disabled={busy || (!form.refreshEnabled && !!issue)}
+                        onCheckedChange={(refreshEnabled) => setForm({ ...form, refreshEnabled })} />
+                    </label>
+                    <p className="text-muted-foreground">
+                      At the price floor, refresh the General title, description and tags. Locked facts and marketplace fields stay locked.
+                    </p>
+                    {form.refreshEnabled ? (
+                      <>
+                        <label className="flex items-center justify-between gap-3">
+                          Replace locked General title, description and tags
+                          <Switch size="sm" aria-label="Replace locked General title, description and tags"
+                            checked={form.replaceLockedCopy} disabled={busy}
+                            onCheckedChange={(replaceLockedCopy) => setForm({ ...form, replaceLockedCopy })} />
+                        </label>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <FormField label="Cycles per listing (1–3)">
+                            <Input type="number" min={1} max={3} value={form.refreshCycles}
+                              onChange={(e) => setForm({ ...form, refreshCycles: e.target.value })} />
+                          </FormField>
+                          <FormField label="Regenerations per day">
+                            <Input type="number" min={1} max={form.dailyCap} value={form.regenerations}
+                              onChange={(e) => setForm({ ...form, regenerations: e.target.value })} />
+                          </FormField>
+                        </div>
+                      </>
+                    ) : null}
+                    {issue ? <p role="status" className={form.refreshEnabled ? "text-destructive-foreground" : "text-muted-foreground"}>{issue}</p> : null}
+                  </div>
 
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <FormField label="Min likes / watchers">
@@ -574,7 +758,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
                   </div>
 
                   <div className="flex gap-2">
-                    <Button size="xs" disabled={busy} onClick={() => void saveEdited(rule)}>
+                    <Button size="xs" disabled={busy || (form.refreshEnabled && !!issue)} onClick={() => void saveEdited(rule)}>
                       {saveRule.isPending ? <Spinner size="sm" /> : null}
                       Save settings
                     </Button>
@@ -588,6 +772,16 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
           );
         })}
       </Panel>
+
+      {refreshes.isError ? <PageError message="Could not load listing refreshes." /> : null}
+      {refreshes.data?.length ? (
+        <Panel>
+          <h3 className="px-4 py-2.5 text-xs font-medium text-muted-foreground">Listing refreshes</h3>
+          {refreshes.data.map((item) => (
+            <RefreshRow key={item.id} item={item} onOpenListing={onOpenListing} />
+          ))}
+        </Panel>
+      ) : null}
 
       {scheduled.length ? (
         <Panel divided={false}>

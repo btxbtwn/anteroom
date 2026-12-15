@@ -146,8 +146,14 @@ def test_ebay_relist_photo_503_keeps_original_live_and_restores_price(isolated_d
     assert list(store.files.keys()) == ["orig/front.jpg"]
 
 
-def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolated_db):
+@pytest.mark.parametrize("refresh", [False, True])
+def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolated_db, refresh):
     conv_id, now, initial_files = _seed_ebay_due_item(isolated_db, price=40.0, price_drop_percent=10.0)
+    with isolated_db() as db:
+        source = db.get(Listing, conv_id).current_revision_id
+    candidate = auto_relist.RelistCandidate(
+        conv_id, "ebay", "123456789012", source, "refresh-1", "Refreshed denim jacket", "Denim jacket", 55,
+    ) if refresh else None
     store = _MemoryPhotoStore(initial_files)
     events: list[str] = []
     real_capture = approved_photos.capture
@@ -162,6 +168,12 @@ def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolate
     async def fake_delist(*_args, **_kwargs):
         events.append("delist")
         with isolated_db() as db:
+            if refresh:
+                from anteroom.services.marketplace_delist import _record_delete
+
+                assert db.get(Listing, conv_id).current_revision_id == source
+                _record_delete(db, conv_id, "ebay", {"listing_id": "123456789012", "state": "deleted",
+                                                     "at": now.isoformat(), "candidate_id": _kwargs["candidate_id"]})
             row = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace="ebay").one()
             row.state = "deleted"
             row.listing_id = None
@@ -177,6 +189,10 @@ def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolate
         coro.close()
 
     async def fake_wait(_conv_id, _market, started, **_kwargs):
+        if refresh:
+            with isolated_db() as db:
+                assert db.get(Listing, conv_id).current_revision_id == source
+                assert db.get(Job, started["job_id"]).listing_snapshot["title"] == "M Refreshed denim jacket"
         return {
             "state": "published",
             "listing_id": "999999999999",
@@ -188,13 +204,14 @@ def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolate
     with (
         patch.object(approved_photos, "photo_store", return_value=store),
         patch.object(approved_photos, "capture", side_effect=spy_capture),
+        patch("anteroom.services.direct_preflight.gaps", return_value=[]),
         patch("anteroom.services.ebay_client.EbayClient.connect", AsyncMock(return_value=fake_client)),
         patch.object(native_marketplaces, "check_ebay_relist_readiness", AsyncMock(return_value=None)),
         patch("anteroom.services.marketplace_delist.delist", side_effect=fake_delist),
         patch.object(native_marketplaces, "_launch", side_effect=fake_launch),
         patch("anteroom.services.automation_actions.wait_for_native_result", side_effect=fake_wait),
     ):
-        outcomes = asyncio.run(auto_relist.run_auto_relist(now=now))
+        outcomes = asyncio.run(auto_relist.run_auto_relist(now=now, candidate=candidate))
 
     assert events == ["capture", "delist", "launch"]
     assert capture_calls == 1

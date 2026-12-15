@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, PrimaryKeyConstraint, String, false
+from sqlalchemy import Boolean, DateTime, Index, Integer, PrimaryKeyConstraint, String, false, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from anteroom.database import Base
@@ -33,6 +33,9 @@ class SellerPlan(SellerOwned, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+_PREPARATION = text("reference_id IS NOT NULL AND kind IN ('ai_listing', 'comps_refresh', 'comps_refund')")
+
+
 class PlanUsageEvent(SellerOwned, Base):
     """Append-only monthly ledger of Smart Credit charges, refunds, and first-time listed items.
 
@@ -47,6 +50,10 @@ class PlanUsageEvent(SellerOwned, Base):
 
     __tablename__ = "plan_usage_events"
     __table_args__ = (
+        Index(
+            "uq_plan_usage_preparation", "user_id", "kind", "reference_id",
+            unique=True, sqlite_where=_PREPARATION, postgresql_where=_PREPARATION,
+        ),
         Index("ix_plan_usage_events_owner_period", "user_id", "period", "kind"),
         Index("ix_plan_usage_events_owner_period_conv", "user_id", "period", "kind", "conversation_id"),
     )

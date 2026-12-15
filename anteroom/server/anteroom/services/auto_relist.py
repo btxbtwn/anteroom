@@ -41,6 +41,7 @@ from anteroom.repositories.item_summaries import ItemSummary, summary_columns
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ListingRepo
 from anteroom.services import clock, listing_persistence, seller_catalog_cache
+from anteroom.services import listing_refresh
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.cadence_schedule import (
@@ -66,6 +67,7 @@ from anteroom.services.chrome_listing import (
     poshmark_smart_minimum,
 )
 from anteroom.services.listing_result import ListingProblem
+from anteroom.services.relist_candidate import RelistCandidate, check_price, freeze, materialize
 from anteroom.services.marketplace_delist import listings_for
 from anteroom.services.marketplace_identity import listing_id as extract_listing_id
 from anteroom.services.seller_overrides import (
@@ -372,6 +374,10 @@ def _default_rule_view(
         "min_age_days": MIN_AGE_DAYS_STANDARD,
         "ebay_recreate_before_gtc_minutes": DEFAULT_EBAY_GTC_MINUTES if marketplace == "ebay" else None,
         "daily_cap": DEFAULT_DAILY_CAP,
+        "refresh_enabled": False,
+        "replace_locked_copy": True,
+        "max_refresh_cycles": 1,
+        "max_regenerations_per_day": 1,
         "price_adjust_mode": None,
         "price_adjust_value": None,
         "price_floor": None,
@@ -404,6 +410,10 @@ def rule_view(
         "min_age_days": int(row.min_age_days),
         "ebay_recreate_before_gtc_minutes": row.ebay_recreate_before_gtc_minutes,
         "daily_cap": int(row.daily_cap),
+        "refresh_enabled": row.refresh_enabled,
+        "replace_locked_copy": row.replace_locked_copy,
+        "max_refresh_cycles": row.max_refresh_cycles,
+        "max_regenerations_per_day": row.max_regenerations_per_day,
         "price_adjust_mode": row.price_adjust_mode,
         "price_adjust_value": row.price_adjust_value,
         "price_floor": row.price_floor,
@@ -538,7 +548,7 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
             price_value = float(price_value)
         except (TypeError, ValueError) as exc:
             raise AutoRelistError("Enter a positive price adjustment step.") from exc
-        if price_value <= 0 or (price_mode == "percent" and price_value >= 100):
+        if not math.isfinite(price_value) or price_value <= 0 or (price_mode == "percent" and price_value >= 100):
             raise AutoRelistError("Enter a valid positive price adjustment step.")
         if price_floor is not None and price_floor != "":
             price_floor = round(float(price_floor), 2)
@@ -551,6 +561,21 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
         price_floor = round(float(price_floor), 2) if price_floor not in (None, "") else None
 
     filters = _clean_filters(body.get("filters"))
+    refresh = body.get("refresh_enabled", False)
+    replace_locked_copy = body.get("replace_locked_copy", True)
+    if not isinstance(refresh, bool) or not isinstance(replace_locked_copy, bool):
+        raise AutoRelistError("Refresh settings must be true or false.")
+    if refresh:
+        if body.get("enabled") is not True:
+            raise AutoRelistError("Enable Auto-Relist before enabling refresh.")
+        if not price_mode or not price_floor or not math.isfinite(price_floor) or price_floor <= 0:
+            raise AutoRelistError("Set a price adjustment and a positive price floor before enabling refresh.")
+    cycles = body.get("max_refresh_cycles", 1)
+    regenerations = body.get("max_regenerations_per_day", 1)
+    if type(cycles) is not int or not 1 <= cycles <= 3:
+        raise AutoRelistError("Choose between 1 and 3 refresh cycles.")
+    if type(regenerations) is not int or not 1 <= regenerations <= daily_cap:
+        raise AutoRelistError("Daily regenerations must be at least 1 and cannot exceed the daily relist cap.")
 
     moment = _now()
     with start_gate(db):
@@ -562,6 +587,10 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
         row.min_age_days = min_age
         row.ebay_recreate_before_gtc_minutes = gtc_minutes
         row.daily_cap = daily_cap
+        row.refresh_enabled = refresh
+        row.replace_locked_copy = replace_locked_copy
+        row.max_refresh_cycles = cycles
+        row.max_regenerations_per_day = regenerations
         row.price_adjust_mode = price_mode
         row.price_adjust_value = price_value
         row.price_floor = price_floor
@@ -622,6 +651,7 @@ def _cadence_view(
     )
     payload: dict[str, Any] = {
         "configured": cfg.configured,
+        "preparation_daily_cap": db.scalar(select(RelistScheduleCadence.preparation_daily_cap)) or 10,
         "enabled": cfg.enabled,
         "window_start": cfg.window_start,
         "window_end": cfg.window_end,
@@ -674,6 +704,7 @@ def save_cadence(
     weekdays: list[int],
     timezone: str,
     start_next_day: bool = False,
+    preparation_daily_cap: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     moment = _as_naive_utc(now) or _now()
@@ -685,7 +716,13 @@ def save_cadence(
         timezone=timezone,
         start_next_day=start_next_day,
     )
-    _upsert_cadence_row(db, cfg, moment)
+    if preparation_daily_cap is not None and (
+        type(preparation_daily_cap) is not int or not 1 <= preparation_daily_cap <= 2147483647
+    ):
+        raise AutoRelistError("Enter a positive whole number for daily preparations.")
+    row = _upsert_cadence_row(db, cfg, moment)
+    if preparation_daily_cap is not None:
+        row.preparation_daily_cap = preparation_daily_cap
     moved = sync_relist_schedules(db, now=moment, commit=False, reflow_all=True)
     db.commit()
     return _cadence_view(db, cfg, moment=moment, reflowed_count=moved)
@@ -975,10 +1012,13 @@ def list_scheduled_relists(
             prices[(ml_conv_id, ml_market)] = float(ml_price)
 
     result: list[dict[str, Any]] = []
+    restarts = listing_refresh.staged_prices(db, conv_ids) if any(r.refresh_enabled for r in rules.values()) else {}
     for sched, title in rows:
         price = prices.get((sched.conversation_id, sched.marketplace))
         rule = rules.get(sched.marketplace)
         proposed_price = compute_relist_price(price, rule) if (rule is not None and price is not None) else price
+        if rule and rule.refresh_enabled:
+            proposed_price = restarts.get((sched.conversation_id, sched.marketplace), proposed_price)
         result.append({
             "id": sched.id,
             "conversation_id": sched.conversation_id,
@@ -1111,6 +1151,7 @@ def swap_tracked_listing_id(
     now: datetime,
     connection_id: str | None = None,
     job_id: str | None = None,
+    sent_revision_id: str | None = None,
 ) -> None:
     """Atomically replace old_listing_id with new_listing_id so post-sale auto-delisting stays pinned."""
     from anteroom.services import marketplace_connections
@@ -1161,6 +1202,8 @@ def swap_tracked_listing_id(
     elif old_listing_id and old_listing_id != new_listing_id:
         marketplace_connections.archive_listing(db, row, end_reason="relisted", deleted_id=old_listing_id)
     row.state = "published"
+    if sent_revision_id:
+        row.revision_id = sent_revision_id
     row.listing_id = new_listing_id
     if new_listing_url:
         row.listing_url = new_listing_url
@@ -1223,6 +1266,7 @@ def _eligible_candidates(
     ignore_cap: bool = False,
     max_candidates: int | None = None,
     cadence: _RelistCadenceConfig | None = None,
+    discovery: bool = False,
 ) -> list[dict[str, Any]]:
     limit_count = 0
     if not preview:
@@ -1236,7 +1280,8 @@ def _eligible_candidates(
         if limit_count <= 0:
             return []
 
-    age_cutoff = _sql_age_cutoff(rule, moment)
+    lookahead = discovery and rule.marketplace == "ebay"
+    age_cutoff = _sql_age_cutoff(rule, moment + timedelta(hours=24) if lookahead else moment)
     # Every live item is read on each pass: only the fields deciding whether it is due.
     query = (
         db.query(MarketplaceListing, *summary_columns(db))
@@ -1371,7 +1416,12 @@ def _eligible_candidates(
             listed_at, _src = resolve_listed_at(
                 index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
             )
-        if is_due_for_relist(rule.marketplace, listed_at, rule, moment):
+        due_now = is_due_for_relist(rule.marketplace, listed_at, rule, moment)
+        if lookahead and listed_at is not None:
+            window = timedelta(minutes=rule.ebay_recreate_before_gtc_minutes or DEFAULT_EBAY_GTC_MINUTES)
+            age = moment - (_as_naive_utc(listed_at) or moment)
+            due_now = (age % EBAY_GTC_CYCLE) >= EBAY_GTC_CYCLE - window - timedelta(hours=24)
+        if due_now:
             due.append((conv, selected_id, matched_ml, _as_naive_utc(listed_at)))
     if not due:
         return []
@@ -1390,9 +1440,13 @@ def _eligible_candidates(
     ).all()) if "min_likes" in filters or "max_likes" in filters else {}
     candidates: list[dict[str, Any]] = []
     bodies: dict[str, dict] = {}
+    held = {} if discovery else listing_refresh.holds(db, rule, moment)
     for position, (conv, selected_id, matched_ml, listed_at) in enumerate(due):
-        if not preview and len(candidates) >= limit_count:
+        if not preview and not discovery and len(candidates) >= limit_count:
             break
+        hold = held.get(conv.id)
+        if hold and hold[0] == selected_id and not hold[1]:
+            continue
         rev_id = revision_ids.get(conv.id)
         if rev_id is not None and rev_id not in bodies and (preview or _needs_listing_fields(conv, matched_ml, filters)):
             # Read this and the next listings' fields together, as many as the cap still needs.
@@ -1434,6 +1488,8 @@ def _eligible_candidates(
         }
         if not matches_filters(item, filters):
             continue
+        if hold and hold[0] == selected_id:
+            item["refresh_due"] = True
         if preview:
             item.update(in_backoff=conv.id in in_backoff, listing_fields=data)
         candidates.append(item)
@@ -1548,8 +1604,10 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
         if len(selected) < limit:
             selected.append((item, state))
     details = []
-    for item, state in (within_cap + blocked)[:limit]:
-        new_price = compute_relist_price(item["price"], rule)
+    selected_items = (within_cap + blocked)[:limit]
+    restarts = listing_refresh.staged_prices(db, {item["conversation_id"] for item, _ in selected_items if item.get("refresh_due")})
+    for item, state in selected_items:
+        new_price = restarts.get((item["conversation_id"], market), compute_relist_price(item["price"], rule))
         detail = {
             "conversation_id": item["conversation_id"], "title": item["title"], "listing_id": item["listing_id"],
             "revision_id": item["revision_id"], "listed_at": _iso(item["listed_at"]),
@@ -1818,10 +1876,17 @@ def _reconcile_pending_relists(
         if row.native_job_id:
             job = job_repo.get(row.native_job_id)
             if (ml is None or job is None or job.conversation_id != row.conversation_id
-                    or ml.job_id != row.native_job_id or job.status in ACTIVE_JOB_STATUSES):
+                    or ml.job_id != row.native_job_id or job.status in ACTIVE_JOB_STATUSES
+                    or (row.candidate and ml.state in UNSETTLED_STATES)):
                 still_pending.add((row.conversation_id, row.marketplace))
                 continue
             if job.status == "completed" and ml.state in LIVE_STATES and ml.listing_id and ml.listing_id != row.old_listing_id:
+                sent_revision_id = None
+                if row.candidate:
+                    db.refresh(row, with_for_update=True)
+                    if row.status != "relist_pending":
+                        continue
+                    sent_revision_id = materialize(db, row)
                 swap_tracked_listing_id(
                     db,
                     row.conversation_id,
@@ -1833,6 +1898,7 @@ def _reconcile_pending_relists(
                     now=moment,
                     connection_id=ml.connection_id,
                     job_id=row.native_job_id,
+                    sent_revision_id=sent_revision_id,
                 )
                 row.status = "completed"
                 row.new_listing_id = str(ml.listing_id)
@@ -1860,6 +1926,7 @@ def _reconcile_pending_relists(
         ml_listed_at = _as_naive_utc(ml.listed_at) if (ml is not None and ml.listed_at is not None) else None
         if (
             ml is not None
+            and not row.candidate
             and ml.state in LIVE_STATES
             and ml.listing_id
             and ml.listing_id != row.old_listing_id
@@ -1924,6 +1991,8 @@ def _reconcile_pending_relists(
             continue
         still_pending.add((row.conversation_id, row.marketplace))
     if changed:
+        for attempt in pending_rows:
+            listing_refresh.settle(db, attempt)
         db.commit()
     return still_pending
 
@@ -1977,6 +2046,9 @@ def _load_enabled_rules_and_candidates(
         return []
     plan: list[dict[str, Any]] = []
     stamped = False
+    if not dry_run and any(r.refresh_enabled for r in rules):
+        listing_refresh.discover(db, rules, moment)
+        db.commit()
     listed_index = seller_catalog_cache.listed_index(db)
     for rule in rules:
         if scheduled and not dry_run:
@@ -2103,8 +2175,23 @@ def _record_log(
     attempt_id: str | None = None,
     price_revision_id: str | None = None,
     original_revision_id: str | None = None,
+    candidate: dict | None = None,
 ) -> dict[str, Any]:
+    row = db.get(MarketplaceRelistLog, attempt_id, with_for_update=True) if attempt_id else None
+    if row and row.candidate and row.status == "completed":
+        return {"conversation_id": conv_id, "marketplace": marketplace, "status": row.status,
+                "old_listing_id": row.old_listing_id, "new_listing_id": row.new_listing_id, "reason": row.reason}
+    if row and row.candidate:
+        if row.native_job_id and (status == "down_needs_relist" or (
+            native_job_id and native_job_id != row.native_job_id
+        )):
+            # Only reconciliation against this attempt's job can settle an ambiguous dispatch.
+            status, native_job_id, new_listing_id = "relist_pending", row.native_job_id, None
+        if status == "completed" and new_listing_id == row.old_listing_id:
+            status, new_listing_id = "down_needs_relist", None
+            reason = "The marketplace did not confirm a new listing ID."
     if status == "completed" and new_listing_id:
+        sent_revision_id = materialize(db, row) if row and row.candidate else None
         swap_tracked_listing_id(
             db,
             conv_id,
@@ -2114,13 +2201,13 @@ def _record_log(
             new_listing_url=new_listing_url,
             new_price=new_price,
             now=moment,
-            job_id=native_job_id,
+            job_id=native_job_id or (row.native_job_id if row else None),
+            sent_revision_id=sent_revision_id,
         )
-    row = db.get(MarketplaceRelistLog, attempt_id) if attempt_id else None
     if row is None:
         row = MarketplaceRelistLog(id=attempt_id or new_id(), conversation_id=conv_id,
                                   marketplace=marketplace, old_listing_id=old_listing_id,
-                                  old_price=old_price, new_price=new_price, created_at=moment)
+                                  old_price=old_price, new_price=new_price, created_at=moment, candidate=candidate)
         db.add(row)
     if native_job_id is not None:
         row.native_job_id = native_job_id
@@ -2130,8 +2217,10 @@ def _record_log(
     row.new_listing_id = new_listing_id
     row.status = status
     row.reason = reason
+    listing_refresh.settle(db, row)
     if (
         status == "completed"
+        and not row.candidate
         and row.price_revision_id
         and row.original_revision_id
         and row.price_revision_id != row.original_revision_id
@@ -2311,6 +2400,7 @@ def _reserve_relist_attempt(
         candidate = candidates[0] if candidates else None
         if (
             candidate is None
+            or candidate.get("refresh_due") != entry.get("refresh_due")
             or candidate["listing_id"] != old_listing_id
             or candidate["revision_id"] != current_revision_id
             or compute_relist_price(candidate["price"], rule) != new_price
@@ -2319,6 +2409,9 @@ def _reserve_relist_attempt(
             db.commit()
             return {"reserved": False, "outcome": None}
 
+        frozen = entry.get("candidate")
+        if frozen:
+            new_price = frozen["price"]
         price_error = poshmark_fractional_price_error(new_price) if marketplace == "poshmark" else None
         preflight_error = readiness_error or price_error
         if marketplace == "ebay" and not preflight_error:
@@ -2333,10 +2426,18 @@ def _reserve_relist_attempt(
         revision_id = None
         if not preflight_error:
             try:
-                revision_id = _prepare_price_revision(db, conv_id, marketplace, new_price, current_revision_id)
+                if frozen:
+                    check_price(rule, frozen["price"])
+                revision_id = current_revision_id if frozen else _prepare_price_revision(
+                    db, conv_id, marketplace, new_price, current_revision_id,
+                )
             except ListingProblem as exc:
                 preflight_error = str(exc)
         if not revision_id:
+            if entry.get("refresh_due"):
+                refresh = listing_refresh.target(db, conv_id, marketplace)
+                if refresh and refresh.status == "staged":
+                    listing_refresh.review(refresh, entry.get("refresh_failure", "validation_failed"))
             _clear_scheduled_slot(db, conv_id, marketplace)
             outcome = _record_log(
                 db,
@@ -2359,10 +2460,16 @@ def _reserve_relist_attempt(
                 return {"reserved": False, "outcome": None}
         else:
             _clear_scheduled_slot(db, conv_id, marketplace)
-        attempt_id = new_id()
+        if entry.get("refresh_due") and (not frozen or not listing_refresh.validate(
+            db, frozen, rule, conv_id, revision_id, old_listing_id, moment, reserve=True,
+        )):
+            db.rollback()
+            return {"reserved": False, "outcome": None}
+        attempt_id = frozen["attempt_id"] if frozen else new_id()
         _record_log(
             db,
             attempt_id=attempt_id,
+            candidate=frozen,
             conv_id=conv_id,
             marketplace=marketplace,
             old_listing_id=old_listing_id,
@@ -2389,6 +2496,7 @@ def _discard_pre_dispatch_attempt(db: Session, attempt_id: str) -> None:
     """Remove an un-dispatched pending relist log when Chrome disconnected before delist started."""
     row = db.get(MarketplaceRelistLog, attempt_id)
     if row is not None and row.status == "relist_pending" and row.native_job_id is None:
+        listing_refresh.release(db, row)
         db.delete(row)
         db.commit()
 
@@ -2586,6 +2694,7 @@ def _load_chrome_interrupted_relist_resumes(
             "new_price": row.new_price,
             "rule_id": rules[row.marketplace].id,
             "revision_id": row.price_revision_id,
+            "candidate": bool(row.candidate),
             "original_reason": original_reason,
         })
     if claimed:
@@ -2610,6 +2719,7 @@ def _restore_deferred_chrome_resume(db: Session, attempt_id: str, original_reaso
 
 async def run_auto_relist(
     *,
+    candidate: RelistCandidate | None = None,
     now: datetime | None = None,
     marketplace: str | None = None,
     dry_run: bool = False,
@@ -2647,8 +2757,19 @@ async def run_auto_relist(
             ignore_throttle=ignore_throttle,
         )
     )
+    if candidate is not None:
+        plan = [entry for entry in plan if (
+            entry["conversation_id"], entry["marketplace"], entry["listing_id"], entry["revision_id"]
+        ) == (candidate.conversation_id, candidate.marketplace, candidate.old_listing_id, candidate.source_revision_id)]
+    if not dry_run and scheduled:
+        from anteroom.services.service_context import current
+        from anteroom.services.streaming import spawn
+
+        if current() is None:
+            for task_id in await in_worker_session(listing_refresh.desktop_queue, moment):
+                spawn(listing_refresh.run_desktop(task_id))
     chrome_resumes: list[dict[str, Any]] = []
-    if scheduled and not dry_run and chrome_reconnected:
+    if candidate is None and scheduled and not dry_run and chrome_reconnected:
         chrome_resumes = await in_worker_session(
             lambda db: _load_chrome_interrupted_relist_resumes(
                 db, moment, marketplace, check_chrome=check_chrome,
@@ -2680,6 +2801,7 @@ async def run_auto_relist(
         revision_id: str,
         *,
         expected_photo_versions=None,
+        candidate_id=None,
     ) -> dict[str, Any]:
         if not await in_worker_session(_rule_enabled, rule_id):
             return {
@@ -2700,6 +2822,8 @@ async def run_auto_relist(
             }
             if expected_photo_versions is not None:
                 delist_kwargs["expected_photo_versions"] = expected_photo_versions
+            if candidate_id:
+                delist_kwargs.update(candidate_id=candidate_id, expected_revision_id=revision_id)
             res = await default_delist(conv_id, [marketplace], **delist_kwargs)
         except DelistError as exc:
             if exc.reason == "relist_rule_disabled":
@@ -2737,6 +2861,7 @@ async def run_auto_relist(
         *,
         on_dispatch=None,
         prepared_photos=None,
+        candidate_id=None,
     ) -> dict[str, Any]:
         if lister is not None:
             if not await in_worker_session(_rule_enabled, rule_id):
@@ -2758,6 +2883,8 @@ async def run_auto_relist(
                         if on_dispatch is not None:
                             on_dispatch(True)
                         list_kwargs: dict[str, Any] = {"relist_rule_id": rule_id}
+                        if candidate_id:
+                            list_kwargs["candidate_id"] = candidate_id
                         if prepared_photos is not None:
                             list_kwargs["prepared_photos"] = prepared_photos
                         res = await list_now(
@@ -2808,7 +2935,7 @@ async def run_auto_relist(
             "listing_url": res.get("listing_url"),
             "error": error,
             "warning": res.get("error") if res.get("error_code") == WARNING_CODE else None,
-            "timed_out": bool(res.get("timed_out")),
+            "timed_out": bool(res.get("timed_out") or (candidate_id and res.get("state") in UNSETTLED_STATES)),
             "native_job_id": res.get("job_id"),
         }
 
@@ -2859,6 +2986,7 @@ async def run_auto_relist(
                 attempt_id,
                 resume_entry["rule_id"],
                 on_dispatch=_mark_dispatched,
+                candidate_id=attempt_id if resume_entry.get("candidate") else None,
             )
             active_pre_dispatch = None
             new_id_val = list_res.get("listing_id") or extract_listing_id(market, list_res.get("listing_url"))
@@ -2894,6 +3022,7 @@ async def run_auto_relist(
                 "old_listing_id": resume_entry["old_listing_id"],
                 "new_listing_id": str(new_id_val),
                 "old_price": resume_entry["old_price"],
+                "native_job_id": list_res.get("native_job_id") if resume_entry.get("candidate") else None,
                 "new_price": resume_entry["new_price"],
                 "status": "completed",
                 "reason": list_res.get("warning"),
@@ -2930,14 +3059,27 @@ async def run_auto_relist(
 
         # A preflight read can be cancelled without leaving a pending delete or new price.
         readiness_error = None
-        if delister is None and market == "depop" and entry["revision_id"]:
+        replacement = candidate
+        if entry.get("refresh_due"):
+            replacement = await in_worker_session(listing_refresh.candidate_for, entry, step_now)
+            if not replacement:
+                continue
+        if replacement is not None:
+            try:
+                entry["candidate"] = await in_worker_session(freeze, replacement, new_id(), rule_id)
+            except (ListingProblem, NativeMarketplaceError) as exc:
+                readiness_error = str(exc)
+                if isinstance(exc, ListingProblem) and exc.code == "comps_below_threshold":
+                    entry["refresh_failure"] = exc.code
+        proposed = entry["candidate"]["price"] if entry.get("candidate") else entry["new_price"]
+        if not readiness_error and delister is None and market == "depop" and entry["revision_id"]:
             skip = await in_worker_session(_shipping_check_skip, rule_id, conv_id, step_now)
             if skip is not None:
                 if skip == "marketplace":
                     blocked_markets.add(market)
                 continue
             try:
-                await check_depop_relist_size_and_shipping(conv_id, entry["revision_id"], entry["new_price"])
+                await check_depop_relist_size_and_shipping(conv_id, entry["revision_id"], proposed)
             except NativeMarketplaceError as exc:
                 readiness_error = str(exc)
                 if exc.reason in DELIST_BLOCKERS:
@@ -2945,9 +3087,12 @@ async def run_auto_relist(
                 if scheduled and exc.reason == "chrome_unavailable" and not readiness_error.startswith("Update Anteroom Bridge"):
                     # Chrome disconnected before any reservation or delete: leave for reconnect.
                     continue
-        elif delister is None and market == "ebay" and entry["revision_id"]:
+        elif not readiness_error and delister is None and market == "ebay" and entry["revision_id"]:
             try:
-                await check_ebay_relist_readiness(conv_id, entry["revision_id"], entry["new_price"])
+                if replacement:
+                    await check_ebay_relist_readiness(conv_id, entry["revision_id"], proposed, entry["candidate"]["listing"])
+                else:
+                    await check_ebay_relist_readiness(conv_id, entry["revision_id"], proposed)
             except NativeMarketplaceError as exc:
                 readiness_error = str(exc)
                 if exc.reason in DELIST_BLOCKERS:
@@ -2963,12 +3108,17 @@ async def run_auto_relist(
 
         attempt_id = reservation["attempt_id"]
         revision_id = reservation["revision_id"]
+        candidate_id = attempt_id if replacement else None
+        entry["new_price"] = proposed
 
         prepared_photos = None
         try:
             if delister is None and lister is None and market == "ebay":
                 try:
-                    prepared_photos = await prepare_ebay_relist_photos(conv_id, revision_id)
+                    if candidate_id:
+                        prepared_photos = await prepare_ebay_relist_photos(conv_id, revision_id, candidate_id, rule_id)
+                    else:
+                        prepared_photos = await prepare_ebay_relist_photos(conv_id, revision_id)
                 except asyncio.CancelledError:
                     await _restore_price_after_cancel(conv_id, revision_id, reservation["original_revision_id"])
                     try:
@@ -3008,6 +3158,7 @@ async def run_auto_relist(
                     rule_id,
                     revision_id,
                     expected_photo_versions=prepared_photos.expected_versions if prepared_photos is not None else None,
+                    candidate_id=candidate_id,
                 )
             except asyncio.CancelledError:
                 # Nothing was relisted. Reconcile settles the attempt once the delete is known.
@@ -3074,7 +3225,8 @@ async def run_auto_relist(
                 f"{PENDING_STAGE_PUBLISHING} | Old listing delisted; publishing replacement listing.",
             )
 
-            list_res = await _run_list(conv_id, market, revision_id, attempt_id, rule_id, prepared_photos=prepared_photos)
+            list_res = await _run_list(conv_id, market, revision_id, attempt_id, rule_id,
+                                       prepared_photos=prepared_photos, candidate_id=candidate_id)
             new_id_val = list_res.get("listing_id") or extract_listing_id(market, list_res.get("listing_url"))
             if not list_res.get("ok") or not new_id_val:
                 # The old listing is already gone. Leave the next listing live if
@@ -3115,6 +3267,7 @@ async def run_auto_relist(
                 "old_listing_id": old_id,
                 "new_listing_id": str(new_id_val),
                 "old_price": entry["price"],
+                "native_job_id": list_res.get("native_job_id") if candidate_id else None,
                 "new_price": entry["new_price"],
                 "status": "completed",
                 "reason": " ".join(note for note in (list_res.get("warning"), reservation.get("completion_note")) if note) or None,
@@ -3136,3 +3289,25 @@ async def run_auto_relist(
             log.warning("Auto-relist could not reflow cadence schedules after pass", exc_info=True)
 
     return outcomes
+
+
+def effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
+    return _effective_cadence(db, fallback_timezone=fallback_timezone)
+
+
+def lock_relist_cadence(db: Session) -> None:
+    _lock_relist_cadence(db)
+
+
+def eligible_candidates(
+    db: Session, rule: MarketplaceRelistRule, now: datetime, *, ignore_cap: bool = False, discovery: bool = False,
+) -> list[dict]:
+    return _eligible_candidates(db, rule, now, ignore_cap=ignore_cap, discovery=discovery)
+
+
+def delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
+    return _delete_receipt(db, attempt)
+
+
+def is_chrome_disconnect_relist_reason(reason: str | None) -> bool:
+    return _is_chrome_disconnect_relist_reason(reason)

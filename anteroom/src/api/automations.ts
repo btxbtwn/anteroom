@@ -241,7 +241,24 @@ export interface AutoRelistFilters {
   labels?: string[];
 }
 
-export interface AutoRelistRule {
+interface RelistRefreshSettings {
+  refresh_enabled: boolean;
+  replace_locked_copy: boolean;
+  max_refresh_cycles: number;
+  max_regenerations_per_day: number;
+}
+
+export interface RelistRefresh {
+  id: string;
+  conversation_id: string;
+  title: string | null;
+  marketplace: AutoRelistMarketplace;
+  status: string;
+  reason: string | null;
+  cycles: number;
+}
+
+export interface AutoRelistRule extends RelistRefreshSettings {
   id?: string;
   marketplace: AutoRelistMarketplace;
   enabled: boolean;
@@ -262,6 +279,7 @@ export interface AutoRelistRule {
 }
 
 export interface RelistScheduleCadence {
+  preparation_daily_cap: number;
   configured: boolean;
   enabled: boolean;
   window_start: string;
@@ -276,6 +294,7 @@ export interface RelistScheduleCadence {
 }
 
 export interface RelistScheduleCadenceBody {
+  preparation_daily_cap: number;
   enabled: boolean;
   window_start: string;
   window_end: string;
@@ -296,7 +315,7 @@ export interface ScheduledRelistItem {
   proposed_price: number | null;
 }
 
-export interface AutoRelistRuleBody {
+export interface AutoRelistRuleBody extends RelistRefreshSettings {
   enabled: boolean;
   confirm?: boolean;
   min_age_days: number;

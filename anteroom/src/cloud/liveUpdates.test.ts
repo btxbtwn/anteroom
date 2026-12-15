@@ -45,6 +45,8 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("automations", ["auto-relist-cadence", "America/Chicago"])).toBe(true);
     expect(queryKeyMatchesTopic("automations", ["auto-relist-scheduled"])).toBe(true);
     expect(queryKeyMatchesTopic("listings", ["auto-relist-scheduled"])).toBe(true);
+    expect(queryKeyMatchesTopic("automations", ["auto-relist-refreshes"])).toBe(true);
+    expect(queryKeyMatchesTopic("listings", ["auto-relist-refreshes"])).toBe(true);
   });
 
   it("leaves other screens and unknown topics alone", () => {

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select, text
@@ -380,13 +380,16 @@ def photo_credit_cost(options: StudioOptions) -> tuple[str, int]:
     return KIND_PHOTO_STUDIO, PHOTO_STUDIO_CREDITS
 
 
-def _lock_seller_usage(db: Session, user_id: str) -> None:
+def _lock_seller_usage(db: Session, user_id: str, *, preparation: bool = False) -> None:
     bind = db.get_bind()
     if bind is not None and bind.dialect.name == "postgresql":
         db.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:identity, 0))"),
             {"identity": f"anteroom-plan-usage:{user_id}"},
         )
+    elif preparation and bind.dialect.name == "sqlite":
+        # Take SQLite's writer lock before checking for a concurrent reservation.
+        db.execute(text("UPDATE plan_usage_events SET credits = credits WHERE 0"))
 
 
 def _active_seller() -> tuple[str, str | None] | None:
@@ -500,6 +503,21 @@ class CreditCharge:
     credits: int
     period: str
     starter_credit: bool
+    reference_id: str | None = None
+    user_id: str | None = None
+
+
+def _preparation_event(
+    db: Session, user_id: str, kind: str, reference_id: str, conversation_id: str | None,
+) -> PlanUsageEvent | None:
+    event = db.scalar(select(PlanUsageEvent).where(
+        PlanUsageEvent.user_id == user_id,
+        PlanUsageEvent.kind == kind,
+        PlanUsageEvent.reference_id == reference_id,
+    ))
+    if event is not None and event.conversation_id != conversation_id:
+        raise ValueError("Credit reference belongs to another conversation")
+    return event
 
 
 def _charge_credits_in_tx(
@@ -516,7 +534,16 @@ def _charge_credits_in_tx(
     if active is None:
         return None
     user_id, email = active
-    _lock_seller_usage(db, user_id)
+    preparation_ref = reference_id if kind in (KIND_AI_LISTING, KIND_COMPS_REFRESH) else None
+    _lock_seller_usage(db, user_id, preparation=preparation_ref is not None)
+    if preparation_ref is not None:
+        if not preparation_ref.strip():
+            raise ValueError("Credit reference must not be blank")
+        existing = _preparation_event(db, user_id, kind, preparation_ref, conversation_id)
+        if existing is not None:
+            if kind == KIND_AI_LISTING:
+                return None
+            return CreditCharge(existing.credits, existing.period, existing.starter_credit, reference_id, user_id)
     plan, _ = resolve_plan(db, user_id, email)
     period = current_period(now)
     if limits_enforced() and plan.monthly_credits is not None:
@@ -539,6 +566,9 @@ def _charge_credits_in_tx(
             created_at=now or datetime.now(UTC),
         )
     )
+    if preparation_ref is not None:
+        db.flush()
+        return CreditCharge(cost, period, plan.credits_one_time, reference_id, user_id)
     return CreditCharge(cost, period, plan.credits_one_time)
 
 
@@ -575,7 +605,7 @@ def charge_ai_listing(
 ) -> int:
     """Record (and enforce when active) Smart Credits for an AI listing generation in the caller's transaction.
 
-    Returns the credits charged (``0`` on desktop). Does not commit; the caller
+    Returns the credits charged (``0`` on desktop or replay). Does not commit; the caller
     commits atomically alongside enqueuing the draft task.
     """
     charge = _charge_credits_in_tx(
@@ -646,6 +676,20 @@ def refund_ai_listing(
     return True
 
 
+def reserve_comps_refresh(
+    db: Session,
+    conversation_id: str,
+    *,
+    reference_id: str,
+    now: datetime | None = None,
+) -> CreditCharge | None:
+    """Reserve once in the preparation transaction. Replays recover the original refund handle."""
+    return _charge_credits_in_tx(
+        db, kind=KIND_COMPS_REFRESH, cost=COMPS_REFRESH_CREDITS, action="sold comps lookup",
+        conversation_id=conversation_id, reference_id=reference_id, now=now,
+    )
+
+
 def charge_comps_refresh(
     db: Session,
     conversation_id: str,
@@ -653,11 +697,13 @@ def charge_comps_refresh(
     reference_id: str | None = None,
     now: datetime | None = None,
 ) -> CreditCharge | None:
-    """Record (and enforce when active) Smart Credits for a standalone sold-comps search and commit."""
-    return _charge_and_commit(
-        db, kind=KIND_COMPS_REFRESH, cost=COMPS_REFRESH_CREDITS, action="sold comps lookup",
-        conversation_id=conversation_id, reference_id=reference_id, now=now,
+    """Commit a standalone search. Separate manual searches each get their own reference."""
+    charge = reserve_comps_refresh(
+        db, conversation_id, reference_id=uuid4().hex if reference_id is None else reference_id, now=now,
     )
+    if charge is not None:
+        db.commit()
+    return charge
 
 
 def _refund_credit(
@@ -696,7 +742,23 @@ def refund_comps_refresh(
     now: datetime | None = None,
 ) -> None:
     """Refund reserved sold-comps credits to the original allowance."""
-    _refund_credit(db, charge, kind=KIND_COMPS_REFUND, conversation_id=conversation_id, now=now)
+    active = _active_seller()
+    if active is None:
+        return
+    user_id, _ = active
+    if user_id != charge.user_id or charge.reference_id is None:
+        raise ValueError("Invalid comps charge for this seller")
+    _lock_seller_usage(db, user_id, preparation=True)
+    original = _preparation_event(db, user_id, KIND_COMPS_REFRESH, charge.reference_id, conversation_id)
+    if original is None:
+        raise ValueError("Missing comps charge")
+    if _preparation_event(db, user_id, KIND_COMPS_REFUND, charge.reference_id, conversation_id) is not None:
+        db.commit()
+        return
+    _refund_credit(
+        db, CreditCharge(original.credits, original.period, original.starter_credit),
+        kind=KIND_COMPS_REFUND, conversation_id=conversation_id, reference_id=charge.reference_id, now=now,
+    )
 
 
 def reserve_measurement_credit(
