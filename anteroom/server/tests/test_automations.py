@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from anteroom.services import listing_persistence
 from anteroom.cli.catalog import build_catalog_from_app
 from anteroom.database import Base, get_db, in_worker_session, load_models
-from anteroom.models.automation import AutomationRun, ItemPriceBaseline
+from anteroom.models.automation import AutomationApproval, AutomationRun, ItemPriceBaseline
 from anteroom.models.conversation import Conversation
 from anteroom.models.job import Job, JobEvent
 from anteroom.models.listing import ListingRevision
@@ -1257,6 +1257,133 @@ def test_failed_delete_response_cannot_start_republication(db, monkeypatch, part
     result = asyncio.run(automation_actions._relist(conv.id, ["ebay", "poshmark"], revision))
     assert result["ok"] is False and "Delete refused" in result["error"]
     assert result.get("down", []) == (["poshmark"] if partial else [])
+
+
+def _update_task(client, conversation_ids):
+    response = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": conversation_ids},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert response.status_code == 200, response.text
+    task = response.json()
+    run = client.post(f"/api/automations/{task['id']}/run", json={})
+    assert run.status_code == 200, run.text
+    return task
+
+
+def test_dismissing_pending_approval_is_local_and_updates_history(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    calls = []
+
+    async def fake_update(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"ok": True, "state": "published"}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", fake_update)
+    conv = _item(db, title="Dismiss tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    task = _update_task(client, [conv.id])
+    approval = client.get("/api/automations/approvals").json()[0]
+    dismissed = client.post(f"/api/automations/approvals/{approval['id']}/dismiss")
+    assert dismissed.status_code == 200, dismissed.text
+    assert dismissed.json()["status"] == "dismissed" and dismissed.json()["state"] == "dismissed"
+    assert client.get("/api/automations/approvals").json() == []
+    assert calls == []
+    live = db.query(MarketplaceListing).filter_by(conversation_id=conv.id, marketplace="ebay").one()
+    assert live.state == "published"
+    runs = client.get(f"/api/automations/{task['id']}/history").json()["runs"]
+    item = runs[0]["items"][0]
+    assert item["state"] == "dismissed"
+    assert any(remote.get("approval_id") == approval["id"] and remote.get("state") == "dismissed" for remote in item["remote"])
+    again = client.post(f"/api/automations/approvals/{approval['id']}/dismiss")
+    assert again.status_code == 409
+
+
+def test_dismiss_refuses_to_overwrite_an_approval_being_executed(db, client):
+    conv = _item(db, title="Running tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    _update_task(client, [conv.id])
+    approval = client.get("/api/automations/approvals").json()[0]
+    row = db.get(AutomationApproval, approval["id"])
+    row.status = "executing"
+    db.commit()
+    response = client.post(f"/api/automations/approvals/{approval['id']}/dismiss")
+    assert response.status_code == 409
+    db.refresh(row)
+    assert row.status == "executing"
+
+
+def test_bulk_dismiss_requires_confirmation_and_refuses_any_stale_approval(db, client):
+    convs = [
+        _item(db, title=f"Dismiss set {i}", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+        for i in range(2)
+    ]
+    task = _update_task(client, [conv.id for conv in convs])
+    approvals = client.get("/api/automations/approvals").json()
+    assert len(approvals) == 2
+    no_confirm = client.post("/api/automations/approvals/bulk-dismiss", json={"approval_ids": [row["id"] for row in approvals]})
+    assert no_confirm.status_code == 400
+    assert len(client.get("/api/automations/approvals").json()) == 2
+    assert client.post(f"/api/automations/approvals/{approvals[0]['id']}/dismiss").status_code == 200
+    stale = client.post("/api/automations/approvals/bulk-dismiss", json={
+        "approval_ids": [row["id"] for row in approvals], "confirm": True,
+    })
+    assert stale.status_code == 409
+    assert [row["id"] for row in client.get("/api/automations/approvals").json()] == [approvals[1]["id"]]
+    done = client.post("/api/automations/approvals/bulk-dismiss", json={
+        "approval_ids": [approvals[1]["id"]], "confirm": True,
+    })
+    assert done.status_code == 200, done.text
+    assert done.json()["results"][0]["status"] == "dismissed"
+    assert client.get("/api/automations/approvals").json() == []
+    runs = client.get(f"/api/automations/{task['id']}/history").json()["runs"]
+    assert all(item["state"] == "dismissed" for item in runs[0]["items"])
+
+
+def test_bulk_approve_sends_once_per_reviewed_item_and_refuses_stale_or_repeat(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    calls = []
+
+    async def fake_update(conv_id, name, body, **_kwargs):
+        calls.append((conv_id, name, body.revision_id))
+        return {"ok": True, "state": "published"}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", fake_update)
+    convs = [
+        _item(db, title=f"Bulk tee {i}", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+        for i in range(2)
+    ]
+    _update_task(client, [conv.id for conv in convs])
+    approvals = client.get("/api/automations/approvals").json()
+    assert len(approvals) == 2
+    items = [{
+        "approval_id": row["id"], "action": row["action"], "marketplaces": row["marketplaces"],
+        "revision_id": row["revision_id"], "review_token": row["review_token"],
+    } for row in approvals]
+    no_confirm = client.post("/api/automations/approvals/bulk-approve", json={"items": items})
+    assert no_confirm.status_code == 400
+    assert calls == []
+    approved = client.post("/api/automations/approvals/bulk-approve", json={"items": items, "confirm": True})
+    assert approved.status_code == 200, approved.text
+    results = approved.json()["results"]
+    assert [row["ok"] for row in results] == [True, True]
+    assert sorted(call[0] for call in calls) == sorted(conv.id for conv in convs)
+    assert all(call[1] == "ebay" for call in calls)
+    assert len(calls) == 2
+    assert client.get("/api/automations/approvals").json() == []
+    repeated = client.post("/api/automations/approvals/bulk-approve", json={"items": items, "confirm": True})
+    assert repeated.status_code == 200
+    assert [row["ok"] for row in repeated.json()["results"]] == [False, False]
+    assert len(calls) == 2
+    stale_items = [{**items[0], "review_token": "0" * 64}]
+    stale = client.post("/api/automations/approvals/bulk-approve", json={"items": stale_items, "confirm": True})
+    assert stale.status_code == 200
+    assert stale.json()["results"][0]["ok"] is False
+    assert len(calls) == 2
 
 
 def test_failed_background_publish_is_not_reported_as_a_success(db, monkeypatch):

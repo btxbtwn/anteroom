@@ -131,10 +131,14 @@ describe("AutomationsPage", () => {
     expect(html).toContain("Blue tee");
     expect(html).toContain("Relist · eBay · Awaiting approval");
     expect(html).toContain("Review and approve");
+    expect(html).toContain("Dismiss");
+    expect(html).toContain("Select all");
+    expect(html).toContain('aria-label="Select Blue tee"');
     const web = hosted(["inventory"]);
     expect(web).toContain('aria-describedby="approval-reason-p1"');
     // renderToStaticMarkup escapes the apostrophe.
     expect(web).toContain("Approving marketplace actions isn&#x27;t available in your account yet. This item stays waiting.");
+    expect(web).toContain("Dismiss");
     expect(web).not.toContain("Open Anteroom on your Mac");
   });
 

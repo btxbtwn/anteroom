@@ -73,6 +73,9 @@ struct AutomationsView: View {
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
+                                .swipeActions(edge: .trailing) {
+                                    Button("Dismiss", role: .destructive) { Task { await dismiss(row) } }
+                                }
                             }
                         } header: {
                             Text("Waiting for approval")
@@ -393,6 +396,16 @@ struct AutomationsView: View {
             ebayOffers = await offers
             promotionList = await rules
             error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func dismiss(_ row: AutomationApproval) async {
+        error = nil
+        do {
+            _ = try await api.dismissAutomationApproval(row.id)
+            await load()
         } catch {
             self.error = error.localizedDescription
         }

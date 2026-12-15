@@ -815,6 +815,64 @@ def mark_approval(db: Session, row: AutomationApproval, status: str) -> dict:
     return _approval_view(row, db=db)
 
 
+def _record_dismissal(db: Session, row: AutomationApproval) -> None:
+    """Mark the pending approval outcome once in the run history, without any marketplace attempt."""
+    runs = db.query(AutomationRun).filter(
+        AutomationRun.automation_id == row.automation_id, cast(AutomationRun.summary, String).contains(row.id),
+    ).all()
+    for run in runs:
+        summary = copy.deepcopy(run.summary)
+        for item in summary.get("items") or []:
+            if item.get("conversation_id") != row.conversation_id:
+                continue
+            matching = [remote for remote in item.get("remote") or [] if remote.get("approval_id") == row.id]
+            if not matching:
+                continue
+            item["state"] = "dismissed"
+            for remote in matching:
+                if remote.get("type") == "approval":
+                    remote["state"] = "dismissed"
+        run.summary = summary
+
+
+def dismiss_approval(db: Session, approval_id: str) -> dict:
+    """Dismiss a pending proposal locally. Never calls a marketplace."""
+    row = _dismiss_pending_approvals(db, [approval_id])[0]
+    return _approval_view(row, db=db)
+
+
+def bulk_dismiss_approvals(db: Session, approval_ids: list[str]) -> list[dict]:
+    """Dismiss several pending proposals together; refuse all if any is no longer pending."""
+    ids = list(dict.fromkeys(approval_ids))
+    rows = _dismiss_pending_approvals(db, ids)
+    return [_approval_view(row, db=db) for row in rows]
+
+
+def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[AutomationApproval]:
+    """Atomically move pending rows to dismissed so a concurrent claim cannot be overwritten."""
+    if not approval_ids:
+        raise AutomationError("Choose approvals to dismiss.", 422)
+    now = _naive(utcnow())
+    result = db.execute(
+        update(AutomationApproval)
+        .where(AutomationApproval.id.in_(approval_ids), AutomationApproval.status == "pending")
+        .values(status="dismissed", decided_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if type_cast(CursorResult, result).rowcount != len(approval_ids):
+        db.rollback()
+        raise AutomationError("This approval was already decided.", 409)
+    db.expire_all()
+    rows = [
+        row for row_id in approval_ids
+        if (row := db.get(AutomationApproval, row_id)) is not None
+    ]
+    for row in rows:
+        _record_dismissal(db, row)
+    db.commit()
+    return rows
+
+
 def record_approval_result(db: Session, row: AutomationApproval, result: dict) -> None:
     runs = db.query(AutomationRun).filter(AutomationRun.automation_id == row.automation_id, cast(AutomationRun.summary, String).contains(row.id)).all()
     for run in runs:

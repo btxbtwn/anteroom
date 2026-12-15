@@ -162,6 +162,12 @@ export interface AutomationApproval {
   result?: { ok?: boolean; state?: string | null; error?: string | null; down?: string[];
     detail?: Array<{ detail?: { warning?: string } }> };
 }
+export interface BulkApprovalResult {
+  approval_id: string;
+  ok: boolean;
+  approval?: AutomationApproval;
+  error?: string;
+}
 
 /** A marketplace a relist left offline. */
 export interface RelistGap {
