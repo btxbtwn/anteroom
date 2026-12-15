@@ -1399,6 +1399,53 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertIsNone(listing.scheduled_publish_at)
         self.assertIn("review and reschedule", self.db.query(ScheduledPublishLog).filter_by(status="unscheduled").one().error)
 
+    def test_due_schedule_without_recorded_confirmation_never_publishes(self):
+        now = _now()
+        conv, listing, _revision = self._create_draft()
+        draft_scheduling.schedule_draft(
+            self.db, conv.id, marketplaces=["poshmark"], publish_at=now + timedelta(minutes=5), confirm=True, now=now,
+        )
+        listing.scheduled_confirmed_at = None
+        self.db.commit()
+        self.assertEqual(draft_scheduling._claim_due_drafts(self.db, now + timedelta(minutes=6)), [])
+        started = []
+
+        async def publisher(*args):
+            started.append(args)
+            return {"ok": True}
+
+        outcomes = asyncio.run(draft_scheduling.run_due_scheduled_publishes(
+            now=now + timedelta(minutes=6), publisher=publisher,
+        ))
+        self.assertEqual((outcomes, started), ([], []))
+        self.db.refresh(listing)
+        self.assertIsNone(listing.scheduled_confirmed_at)
+        self.assertEqual(listing.scheduled_status, "scheduled")
+
+    def test_auto_relist_does_not_relist_after_the_old_listing_sold_on_that_marketplace(self):
+        now = _now()
+        conv, _listing, _revision = self._create_draft("Sold On Poshmark")
+        conv.status = "listed"
+        posh_id = "5f0000000000000000000881"
+        self.db.add(MarketplaceListing(
+            id=new_id(), conversation_id=conv.id, marketplace="poshmark", state="published",
+            listing_id=posh_id, listing_url=f"https://poshmark.com/listing/{posh_id}",
+            listed_at=now - timedelta(days=45), listed_price=60.0,
+        ))
+        self.db.add(MarketplaceRelistRule(
+            id=new_id(), marketplace="poshmark", enabled=True, min_age_days=30, daily_cap=5,
+        ))
+        self.db.commit()
+        sold = {"poshmark": {
+            "state": "deleted", "already_gone": True, "ended_by_sale": True, "error": None,
+        }}
+        lister = AsyncMock(return_value={"ok": True})
+        with patch("anteroom.services.marketplace_delist.delist", AsyncMock(return_value=sold)):
+            outcomes = asyncio.run(auto_relist.run_auto_relist(now=now, marketplace="poshmark", lister=lister))
+        self.assertEqual([outcome["status"] for outcome in outcomes], ["down_needs_relist"])
+        self.assertIn("sold", outcomes[0]["reason"].lower())
+        lister.assert_not_awaited()
+
     def test_native_preflight_refuses_media_edited_after_claim(self):
         from anteroom.services import native_marketplaces
 
@@ -2872,4 +2919,3 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

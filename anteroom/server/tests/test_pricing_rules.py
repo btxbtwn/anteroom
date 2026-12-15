@@ -56,10 +56,13 @@ def test_default_rules_offset_typical_fees_from_the_item_price():
     }
     assert "$2.95 under $15" in pricing_rules.FEE_NOTES["poshmark"]
     assert "20% from $15" in pricing_rules.FEE_NOTES["poshmark"]
+    # Mercari charges a flat 10% with no fixed processing fee.
+    assert default_rule("mercari") == {"percent": 11.1, "fixed": 0.0, "rounding": "none"}
+    assert pricing_rules.FEE_NOTES["mercari"] == "10% of item price and buyer-paid shipping"
     # Seller keeps about the same after fees: 25 on General, Mercari priced to net 25.
     mercari = apply_rule(Decimal(25), default_rule("mercari"), "mercari")
     assert mercari is not None
-    net = mercari * Decimal("0.9") - Decimal("0.50")
+    net = mercari * Decimal("0.9")
     assert abs(net - 25) < Decimal("0.02")
 
 

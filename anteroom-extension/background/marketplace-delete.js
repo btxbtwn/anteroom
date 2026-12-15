@@ -26,10 +26,16 @@ async function deletePoshmark(id, deadline, region, readOnly = false) {
   if (!post) return { ok: true, state: 'deleted', already: true, marketplace_message: message };
   if (String(post.creator_id) !== account.user_id) throw marketplaceError('This Poshmark listing belongs to another account.');
   if (readOnly) return { ok: true, state: 'present' };
-  const sold = (post.inventory?.size_quantities || []).some(entry => Number(entry.quantity_sold) > 0);
-  if (sold || post.status === 'archived' || ['sold_out', 'not_available'].includes(post.inventory?.status)) {
-    throw marketplaceError('This Poshmark listing has sold. It was not deleted.');
+  const sizes = post.inventory?.size_quantities || [];
+  const sold = sizes.some(entry => Number(entry.quantity_sold) > 0);
+  const available = sizes.reduce((total, entry) => total + Math.max(0, Number(entry.quantity_available) || 0), 0);
+  const soldOut = ['sold_out', 'not_available'].includes(post.inventory?.status)
+    || post.status === 'sold' || (sold && available === 0);
+  if (soldOut) {
+    return { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.' };
   }
+  if (sold) throw marketplaceError('This Poshmark listing has partially sold and is still available. It was not deleted.');
+  if (post.status === 'archived') return { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.' };
   await client.call('DELETE', `/vm-rest/posts/${id}?app_type=web`, undefined, { step: 'delete', what: 'the delete' });
   if ((await read('read-back')).post) throw marketplaceError('Poshmark has not confirmed the delete. Delist again to check.', { code: 'uncertain', rejected: false });
   return { ok: true, state: 'deleted' };
@@ -43,6 +49,7 @@ async function deleteMercari(id, deadline, _region, readOnly = false, verifyRepl
   catch (error) {
     // Mercari answers the read of a deleted item with this refusal (2026-11-20).
     if (error.code === 'rejected' && MERCARI_GONE.test(error.marketplace_message || '')) return { ok: true, state: 'deleted', already: true, marketplace_message: error.marketplace_message };
+    if (error.missing === true) return { ok: true, state: 'deleted', already: true };
     throw error;
   }
   // cancel / admin_cancel is the item status once it is gone.
@@ -51,11 +58,12 @@ async function deleteMercari(id, deadline, _region, readOnly = false, verifyRepl
     throw marketplaceError('This Mercari listing belongs to another account. It was not deleted.');
   }
   if (readOnly) return { ok: true, state: 'present' };
-  if (item.status !== 'on_sale') {
+  if (!['on_sale', 'inactive'].includes(item.status)) {
     const token = String(item.status || '').toLowerCase();
-    const reason = token.includes('sold') ? 'has already sold'
-      : token.includes('trading') || token.includes('order') ? 'has a pending order'
-      : token.includes('inactive') || token.includes('deactivate') ? 'is inactive'
+    if (token.includes('sold')) {
+      return { ok: true, state: 'sold', already: true, marketplace_message: 'This Mercari listing has sold. It was not deleted.' };
+    }
+    const reason = token.includes('trading') || token.includes('order') ? 'has a pending order'
       : 'is not currently active';
     throw marketplaceError(`This Mercari listing ${reason}. It was not deleted.`);
   }
@@ -97,7 +105,9 @@ async function deleteDepop(slug, deadline, _region, readOnly = false) {
   if (!product || status === 'DELETED') return { ok: true, state: 'deleted', already: true };
   if (readOnly && /^\d{1,15}$/.test(String(product.id || ''))) return { ok: true, state: 'present' };
   if (readOnly) throw marketplaceError('Depop returned no listing ID.');
-  if (/SOLD|PURCHASED/.test(status) || product.sold === true) throw marketplaceError('This Depop listing has sold. It was not deleted.');
+  if (/SOLD|PURCHASED/.test(status) || product.sold === true) {
+    return { ok: true, state: 'sold', already: true, marketplace_message: 'This Depop listing has sold. It was not deleted.' };
+  }
   const id = String(product.id || '');
   if (!/^\d{1,15}$/.test(id)) throw marketplaceError('Depop did not return this listing\'s ID.', { code: 'schema_drift' });
   await call('DELETE', `/presentation/api/v1/products/${id}/`, 'delete');

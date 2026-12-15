@@ -39,7 +39,7 @@ MAX_FIXED = 1000.0
 TYPICAL_FEES: dict[str, tuple[float, float]] = {
     "ebay": (13.6, 0.40),
     "poshmark": (20.0, 0.0),
-    "mercari": (10.0, 0.50),
+    "mercari": (10.0, 0.0),
     "depop": (3.3, 0.45),
     "etsy": (9.5, 0.45),
 }
@@ -52,7 +52,7 @@ UNDER_THRESHOLD_FEES: dict[str, tuple[float, float, float]] = {
 FEE_NOTES = {
     "ebay": "About 13.6% + $0.40 per order",
     "poshmark": "$2.95 under $15, 20% from $15 (whole dollars only)",
-    "mercari": "About 10% + $0.50 per order",
+    "mercari": "10% of item price and buyer-paid shipping",
     "depop": "About 3.3% + $0.45 processing",
     "etsy": "About 9.5% + $0.45 with listing fee",
 }

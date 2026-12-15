@@ -137,12 +137,13 @@ class SaleQuantitySyncAndTrackerTest(unittest.TestCase):
         publish.assert_not_awaited()
         user_settings.set_auto_adjust_quantity(True)
 
-        with patch.object(native_marketplaces, "list_now", return_value={"job_id": job_id, "state": "saving"}), \
+        with patch.object(native_marketplaces, "list_now", return_value={"job_id": job_id, "state": "saving"}) as publish, \
              patch.object(automation_actions, "_wait_for_job", side_effect=settle), \
              patch.object(automation_actions, "_job_outcome", return_value=("completed", None)):
             actual = asyncio.run(sale_quantity_sync._default_mercari_relister(conv.id, "reviewed", sale_id=sale.id))
         self.assertTrue(actual["ok"])
         self.assertEqual(actual["listing_id"], "m7654321")
+        self.assertTrue(publish.await_args.kwargs.get("automation"))
 
     def test_quantity_write_is_pinned_and_contains_no_draft_fields(self):
         user_settings.set_auto_adjust_quantity(True)

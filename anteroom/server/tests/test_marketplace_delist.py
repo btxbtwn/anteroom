@@ -520,6 +520,11 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertEqual(self._status(), "sold")
         self.assertEqual(self._sales(), sales)
         self.assertEqual(set(self._row()["removed_marketplaces"]), {"ebay", "poshmark", "mercari"})
+        from anteroom.repositories.queries import JobRepo
+
+        jobs = [job for job in JobRepo(self.db).list_by_conversation(self.conv.id) if job.current_step == "native_delist"]
+        self.assertTrue(jobs)
+        self.assertTrue(all((job.listing_snapshot or {}).get("_started_by") == "automation" for job in jobs))
 
     def _delist_with_real_ebay_and_etsy(self, ebay_client, etsy_api):
         """Delist eBay and Etsy through their real steps; only eBay's and Etsy's own APIs are faked."""
@@ -585,6 +590,31 @@ class MarketplaceDelistTest(unittest.TestCase):
         # The Depop sale stands and nothing records a Mercari sale or order.
         self.assertEqual(self._sales(), sales)
         self.assertEqual(self._status(), "sold")
+
+    def test_a_delete_refused_because_the_listing_sold_there_is_ended_by_the_sale(self):
+        from anteroom.repositories.queries import JobRepo
+
+        sold = {"ok": True, "state": "sold", "already": True,
+                "marketplace_message": "This listing has sold. It was not deleted."}
+        self._answer_by_marketplace({"poshmark": sold, "mercari": sold, "depop": sold})
+        self.etsy.return_value = {
+            "ok": True, "state": "sold", "already": True,
+            "marketplace_message": "This Etsy listing has sold out. It was not deleted.",
+        }
+        body = self.client.post(
+            f"{self.base}/delist",
+            json={"marketplaces": ["poshmark", "mercari", "depop", "etsy"], "confirm": True},
+        ).json()
+        for name in ("poshmark", "mercari", "depop", "etsy"):
+            self.assertEqual(
+                (body[name]["state"], body[name]["already_gone"], body[name]["ended_by_sale"], body[name]["error"]),
+                ("deleted", True, True, None), name,
+            )
+        job = JobRepo(self.db).list_by_conversation(self.conv.id)[0]
+        self.assertEqual((job.current_step, job.status, job.last_error), ("native_delist", "completed", None))
+        # Neither the delists nor the marketplaces' words count as a recorded sale.
+        self.assertEqual(self._sales(), [])
+        self.assertNotEqual(self._status(), "sold")
 
     def test_a_delist_pinned_to_a_listing_that_changed_deletes_nothing(self):
         from anteroom.services import marketplace_delist
@@ -707,8 +737,10 @@ class MarketplaceStepsTest(unittest.IsolatedAsyncioTestCase):
         api = AsyncMock(return_value={"shop_id": 42, "state": "sold_out"})
         with patch("anteroom.services.etsy_listings.connected_shop_id", return_value="42"), \
                 patch.object(d.marketplace_accounts, "etsy_api", api):
-            with self.assertRaises(ValueError):
-                await d._delete_etsy("4578284433")
+            self.assertEqual(await d._delete_etsy("4578284433"), {
+                "ok": True, "state": "sold", "already": True,
+                "marketplace_message": "This Etsy listing has sold out. It was not deleted.",
+            })
         self.assertEqual(api.await_count, 1)
 
     async def test_etsy_never_counts_a_sign_in_or_relay_refusal_as_gone(self):

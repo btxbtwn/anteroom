@@ -76,9 +76,33 @@ test('Canadian Poshmark delists and checks the same Canadian listing', async () 
 
 test('Poshmark never deletes a sold or foreign listing, and a gone one is already deleted', async () => {
   const sold = { data: { ...livePost.data, inventory: { status: 'available', size_quantities: [{ quantity_sold: 1 }] } } };
-  for (const body of [sold, { data: { ...livePost.data, creator_id: 'c'.repeat(24) } }]) {
-    const { c, requests } = worker({ [`GET ${posh}`]: [200, body] });
+  {
+    const { c, requests } = worker({ [`GET ${posh}`]: [200, sold] });
+    const result = await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true });
+    assert.deepEqual({ ...result }, { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.' });
+    assert.ok(!requests.some(r => r.startsWith('DELETE')));
+  }
+  {
+    const foreign = { data: { ...livePost.data, creator_id: 'c'.repeat(24) } };
+    const { c, requests } = worker({ [`GET ${posh}`]: [200, foreign] });
     assert.equal((await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true })).ok, false);
+    assert.ok(!requests.some(r => r.startsWith('DELETE')));
+  }
+  {
+    const partial = { data: { ...livePost.data, inventory: {
+      status: 'available', size_quantities: [{ quantity_sold: 1, quantity_available: 2 }],
+    } } };
+    const { c, requests } = worker({ [`GET ${posh}`]: [200, partial] });
+    const result = await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /partially sold/i);
+    assert.ok(!requests.some(r => r.startsWith('DELETE')));
+  }
+  {
+    const archived = { data: { ...livePost.data, status: 'archived' } };
+    const { c, requests } = worker({ [`GET ${posh}`]: [200, archived] });
+    assert.deepEqual({ ...(await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true })) },
+      { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.' });
     assert.ok(!requests.some(r => r.startsWith('DELETE')));
   }
   const message = 'This listing was removed.';
@@ -147,17 +171,47 @@ test('Mercari delete resends UpdateItemStatusMutation with its query document af
 });
 
 test('Mercari never deletes a sold or foreign listing, and a cancelled one is already deleted', async () => {
-  for (const item of [mercariItem({ seller: { id: 2 } }), mercariItem({ status: 'trading' }), mercariItem({ status: 'sold_out' })]) {
+  for (const item of [mercariItem({ seller: { id: 2 } }), mercariItem({ status: 'trading' })]) {
     const s = mercari(item);
     const result = await s.run();
     assert.equal(result.ok, false, JSON.stringify(item));
     assert.ok(!s.operations.includes('UpdateItemStatusMutation'), JSON.stringify(item));
     assert.doesNotMatch(result.error, /sold_out|trading/i);
   }
+  {
+    const s = mercari(mercariItem({ status: 'sold_out' }));
+    assert.deepEqual({ ...(await s.run()) },
+      { ok: true, state: 'sold', already: true, marketplace_message: 'This Mercari listing has sold. It was not deleted.' });
+    assert.deepEqual(s.operations, ['sellFetchItemsDetails']);
+  }
   for (const status of ['cancel', 'admin_cancel']) {
     const s = mercari(mercariItem({ status }));
     assert.equal((await s.run()).already, true, status);
     assert.deepEqual(s.operations, ['sellFetchItemsDetails']);
+  }
+});
+
+test('Mercari delists an inactive listing with its own Delete status', async () => {
+  const s = mercari(mercariItem({ status: 'inactive' }));
+  const result = await s.run();
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.state, 'deleted');
+  assert.deepEqual(s.operations, ['sellFetchItemsDetails', 'UpdateItemStatusMutation']);
+  assert.deepEqual(s.bodies[1].variables, { input: { id: MERCARI_ID, status: 'cancel' } });
+});
+
+test('Mercari answering a read of a missing item means the listing is already gone', async () => {
+  const s = mercari({ data: { item: null } });
+  assert.deepEqual({ ...(await s.run()) }, { ok: true, state: 'deleted', already: true });
+  assert.deepEqual(s.operations, ['sellFetchItemsDetails']);
+  // A successful envelope without the expected field is schema drift, not proof of deletion.
+  for (const payload of [{ data: {} }, { data: { item: undefined } }, { data: { item: { itemId: 'm99999999999' } } }]) {
+    const drift = mercari(payload);
+    const result = await drift.run();
+    assert.equal(result.ok, false, JSON.stringify(payload));
+    assert.equal(result.error_code, 'schema_drift', JSON.stringify(payload));
+    assert.equal(result.already, undefined, JSON.stringify(payload));
+    assert.deepEqual(drift.operations, ['sellFetchItemsDetails']);
   }
 });
 
@@ -197,7 +251,8 @@ test('Depop delete resolves the slug, refuses sold items, and confirms', async (
   assert.equal((await c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true })).state, 'deleted');
   assert.deepEqual(requests, [`GET ${slug}`, 'DELETE webapi.depop.com/presentation/api/v1/products/123456789/', `GET ${slug}`]);
   const sold = worker({ [`GET ${slug}`]: [200, { id: 123456789, status: 'PURCHASED' }] });
-  assert.equal((await sold.c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true })).ok, false);
+  const ended = await sold.c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true });
+  assert.deepEqual({ ...ended }, { ok: true, state: 'sold', already: true, marketplace_message: 'This Depop listing has sold. It was not deleted.' });
   assert.ok(!sold.requests.some(r => r.startsWith('DELETE')));
   const lagging = worker({
     [`GET ${slug}`]: n => [n < 3 ? 200 : 404, { id: 123456789, status: 'ONSALE' }],
@@ -307,7 +362,7 @@ test('Poshmark never counts a sign-in, timeout or unknown error as already gone'
 
 test('Mercari never counts an unknown status, sign-in or timeout as already gone', async () => {
   // Only cancel / admin_cancel mean removed. Anything else unfamiliar is the seller's to check.
-  for (const status of ['inactive', 'suspended', '']) {
+  for (const status of ['suspended', '']) {
     const s = mercari(mercariItem({ status }));
     const result = await s.run();
     assert.equal(result.ok, false, status);

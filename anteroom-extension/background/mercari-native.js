@@ -1143,6 +1143,9 @@ async function readMercariItem(id, deadline) {
   const data = await mercariRequest({ operationName: 'sellFetchItemsDetails', variables: { itemId: id }, query: MERCARI_LIVE_ITEM_QUERY },
     { deadline, retry: true });
   const item = data?.item;
+  if (data != null && Object.hasOwn(data, 'item') && data.item === null) {
+    throw Object.assign(marketplaceError('Mercari did not return this listing.', { code: 'schema_drift' }), { missing: true });
+  }
   if (String(item?.itemId ?? '') !== id) throw marketplaceError('Mercari did not return this listing.', { code: 'schema_drift' });
   return item;
 }

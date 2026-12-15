@@ -10,6 +10,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -542,6 +543,50 @@ def test_get_action_status_says_what_each_marketplace_action_did():
     client.patch(f"/api/settings/mcp-tokens/{token['id']}", json={"permissions": {"listings": "none"}})
     _, is_error = _call(client, "get_action_status", {"conversation_id": conv_id}, bearer)
     assert is_error
+
+
+def test_get_action_status_names_who_started_seller_automation_and_agent_jobs():
+    client = TestClient(app)
+    conv_id, revision_id = _listing()
+    with SessionLocal() as db:
+        seller = JobRepo(db).create(
+            conv_id, revision_id, {"title": "Wool coat"},
+            status="completed", current_step="native_poshmark_list",
+        )
+        automation = JobRepo(db).create(
+            conv_id, revision_id, {"delist": ["ebay"], "_started_by": "automation"},
+            status="completed", current_step="native_delist",
+        )
+        agent = JobRepo(db).create(
+            conv_id, revision_id, {"title": "Wool coat"},
+            status="completed", current_step="native_mercari_list", requested_by="mcp:Claude",
+        )
+        seller_id, automation_id, agent_id = seller.id, automation.id, agent.id
+        db.commit()
+    _, bearer = _token(client)
+    status, is_error = _call(client, "get_action_status", {"conversation_id": conv_id}, bearer)
+    assert not is_error, status
+    by_id = {job["job_id"]: job["started_by"] for job in status["recent_jobs"]}
+    assert by_id[seller_id] == "seller"
+    assert by_id[automation_id] == "Anteroom"
+    assert by_id[agent_id] == "Claude"
+
+
+def test_bulk_relist_keeps_a_marketplace_down_when_its_old_listing_sold_there(monkeypatch):
+    from anteroom.services import automation_actions
+
+    monkeypatch.setattr(automation_actions, "_delist", AsyncMock(return_value={"ok": True, "detail": {
+        "poshmark": {"state": "deleted", "already_gone": True, "ended_by_sale": True},
+        "depop": {"state": "deleted"},
+    }}))
+    listed = AsyncMock(return_value={"ok": True, "detail": [{"marketplace": "depop", "ok": True}]})
+    monkeypatch.setattr(automation_actions, "_list_remaining", listed)
+    result = asyncio.run(automation_actions._relist("conv", ["poshmark", "depop"], "rev"))
+    assert result["ok"] is False
+    assert result["state"] == automation_actions.DOWN_STATE
+    assert result["down"] == ["poshmark"]
+    assert "sold" in result["errors"]["poshmark"].lower()
+    listed.assert_awaited_once_with("conv", ["depop"], "rev", confirmed_ebay_ad_rate=None)
 
 
 def test_marketplace_status_vocabulary_for_delists_and_running_work():

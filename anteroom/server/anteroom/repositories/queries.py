@@ -695,6 +695,7 @@ class JobRepo:
             *columns,
             json_value(Job.listing_snapshot, "title").label("listing_title"),
             json_value(Job.listing_snapshot, "_schema_probe").label("schema_probe"),
+            json_value(Job.listing_snapshot, "_started_by").label("started_by"),
         ).order_by(Job.created_at.desc())
         if conv_id:
             query = query.filter(Job.conversation_id == conv_id)
@@ -706,6 +707,7 @@ class JobRepo:
             values["listing_snapshot"] = {
                 "title": values.pop("listing_title") or "",
                 "_schema_probe": values.pop("schema_probe"),
+                "_started_by": values.pop("started_by"),
             }
             summaries.append(SimpleNamespace(**values))
         return summaries
