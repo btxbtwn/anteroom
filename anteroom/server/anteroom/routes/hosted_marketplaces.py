@@ -7,8 +7,9 @@ offer timer (``hosted_offer_scheduler``) checks approved automatic offers.
 Nothing here lists, delists or relists. The still-listed alert is the one
 hosted-only handler: open screens and devices share one read of it.
 """
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 
+from anteroom.database import in_worker_session
 from anteroom.routes import ebay, ebay_offers, etsy, marketplace_accounts
 
 router = APIRouter()
@@ -27,7 +28,6 @@ for path, handler, methods in (
     ('/api/etsy/import/active', etsy.import_candidates, ['GET']),
     ('/api/etsy/import', etsy.import_item, ['POST']),
     ('/api/etsy/not-allowed', etsy.get_not_allowed, ['GET']),
-    ('/api/marketplace-sales', marketplace_accounts.list_sales, ['GET']),
     ('/api/marketplace-sales/tracker', marketplace_accounts.sale_detection_tracker, ['GET']),
     ('/api/marketplace-sales/tracker/{event_id}/retry', marketplace_accounts.retry_sale_sync_event, ['POST']),
     ('/api/marketplace-sales/recover', marketplace_accounts.recover_orders, ['POST']),
@@ -44,6 +44,25 @@ for path, handler, methods in (
     ('/api/ebay-offers/attempts/{attempt_id}/checked', ebay_offers.resolve, ['POST']),
 ):
     router.add_api_route(path, handler, methods=methods)
+
+
+@router.get('/api/marketplace-sales')
+async def list_sales(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    state: str | None = 'new',
+    conversation_id: str | None = None,
+):
+    """Recent marketplace sales, sharing the default ``state=new`` read per seller."""
+    from anteroom.services import recent_orders
+
+    background_tasks.add_task(recent_orders.refresh)
+    if state == 'new' and conversation_id is None:
+        return await request.app.state.seller_reads.read(
+            'marketplace_sales',
+            lambda db: marketplace_accounts.sales_payload(db, 'new', None),
+        )
+    return await in_worker_session(marketplace_accounts.sales_payload, state, conversation_id)
 
 
 @router.get('/api/marketplace-sales/still-listed')

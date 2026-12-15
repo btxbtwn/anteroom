@@ -388,14 +388,14 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
             enabled=True, discount_percent=10, next_run_at=now - timedelta(minutes=1),
         ))
         db.commit()
-    auto_at = changed_at("automations")
+    auto_at = changed_at("promotions")
     assert auto_at is not None
 
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         started = promotion_automations._begin_round(db, "auto-1", now, None, None)
         assert started is not None
         assert "quiet_changes" not in db.info
-    assert changed_at("automations") == auto_at
+    assert changed_at("promotions") == auto_at
 
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         skipped = ListingPromotion(
@@ -412,14 +412,14 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         send_id = promotion_automations._save_preview_send(db, preview)
         promotion_automations._mark_send_skipped(db, send_id, promotion_automations.PromotionError(409, "no likers"))
         assert "quiet_changes" not in db.info
-    # Per-item preview/skip writes and round start did not broadcast "automations".
-    assert changed_at("automations") == auto_at
+    # Per-item preview/skip writes and round start did not broadcast "promotions".
+    assert changed_at("promotions") == auto_at
 
     # An empty round (zero items processed, no stop note) stays quiet too.
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         promotion_automations._finish_round(db, started.run_id, Counter(), None, Counter())
         assert "quiet_changes" not in db.info
-    assert changed_at("automations") == auto_at
+    assert changed_at("promotions") == auto_at
     # So does a round that only passed over listings still waiting for a like (#2780).
     with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
         waiting = PromotionRun(automation_id="auto-1", started_at=now)
@@ -431,7 +431,7 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
             db, waiting.id, Counter(skipped=300), None,
             Counter({promotion_automations.WAITING_FOR_LIKES: 290, promotion_automations.HELD_AFTER_REFUSAL: 10}),
         )
-    assert changed_at("automations") == auto_at
+    assert changed_at("promotions") == auto_at
     jobs_at = changed_at("jobs")
 
     # A round that actually acted on items announces once when it finishes,
@@ -443,7 +443,7 @@ def test_job_events_and_intermediate_revisions_do_not_broadcast_whole_shop_chang
         db.commit()
         db.info.pop("quiet_changes", None)
         promotion_automations._finish_round(db, run2.id, Counter(sent=1), None, Counter())
-    assert changed_at("automations") > auto_at
+    assert changed_at("promotions") > auto_at
     assert changed_at("jobs") > jobs_at
 
 

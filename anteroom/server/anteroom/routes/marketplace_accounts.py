@@ -175,17 +175,33 @@ def _sale_rows(db: Session, state: str | None, conversation_id: str | None) -> l
     return query.order_by(MarketplaceSale.received_at.desc()).limit(200).all()
 
 
-def _sales_response(db: Session, sales: list[MarketplaceSale], convs: dict[str, Conversation], listings: dict) -> dict:
-    from anteroom.services.sale_inventory import stock_after_sale
+def _sales_response(
+    db: Session,
+    sales: list[MarketplaceSale],
+    convs: dict[str, Conversation],
+    listings: dict,
+    *,
+    preloaded_stocks: dict | None = None,
+) -> dict:
+    from anteroom.services.sale_inventory import stocks_after_sales
 
-    stocks = {}
-    for sale in sales:
-        key = (sale.conversation_id, sale.marketplace, sale.listing_id)
-        if sale.conversation_id is not None and sale.conversation_id in convs and key not in stocks:
-            stocks[key] = stock_after_sale(db, sale.conversation_id, sale.marketplace, sale.listing_id)
-    return {"sales": [_sale_out(s, convs.get(cast(str, s.conversation_id)), listings.get(cast(str, s.conversation_id), {}),
-                               stocks.get((s.conversation_id, s.marketplace, s.listing_id), {"status": "unknown", "remaining": None}))
-                      for s in sales]}
+    keys = [
+        (sale.conversation_id, sale.marketplace, sale.listing_id)
+        for sale in sales
+        if sale.conversation_id is not None and sale.conversation_id in convs
+    ]
+    if preloaded_stocks is not None:
+        stocks = dict(preloaded_stocks)
+        missing = [key for key in keys if key not in stocks]
+        if missing:
+            stocks.update(stocks_after_sales(db, missing))
+    else:
+        stocks = stocks_after_sales(db, keys) if keys else {}
+    return {"sales": [_sale_out(
+        s, convs.get(cast(str, s.conversation_id)), listings.get(cast(str, s.conversation_id), {}),
+        (stocks.get((s.conversation_id, s.marketplace, s.listing_id)) if s.conversation_id is not None else None)
+        or {"status": "unknown", "remaining": None},
+    ) for s in sales]}
 
 
 def conversation_new_sales(db: Session, conv: Conversation, listings: dict) -> dict:
@@ -193,18 +209,32 @@ def conversation_new_sales(db: Session, conv: Conversation, listings: dict) -> d
     return _sales_response(db, _sale_rows(db, "new", conv.id), {conv.id: conv}, {conv.id: listings})
 
 
+def sales_payload(db: Session, state: str | None = "new", conversation_id: str | None = None) -> dict:
+    """Batched marketplace sales response shared by desktop and hosted routes."""
+    from anteroom.services.sale_inventory import stocks_after_sales
+
+    sales = _sale_rows(db, state, conversation_id)
+    ids = {s.conversation_id for s in sales if s.conversation_id}
+    convs = {c.id: c for c in db.query(Conversation).filter(Conversation.id.in_(ids)).all()} if ids else {}
+    keys = [
+        (sale.conversation_id, sale.marketplace, sale.listing_id)
+        for sale in sales
+        if sale.conversation_id is not None and sale.conversation_id in convs
+    ]
+    stocks = stocks_after_sales(db, keys) if keys else {}
+    listings = (
+        marketplace_delist.listings_for(db, list(convs.values()), preloaded_stocks=stocks)
+        if convs else {}
+    )
+    return _sales_response(db, sales, convs, listings, preloaded_stocks=stocks)
+
+
 @router.get("/api/marketplace-sales")
 def list_sales(background_tasks: BackgroundTasks, state: str | None = "new", conversation_id: str | None = None, db: Session = Depends(get_db, scope="function")):
     from anteroom.services import recent_orders
 
     background_tasks.add_task(recent_orders.refresh)
-    sales = _sale_rows(db, state, conversation_id)
-    ids = {s.conversation_id for s in sales if s.conversation_id}
-    convs = {c.id: c for c in db.query(Conversation).filter(Conversation.id.in_(ids)).all()} if ids else {}
-    # An order can have several lines for one item. Read its current listings
-    # once, rather than re-querying inventory for every line in the response.
-    listings = {conv_id: marketplace_delist.listings(db, conv_id) for conv_id in convs}
-    return _sales_response(db, sales, convs, listings)
+    return sales_payload(db, state, conversation_id)
 
 
 @router.get("/api/marketplace-sales/still-listed")
