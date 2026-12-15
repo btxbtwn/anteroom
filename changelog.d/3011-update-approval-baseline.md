@@ -1,1 +1,0 @@
-- Update approvals now show every saved change since each marketplace was last sent, including earlier unsent edits and scheduled runs, before you confirm.

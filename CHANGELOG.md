@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1534 — 2026-12-15
+
+- Update approvals now show every saved change since each marketplace was last sent, including earlier unsent edits and scheduled runs, before you confirm.
+
 ## 0.1.1533 — 2026-12-15
 
 - Fixed eBay marketplace form checks reporting Starting bid as missing on fixed-price listings, and aligned Mercari and Poshmark form missing-field checks with values List fills automatically from General and Settings.
