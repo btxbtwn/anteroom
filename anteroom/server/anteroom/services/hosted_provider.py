@@ -190,14 +190,15 @@ def provider_for(choice):
         context = current()
         if context is None:
             return None
-        relay = existing_relay(context.seller_id)
+        actor = context.acting_user_id
+        relay = existing_relay(actor)
         # An explicitly selected Mac must fail clearly when offline, rather
         # than silently charging a different provider.
         selected = read_settings().get(LISTING_PROVIDER_KEY)
         explicitly_selected = isinstance(selected, dict) and selected.get('primary') == choice
         from anteroom.services.device_routes import remote_fresh
-        if (relay is not None and relay.ready(choice)) or remote_fresh(context.seller_id, 'mac') or explicitly_selected:
-            return MacSubscriptionProvider(relay, choice, owner=context.seller_id)
+        if (relay is not None and relay.ready(choice)) or remote_fresh(actor, 'mac') or explicitly_selected:
+            return MacSubscriptionProvider(relay, choice, owner=actor)
         return None
 
     if choice in KEY_PROVIDERS:

@@ -452,7 +452,7 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
                 timeout=READ_TIMEOUT_S,
             )
         elif context is not None:
-            raw = await relay_for(context.seller_id).read("marketplace.sales_history", payload, READ_TIMEOUT_S)
+            raw = await relay_for(context.acting_user_id).read("marketplace.sales_history", payload, READ_TIMEOUT_S)
         else:
             raw = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.sales_history",
                                                payload, timeout=READ_TIMEOUT_S)

@@ -272,7 +272,7 @@ def current_extension():
         return extension_manager
     from anteroom.services.hosted_browser_relay import relay_for
 
-    return relay_for(context.seller_id)
+    return relay_for(context.acting_user_id)
 
 
 def _reported_reload_generation(payload: dict) -> str | None:
@@ -496,7 +496,7 @@ async def _web_chrome(command: str, payload: dict, timeout: float) -> dict | Non
     from anteroom.services.hosted_browser_relay import ChromeReadError, relay_for
 
     try:
-        return await relay_for(context.seller_id).read(command, payload, timeout)
+        return await relay_for(context.acting_user_id).read(command, payload, timeout)
     except ChromeReadError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -738,7 +738,7 @@ def marketplace_actions_refusal(marketplace: str | None = None, *, db: Session |
                 return None
         from anteroom.services.hosted_browser_relay import relay_for
 
-        return relay_for(context.seller_id).refusal()
+        return relay_for(context.acting_user_id).refusal()
     if not extension_manager.connected:
         return "Connect Chrome first."
     if MARKETPLACE_ACTIONS not in extension_manager.capabilities:

@@ -122,7 +122,7 @@ def _chatgpt_status() -> ChatGPTStatus:
     from anteroom.services.service_context import current
     if (context := current()) is not None:
         from anteroom.services.mac_inference import existing_relay
-        connection = existing_relay(context.seller_id)
+        connection = existing_relay(context.acting_user_id)
         return ChatGPTStatus(signed_in=connection is not None and connection.ready('chatgpt'))
     from anteroom.services import chatgpt_oauth
     from anteroom.services.keychain import get_chatgpt_tokens
@@ -171,7 +171,7 @@ def get_provider():
     chatgpt = _chatgpt_status()
     if (context := current()) is not None:
         from anteroom.services.mac_inference import existing_relay
-        connection = existing_relay(context.seller_id)
+        connection = existing_relay(context.acting_user_id)
         claude = ClaudeStatus(installed=True, signed_in=connection is not None and connection.ready('claude'), install_command="")
     else:
         claude = ClaudeStatus(**claude_auth.status())

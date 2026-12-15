@@ -706,7 +706,7 @@ async def _browser_form(market: str, snapshot: dict, use_cloud: bool, timeout: f
         try:
             ctx = service_context.current()
             if ctx is not None:
-                relay = hosted_browser_relay.relay_for(ctx.seller_id)
+                relay = hosted_browser_relay.relay_for(ctx.acting_user_id)
                 reply = await relay.read("marketplace.form", payload, timeout)
             else:
                 reply = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.form", payload, timeout=timeout)
