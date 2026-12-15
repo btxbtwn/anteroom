@@ -905,25 +905,42 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     before_price = _number(before.get("price"))
     after_price = _number(after.get("price"))
     price = {"before": before_price, "after": after_price} if before_price != after_price else None
+    market_labels = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
+
+    def before_summary(entries: list[tuple[str, Any]]) -> str | None:
+        first = entries[0][1]
+        if all(value == first for _name, value in entries):
+            return _brief_field(first)
+        return "; ".join(
+            f"{market_labels.get(name, name)}: {_brief_field(value) if _brief_field(value) is not None else 'blank'}"
+            for name, value in entries
+        )
+
     fields: list[dict] = []
     for field in _APPROVAL_FIELDS:
-        old, new = before.get(field), after.get(field)
-        if old != new:
-            fields.append({"field": field, "before": _brief_field(old), "after": _brief_field(new)})
+        new = after.get(field)
+        differing = [
+            (name, baseline.get(field))
+            for name, baseline in baselines.items()
+            if baseline is not None and baseline.get(field) != new
+        ]
+        if differing:
+            fields.append({"field": field, "before": before_summary(differing), "after": _brief_field(new)})
     from anteroom.services.pending_edits import marketplace_changes
 
-    extra: dict[str, dict] = {}
+    extra: dict[str, dict[str, Any]] = {}
     for name, baseline in baselines.items():
         if baseline is None:
             continue
         for change in marketplace_changes(baseline, after, name):
             path = str(change.get("field") or "")
-            if not path or path == "price" or path in _APPROVAL_FIELDS or path in extra:
+            if not path or path == "price" or path in _APPROVAL_FIELDS:
                 continue
-            extra[path] = change
+            entry = extra.setdefault(path, {"new": change.get("new"), "before": []})
+            entry["before"].append((name, change.get("live")))
     for path in sorted(extra):
-        change = extra[path]
-        fields.append({"field": path, "before": _brief_field(change.get("live")), "after": _brief_field(change.get("new"))})
+        entry = extra[path]
+        fields.append({"field": path, "before": before_summary(entry["before"]), "after": _brief_field(entry["new"])})
     if rules is _UNSET_RULES:
         from anteroom.services.pricing_rules import active_rules
 

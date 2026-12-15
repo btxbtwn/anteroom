@@ -1,0 +1,1 @@
+- Update approvals now show common-field changes against every targeted marketplace's last-sent revision, with marketplace-specific before values when those revisions differ.
