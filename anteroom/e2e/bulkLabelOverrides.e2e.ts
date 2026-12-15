@@ -51,6 +51,8 @@ test("bulk upload applies global labels and lets each item override or clear the
     await hatRow.getByRole("button", { name: "Remove Box 1 from this item" }).click();
     await hatRow.getByRole("button", { name: "Remove Spring from this item" }).click();
     await expect(hatRow.getByRole("button", { name: "Use global labels for Hat" })).toBeVisible();
+    // Dismiss any open label suggestions dropdown before capturing the screenshot.
+    await page.keyboard.press("Escape");
 
     await page.screenshot({ path: info.outputPath("bulk-label-overrides.png") });
 

@@ -444,6 +444,7 @@ export function LabelsInput({
           )}
           id={listboxId}
           role="listbox"
+          tabIndex={-1}
           onMouseLeave={() => setActiveSuggestion(-1)}
         >
           {suggestions.map((label, i) => {

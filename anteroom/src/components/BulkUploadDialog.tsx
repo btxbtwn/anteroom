@@ -402,8 +402,8 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
           <DialogHeader className="pe-12 max-sm:px-4 max-sm:pt-4 max-sm:pb-2">
             <DialogTitle>Set details for {count} listings</DialogTitle>
             <DialogDescription>
-              Cost of goods and labels apply to every draft unless overridden on an item. Add each
-              item's size, SKU, measurements and any label override below; check anything read from photos before creating.
+              Cost of goods and labels go on every draft (override labels per item below). Check
+              anything read from photos before creating.
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-4 max-sm:px-4">
@@ -447,7 +447,7 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
                   history={labelHistory}
                 />
                 <span className="font-normal text-2xs text-muted-foreground">
-                  Applied to every item unless overridden below. Pick from your labels or separate new ones with commas.
+                  Pick from your labels or separate new ones with commas.
                 </span>
               </FormField>
             </div>
