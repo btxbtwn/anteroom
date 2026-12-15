@@ -861,6 +861,9 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
     )
     if type_cast(CursorResult, result).rowcount != len(approval_ids):
         db.rollback()
+        existing = db.query(AutomationApproval.id).filter(AutomationApproval.id.in_(approval_ids)).all()
+        if len(existing) < len(approval_ids):
+            raise AutomationError("That approval is gone.", 404)
         raise AutomationError("This approval was already decided.", 409)
     db.expire_all()
     rows = [
