@@ -76,6 +76,41 @@ AREA_RULES: tuple[tuple[str, str], ...] = (
     ("docs/", "Docs"),
 )
 
+AREA_PROMOTION_TARGETS: dict[str, tuple[str, str]] = {
+    "Database migrations": (
+        "anteroom/server/tests/test_schema_migrations.py",
+        "Add a dual-dialect (SQLite + Postgres) migration regression test and verify single-head Alembic history.",
+    ),
+    "Backend services": (
+        "anteroom/server/tests/test_repo_invariants.py",
+        "Promote the recurring failure mode into a deterministic invariant test or TLA+ model under docs/formal/.",
+    ),
+    "Backend routes": (
+        "anteroom/server/tests/test_repo_invariants.py",
+        "Add a route contract / async-session / seller-isolation invariant test covering the failing endpoint.",
+    ),
+    "Web UI": (
+        "anteroom/scripts/capture-evidence.mjs",
+        "Capture desktop + phone sandbox evidence and add a Playwright or check-design.py guard for the UI regression.",
+    ),
+    "Browser E2E tests": (
+        "anteroom/e2e/",
+        "Stabilize the selector or fixture and verify under concurrent browser shards.",
+    ),
+    "Chrome extension": (
+        "anteroom-extension/tests/",
+        "Add a unit or form-sweep regression test and keep extension tsc green.",
+    ),
+    "Hosted deploy (Fly.io)": (
+        ".github/scripts/deploy-gate.py",
+        "Tighten pre-deploy validation or hosted-image smoke checks before rollout.",
+    ),
+    "CI & workflows": (
+        "check.sh",
+        "Mirror the CI failure locally in check.sh and add a script unit test under .github/scripts/.",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class CommitRecord:
@@ -368,6 +403,44 @@ def build_report(
     )
 
 
+def build_promotion_actions(report: OutcomeReport) -> list[dict[str, Any]]:
+    """Turn recurring regression hotspots and reverts into concrete mechanical-check promotion actions."""
+    actions: list[dict[str, Any]] = []
+    for area, count in report.hotspots:
+        if count < 2:
+            continue
+        target, guidance = AREA_PROMOTION_TARGETS.get(
+            area,
+            (
+                "anteroom/server/tests/test_repo_invariants.py",
+                "Promote the recurring failure into a deterministic check or regression test instead of adding prose.",
+            ),
+        )
+        actions.append(
+            {
+                "kind": "hotspot",
+                "area": area,
+                "regressions": count,
+                "target": target,
+                "action": guidance,
+            }
+        )
+    if report.reverts:
+        actions.append(
+            {
+                "kind": "revert_pattern",
+                "area": "Codebase memory",
+                "regressions": len(report.reverts),
+                "target": "anteroom/server/tests/test_repo_invariants.py",
+                "action": (
+                    "Inspect what existing pattern each reverted PR copied, remove the misleading example, "
+                    "and add a mechanical check so future agents cannot reintroduce it."
+                ),
+            }
+        )
+    return actions
+
+
 def report_to_dict(report: OutcomeReport) -> dict[str, Any]:
     return {
         "schema_version": 1,
@@ -396,6 +469,7 @@ def report_to_dict(report: OutcomeReport) -> dict[str, Any]:
             "production_holds": len(report.production_holds),
         },
         "hotspots": [{"area": area, "regressions": count} for area, count in report.hotspots],
+        "promotion_actions": build_promotion_actions(report),
         "reverts": [
             {
                 "sha": c.sha,
@@ -560,6 +634,18 @@ def render_markdown(report: OutcomeReport) -> str:
             "None in this window.",
             "",
         ])
+
+    promotion_actions = build_promotion_actions(report)
+    if promotion_actions:
+        lines.extend([
+            "## Suggested mechanical checks to promote",
+            "",
+        ])
+        for item in promotion_actions:
+            lines.append(
+                f"- **{item['area']}** ({item['regressions']}x) -> `{item['target']}`: {item['action']}"
+            )
+        lines.append("")
 
     if report.incident_manifests:
         lines.append(

@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -243,76 +244,59 @@ async def _undo_once_claimed(step, undo) -> None:
     await undo(claimed)
 
 
+_MODEL_MODULES: tuple[str, ...] = (
+    "anteroom.models.error_email",
+    "anteroom.models.background_task",
+    "anteroom.models.user_secret",
+    "anteroom.models.user_preference",
+    "anteroom.models.seller_email",
+    "anteroom.models.seller_change",
+    "anteroom.models.listing_video",
+    "anteroom.models.conversation",
+    "anteroom.models.listing_template",
+    "anteroom.models.listing_copy",
+    "anteroom.models.listing",
+    "anteroom.models.listing_quality",
+    "anteroom.models.job",
+    "anteroom.models.diagnostics",
+    "anteroom.models.registry",
+    "anteroom.models.fill_log",
+    "anteroom.models.sourcing",
+    "anteroom.models.sourcing_lot",
+    "anteroom.models.stock_location",
+    "anteroom.models.listing_evidence",
+    "anteroom.models.sale_event",
+    "anteroom.models.marketplace_sale",
+    "anteroom.models.business_expense",
+    "anteroom.models.plaid",
+    "anteroom.models.marketplace_connection",
+    "anteroom.models.marketplace_listing",
+    "anteroom.models.ebay_offer",
+    "anteroom.models.ebay_action",
+    "anteroom.models.listing_promotion",
+    "anteroom.models.promotion_automation",
+    "anteroom.models.ad_spend",
+    "anteroom.models.similar_item",
+    "anteroom.models.import_review",
+    "anteroom.models.assistant",
+    "anteroom.models.automation",
+    "anteroom.models.generation_timing",
+    "anteroom.models.api_usage",
+    "anteroom.models.subscription",
+    "anteroom.models.cloud_session",
+    "anteroom.models.mcp_token",
+    "anteroom.models.mcp_feedback",
+    "anteroom.models.mcp_photo_upload",
+    "anteroom.models.marketplace_sign_in",
+    "anteroom.models.home",
+    "anteroom.models.catalog",
+)
+
+
 def load_models() -> None:
     """Import every model so ``Base.metadata`` describes the whole schema."""
-    from anteroom.models.error_email import OperatorEmailState  # noqa: F401
-    from anteroom.models.background_task import BackgroundTask, BackgroundTaskEvent  # noqa: F401
-    from anteroom.models.user_secret import UserSecretReference  # noqa: F401
-    from anteroom.models.user_preference import UserPreference  # noqa: F401
-    from anteroom.models.seller_email import SellerEmailDelivery, SellerEmailPreference  # noqa: F401
-    from anteroom.models.seller_change import SellerChange  # noqa: F401
-    from anteroom.models.listing_video import ListingVideo  # noqa: F401
-    from anteroom.models.conversation import Conversation  # noqa: F401
-    from anteroom.models.listing_template import ListingTemplate  # noqa: F401
-    from anteroom.models.listing_copy import ListingCopyReceipt  # noqa: F401
-    from anteroom.models.listing import Listing, ListingRevision  # noqa: F401
-    from anteroom.models.listing_quality import ListingQualityAttempt  # noqa: F401
-    from anteroom.models.job import Job, JobEvent, VendooDraftCache  # noqa: F401
-    from anteroom.models.diagnostics import DiagnosticRun, FieldObservation  # noqa: F401
-    from anteroom.models.registry import FieldRegistry  # noqa: F401
-    from anteroom.models.fill_log import FillLogEntry  # noqa: F401
-    from anteroom.models.sourcing import SourceBox  # noqa: F401
-    from anteroom.models.sourcing_lot import SourcingLot  # noqa: F401
-    from anteroom.models.stock_location import StockLocation  # noqa: F401
-    from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot  # noqa: F401
-    from anteroom.models.sale_event import SaleEvent  # noqa: F401
-    from anteroom.models.marketplace_sale import MarketplaceSale, SaleSyncEvent  # noqa: F401
-    from anteroom.models.business_expense import BusinessExpense  # noqa: F401
-    from anteroom.models.plaid import PlaidConnection, PlaidTransaction  # noqa: F401
-    from anteroom.models.marketplace_connection import (  # noqa: F401
-        MarketplaceConnection,
-        MarketplaceListingHistory,
-    )
-    from anteroom.models.marketplace_listing import MarketplaceListing  # noqa: F401
-    from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferPolicy, EbayOfferRule  # noqa: F401
-    from anteroom.models.ebay_action import EbayAction  # noqa: F401
-    from anteroom.models.listing_promotion import ListingPromotion, MarketplaceOfferFloor  # noqa: F401
-    from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun  # noqa: F401
-    from anteroom.models.ad_spend import AdSpend  # noqa: F401
-    from anteroom.models.similar_item import PhotoFingerprint, SimilarItemReview  # noqa: F401
-    from anteroom.models.import_review import ImportReview  # noqa: F401
-    from anteroom.models.assistant import AssistantMemory, AssistantMessage, AssistantThread  # noqa: F401
-    from anteroom.models.automation import (  # noqa: F401
-        Automation,
-        AutomationApplication,
-        AutomationApproval,
-        AutomationRelistGap,
-        AutomationRun,
-        ItemPriceBaseline,
-        MarketplaceRelistLog,
-        MarketplaceRelistRule,
-        ScheduledPublishLog,
-    )
-    from anteroom.models.generation_timing import GenerationTiming  # noqa: F401
-    from anteroom.models.api_usage import ApiUsageEvent  # noqa: F401
-    from anteroom.models.subscription import PlanUsageEvent, SellerPlan  # noqa: F401
-    from anteroom.models.cloud_session import (  # noqa: F401
-        CloudMarketplaceSession,
-        CloudOperationJournal,
-        CloudSessionAudit,
-    )
-    from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection  # noqa: F401
-    from anteroom.models.mcp_feedback import McpFeedback  # noqa: F401
-    from anteroom.models.mcp_photo_upload import McpPhotoUpload  # noqa: F401
-    from anteroom.models.marketplace_sign_in import MarketplaceSignIn  # noqa: F401
-    from anteroom.models.home import AttentionDismissal, SellerGoal  # noqa: F401
-    from anteroom.models.catalog import (  # noqa: F401
-        CategoryFieldSchema,
-        CategoryNode,
-        CategorySchema,
-        CategoryTree,
-        CategoryTreeNode,
-    )
+    for module_name in _MODEL_MODULES:
+        importlib.import_module(module_name)
 
 
 def init_db():

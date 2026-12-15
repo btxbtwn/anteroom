@@ -671,3 +671,49 @@ def test_agents_md_stays_within_prompt_budget() -> None:
     """Keep AGENTS.md concise so enforceable rules migrate into deterministic checks instead of prompt bloat."""
     agents_bytes = len((ROOT / "AGENTS.md").read_bytes())
     assert agents_bytes <= 20_000, f"AGENTS.md is {agents_bytes} bytes (budget 20000); move enforceable rules into tests"
+
+
+def test_inline_lint_and_type_suppressions_never_grow() -> None:
+    """Ratchet inline lint/type suppressions so agents cannot copy-paste them across the codebase."""
+    noqa_re = re.compile(r"#\s*noqa\b")
+    type_ignore_re = re.compile(r"#\s*(?:type|pyright):\s*ignore\b")
+    noqa_count = 0
+    type_ignore_count = 0
+    for path in sorted(SERVER_APP_DIR.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        noqa_count += len(noqa_re.findall(text))
+        type_ignore_count += len(type_ignore_re.findall(text))
+
+    assert noqa_count <= 186, (
+        f"Python `# noqa` count grew to {noqa_count} (ratchet <= 186). "
+        "Fix the underlying lint issue instead of copying `# noqa` suppressions."
+    )
+    assert type_ignore_count <= 36, (
+        f"Python `# type: ignore` / `# pyright: ignore` count grew to {type_ignore_count} (ratchet <= 36). "
+        "Narrow types cleanly instead of adding new type-ignore comments."
+    )
+
+    js_lint_re = re.compile(r"(?:eslint|oxlint)-disable")
+    ts_ignore_re = re.compile(r"@ts-(?:ignore|expect-error)")
+    js_lint_count = 0
+    ts_ignore_hits: list[str] = []
+    for base in (ANTEROOM_ROOT / "src", ROOT / "anteroom-extension"):
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.suffix not in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+                continue
+            if any(part in {"node_modules", "dist"} for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            js_lint_count += len(js_lint_re.findall(text))
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if ts_ignore_re.search(line):
+                    ts_ignore_hits.append(f"{path.relative_to(ROOT).as_posix()}:{lineno}")
+    assert js_lint_count <= 10, (
+        f"JS/TS lint suppression count grew to {js_lint_count} (ratchet <= 10). "
+        "Fix the underlying lint rule instead of copying disable comments."
+    )
+    assert not ts_ignore_hits, "Do not introduce @ts-ignore / @ts-expect-error suppressions:\n" + "\n".join(
+        ts_ignore_hits
+    )

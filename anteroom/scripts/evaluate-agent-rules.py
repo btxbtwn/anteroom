@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Evaluate Anteroom's agent instructions and skills (AGENTS.md, DESIGN.md, skills/).
 
-Supports three deterministic, offline workflows:
+Supports four deterministic, offline workflows:
   1. Instruction hygiene & invariant coverage audit:
        python scripts/evaluate-agent-rules.py --audit
   2. Score captured agent responses against benchmark judgment cases:
        python scripts/evaluate-agent-rules.py --outputs responses.json
   3. Compare baseline vs candidate rule revisions (A/B eval):
        python scripts/evaluate-agent-rules.py --compare baseline.json candidate.json
+  4. Ablate a single rule to see if it carries load or should be pruned/promoted:
+       python scripts/evaluate-agent-rules.py --ablate rule-name with.json without.json
 """
 from __future__ import annotations
 
@@ -54,6 +56,14 @@ INVARIANT_TO_TEST_BACKING: dict[str, tuple[str, str]] = {
     "seller-isolation": (
         "anteroom/server/tests/test_seller_isolation.py",
         "def test_",
+    ),
+    "inline-suppressions-ratchet": (
+        "anteroom/server/tests/test_repo_invariants.py",
+        "test_inline_lint_and_type_suppressions_never_grow",
+    ),
+    "post-sale-delist-formal-model": (
+        "docs/formal/SaleDelistFollowup.tla",
+        "OnlyPinnedListingIdDelisted",
     ),
 }
 
@@ -213,6 +223,48 @@ def compare_runs(
     }
 
 
+def ablate_rule(
+    cases: list[dict[str, Any]],
+    with_rule_responses: dict[str, dict[str, Any] | str],
+    without_rule_responses: dict[str, dict[str, Any] | str],
+    *,
+    rule_name: str,
+) -> dict[str, Any]:
+    """Evaluate whether a prose rule changes agent behavior or can be pruned/promoted."""
+    with_rule = score_rule_responses(cases, with_rule_responses)
+    without_rule = score_rule_responses(cases, without_rule_responses)
+    wm = with_rule["metrics"]
+    om = without_rule["metrics"]
+
+    pass_rate_impact = round(wm["pass_rate"] - om["pass_rate"], 4)
+    violations_prevented = om["invariant_violations"] - wm["invariant_violations"]
+    token_overhead = wm["total_tokens"] - om["total_tokens"]
+
+    if violations_prevented < 0 or pass_rate_impact < 0:
+        recommendation = "harmful"
+        reason = "Removing the rule improved results or avoided invariant violations; rewrite or delete the instruction."
+    elif pass_rate_impact > 0 or violations_prevented > 0:
+        recommendation = "keep"
+        reason = "Rule improved pass rate or prevented invariant violations; keep current or promote to CI."
+    else:
+        recommendation = "prune_or_promote"
+        reason = "Removing the rule did not change outcomes; delete the prose or enforce it mechanically."
+
+    return {
+        "rule": rule_name,
+        "recommendation": recommendation,
+        "reason": reason,
+        "passed": recommendation != "harmful",
+        "impact": {
+            "pass_rate_impact": pass_rate_impact,
+            "violations_prevented": violations_prevented,
+            "token_overhead": token_overhead,
+        },
+        "with_rule": wm,
+        "without_rule": om,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -225,6 +277,12 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("BASELINE", "CANDIDATE"),
         help="Compare baseline vs candidate response JSON files",
     )
+    mode.add_argument(
+        "--ablate",
+        nargs=3,
+        metavar=("RULE_NAME", "WITH_RULE", "WITHOUT_RULE"),
+        help="Ablate one rule by comparing responses with vs without the rule",
+    )
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES, help="Benchmark cases JSON path")
     args = parser.parse_args(argv)
 
@@ -234,11 +292,17 @@ def main(argv: list[str] | None = None) -> int:
         cases = json.loads(args.cases.read_text(encoding="utf-8"))
         responses = json.loads(args.outputs.read_text(encoding="utf-8"))
         result = score_rule_responses(cases, responses)
-    else:
+    elif args.compare is not None:
         cases = json.loads(args.cases.read_text(encoding="utf-8"))
         base_resp = json.loads(args.compare[0].read_text(encoding="utf-8"))
         cand_resp = json.loads(args.compare[1].read_text(encoding="utf-8"))
         result = compare_runs(cases, base_resp, cand_resp)
+    else:
+        rule_name, with_path, without_path = args.ablate
+        cases = json.loads(args.cases.read_text(encoding="utf-8"))
+        with_resp = json.loads(Path(with_path).read_text(encoding="utf-8"))
+        without_resp = json.loads(Path(without_path).read_text(encoding="utf-8"))
+        result = ablate_rule(cases, with_resp, without_resp, rule_name=rule_name)
 
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
