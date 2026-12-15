@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
-from anteroom.services import ledger_exports, sales_ledger
+from anteroom.services import ledger_exports, sale_returns, sales_ledger
 
 router = APIRouter(prefix="/api/sales-ledger", tags=["sales-ledger"])
 
@@ -78,6 +78,13 @@ def _download(chunks, kind):
 def record(sale_id: str, response: Response, db: Session = Depends(get_db, scope="function")):
     response.headers["Cache-Control"] = "no-store"
     return _run(lambda: sales_ledger.get_sale(db, sale_id))
+
+
+@router.post("/{sale_id}/return")
+def record_return(sale_id: str, body: sale_returns.ReturnInput, response: Response,
+                  db: Session = Depends(get_db, scope="function")):
+    response.headers["Cache-Control"] = "no-store"
+    return _run(lambda: sale_returns.record_return(db, sale_id, body))
 
 
 @router.put("/{sale_id}/financials")

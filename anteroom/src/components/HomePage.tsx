@@ -100,6 +100,7 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   pending_approval: "Approval",
   relist_gap: "Relist gap",
   duplicate_listing: "Duplicate",
+  return_review: "Return",
 };
 
 const KIND_MENU_LABELS: Record<AttentionKind, string> = {
@@ -110,6 +111,7 @@ const KIND_MENU_LABELS: Record<AttentionKind, string> = {
   pending_approval: "Approvals",
   relist_gap: "Relist gaps",
   duplicate_listing: "Duplicates",
+  return_review: "Returns",
 };
 
 function formatCurrency(value: number | null): string {

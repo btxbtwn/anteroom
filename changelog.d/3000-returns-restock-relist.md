@@ -1,0 +1,1 @@
+- Sales records now let you record a return with its reason, refund, return shipping cost, returned condition, and restock location or unsellable choice; restocked items return to active inventory, return shipping is recorded as an expense, refunded/cancelled orders reopen automatically and appear in Needs attention until reviewed.

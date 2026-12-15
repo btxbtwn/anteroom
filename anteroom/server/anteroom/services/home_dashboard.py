@@ -32,6 +32,7 @@ from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.sale_return import SaleReturn
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.models.user_preference import UserPreference
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
@@ -49,6 +50,7 @@ ATTENTION_KINDS = (
     "pending_approval",
     "relist_gap",
     "duplicate_listing",
+    "return_review",
 )
 _ATTENTION_KIND_SET = frozenset(ATTENTION_KINDS)
 _HIDDEN_KINDS_PREF_KEY = "attention_hidden_kinds"
@@ -940,6 +942,45 @@ def _collect_attention_items(
                 "occurred_at": _iso(conv.updated_at),
                 # The saved version not yet sent: another edit makes a new one.
                 "fingerprint": _fingerprint(revisions.get(conv_id)),
+            })
+    except Exception:
+        pass
+
+    # 4b. Refunded or cancelled sales still needing return, restock, or relist review
+    try:
+        refunded = (
+            db.query(MarketplaceSale, SaleReturn.id)
+            .outerjoin(SaleReturn, SaleReturn.sale_id == MarketplaceSale.id)
+            .filter(
+                MarketplaceSale.order_status.in_(("refunded", "cancelled")),
+                MarketplaceSale.conversation_id.isnot(None),
+                SaleReturn.id.is_(None),
+            )
+            .order_by(MarketplaceSale.received_at.desc())
+            .limit(50)
+            .all()
+        )
+        seen_conversations: set[str] = set()
+        for sale, _return_id in refunded:
+            conv_id = sale.conversation_id
+            if conv_id is None:
+                continue
+            conv = conv_by_id.get(conv_id)
+            if conv is None or conv_id in seen_conversations:
+                continue
+            seen_conversations.add(conv_id)
+            market = _market_name(sale.marketplace)
+            status_label = "Refunded" if sale.order_status == "refunded" else "Cancelled"
+            items.append({
+                "key": f"return-review:{sale.id}",
+                "kind": "return_review",
+                "priority": "medium",
+                "title": conv.title or "Untitled listing",
+                "detail": f"{status_label} on {market}. Record the return, restock, and decide whether to relist.",
+                "action_label": "Review return",
+                "target": {"view": "listings", "conversation_id": conv_id},
+                "occurred_at": _iso(sale.order_updated_at or sale.received_at),
+                "fingerprint": _fingerprint(sale.id, sale.order_status, sale.financial_revision),
             })
     except Exception:
         pass

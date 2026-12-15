@@ -62,6 +62,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "assistant_messages": "assistant",
     "assistant_memories": "assistant",
     "marketplace_sales": "sales",
+    "sale_returns": "sales",
     "sale_sync_events": "sales",
     "business_expenses": "sales",
     "plaid_connections": "sales",

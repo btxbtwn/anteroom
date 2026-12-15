@@ -16,7 +16,7 @@ import type {
 import type { BulkDeleteResult, BulkDeleteRow } from "./bulkDelete";
 import type { LabelColor } from "../labelColors";
 import type { BulkMarketplaceAction, BulkMarketplacePerform, BulkMarketplacePreview, BulkMarketplaceResult } from "./bulkMarketplace";
-import { salesLedgerParams, salesOverviewParams, type FinancialSave, type SalesOverview, type SalesLedgerFilters, type SalesLedgerPage, type SalesLedgerRow } from "./salesLedger";
+import { salesLedgerParams, salesOverviewParams, type FinancialSave, type ReturnInput, type SaleReturn, type SalesOverview, type SalesLedgerFilters, type SalesLedgerPage, type SalesLedgerRow } from "./salesLedger";
 import type { OrderRecoveryRequest, OrderRecoveryResult } from "./orderRecovery";
 import type { TaxReport } from "./taxReport";
 import type {
@@ -1091,6 +1091,7 @@ export const api = {
     save: (saleId: string, body: FinancialSave, timezone = browserTimeZone()) =>
       putJson<SalesLedgerRow>(`/sales-ledger/${seg(saleId)}/financials?${new URLSearchParams({ timezone })}`, body),
     remove: (saleId: string, expectedRevision: number) => del<{ deleted: string }>(`/sales-ledger/${seg(saleId)}?${new URLSearchParams({ expected_revision: String(expectedRevision) })}`),
+    returnSale: (saleId: string, body: ReturnInput) => postJson<{ return: SaleReturn; sale: SalesLedgerRow }>(`/sales-ledger/${seg(saleId)}/return`, body),
     salesCsv: (filters: SalesLedgerFilters) => `${BASE}/sales-ledger/export/sales.csv?${salesLedgerParams(filters)}`,
     inventoryCsv: () => `${BASE}/sales-ledger/export/inventory.csv`,
   },

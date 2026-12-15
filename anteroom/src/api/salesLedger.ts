@@ -9,6 +9,40 @@ export const SALE_FORM_FIELDS = [
 ] as const satisfies readonly (readonly [FinancialField, string])[];
 export type SaleFormField = (typeof SALE_FORM_FIELDS)[number][0];
 export type FinancialEntry = { currency: string } & Record<FinancialField, string | null>;
+export type ReturnReason = "size" | "fit" | "damaged" | "not_as_described" | "changed_mind" | "other";
+export interface SaleReturn {
+  id: string;
+  sale_id: string;
+  conversation_id: string | null;
+  reason: ReturnReason;
+  label: string;
+  note: string;
+  returned_condition: string | null;
+  refund_cents: number;
+  return_shipping_cents: number;
+  restock_location_id: string | null;
+  return_expense_id: string | null;
+  restocked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface ReturnInput {
+  reason: ReturnReason;
+  note?: string;
+  returned_condition?: string | null;
+  restock?: boolean;
+  restock_location_id?: string | null;
+  refund_cents?: number | null;
+  return_shipping_cents?: number;
+  expected_revision: number;
+}
+export interface ReturnsSummary {
+  count: number;
+  restocked: number;
+  refund_cents: number;
+  return_shipping_cents: number;
+  reasons: { reason: ReturnReason; label: string; count: number }[];
+}
 export interface SalesLedgerRow {
   financials_source?: string;
   missing_sale_data?: string[];
@@ -33,6 +67,7 @@ export interface SalesLedgerRow {
   order_basis: string;
   net_revenue: string | null;
   profit: string | null;
+  return?: SaleReturn | null;
 }
 export interface SalesLedgerFilters { start: string; end: string; marketplace?: string; conversation_id?: string; q?: string; attention?: string; sort?: string; timezone?: string }
 /** Amounts left out keep their saved value. */
@@ -49,6 +84,7 @@ export interface SalesLedgerPage {
     missing_records: number;
     missing_counts: { label: string; count: number }[];
     currencies: { currency: string; lines: number; net_known: number; profit_known: number; net_revenue: string | null; profit: string | null }[];
+    returns?: ReturnsSummary;
   };
 }
 export function salesLedgerParams(filters: SalesLedgerFilters, page?: number): string {
