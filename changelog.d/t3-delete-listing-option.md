@@ -1,0 +1,1 @@
+- You can now delete unsold drafts that were previously listed and unlisted or failed to publish, from the sidebar, bulk select, or the listing editor's menu. Deletion uses a two-step review and confirmation, warns when a private marketplace draft may still exist, and continues to block sold or live items so sales records and active listings stay protected.

@@ -488,10 +488,17 @@ def _conversation_view(db: Session, conv_id: str) -> Conversation:
 
 @router.delete("/{conv_id}", response_model=DeleteConversationResult, responses={**REFUSED, **NOT_FOUND, **CONFLICT})
 def delete_conversation(conv_id: str, db: Session = Depends(get_db)):
+    from anteroom.services import bulk_delete
+
+    if ConversationRepo(db).get(conv_id) is None:
+        raise HTTPException(404, "Conversation not found")
+    review = bulk_delete.review_row(db, conv_id)
+    if review["skip_reason"]:
+        raise HTTPException(409, review["skip_reason"])
     try:
         deleted_jobs, deleted_photos = delete_listing(db, conv_id)
     except ListingBusy as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(409, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     return DeleteConversationResult(ok=True, deleted_jobs=deleted_jobs, deleted_photos=deleted_photos)

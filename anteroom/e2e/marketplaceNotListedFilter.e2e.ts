@@ -23,17 +23,18 @@ test("filters sidebar and inventory table by multiple Not listed on marketplaces
     if (market === "mercari") return `https://www.mercari.com/us/item/m10000${suffix}/`;
     return `https://www.depop.com/products/e2e-crosslist-${suffix}/`;
   };
-  for (const [index, item] of created.entries()) {
-    const res = await createConversation({ title: item.title, notes: "" });
-    expect(res.ok(), await res.text()).toBe(true);
-    item.id = (await res.json()).id;
-    for (const market of item.markets) {
-      const mark = await request.post(`/api/conversations/${item.id}/marketplace-listings/${market}/mark`, {
-        data: { state: "listed", url: markUrl(market, index) },
-      });
-      expect(mark.ok(), await mark.text()).toBe(true);
+  try {
+    for (const [index, item] of created.entries()) {
+      const res = await createConversation({ title: item.title, notes: "" });
+      expect(res.ok(), await res.text()).toBe(true);
+      item.id = (await res.json()).id;
+      for (const market of item.markets) {
+        const mark = await request.post(`/api/conversations/${item.id}/marketplace-listings/${market}/mark`, {
+          data: { state: "listed", url: markUrl(market, index) },
+        });
+        expect(mark.ok(), await mark.text()).toBe(true);
+      }
     }
-  }
 
   await page.goto("/");
   if (phone) {
@@ -75,7 +76,17 @@ test("filters sidebar and inventory table by multiple Not listed on marketplaces
   await page.screenshot({ path: info.outputPath("table-not-listed-menu.png") });
   await page.keyboard.press("Escape");
 
-  await expect(tableRegion.getByText(ebayPoshTitle)).toBeVisible();
-  await expect(tableRegion.getByText(plusMercariTitle)).toHaveCount(0);
-  await expect(tableRegion.getByText(plusDepopTitle)).toHaveCount(0);
+    await expect(tableRegion.getByText(ebayPoshTitle)).toBeVisible();
+    await expect(tableRegion.getByText(plusMercariTitle)).toHaveCount(0);
+    await expect(tableRegion.getByText(plusDepopTitle)).toHaveCount(0);
+  } finally {
+    for (const item of created) {
+      if (!item.id) continue;
+      for (const market of item.markets) {
+        await request.post(`/api/conversations/${item.id}/marketplace-listings/${market}/mark`, {
+          data: { state: "not_listed" },
+        });
+      }
+    }
+  }
 });

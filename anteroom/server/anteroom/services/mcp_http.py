@@ -1548,7 +1548,7 @@ def _tool_delete_draft_listing(
         from anteroom.services import hosted_listing_delete
 
         deleted_photos = db.scalar(select(func.count()).select_from(Photo).where(Photo.conversation_id == conv_id))
-        storage_keys = hosted_listing_delete.remove_unsent_draft(db, conv_id)
+        storage_keys, _deleted_jobs = hosted_listing_delete.remove_draft(db, conv_id)
         db.commit()
         for key in storage_keys:
             _best_effort_delete_photo_files(

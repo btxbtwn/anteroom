@@ -1,4 +1,4 @@
-"""Reviewed removal of selected unsent drafts. Nothing is delisted."""
+"""Reviewed removal of selected drafts from Anteroom. Nothing is delisted."""
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from anteroom.services import bulk_delete, hosted_listing_delete
@@ -9,12 +9,7 @@ router = APIRouter(prefix='/api/listings/bulk-delete', tags=['inventory'])
 
 
 def review(db, identity):
-    row = bulk_delete.review_row(db, identity)
-    if not row['skip_reason']:
-        reason = hosted_listing_delete.blocker(db, identity)
-        if reason:
-            row.update(skip_reason=reason, review_token=None)
-    return row
+    return bulk_delete.review_row(db, identity, hosted=True)
 
 
 @router.post('/preview')
@@ -43,7 +38,7 @@ def delete(body: bulk_delete.DeleteRequest, request: Request, db=Depends(get_sel
                 raise ValueError(current['skip_reason'])
             if current['review_token'] != reviewed.review_token:
                 raise ValueError('This item changed since the review. Review again.')
-            keys = hosted_listing_delete.remove_unsent_draft(db, identity)
+            keys, _deleted_jobs = hosted_listing_delete.remove_draft(db, identity)
             db.commit()
         except (ValueError, HTTPException) as error:
             db.rollback()

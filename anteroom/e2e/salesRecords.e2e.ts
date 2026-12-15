@@ -1,50 +1,70 @@
+import type { APIRequestContext } from "@playwright/test";
 import { expect, recordSale, test } from "./fixtures";
+
+async function clearRecordedSales(request: APIRequestContext, conversationIds: string[]) {
+  const end = new Date().toISOString().slice(0, 10);
+  for (const id of conversationIds) {
+    const ledger = await request.get(`/api/sales-ledger?start=2000-01-01&end=${end}&conversation_id=${id}`);
+    if (!ledger.ok()) continue;
+    const { rows = [] } = await ledger.json();
+    for (const row of rows as { id: string; financial_revision?: number }[]) {
+      await request.delete(`/api/sales-ledger/${row.id}?expected_revision=${row.financial_revision ?? 0}`);
+    }
+  }
+}
 
 // These flows create and amend several sales before exercising the screen.
 test.setTimeout(120_000);
 
 test("sales search, completeness and loss filters update records and exports", async ({ page, request, phone, createConversation }, info) => {
   const prefix = `Filter sale ${info.project.name} ${Date.now()}`;
-  for (const [suffix, fees] of [["missing", null], ["loss", 2]] as const) {
-    const response = await createConversation({ title: `${prefix} ${suffix}`, notes: "" });
-    expect(response.ok()).toBe(true);
-    await recordSale(request, (await response.json()).id, {
-      marketplace: "ebay", item_revenue: "10", item_cost: "20", fees: fees === null ? null : String(fees), shipping_cost: "0",
-    });
+  const ids: string[] = [];
+  try {
+    for (const [suffix, fees] of [["missing", null], ["loss", 2]] as const) {
+      const response = await createConversation({ title: `${prefix} ${suffix}`, notes: "" });
+      expect(response.ok()).toBe(true);
+      const { id } = await response.json();
+      ids.push(id);
+      await recordSale(request, id, {
+        marketplace: "ebay", item_revenue: "10", item_cost: "20", fees: fees === null ? null : String(fees), shipping_cost: "0",
+      });
+    }
+    await page.goto("/");
+    if (phone) {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+      await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Analytics", exact: true }).click();
+    } else await page.getByRole("button", { name: "Analytics", exact: true }).click();
+    // Phones keep search and the other filters behind Filters, so the figures come first.
+    if (phone) await page.getByRole("button", { name: "Filters" }).click();
+    await page.getByRole("searchbox", { name: "Search sales" }).fill(prefix);
+    await expect(page.getByText("1–2 of 2 records · Page 1", { exact: true })).toBeVisible();
+    await page.getByRole("combobox", { name: "Sales completeness" }).click();
+    await page.getByRole("option", { name: "Losses", exact: true }).click();
+    await expect(page.getByText("1–1 of 1 records · Page 1", { exact: true })).toBeVisible();
+    const panel = page.getByRole("tabpanel", { name: "Sales records", exact: true });
+    await expect(panel.getByText(`${prefix} loss`, { exact: true })).toBeVisible();
+    await expect(panel.getByText(`${prefix} missing`, { exact: true })).toHaveCount(0);
+    const exported = page.waitForRequest(/\/api\/sales-ledger\/export\/sales\.csv\?.*attention=loss/);
+    await page.getByRole("button", { name: "Export CSV" }).click();
+    await page.getByRole("menuitem", { name: "Export sales CSV" }).click();
+    await exported;
+    await page.screenshot({ path: info.outputPath("sales-records-dark.png"), fullPage: true });
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+    await page.screenshot({ path: info.outputPath("sales-records-light.png"), fullPage: true });
+    await page.getByRole("combobox", { name: "Sales completeness" }).click();
+    await page.getByRole("option", { name: "Missing sale data", exact: true }).click();
+    await expect(panel.getByText(`${prefix} missing`, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(page.getByRole("searchbox", { name: "Search sales" })).toHaveValue("");
+    await page.getByRole("combobox", { name: "Sales period" }).click();
+    await page.getByRole("option", { name: "Custom dates", exact: true }).click();
+    await expect(page.getByLabel("Sales from", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(page.getByLabel("Sales from", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Sales period" })).toContainText("Last 30 days");
+  } finally {
+    await clearRecordedSales(request, ids);
   }
-  await page.goto("/");
-  if (phone) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Analytics", exact: true }).click();
-  } else await page.getByRole("button", { name: "Analytics", exact: true }).click();
-  // Phones keep search and the other filters behind Filters, so the figures come first.
-  if (phone) await page.getByRole("button", { name: "Filters" }).click();
-  await page.getByRole("searchbox", { name: "Search sales" }).fill(prefix);
-  await expect(page.getByText("1–2 of 2 records · Page 1", { exact: true })).toBeVisible();
-  await page.getByRole("combobox", { name: "Sales completeness" }).click();
-  await page.getByRole("option", { name: "Losses", exact: true }).click();
-  await expect(page.getByText("1–1 of 1 records · Page 1", { exact: true })).toBeVisible();
-  const panel = page.getByRole("tabpanel", { name: "Sales records", exact: true });
-  await expect(panel.getByText(`${prefix} loss`, { exact: true })).toBeVisible();
-  await expect(panel.getByText(`${prefix} missing`, { exact: true })).toHaveCount(0);
-  const exported = page.waitForRequest(/\/api\/sales-ledger\/export\/sales\.csv\?.*attention=loss/);
-  await page.getByRole("button", { name: "Export CSV" }).click();
-  await page.getByRole("menuitem", { name: "Export sales CSV" }).click();
-  await exported;
-  await page.screenshot({ path: info.outputPath("sales-records-dark.png"), fullPage: true });
-  await page.evaluate(() => document.documentElement.classList.remove("dark"));
-  await page.screenshot({ path: info.outputPath("sales-records-light.png"), fullPage: true });
-  await page.getByRole("combobox", { name: "Sales completeness" }).click();
-  await page.getByRole("option", { name: "Missing sale data", exact: true }).click();
-  await expect(panel.getByText(`${prefix} missing`, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-  await expect(page.getByRole("searchbox", { name: "Search sales" })).toHaveValue("");
-  await page.getByRole("combobox", { name: "Sales period" }).click();
-  await page.getByRole("option", { name: "Custom dates", exact: true }).click();
-  await expect(page.getByLabel("Sales from", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-  await expect(page.getByLabel("Sales from", { exact: true })).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Sales period" })).toContainText("Last 30 days");
 });
 
 function localToday(): string {
@@ -61,7 +81,8 @@ test("recorded amounts appear in sales records and missing data marks sold inven
   const created = await createConversation({ title, notes: "" });
   expect(created.ok()).toBe(true);
   const { id } = await created.json();
-  await recordSale(request, id, { marketplace: "ebay", item_revenue: "40", item_cost: "5", fees: null, shipping_cost: "4" });
+  try {
+    await recordSale(request, id, { marketplace: "ebay", item_revenue: "40", item_cost: "5", fees: null, shipping_cost: "4" });
   const filters = `start=${today}&end=${today}&conversation_id=${id}`;
   const imported = await (await request.get(`/api/sales-ledger?${filters}`)).json();
   expect(imported.rows).toHaveLength(1);
@@ -122,15 +143,20 @@ test("recorded amounts appear in sales records and missing data marks sold inven
   }
   await expect(row.getByRole("link", { name: title, exact: true })).toBeVisible();
   await expect(row.getByText("Missing sale data", { exact: true })).toHaveCount(0);
+  } finally {
+    await clearRecordedSales(request, [id]);
+  }
 });
 
 test("historical sales can be corrected entirely in Anteroom", async ({ page, request, phone, createConversation }, info) => {
   const title = `E2E historical sale ${info.project.name} ${Date.now()}`;
   const created = await createConversation({ title, notes: "" });
   expect(created.ok()).toBe(true);
-  await recordSale(request, (await created.json()).id, {
-    marketplace: "poshmark", item_revenue: "40", item_cost: null, fees: "8", shipping_cost: "4", sold_on: null,
-  });
+  const { id } = await created.json();
+  try {
+    await recordSale(request, id, {
+      marketplace: "poshmark", item_revenue: "40", item_cost: null, fees: "8", shipping_cost: "4", sold_on: null,
+    });
   await page.goto("/");
   if (phone) {
     await page.getByRole("button", { name: "Open navigation" }).click();
@@ -170,6 +196,9 @@ test("historical sales can be corrected entirely in Anteroom", async ({ page, re
     await page.getByRole("button", { name: "Analytics", exact: true }).click();
   }
   await expect(row.getByText("Profit: $22.00", { exact: true })).toBeVisible();
+  } finally {
+    await clearRecordedSales(request, [id]);
+  }
 });
 
 test("keeps the Sales records filter bar on one row at 1280px and up, and exposes an Analytics h1", async ({ page, phone }) => {
