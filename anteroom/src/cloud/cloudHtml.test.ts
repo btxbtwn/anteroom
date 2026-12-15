@@ -4,14 +4,22 @@ import localPage from "../../index.html?raw";
 import appIconUrl from "../../desktop/AppIcon.png";
 import themeBoot from "../../public/assets/theme-boot.js?raw";
 
-// The hosted API serves this page with `script-src 'self'`, which blocks inline scripts.
-it("loads every script on the hosted page from a file", () => {
+// The hosted API serves this page with `script-src 'self'`, which blocks inline executable scripts.
+// Non-executable JSON-LD data blocks (`type="application/ld+json"`) are allowed and validated as JSON.
+it("loads every executable script on the hosted page from a file and validates JSON-LD", () => {
   const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
-  expect(scripts.length).toBeGreaterThan(0);
-  for (const [, attributes, body] of scripts) {
+  const executableScripts = scripts.filter(([, attributes]) => !/\btype="application\/ld\+json"/.test(attributes));
+  const jsonLdScripts = scripts.filter(([, attributes]) => /\btype="application\/ld\+json"/.test(attributes));
+  expect(executableScripts.length).toBeGreaterThan(0);
+  for (const [, attributes, body] of executableScripts) {
     expect(attributes).toMatch(/\ssrc="\/[^"]+"/);
     expect(body.trim()).toBe("");
   }
+  expect(jsonLdScripts.length).toBe(1);
+  const data = JSON.parse(jsonLdScripts[0][2]);
+  expect(data["@type"]).toBe("SoftwareApplication");
+  expect(data.name).toBe("Anteroom");
+  expect(data.url).toBe("https://myanteroom.com/");
 });
 
 it("sets the theme before the stylesheet, so the first paint matches it", () => {

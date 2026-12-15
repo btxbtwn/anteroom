@@ -117,6 +117,9 @@ export function Landing() {
       <footer className="landing-footer">
         <span className="landing-brand">Anteroom</span>
         <nav className="landing-footer-links" aria-label="Legal and support">
+          <a href="/cross-listing">Cross-listing</a>
+          <a href="/compare">Compare</a>
+          <a href="/faq">FAQ</a>
           <a href="/privacy">Privacy</a>
           <a href="/terms">Terms</a>
           <a href="mailto:support@myanteroom.com">Support</a>

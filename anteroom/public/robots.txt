@@ -1,5 +1,9 @@
 User-agent: *
 Allow: /
+Allow: /cross-listing
+Allow: /compare
+Allow: /faq
+Allow: /llms.txt
 Allow: /privacy
 Allow: /terms
 Disallow: /api/

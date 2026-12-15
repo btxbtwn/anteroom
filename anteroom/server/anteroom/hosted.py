@@ -306,6 +306,10 @@ _PUBLIC_WEB_PATHS = frozenset({
     "/favicon.ico",
     "/apple-touch-icon.png",
     "/og-image.png",
+    "/cross-listing",
+    "/compare",
+    "/faq",
+    "/llms.txt",
     "/privacy",
     "/terms",
     "/robots.txt",
@@ -916,6 +920,22 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         @app.get("/og-image.png", include_in_schema=False)
         def web_og_image():
             return FileResponse(web_dir / "og-image.png", media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/cross-listing", include_in_schema=False)
+        def web_cross_listing():
+            return FileResponse(web_dir / "cross-listing.html", media_type="text/html")
+
+        @app.get("/compare", include_in_schema=False)
+        def web_compare():
+            return FileResponse(web_dir / "compare.html", media_type="text/html")
+
+        @app.get("/faq", include_in_schema=False)
+        def web_faq():
+            return FileResponse(web_dir / "faq.html", media_type="text/html")
+
+        @app.get("/llms.txt", include_in_schema=False)
+        def web_llms_txt():
+            return FileResponse(web_dir / "llms.txt", media_type="text/plain; charset=utf-8", headers={"Cache-Control": "public, max-age=3600"})
 
         @app.get("/privacy", include_in_schema=False)
         def web_privacy():

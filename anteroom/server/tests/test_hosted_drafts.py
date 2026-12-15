@@ -79,6 +79,10 @@ def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F
     (tmp_path/'og-image.png').write_bytes(b'\x89PNG')
     (tmp_path/'privacy.html').write_text('<!doctype html><title>Privacy</title>')
     (tmp_path/'terms.html').write_text('<!doctype html><title>Terms</title>')
+    (tmp_path/'cross-listing.html').write_text('<!doctype html><title>Cross-Listing</title>')
+    (tmp_path/'compare.html').write_text('<!doctype html><title>Compare</title>')
+    (tmp_path/'faq.html').write_text('<!doctype html><title>FAQ</title>')
+    (tmp_path/'llms.txt').write_text('# Anteroom\n')
     (tmp_path/'404.html').write_text('<!doctype html><title>Page not found</title>')
     (tmp_path/'robots.txt').write_text('User-agent: *\nAllow: /\nSitemap: https://myanteroom.com/sitemap.xml\n')
     (tmp_path/'sitemap.xml').write_text('<?xml version="1.0" encoding="UTF-8"?><urlset/>')
@@ -106,6 +110,15 @@ def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F
         assert terms.status_code == 200
         assert terms.headers['content-type'].startswith('text/html')
         assert client.get('/terms.html').status_code == 401
+        for public_path in ('/cross-listing', '/compare', '/faq'):
+            page_resp = client.get(public_path)
+            assert page_resp.status_code == 200
+            assert page_resp.headers['content-type'].startswith('text/html')
+            assert client.get(f'{public_path}.html').status_code == 401
+        llms = client.get('/llms.txt')
+        assert llms.status_code == 200
+        assert llms.headers['content-type'].startswith('text/plain')
+        assert 'Anteroom' in llms.text
         robots = client.get('/robots.txt')
         assert robots.status_code == 200
         assert robots.headers['content-type'].startswith('text/plain')
