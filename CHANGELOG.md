@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1522 — 2026-12-15
+
+- Fixed recurring and small-percentage automated price drops stalling instead of stepping down toward the price floor.
+
 ## 0.1.1521 — 2026-12-15
 
 - Render the desktop **List everywhere…** toolbar button with Liquid Glass styling to match the other primary Liquid Glass buttons.
