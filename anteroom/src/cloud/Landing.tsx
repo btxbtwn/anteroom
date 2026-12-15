@@ -1,10 +1,11 @@
-import type React from "react";
+import { useEffect, type CSSProperties } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import "@fontsource/instrument-serif/400.css";
 import "@fontsource/instrument-serif/400-italic.css";
 import { Button } from "../components/ui/button";
 import { GlassButton } from "../components/liquid-glass/glass-button";
 import { CREATE_ACCOUNT_PATH, SIGN_IN_PATH } from "./landingRoute";
+import { installPublicAnalytics } from "./publicAnalytics";
 import listingPhoto from "./assets/listing-example.webp";
 import "./landing.css";
 
@@ -43,7 +44,7 @@ function CrossList() {
         </svg>
         <ul className="landing-markets" aria-label="Marketplaces filled from this listing">
           {MARKETPLACES.map((name, index) => (
-            <li key={name} style={{ "--i": index } as React.CSSProperties}>
+            <li key={name} style={{ "--i": index } as CSSProperties}>
               <span className="landing-market-name">{name}</span>
               <span className="landing-market-status"><Check aria-hidden="true" /> Filled</span>
             </li>
@@ -57,6 +58,9 @@ function CrossList() {
 
 /** What a signed-out visitor sees at myanteroom.com. */
 export function Landing() {
+  useEffect(() => {
+    installPublicAnalytics();
+  }, []);
   return (
     <div className="landing">
       <a className="landing-skip" href="#landing-main">Skip to content</a>

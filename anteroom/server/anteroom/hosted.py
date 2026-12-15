@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import os
 import asyncio
+import html
 import json
 import logging
+import re
 import threading
 import time
 import traceback
@@ -26,7 +28,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import event
@@ -163,6 +165,56 @@ class AccessLogMiddleware:
                             "".join(f" {k}={v}" for k, v in scope.get("anteroom_request_phases", {}).items()))
 
 
+_GA4_ID_RE = re.compile(r"^G-[A-Z0-9]{4,20}$")
+_CLARITY_ID_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
+_SITE_VERIFICATION_RE = re.compile(r"^[A-Za-z0-9._=-]{4,256}$")
+_SITE_VERIFICATION_ENVS = (
+    ("google-site-verification", "ANTEROOM_GOOGLE_SITE_VERIFICATION"),
+    ("msvalidate.01", "ANTEROOM_BING_SITE_VERIFICATION"),
+    ("openai-domain-verification", "ANTEROOM_OPENAI_SITE_VERIFICATION"),
+)
+
+
+def _configured_ga4_id() -> str:
+    value = os.environ.get("ANTEROOM_GA4_MEASUREMENT_ID", "").strip()
+    return value if _GA4_ID_RE.fullmatch(value) else ""
+
+
+def _configured_clarity_id() -> str:
+    value = os.environ.get("ANTEROOM_CLARITY_PROJECT_ID", "").strip()
+    return value if _CLARITY_ID_RE.fullmatch(value) else ""
+
+
+def _public_head_meta_tags() -> str:
+    """Build validated verification and public-landing analytics meta tags from env vars."""
+    tags: list[str] = []
+    for meta_name, env_name in _SITE_VERIFICATION_ENVS:
+        value = os.environ.get(env_name, "").strip()
+        if value and _SITE_VERIFICATION_RE.fullmatch(value):
+            tags.append(f'<meta name="{meta_name}" content="{html.escape(value, quote=True)}" />')
+    ga4_id = _configured_ga4_id()
+    if ga4_id:
+        tags.append(f'<meta name="anteroom-ga4-id" content="{html.escape(ga4_id, quote=True)}" />')
+    clarity_id = _configured_clarity_id()
+    if clarity_id:
+        tags.append(f'<meta name="anteroom-clarity-id" content="{html.escape(clarity_id, quote=True)}" />')
+    return "\n    ".join(tags)
+
+
+def _render_cloud_html(index_path: Path) -> FileResponse | HTMLResponse:
+    """Serve cloud.html, injecting optional env-configured meta tags into <head>."""
+    extra_meta = _public_head_meta_tags()
+    if not extra_meta:
+        return FileResponse(index_path)
+    content = index_path.read_text(encoding="utf-8")
+    head_close = re.search(r"</head>", content, flags=re.IGNORECASE)
+    if head_close:
+        rendered = f"{content[:head_close.start()]}    {extra_meta}\n  {content[head_close.start():]}"
+    else:
+        rendered = f"{content}\n{extra_meta}"
+    return HTMLResponse(rendered)
+
+
 def _build_csp(supabase_url: str) -> str:
     """Build the hosted CSP, pinning connect-src/img-src to the configured Supabase origin."""
     parsed = urlparse((supabase_url or "").strip())
@@ -179,14 +231,25 @@ def _build_csp(supabase_url: str) -> str:
         connect_src = "'self' https://*.supabase.co wss://*.supabase.co"
     from anteroom.services.plaid_client import HOSTS, PlaidClient
     plaid = PlaidClient.configured()
-    plaid_script = " https://cdn.plaid.com/link/v2/stable/link-initialize.js" if plaid else ""
-    plaid_frame = "frame-src https://cdn.plaid.com; " if plaid_script else ""
+    script_extra = " https://cdn.plaid.com/link/v2/stable/link-initialize.js" if plaid else ""
+    plaid_frame = "frame-src https://cdn.plaid.com; " if plaid else ""
     if plaid:
         connect_src += f" {HOSTS[plaid.environment]}"
+    if _configured_ga4_id():
+        script_extra += " https://www.googletagmanager.com"
+        img_src += " https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com"
+        connect_src += (
+            " https://www.google-analytics.com https://*.google-analytics.com"
+            " https://*.analytics.google.com https://www.googletagmanager.com"
+        )
+    if _configured_clarity_id():
+        script_extra += " https://www.clarity.ms https://scripts.clarity.ms"
+        img_src += " https://*.clarity.ms https://c.bing.com"
+        connect_src += " https://*.clarity.ms https://c.bing.com"
     # pywebview builds its native API methods with Function(). WebKit
     # applies this policy to that bootstrap as well as to page scripts.
     return (
-        f"default-src 'self'; script-src 'self' 'unsafe-eval'{plaid_script}; style-src 'self' 'unsafe-inline'; "
+        f"default-src 'self'; script-src 'self' 'unsafe-eval'{script_extra}; style-src 'self' 'unsafe-inline'; "
         f"{plaid_frame}"
         f"img-src {img_src}; media-src {media_src}; connect-src {connect_src}; "
         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -836,7 +899,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         @app.get("/", include_in_schema=False)
         @app.get(OAUTH_CONSENT_PATH, include_in_schema=False)
         def web_index():
-            return FileResponse(web_dir / "cloud.html")
+            return _render_cloud_html(web_dir / "cloud.html")
 
         @app.get("/favicon.png", include_in_schema=False)
         def web_favicon():
