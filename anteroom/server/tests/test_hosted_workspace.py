@@ -44,7 +44,8 @@ def test_hosted_save_reuses_current_revision_and_still_notifies_seller(cloud, si
         current = db.get(Listing, identity)
         assert current.updated_at > previous_updated_at
         assert current.validation_status is None
-        assert current.scheduled_status != 'scheduled'
+        # #2309: a no-op save keeps the publish schedule intact.
+        assert current.scheduled_status == 'scheduled'
         assert db.get(SellerChange, (USER_ID, 'listings')).changed_at > previous_change
         assert db.query(ListingRevision).filter_by(conversation_id=identity).count() == 1
 
@@ -53,6 +54,9 @@ def test_hosted_save_reuses_current_revision_and_still_notifies_seller(cloud, si
     })
     assert changed.status_code == 200, changed.text
     assert changed.json()['revision_id'] != saved['revision_id']
+    with Session(engine) as db:
+        current = db.get(Listing, identity)
+        assert current.scheduled_status != 'scheduled'
     assert client.get(path, headers=auth).json()['revision_count'] == 2
     assert client.put(path, headers=auth, json={
         'expected_revision_id': saved['revision_id'], 'listing': changed.json()['listing'],
@@ -1277,3 +1281,89 @@ def test_a_marketplace_price_the_seller_set_stays_theirs_on_the_website(cloud, s
         refused = client.put(path, headers=auth, json={'expected_revision_id': again.json()['revision_id'],
                                                        'listing': {**read, 'seller_fields': bad}})
         assert refused.status_code == 422, bad
+
+
+def test_hosted_restore_records_restore_source_and_edit_records_user_form(cloud, signing_keys):  # noqa: F811
+    """#2690: hosted restore writes revision source='restore'; ordinary edit writes source='user_form'."""
+    client, engine = cloud
+    auth = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=auth, json={'title': 'Original Tee'}).json()['id']
+    with Session(engine) as db:
+        model_rev = ListingRevision(
+            id='model_rev_1',
+            conversation_id=identity,
+            user_id=USER_ID,
+            source='model',
+            listing_json={'title': 'Original Tee', 'price': 25},
+        )
+        db.add(model_rev)
+        db.add(Listing(conversation_id=identity, user_id=USER_ID, current_revision_id=model_rev.id))
+        db.commit()
+
+    edited = client.put(
+        f'/api/conversations/{identity}/listing',
+        headers=auth,
+        json={'expected_revision_id': 'model_rev_1', 'listing': {'title': 'Edited Tee', 'price': 30}},
+    )
+    assert edited.status_code == 200, edited.text
+    edited_rev_id = edited.json()['revision_id']
+
+    restored = client.post(
+        f'/api/conversations/{identity}/revisions/model_rev_1/restore',
+        headers=auth,
+        json={'expected_revision_id': edited_rev_id},
+    )
+    assert restored.status_code == 200, restored.text
+    restored_rev_id = restored.json()['revision_id']
+
+    history = client.get(f'/api/conversations/{identity}/revisions', headers=auth)
+    assert history.status_code == 200, history.text
+    by_id = {row['id']: row['source'] for row in history.json()}
+    assert by_id[restored_rev_id] == 'restore'
+    assert by_id[edited_rev_id] == 'user_form'
+    assert by_id['model_rev_1'] == 'model'
+
+
+def test_hosted_conversations_return_actual_etsy_eligible(cloud, signing_keys):  # noqa: F811
+    """#2659: hosted GET /api/conversations and GET /api/conversations/{id} return actual etsy_eligible."""
+    client, _engine = cloud
+    auth = headers(signing_keys)
+
+    modern_id = client.post('/api/conversations', headers=auth, json={'title': 'Modern Shirt'}).json()['id']
+    modern_save = client.put(
+        f'/api/conversations/{modern_id}/listing',
+        headers=auth,
+        json={
+            'expected_revision_id': '',
+            'listing': {'title': 'Modern Shirt', 'price': 20, 'etsy_specifics': {'whenMade': '2020 - 2026 (Recently)'}},
+        },
+    )
+    assert modern_save.status_code == 200, modern_save.text
+    assert modern_save.json()['etsy_eligible'] is False
+
+    vintage_id = client.post('/api/conversations', headers=auth, json={'title': 'Vintage Shirt'}).json()['id']
+    vintage_save = client.put(
+        f'/api/conversations/{vintage_id}/listing',
+        headers=auth,
+        json={
+            'expected_revision_id': '',
+            'listing': {'title': 'Vintage Shirt', 'price': 45, 'etsy_specifics': {'whenMade': '1990s'}},
+        },
+    )
+    assert vintage_save.status_code == 200, vintage_save.text
+    assert vintage_save.json()['etsy_eligible'] is True
+
+    listing_modern = client.get(f'/api/conversations/{modern_id}/listing', headers=auth).json()
+    listing_vintage = client.get(f'/api/conversations/{vintage_id}/listing', headers=auth).json()
+    assert listing_modern['etsy_eligible'] is False
+    assert listing_vintage['etsy_eligible'] is True
+
+    items = {row['id']: row for row in client.get('/api/conversations', headers=auth).json()}
+    assert items[modern_id]['etsy_eligible'] is False
+    assert items[vintage_id]['etsy_eligible'] is True
+
+    assert client.get(f'/api/conversations/{modern_id}', headers=auth).json()['etsy_eligible'] is False
+    assert client.get(f'/api/conversations/{vintage_id}', headers=auth).json()['etsy_eligible'] is True
+
+    assert client.get(f'/api/conversations/{modern_id}/screen', headers=auth).json()['conversation']['etsy_eligible'] is False
+    assert client.get(f'/api/conversations/{vintage_id}/screen', headers=auth).json()['conversation']['etsy_eligible'] is True

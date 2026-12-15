@@ -154,11 +154,14 @@ def add_draft(db: Session, title: str, notes: dict, listing: dict, images: list[
     db.flush()
     for index, image in enumerate(images):
         db.add(Photo(conversation_id=conv.id, display_order=index, **image))
+    from anteroom.services.etsy_fields import etsy_eligible
     from anteroom.services.unsent_edits import normalized_listing_hash
 
     revision = ListingRevision(
         conversation_id=conv.id, listing_json=listing,
-        normalized_hash=normalized_listing_hash(listing), source=source,
+        normalized_hash=normalized_listing_hash(listing),
+        etsy_eligible=etsy_eligible(listing),
+        source=source,
     )
     db.add(revision)
     db.flush()

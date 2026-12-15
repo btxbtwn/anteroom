@@ -90,6 +90,8 @@ class ListingRevision(SellerOwned, Base):
                                                 Computed(InventoryProjection(), persisted=True), nullable=False)
     # Status reads scan quantity history, never the large marketplace form JSON.
     inventory_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True, default=revision_quantity)
+    # Inventory reads check Etsy eligibility without decompressing listing_json.
+    etsy_eligible: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # SHA-256 of the normalized listing JSON, so inventory reads compare revisions
     # without loading or decompressing full marketplace forms.
     normalized_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)

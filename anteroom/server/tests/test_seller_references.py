@@ -159,6 +159,7 @@ def test_populated_previous_release_upgrade_preserves_records_and_old_foreign_ke
     schema_migrations.ensure_schema(engine)
     for row in before.get("listing_revisions", []):
         row["inventory_quantity"] = None
+        row["etsy_eligible"] = False
         row["normalized_hash"] = None
         row["generation_feedback"] = None
         row["inventory_fields"] = {

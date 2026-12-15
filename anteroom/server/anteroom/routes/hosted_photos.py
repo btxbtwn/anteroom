@@ -63,6 +63,8 @@ def save_photo(db, draft_id, key, data, width, height, marketplace=None):
                   marketplace=marketplace)
     db.add(photo)
     db.flush()
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, draft_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     # The photo as the photo list shows it (stored values, so the same
     # created_at), so a client adds it without reading the list again. Built
     # before the commit: nothing may touch the database after the row is
@@ -140,6 +142,8 @@ def delete_photo(draft_id: str, photo_id: str, request: Request, db=Depends(get_
     from anteroom.services.hosted_listing_contract import remove_photo_selections
     remove_photo_selections(db, draft_id, photo_id)
     db.delete(photo)
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, draft_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     # Commit before Storage, so the draft's row lock is not held while it answers.
     db.commit()
     token = request.headers['authorization'].partition(' ')[2]

@@ -1172,16 +1172,37 @@ def _reconcile_failed_listing(
 
 
 def reconcile_schedule_after_publish(db: Session, conv_id: str, *, commit: bool = True) -> bool:
-    """Clear a stale failed scheduled-publish state once the item is listed on its target marketplaces."""
+    """Clear a stale failed scheduled-publish state or ready_to_list flag once the item is listed."""
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
-    if listing is None or listing.scheduled_status not in UNRESOLVED_FAILURE_STATUSES:
+    if listing is None:
         return False
-    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    if listing.scheduled_status in UNRESOLVED_FAILURE_STATUSES:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
-    changed = _reconcile_failed_listing(db, listing, MarketplaceListingRepo(db).for_conversation(conv_id), _now())
-    if changed and commit:
-        db.commit()
-    return changed
+        changed = _reconcile_failed_listing(db, listing, MarketplaceListingRepo(db).for_conversation(conv_id), _now())
+        if changed and commit:
+            db.commit()
+        return changed
+    if listing.ready_to_list and listing.scheduled_status not in ("scheduled", "publishing"):
+        moment = _now()
+        result = db.execute(
+            update(Listing)
+            .execution_options(synchronize_session=False)
+            .where(
+                Listing.conversation_id == conv_id,
+                Listing.ready_to_list.is_(True),
+                Listing.scheduled_status.is_(None)
+                | Listing.scheduled_status.notin_(("scheduled", "publishing", *UNRESOLVED_FAILURE_STATUSES)),
+            )
+            .values(ready_to_list=False, updated_at=moment)
+        )
+        if getattr(result, "rowcount", 0) == 1:
+            listing.ready_to_list = False
+            listing.updated_at = moment
+            if commit:
+                db.commit()
+            return True
+    return False
 
 
 def get_schedule_view(db: Session, conv_id: str, conv: Conversation | None = None) -> dict[str, Any]:
@@ -1201,7 +1222,8 @@ def list_scheduled_drafts(db: Session) -> list[dict[str, Any]]:
         .join(Conversation, Conversation.id == Listing.conversation_id)
         .filter(
             (
-                Listing.ready_to_list.is_(True)
+                (Conversation.status == "draft")
+                & Listing.ready_to_list.is_(True)
                 & (Listing.scheduled_status.is_(None) | (Listing.scheduled_status != "published"))
             )
             | Listing.scheduled_status.in_(("scheduled", "publishing", *UNRESOLVED_FAILURE_STATUSES))

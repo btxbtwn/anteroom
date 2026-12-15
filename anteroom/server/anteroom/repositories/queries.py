@@ -473,11 +473,13 @@ class ListingRepo:
         parent_revision_id: str | None = None,
         *,
         normalized_hash: str | None = None,
+        etsy_eligible: bool | None = None,
     ) -> ListingRevision:
         revision = ListingRevision(
             conversation_id=conv_id,
             listing_json=listing_json,
             normalized_hash=normalized_hash,
+            etsy_eligible=etsy_eligible,
             source=source,
             parent_revision_id=parent_revision_id,
         )

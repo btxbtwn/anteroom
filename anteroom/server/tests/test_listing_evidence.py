@@ -186,7 +186,8 @@ def test_save_revision_reuses_current_normalized_content(workspace, legacy_hash)
     assert repo.revision_count(conv.id) == 1
     assert current.current_revision_id == original.id
     assert current.updated_at > previous_updated_at
-    assert current.scheduled_status != "scheduled"
+    # #2309: a no-op save keeps the publish schedule intact.
+    assert current.scheduled_status == "scheduled"
     assert current.validation_errors
 
     changed = listing_persistence.save_revision(
@@ -195,6 +196,7 @@ def test_save_revision_reuses_current_normalized_content(workspace, legacy_hash)
     )
     assert changed.id != original.id
     assert changed.parent_revision_id == original.id
+    assert current.scheduled_status != "scheduled"
     assert repo.revision_count(conv.id) == 2
 
 

@@ -2916,6 +2916,111 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             assert current_rev is not None
             self.assertEqual(current_rev.listing_json.get("price"), 20.0)
 
+    def test_manual_publish_clears_ready_to_list_and_excludes_active_sold_from_scheduled_drafts(self):
+        """#2658 & #2337: manual/direct publish clears ready_to_list (when no pending schedule remains),
+        and list_scheduled_drafts excludes active/sold items with stale ready_to_list."""
+        from anteroom.services import native_marketplaces
+
+        # Draft A: ready_to_list=True, unscheduled -> appears in scheduled-drafts, then manual publish clears it.
+        conv_a, listing_a, _rev_a = self._create_draft("Manual Publish Shirt")
+        draft_scheduling.set_ready_to_list(self.db, conv_a.id, True)
+        listed_before = self.client.get("/api/automations/scheduled-drafts").json()["drafts"]
+        self.assertIn(conv_a.id, [d["conversation_id"] for d in listed_before])
+
+        native_marketplaces._store(
+            self.db,
+            conv_a.id,
+            "poshmark",
+            {"state": "published", "listing_id": "pm-manual-1", "listing_url": "https://poshmark.com/listing/pm-manual-1"},
+        )
+        self.db.refresh(listing_a)
+        self.assertFalse(listing_a.ready_to_list)
+
+        # Draft B: active conversation with stale ready_to_list=True and no pending schedule -> excluded.
+        conv_b, listing_b, _rev_b = self._create_draft("Stale Active Shirt")
+        conv_b.status = "active"
+        listing_b.ready_to_list = True
+        listing_b.scheduled_status = None
+
+        # Draft C: sold conversation with stale ready_to_list=True and no pending schedule -> excluded.
+        conv_c, listing_c, _rev_c = self._create_draft("Stale Sold Shirt")
+        conv_c.status = "sold"
+        listing_c.ready_to_list = True
+        listing_c.scheduled_status = None
+
+        # Draft D: active conversation with unresolved failed schedule -> still included.
+        conv_d, listing_d, _rev_d = self._create_draft("Partial Failed Active Shirt")
+        conv_d.status = "active"
+        listing_d.ready_to_list = True
+        listing_d.scheduled_status = "failed"
+        listing_d.scheduled_marketplaces = ["poshmark", "ebay"]
+
+        # Draft E: scheduled draft -> manual publish on one marketplace keeps ready_to_list while scheduled.
+        conv_e, listing_e, _rev_e = self._create_draft("Still Scheduled Shirt")
+        future = _now() + timedelta(hours=4)
+        draft_scheduling.schedule_draft(
+            self.db, conv_e.id, publish_at=future, marketplaces=["poshmark", "ebay"], confirm=True,
+        )
+        self.db.commit()
+
+        native_marketplaces._store(
+            self.db,
+            conv_e.id,
+            "poshmark",
+            {"state": "published", "listing_id": "pm-sched-1", "listing_url": "https://poshmark.com/listing/pm-sched-1"},
+        )
+        self.db.refresh(listing_e)
+        self.assertTrue(listing_e.ready_to_list)
+        self.assertEqual(listing_e.scheduled_status, "scheduled")
+
+        listed_after = self.client.get("/api/automations/scheduled-drafts").json()["drafts"]
+        after_ids = {d["conversation_id"] for d in listed_after}
+        self.assertNotIn(conv_a.id, after_ids)
+        self.assertNotIn(conv_b.id, after_ids)
+        self.assertNotIn(conv_c.id, after_ids)
+        self.assertIn(conv_d.id, after_ids)
+        self.assertIn(conv_e.id, after_ids)
+
+    def test_noop_save_preserves_publish_schedule_while_real_edit_unschedules(self):
+        """#2309: saving identical listing fields keeps the schedule; a real edit unschedules it."""
+        conv, listing, rev = self._create_draft("Noop Save Jacket")
+        future = _now() + timedelta(hours=3)
+        draft_scheduling.schedule_draft(
+            self.db, conv.id, publish_at=future, marketplaces=["poshmark"], confirm=True,
+        )
+        self.db.refresh(listing)
+        self.assertEqual(listing.scheduled_status, "scheduled")
+
+        # No-op save with identical fields must preserve the schedule.
+        same_rev = listing_persistence.save_revision(
+            self.db,
+            conv.id,
+            dict(rev.listing_json),
+            source="mcp",
+            expected_revision_id=rev.id,
+            commit=True,
+        )
+        self.assertEqual(same_rev.id, rev.id)
+        self.db.refresh(listing)
+        self.assertEqual(listing.scheduled_status, "scheduled")
+        self.assertIsNotNone(listing.scheduled_publish_at)
+
+        # A real change must still unschedule.
+        edited = dict(rev.listing_json)
+        edited["price"] = 64.0
+        new_rev = listing_persistence.save_revision(
+            self.db,
+            conv.id,
+            edited,
+            source="mcp",
+            expected_revision_id=rev.id,
+            commit=True,
+        )
+        self.assertNotEqual(new_rev.id, rev.id)
+        self.db.refresh(listing)
+        self.assertNotEqual(listing.scheduled_status, "scheduled")
+        self.assertIsNone(listing.scheduled_publish_at)
+
 
 if __name__ == "__main__":
     unittest.main()
