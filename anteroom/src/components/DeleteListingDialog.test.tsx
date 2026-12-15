@@ -89,6 +89,7 @@ describe("DeleteListingDialog", () => {
       continueBtn!.click();
       await flush();
     });
+    await vi.waitFor(() => expect(findButton("Delete from Anteroom")).not.toBeNull());
 
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Confirm permanent deletion");
@@ -181,6 +182,7 @@ describe("DeleteListingDialog", () => {
       findButton("Continue")!.click();
       await flush();
     });
+    await vi.waitFor(() => expect(findButton("Delete from Anteroom")).not.toBeNull());
     await act(async () => {
       findButton("Delete from Anteroom")!.click();
       await flush();

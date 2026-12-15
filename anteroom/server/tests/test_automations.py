@@ -1386,6 +1386,33 @@ def test_bulk_approve_sends_once_per_reviewed_item_and_refuses_stale_or_repeat(d
     assert len(calls) == 2
 
 
+def test_bulk_approve_reports_marketplace_failure(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    calls = []
+
+    async def rejected(conv_id, name, body, **_kwargs):
+        calls.append((conv_id, name, body.revision_id))
+        return {"ok": False, "error": "Marketplace refused the update."}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", rejected)
+    conv = _item(db, title="Failed bulk tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    _update_task(client, [conv.id])
+    approval = client.get("/api/automations/approvals").json()[0]
+    response = client.post("/api/automations/approvals/bulk-approve", json={
+        "items": [{
+            "approval_id": approval["id"], "action": approval["action"], "marketplaces": approval["marketplaces"],
+            "revision_id": approval["revision_id"], "review_token": approval["review_token"],
+        }],
+        "confirm": True,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()["results"][0]
+    assert result["ok"] is False
+    assert "Marketplace refused" in result["error"]
+    assert len(calls) == 1
+
+
 def test_failed_background_publish_is_not_reported_as_a_success(db, monkeypatch):
     from anteroom.services import automation_actions
     conv = _item(db, title="Coat", price=40, department="Men", category="Coats", marketplace="ebay", days=70)

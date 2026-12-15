@@ -232,7 +232,12 @@ async def bulk_approve(body: BulkApproveBody):
                 confirm=True, action=item.action, marketplaces=item.marketplaces,
                 revision_id=item.revision_id, review_token=item.review_token,
             ))
-            results.append({"approval_id": item.approval_id, "ok": True, "approval": result})
+            outcome = result.get("result") if isinstance(result.get("result"), dict) else {}
+            ok = bool(outcome.get("ok"))
+            entry = {"approval_id": item.approval_id, "ok": ok, "approval": result}
+            if not ok:
+                entry["error"] = outcome.get("error") or "The marketplace action did not succeed."
+            results.append(entry)
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
             results.append({"approval_id": item.approval_id, "ok": False, "error": detail})
