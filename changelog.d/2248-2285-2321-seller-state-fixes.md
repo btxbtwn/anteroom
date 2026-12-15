@@ -1,3 +1,0 @@
-- An expired or failed marketplace sign-in stops showing an error after 15 minutes instead of leaving Home asking for sign-in indefinitely.
-- AI listing generations that never ran (stopped while queued or expired unclaimed) or failed now refund their 5 Smart Credits in the period they were charged; stopping a running generation keeps the charge.
-- Depop style, age and source tags accept both labels and native form values and are stored as one canonical label, so `Utility`/`techwear` and `00s`/`y2k` no longer fail validation.
