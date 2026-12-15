@@ -510,6 +510,18 @@ def search_sourcing_lots(
     }
 
 
+def find_sourcing_lot(db: Session, lot_id: str) -> SourcingLot | None:
+    """Look up a synced sourcing lot by full ID (``supplier:external_id``) or ``external_id``."""
+    clean_id = lot_id.strip()
+    if not clean_id:
+        return None
+    return db.scalar(
+        select(SourcingLot).where(
+            (SourcingLot.id == clean_id) | (SourcingLot.external_id == clean_id)
+        ).limit(1)
+    )
+
+
 def get_sourcing_lot(
     db: Session,
     lot_id: str,
@@ -517,14 +529,7 @@ def get_sourcing_lot(
     range_days: int = DEFAULT_PROFILE_DAYS,
 ) -> dict[str, Any] | None:
     """Return full details, media URLs, and store-matched projection for one lot."""
-    clean_id = lot_id.strip()
-    if not clean_id:
-        return None
-    lot = db.scalar(
-        select(SourcingLot).where(
-            (SourcingLot.id == clean_id) | (SourcingLot.external_id == clean_id)
-        ).limit(1)
-    )
+    lot = find_sourcing_lot(db, lot_id)
     if lot is None:
         return None
     profile = build_sourcing_profile(db, range_days=range_days)

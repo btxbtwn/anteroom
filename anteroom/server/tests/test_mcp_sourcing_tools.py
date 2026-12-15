@@ -20,7 +20,7 @@ from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.models.sourcing_lot import SourcingLot
 from anteroom.services import sales_ledger, sourcing, sourcing_catalog
 
-SOURCING_TOOLS = {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot"}
+SOURCING_TOOLS = {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot", "get_sourcing_lot_photos"}
 NOW = datetime.now(UTC)
 
 
@@ -365,6 +365,10 @@ def test_mcp_sourcing_tools_require_analytics_read_permission():
     err, is_err = _call(client, "get_sourcing_profile", {}, h_none)
     assert is_err
     assert "Analytics" in err["error"]
+
+    photo_err, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": "papercrane:any"}, h_none)
+    assert is_err
+    assert "Analytics" in photo_err["error"]
 
     ok, is_err = _call(client, "get_sourcing_profile", {}, h_read)
     assert not is_err
@@ -809,6 +813,467 @@ def test_mcp_search_supports_raghouse_and_all_with_fixed_price_guidance():
     assert not is_err
     assert detail["supplier"] == "raghouse"
     assert detail["images"] == ["https://raghouse.com/cdn/shop/files/sweaters.jpg"]
+
+
+def _call_raw(client: TestClient, name: str, arguments: dict | None = None, extra_headers: dict | None = None) -> dict:
+    resp = client.post(
+        "/api/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}},
+        headers=extra_headers or {},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["result"]
+
+
+def _jpeg_bytes(width: int, height: int, color: str = "navy") -> bytes:
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _image_sides(item: dict) -> tuple[int, int]:
+    import base64
+    import io
+    from PIL import Image
+
+    assert item["type"] == "image"
+    assert item["mimeType"] == "image/jpeg"
+    with Image.open(io.BytesIO(base64.b64decode(item["data"]))) as image:
+        assert image.format == "JPEG"
+        return image.size
+
+
+def _seed_lot(
+    *,
+    supplier: str = "papercrane",
+    external_id: str = "lot-media-1",
+    title: str = "Vintage Flannel Lot 15Pc",
+    images: list[str] | None = None,
+    videos: list[str] | None = None,
+) -> str:
+    lot_id = f"{supplier}:{external_id}"
+    with SessionLocal() as db:
+        db.add(
+            SourcingLot(
+                id=lot_id,
+                supplier=supplier,
+                external_id=external_id,
+                slug=external_id,
+                url=f"https://example.com/{external_id}",
+                title=title,
+                status="active",
+                category="Tops",
+                department="unisex",
+                grade="a",
+                seller_handle="tester",
+                seller_state="OR",
+                size_range="M-XL",
+                price_cents=4500,
+                qty=15,
+                est_shipping_cents=1800,
+                est_landed_cents=6489,
+                est_landed_per_pc_cents=433,
+                saves_count=5,
+                posted_at=NOW.isoformat(),
+                description="Test lot",
+                images_json=images if images is not None else [],
+                videos_json=videos if videos is not None else [],
+                first_seen_at=NOW,
+                last_seen_at=NOW,
+            )
+        )
+        db.commit()
+    return lot_id
+
+
+def test_sourcing_tool_descriptions_reference_get_sourcing_lot_photos():
+    from anteroom.services import mcp_http
+
+    by_name = {tool["name"]: tool for tool in mcp_http.tool_definitions()}
+    assert "get_sourcing_lot_photos" in by_name
+    assert by_name["get_sourcing_lot_photos"]["annotations"]["readOnlyHint"] is True
+    assert "get_sourcing_lot_photos" in by_name["search_sourcing_lots"]["description"]
+    assert "get_sourcing_lot_photos" in by_name["get_sourcing_lot"]["description"]
+
+
+def test_get_sourcing_lot_photos_happy_path_resizing_and_caps(monkeypatch):
+    from anteroom.services import safe_fetch, sourcing_media
+
+    urls = [
+        "https://cdn.example.com/lot-0.jpg",
+        "https://cdn.example.com/lot-1.jpg",
+        "https://cdn.example.com/lot-2.jpg",
+        "https://cdn.example.com/lot-3.jpg",
+    ]
+    lot_id = _seed_lot(
+        supplier="papercrane",
+        external_id="87b000c9-1111-4c5f-9e49-93e285d872c1",
+        title="Mixed Vintage Sweaters 12Pc",
+        images=urls,
+        videos=["https://cdn.example.com/walkthrough.mp4"],
+    )
+    payloads = {
+        urls[0]: _jpeg_bytes(2400, 1800, "red"),
+        urls[1]: _jpeg_bytes(600, 900, "green"),
+        urls[2]: _jpeg_bytes(1600, 1600, "blue"),
+        urls[3]: _jpeg_bytes(800, 600, "yellow"),
+    }
+    fetched: list[str] = []
+
+    async def fake_fetch_public(_client, url, *, allow_http=False, accept=None, max_bytes=0, timeout=None, **_extra):
+        assert allow_http is False
+        assert accept is safe_fetch.is_image_type
+        assert max_bytes == sourcing_media.IMAGE_MAX_BYTES
+        assert timeout is not None and timeout > 0
+        fetched.append(url)
+        return payloads[url], "image/jpeg", url
+
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_public)
+    client = TestClient(app)
+
+    # Happy path via bare external_id, bounded by max_photos=2 and max_side=640.
+    result = _call_raw(
+        client,
+        "get_sourcing_lot_photos",
+        {"lot_id": "87b000c9-1111-4c5f-9e49-93e285d872c1", "max_photos": 2, "max_side": 640},
+    )
+    assert result["isError"] is False
+    summary = json.loads(result["content"][0]["text"])
+    assert summary["lot_id"] == lot_id
+    assert summary["title"] == "Mixed Vintage Sweaters 12Pc"
+    assert summary["total_photos"] == 4
+    assert summary["total_videos"] == 1
+    assert summary["returned_photo_count"] == 2
+    assert summary["returned_video_frame_count"] == 0
+    assert [p["index"] for p in summary["photos"]] == [0, 1]
+    assert [s["index"] for s in summary["skipped"]] == [2, 3]
+    assert any("include_video_frames=true" in note for note in summary["notes"])
+    assert fetched == [urls[0], urls[1]]
+
+    image_blocks = [item for item in result["content"][1:] if item["type"] == "image"]
+    label_blocks = [item["text"] for item in result["content"][1:] if item["type"] == "text"]
+    assert [_image_sides(img) for img in image_blocks] == [(640, 480), (427, 640)]
+    assert label_blocks == ["Photo 1/4 (index 0)", "Photo 2/4 (index 1)"]
+
+    # Explicit photo_indices selects exact order and deduplicates.
+    fetched.clear()
+    subset = _call_raw(
+        client,
+        "get_sourcing_lot_photos",
+        {"lot_id": lot_id, "photo_indices": [3, 1, 3], "max_side": 512},
+    )
+    assert subset["isError"] is False
+    subset_summary = json.loads(subset["content"][0]["text"])
+    assert [p["index"] for p in subset_summary["photos"]] == [3, 1]
+    assert fetched == [urls[3], urls[1]]
+    subset_images = [item for item in subset["content"][1:] if item["type"] == "image"]
+    assert [_image_sides(img) for img in subset_images] == [(512, 384), (341, 512)]
+
+    # Payload byte cap skips overflow images cleanly.
+    monkeypatch.setattr(sourcing_media, "MAX_TOTAL_IMAGE_BYTES", 100)
+    capped = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "max_photos": 3, "max_side": 512})
+    assert capped["isError"] is False
+    capped_summary = json.loads(capped["content"][0]["text"])
+    assert capped_summary["returned_photo_count"] == 1
+    assert any(item["reason"] == "payload size limit reached" for item in capped_summary["skipped"])
+
+
+def test_get_sourcing_lot_photos_validation_and_missing_lot():
+    lot_id = _seed_lot(
+        supplier="raghouse",
+        external_id="rh-val-1",
+        title="Raghouse Denim 10 pcs",
+        images=["https://raghouse.com/cdn/shop/files/a.jpg", "https://raghouse.com/cdn/shop/files/b.jpg"],
+    )
+    empty_lot_id = _seed_lot(supplier="raghouse", external_id="rh-empty-1", title="No Media Lot", images=[], videos=[])
+    client = TestClient(app)
+
+    missing, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": "raghouse:does-not-exist"})
+    assert is_err and "not found" in missing["error"].lower()
+
+    out_of_range, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "photo_indices": [0, 5]})
+    assert is_err and "out of range" in out_of_range["error"].lower()
+
+    neg_idx, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "photo_indices": [-1]})
+    assert is_err and "photo_indices" in neg_idx["error"]
+
+    bad_side, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "max_side": 100})
+    assert is_err and "max_side" in bad_side["error"]
+
+    bad_frames, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "video_frame_count": 10})
+    assert is_err and "video_frame_count" in bad_frames["error"]
+
+    zero_no_video, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "max_photos": 0})
+    assert is_err and "include_video_frames" in zero_no_video["error"]
+
+    bad_bool, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "include_video_frames": "yes"})
+    assert is_err and "include_video_frames" in bad_bool["error"]
+
+    empty_idx, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": empty_lot_id, "photo_indices": [0]})
+    assert is_err and "no stored photos" in empty_idx["error"].lower()
+
+    empty_ok, is_err = _call(client, "get_sourcing_lot_photos", {"lot_id": empty_lot_id})
+    assert not is_err
+    assert empty_ok["returned_photo_count"] == 0
+    assert any("no stored photos or videos" in note.lower() for note in empty_ok["notes"])
+
+
+def test_get_sourcing_lot_photos_partial_failures_and_safe_fetch_guards(monkeypatch):
+    import httpx
+    from anteroom.services import safe_fetch
+
+    lot_id = _seed_lot(
+        supplier="papercrane",
+        external_id="pc-fail-1",
+        title="Mixed Outerwear 8Pc",
+        images=[
+            "https://cdn.example.com/good.jpg",
+            "https://cdn.example.com/missing.jpg",
+            "http://127.0.0.1/ssrf.jpg",
+            "https://cdn.example.com/not-an-image.jpg",
+        ],
+    )
+    good_jpeg = _jpeg_bytes(1000, 800)
+
+    async def fake_fetch_public(_client, url, *, allow_http=False, accept=None, max_bytes=0, timeout=None, **_extra):
+        if url.startswith("http://"):
+            raise safe_fetch.UnsafeURLError("Only HTTPS image URLs are allowed")
+        if url.endswith("missing.jpg"):
+            req = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
+        if url.endswith("not-an-image.jpg"):
+            return b"not a valid jpeg", "image/jpeg", url
+        return good_jpeg, "image/jpeg", url
+
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_public)
+    client = TestClient(app)
+
+    result = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "max_side": 500})
+    assert result["isError"] is False
+    summary = json.loads(result["content"][0]["text"])
+    assert summary["returned_photo_count"] == 1
+    assert len(summary["failed"]) == 3
+    by_idx = {item["index"]: item["reason"] for item in summary["failed"]}
+    assert by_idx[1] == "HTTP 404"
+    assert "HTTPS" in by_idx[2]
+    assert "unreadable" in by_idx[3].lower()
+
+    images = [item for item in result["content"][1:] if item["type"] == "image"]
+    assert len(images) == 1
+    assert _image_sides(images[0]) == (500, 400)
+
+
+def test_get_sourcing_lot_photos_fetches_after_db_session_closes(monkeypatch):
+    from anteroom.routes import mcp as mcp_route
+    from anteroom.services import safe_fetch
+
+    lot_id = _seed_lot(
+        supplier="raghouse",
+        external_id="rh-session-1",
+        title="Session Order Lot",
+        images=["https://raghouse.com/cdn/shop/files/one.jpg"],
+    )
+    events: list[str] = []
+    real_in_worker = mcp_route.in_worker_session
+
+    async def tracked_in_worker(fn):
+        events.append("session_enter")
+        try:
+            return await real_in_worker(fn)
+        finally:
+            events.append("session_exit")
+
+    async def fake_fetch_public(_client, url, **_kwargs):
+        events.append(f"fetch:{url}")
+        return _jpeg_bytes(600, 600), "image/jpeg", url
+
+    monkeypatch.setattr(mcp_route, "in_worker_session", tracked_in_worker)
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_public)
+
+    result = _call_raw(TestClient(app), "get_sourcing_lot_photos", {"lot_id": lot_id})
+    assert result["isError"] is False
+    assert events == ["session_enter", "session_exit", "fetch:https://raghouse.com/cdn/shop/files/one.jpg"]
+
+
+def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from anteroom.services import safe_fetch, sourcing_media
+
+    lot_id = _seed_lot(
+        supplier="papercrane",
+        external_id="pc-video-1",
+        title="Walkthrough Video Lot 10Pc",
+        images=["https://cdn.example.com/cover.jpg"],
+        videos=["https://cdn.example.com/walkthrough.mp4"],
+    )
+    cover_bytes = _jpeg_bytes(900, 600, "purple")
+
+    # 1. Graceful fallback when ffmpeg is unavailable (must not download video).
+    video_downloads: list[str] = []
+
+    async def fake_fetch_no_ffmpeg(_client, url, **_kwargs):
+        if url.endswith(".mp4"):
+            video_downloads.append(url)
+            raise AssertionError("Should not download video when ffmpeg is absent")
+        return cover_bytes, "image/jpeg", url
+
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_no_ffmpeg)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    client = TestClient(app)
+    no_ff = _call_raw(
+        client,
+        "get_sourcing_lot_photos",
+        {"lot_id": lot_id, "include_video_frames": True, "video_frame_count": 3},
+    )
+    assert no_ff["isError"] is False
+    no_ff_summary = json.loads(no_ff["content"][0]["text"])
+    assert no_ff_summary["returned_photo_count"] == 1
+    assert no_ff_summary["returned_video_frame_count"] == 0
+    assert any("ffmpeg" in note.lower() for note in no_ff_summary["notes"])
+    assert video_downloads == []
+
+    # 2. Graceful fallback when video download exceeds byte limit / fails.
+    real_which = shutil.which
+    monkeypatch.undo()
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+
+    async def fake_fetch_video_too_big(_client, url, **_kwargs):
+        if url.endswith(".mp4"):
+            raise safe_fetch.UnsafeURLError("Download exceeded the size limit")
+        return cover_bytes, "image/jpeg", url
+
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_video_too_big)
+    too_big = _call_raw(
+        client,
+        "get_sourcing_lot_photos",
+        {"lot_id": lot_id, "include_video_frames": True},
+    )
+    assert too_big["isError"] is False
+    too_big_summary = json.loads(too_big["content"][0]["text"])
+    assert too_big_summary["returned_photo_count"] == 1
+    assert too_big_summary["returned_video_frame_count"] == 0
+    assert any("size limit" in note.lower() for note in too_big_summary["notes"])
+    assert any(item["type"] == "video" for item in too_big_summary["failed"])
+
+    # 3. Real ffmpeg keyframe extraction when ffmpeg is present on the host.
+    ffmpeg_bin = real_which("ffmpeg")
+    if ffmpeg_bin is not None:
+        monkeypatch.setattr(shutil, "which", real_which)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vid_path = Path(tmpdir) / "sample.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=duration=4:size=640x480:rate=8",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(vid_path),
+                ],
+                check=True,
+            )
+            mp4_bytes = vid_path.read_bytes()
+
+        async def fake_fetch_with_video(_client, url, *, allow_http=False, accept=None, max_bytes=0, **_kwargs):
+            assert allow_http is False
+            if url.endswith(".mp4"):
+                assert accept is sourcing_media.is_video_type
+                assert max_bytes == sourcing_media.VIDEO_MAX_BYTES
+                return mp4_bytes, "video/mp4", url
+            return cover_bytes, "image/jpeg", url
+
+        monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_with_video)
+        extracted = _call_raw(
+            client,
+            "get_sourcing_lot_photos",
+            {
+                "lot_id": lot_id,
+                "max_photos": 0,
+                "include_video_frames": True,
+                "video_frame_count": 3,
+                "max_side": 320,
+            },
+        )
+        assert extracted["isError"] is False
+        ext_summary = json.loads(extracted["content"][0]["text"])
+        assert ext_summary["returned_photo_count"] == 0
+        assert ext_summary["returned_video_frame_count"] == 3
+        assert len(ext_summary["video_frames"]) == 3
+        frame_images = [item for item in extracted["content"][1:] if item["type"] == "image"]
+        frame_labels = [item["text"] for item in extracted["content"][1:] if item["type"] == "text"]
+        assert len(frame_images) == 3
+        assert all(_image_sides(img) == (320, 240) for img in frame_images)
+        assert all(label.startswith("Video 1/1 frame ") for label in frame_labels)
+
+    # 4. HLS (.m3u8) playlist-only lot skips cleanly.
+    hls_lot_id = _seed_lot(
+        supplier="raghouse",
+        external_id="rh-hls-1",
+        title="HLS Video Lot",
+        images=["https://cdn.example.com/cover.jpg"],
+        videos=["https://cdn.shopify.com/videos/c/vp/sample.m3u8"],
+    )
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_no_ffmpeg)
+    hls = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": hls_lot_id, "include_video_frames": True})
+    assert hls["isError"] is False
+    hls_summary = json.loads(hls["content"][0]["text"])
+    assert hls_summary["returned_photo_count"] == 1
+    assert hls_summary["returned_video_frame_count"] == 0
+    assert any(".m3u8" in note for note in hls_summary["notes"])
+
+    # 5. ffmpeg timeout falls back cleanly to returning photos with a concise note.
+    async def fake_fetch_valid_video(_client, url, **_kwargs):
+        if url.endswith(".mp4"):
+            return b"\x00\x00\x00\x18ftypmp42", "video/mp4", url
+        return cover_bytes, "image/jpeg", url
+
+    async def fake_run_timeout(_cmd, *, timeout):
+        raise TimeoutError("ffmpeg stalled")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_valid_video)
+    monkeypatch.setattr(sourcing_media, "_run_subprocess", fake_run_timeout)
+    timed_out = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "include_video_frames": True})
+    assert timed_out["isError"] is False
+    to_summary = json.loads(timed_out["content"][0]["text"])
+    assert to_summary["returned_photo_count"] == 1
+    assert to_summary["returned_video_frame_count"] == 0
+    assert any("timed out" in note.lower() for note in to_summary["notes"])
+
+
+def test_get_sourcing_lot_photos_enforces_real_safe_fetch_ssrf_guards():
+    # Without mocking safe_fetch, private/loopback and non-HTTPS URLs are refused before connecting.
+    lot_id = _seed_lot(
+        supplier="papercrane",
+        external_id="pc-ssrf-1",
+        title="Unsafe URL Lot",
+        images=["http://example.com/insecure.jpg", "https://127.0.0.1/private.jpg", "https://localhost/internal.jpg"],
+    )
+    result = _call_raw(TestClient(app), "get_sourcing_lot_photos", {"lot_id": lot_id})
+    assert result["isError"] is False
+    summary = json.loads(result["content"][0]["text"])
+    assert summary["returned_photo_count"] == 0
+    assert len(summary["failed"]) == 3
+    reasons = [item["reason"].lower() for item in summary["failed"]]
+    assert "https" in reasons[0]
+    assert "public" in reasons[1]
+    assert "not allowed" in reasons[2]
+
+
 
 
 

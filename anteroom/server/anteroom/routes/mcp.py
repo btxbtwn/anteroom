@@ -34,6 +34,7 @@ from anteroom.services import (
     mcp_oauth,
     mcp_photo_tools,
     mcp_reading_tools,
+    mcp_sourcing_tools,
     mcp_tokens,
 )
 from anteroom.services.hosted_limits import limit_seller_submissions, read_bounded_body
@@ -185,8 +186,12 @@ async def mcp_post(request: Request):
     if is_hosted:
         mcp_generation_tools.submission_limit.set(lambda: limit_seller_submissions(request))
 
-    # A size-tag or measurement reading waits on a photo model: those calls get longer.
-    call_timeout = mcp_reading_tools.call_timeout(payload, _MCP_RPC_TIMEOUT_SECONDS)
+    # A size-tag or measurement reading waits on a photo model, and video keyframe
+    # sampling downloads/decodes a walkthrough clip: those calls get longer.
+    call_timeout = max(
+        mcp_reading_tools.call_timeout(payload, _MCP_RPC_TIMEOUT_SECONDS),
+        mcp_sourcing_tools.call_timeout(payload, _MCP_RPC_TIMEOUT_SECONDS),
+    )
     deadline = monotonic() + call_timeout
     stopped = Event()
 
@@ -217,6 +222,12 @@ async def mcp_post(request: Request):
                 # Photo bytes come from Storage: read them after the session is closed,
                 # leaving a moment to send the reply before the call's deadline.
                 await asyncio.to_thread(mcp_http.load_pending_photos, pending, deadline=deadline - 1.0)
+            sourcing_media = mcp_sourcing_tools.pending_lot_media(outcome[0])
+            if sourcing_media:
+                # Sourcing lot photos/videos come from public supplier CDNs: fetch after the session closes.
+                await mcp_sourcing_tools.finish_lot_media(
+                    sourcing_media, deadline=deadline - _MCP_REPLY_MARGIN_SECONDS,
+                )
             links = mcp_import_match_tools.pending_links(outcome[0])
             if links:
                 # Confirming an import match reads the marketplace: only once the session is closed.
