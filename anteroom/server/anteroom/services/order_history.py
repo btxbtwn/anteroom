@@ -306,7 +306,7 @@ def save_orders(
                 db.delete(row)
             db.flush()
             fresh = sale is None
-            if not fresh and db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None:
+            if not fresh and sale is not None and db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None:
                 # A seller-recorded return owns the local disposition and amounts.
                 # Leave the whole order basis untouched so a paid order cannot undo it or stale it.
                 counts["updated"] += 1
