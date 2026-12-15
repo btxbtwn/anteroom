@@ -1,1 +1,0 @@
-- Consolidated overlapping MCP write tools (`manage_expense`, `manage_attention_items`, `manage_label`, `review_import_match`, and `read_listing_details`) so full-access MCP connections stay under clients' 64-tool limit without losing any functionality.

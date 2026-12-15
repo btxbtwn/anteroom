@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1520 — 2026-12-15
+
+- Consolidated overlapping MCP write tools (`manage_expense`, `manage_attention_items`, `manage_label`, `review_import_match`, and `read_listing_details`) so full-access MCP connections stay under clients' 64-tool limit without losing any functionality.
+
 ## 0.1.1519 — 2026-12-15
 
 - Bulk photo uploads started while an empty draft is open now discard that blank draft once the new drafts are created.
