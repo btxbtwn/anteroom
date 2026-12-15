@@ -11,7 +11,7 @@ test("shows the tax summary, reconciles a 1099-K and exports CSV", async ({ page
   }
   await page.getByRole("tab", { name: "Tax", exact: true }).click();
   const tax = page.getByRole("tabpanel", { name: "Tax", exact: true });
-  await expect(tax.getByRole("heading", { name: "Tax summary" })).toBeVisible();
+  await expect(tax.getByRole("heading", { name: "Tax summary", exact: true })).toBeVisible();
   await expect(tax.getByText("1099-K reconciliation")).toBeVisible();
   await expect(tax.getByText(/This summary is for planning only/)).toBeVisible();
 
