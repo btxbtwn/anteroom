@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1544 — 2026-12-15
+
+- Add a dynamic multi-seller isolation test matrix generated from `Base.metadata` covering every `user_id` table, 3-seller Storage/Realtime/device-route isolation, and updated workspace isolation documentation.
+
 ## 0.1.1543 — 2026-12-15
 
 - Keep hosted inventory snapshots cached across promotion sharing and offer rounds, batch `/api/marketplace-sales` reads with per-seller snapshot caching, and narrow MCP finance SKU lookups to small inventory fields to reduce hosted database egress (#2984).
