@@ -154,7 +154,7 @@ def test_public_analytics_and_verification_meta_tags_and_csp(jwks, monkeypatch, 
         assert resp.status_code == 200
         assert '<meta name="google-site-verification" content="google-token_123" />' in resp.text
         assert '<meta name="msvalidate.01" content="BINGTOKEN456" />' in resp.text
-        assert '<meta name="openai-domain-verification" content="openai-verify-789" />' in resp.text
+        assert '<meta name="business-profile-verification" content="openai-verify-789" />' in resp.text
         assert '<meta name="anteroom-ga4-id" content="G-TEST12345" />' in resp.text
         assert '<meta name="anteroom-clarity-id" content="clarity99abc" />' in resp.text
         assert resp.text.index('anteroom-clarity-id') < resp.text.index('</head>')
