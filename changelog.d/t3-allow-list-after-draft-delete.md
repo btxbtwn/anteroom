@@ -1,0 +1,1 @@
+- Etsy: deleting a saved Etsy draft in Etsy no longer blocks listing or saving a new draft—Anteroom now clears the deleted draft and creates a replacement automatically.

@@ -314,7 +314,7 @@ def _contract(result: dict) -> dict:
 
 
 def _draft_gone(result: dict) -> bool:
-    """Depop saying the saved draft was deleted."""
+    """Depop or Etsy saying the saved draft was deleted."""
     if result.get("draft_gone") is True:
         return True
     if result.get("draft_gone") is False:
@@ -331,7 +331,7 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
         # eBay's saved draft is an unpublished offer, which has no page to link.
         if marketplace != "ebay" and action in {"save_draft", "publish"}:
             url = draft_url(marketplace, str(result.get("draft_url") or ""))
-            replaced = marketplace == "depop" and result.get("draft_replaced") is True
+            replaced = marketplace in {"depop", "etsy"} and result.get("draft_replaced") is True
             if record.get("draft_url") and url != record["draft_url"] and not replaced:
                 raise NativeMarketplaceError(502, "Chrome answered for a different draft. Check the native listing.")
         expected = "draft" if action == "save_draft" else "published"
@@ -377,11 +377,13 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
             # A refused update leaves the live listing in place. Another Update is the seller's choice.
             return {"state": "published", **contract, "error": reason or "Could not update the live listing."}
         values = {**contract, "error": reason or "Could not finish."}
-        if marketplace == "depop" and _draft_gone(result):
+        if marketplace in {"depop", "etsy"} and _draft_gone(result):
             values["draft_url"] = None
+            if marketplace == "etsy":
+                values.update(etsy_listings.CLEARED_DRAFT)
         elif marketplace in {"depop", "etsy"} and result.get("draft_url"):
             candidate = draft_url(marketplace, result["draft_url"])
-            replaced = marketplace == "depop" and result.get("draft_replaced") is True
+            replaced = marketplace in {"depop", "etsy"} and result.get("draft_replaced") is True
             # A refusal that names some other draft stays on the draft already linked
             # to this listing. The refusal is known, so List can run again.
             if replaced or not record.get("draft_url") or candidate == record["draft_url"]:
@@ -394,7 +396,7 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
     values = {"state": "unknown", **contract, "error": reason or UNKNOWN, "error_code": "uncertain"}
     if marketplace != "ebay" and action in {"save_draft", "publish"} and result.get("draft_url"):
         candidate = draft_url(marketplace, result["draft_url"])
-        replaced = marketplace == "depop" and result.get("draft_replaced") is True
+        replaced = marketplace in {"depop", "etsy"} and result.get("draft_replaced") is True
         if replaced or not record.get("draft_url") or candidate == record["draft_url"]:
             values["draft_url"] = candidate
     return values
@@ -1696,7 +1698,7 @@ async def run_job(
                         job_id,
                     )
             # A confirmed failure with a missing draft can create a replacement in this List.
-            if (marketplace == "depop" and step == "publish" and "save_draft" not in steps
+            if (marketplace in {"depop", "etsy"} and step == "publish" and "save_draft" not in steps
                     and record.get("state") == "not_saved" and not record.get("draft_url")
                     and binding.get("draft_url")):
                 steps.extend(["save_draft", "publish"])

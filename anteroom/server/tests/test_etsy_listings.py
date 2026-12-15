@@ -102,7 +102,8 @@ class EtsyListingsTest(unittest.TestCase):
                 self.listing_properties[path.rsplit("/", 1)[-1]] = data
             return {}
         if method == "GET" and path.endswith("/properties"):
-            if path != "shops/123/listings/123456/properties":
+            expected_id = str(self.remote.get("listing_id")) if self.remote else "123456"
+            if path != f"shops/123/listings/{expected_id}/properties":
                 raise httpx.HTTPStatusError("Resource not found", request=httpx.Request(method, "https://example.test/" + path),
                                             response=httpx.Response(404, json={"error": "Resource not found"}))
             return {"results": [{"property_id": int(pid), "value_ids": [int(v) for v in d["value_ids"].split(",") if v],
@@ -113,6 +114,15 @@ class EtsyListingsTest(unittest.TestCase):
             drafts = [self.remote] if self.remote and self.remote["state"] == "draft" else []
             return {"results": copy.deepcopy(drafts + self.other_drafts)}
         if method == "GET":
+            deleted = getattr(self, "deleted_ids", set())
+            if path.startswith("listings/"):
+                requested_id = path.split("/", 2)[1]
+                if requested_id in deleted:
+                    raise httpx.HTTPStatusError(
+                        "Not Found",
+                        request=httpx.Request(method, "https://example.test/" + path),
+                        response=httpx.Response(404, json={"error": f"Could not find a Listing with listing_id = {requested_id}."}),
+                    )
             return copy.deepcopy(self.inventory if path.endswith("/inventory") else self.remote)
         if method == "DELETE":
             image_id = int(path.rsplit("/", 1)[-1])
@@ -131,7 +141,8 @@ class EtsyListingsTest(unittest.TestCase):
             self.remote["images"].append(image)
             return image
         if method == "POST":
-            self.remote = {**data, "listing_id": 123456, "shop_id": 123, "state": "draft", "images": []}
+            new_id = getattr(self, "next_listing_id", 123456)
+            self.remote = {**data, "listing_id": new_id, "shop_id": 123, "state": "draft", "images": []}
         else:
             self.remote.update(data)
         if "price" in data:
@@ -815,6 +826,114 @@ class EtsyListingsTest(unittest.TestCase):
         self.remote["should_auto_renew"] = False
         unspecified = asyncio.run(etsy_listings.check(LISTING, check_binding, URL))
         self.assertTrue(unspecified["ok"])
+
+    def test_save_draft_replaces_deleted_etsy_draft(self):
+        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+        self.assertEqual(self.record()["draft_url"], URL)
+
+        # Seller deletes the draft in Etsy.
+        self.deleted_ids = {"123456"}
+        self.next_listing_id = 654321
+        self.calls.clear()
+
+        replaced = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+        record = self.record()
+        self.assertEqual(record["state"], "draft", record)
+        self.assertEqual(record["draft_url"], etsy_listings.edit_url("654321"))
+        self.assertIsNone(record.get("error"))
+        self.assertEqual([c[0] for c in self.writes()], ["POST", "POST", "POST"])
+
+    def test_list_replaces_deleted_etsy_draft_in_same_job(self):
+        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+        self.assertEqual(self.record()["draft_url"], URL)
+
+        # Seller deletes the draft in Etsy, then clicks List on the unchanged revision.
+        self.deleted_ids = {"123456"}
+        self.next_listing_id = 654321
+        self.calls.clear()
+
+        record = self.list()
+        self.assertEqual(record["state"], "published", record)
+        self.assertEqual(record["draft_url"], etsy_listings.edit_url("654321"))
+        self.assertEqual(record["listing_url"], "https://www.etsy.com/listing/654321")
+        self.assertIsNone(record.get("error"))
+        self.assertEqual(
+            [(m, p) for m, p, *_ in self.writes()],
+            [
+                ("POST", "shops/123/listings"),
+                ("POST", "shops/123/listings/654321/images"),
+                ("POST", "shops/123/listings/654321/images"),
+                ("PATCH", "shops/123/listings/654321"),
+            ],
+        )
+
+    def test_list_replaces_removed_etsy_draft_after_revision_edit(self):
+        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+
+        # Draft is marked removed on Etsy and listing has a new revision (so List plans save_draft + publish).
+        self.remote["state"] = "removed"
+        self.next_listing_id = 777888
+        updated = {**copy.deepcopy(LISTING), "price": 55}
+        self.rev = listing_persistence.save_revision(self.db, self.conv.id, updated, "seller")
+        self.calls.clear()
+
+        record = self.list()
+        self.assertEqual(record["state"], "published", record)
+        self.assertEqual(record["draft_url"], etsy_listings.edit_url("777888"))
+        self.assertEqual(record["listing_url"], "https://www.etsy.com/listing/777888")
+
+    def test_update_on_deleted_live_etsy_listing_never_creates_replacement(self):
+        record = self.list()
+        self.assertEqual(record["state"], "published", record)
+        self.deleted_ids = {"123456"}
+        self.next_listing_id = 999111
+        self.calls.clear()
+
+        response = self.client.post(self.base + "/update", json={"revision_id": self.rev.id, "confirm": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+        after = self.record()
+        self.assertEqual(after["state"], "published")
+        self.assertIn("deleted in Etsy", after.get("error") or "")
+        self.assertFalse(self.writes())
+
+    def test_check_settles_deleted_etsy_draft_to_not_saved(self):
+        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        while self.launched:
+            asyncio.run(self.launched.pop(0))
+        self.db.expire_all()
+
+        # Mark the record unsettled as if a reply was lost, and delete the draft in Etsy.
+        MarketplaceListingRepo(self.db).save(self.conv.id, "etsy", {"state": "unknown", "action": "publish"})
+        self.deleted_ids = {"123456"}
+        self.calls.clear()
+
+        checked = self.client.post(self.base + "/check", json={})
+        self.assertEqual(checked.status_code, 200, checked.text)
+        self.db.expire_all()
+        record = self.record()
+        self.assertEqual(record["state"], "not_saved", record)
+        self.assertIsNone(record.get("draft_url"))
+        self.assertFalse(self.writes())
 
 
 class RelayMultipartTest(unittest.IsolatedAsyncioTestCase):

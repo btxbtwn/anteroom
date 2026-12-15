@@ -832,6 +832,18 @@ async def _video_kept(item_id: str, snapshot: dict, binding: dict) -> bool:
     return _active_videos(await _listing_videos(item_id)) == expected
 
 
+CLEARED_DRAFT = {
+    "draft_url": None,
+    "etsy_pending_write": None,
+    "etsy_photo_ids": None,
+    "etsy_image_ids": None,
+    "etsy_image_checksums": None,
+    "etsy_photos_complete": None,
+    "etsy_shipping_profile_id": None,
+    "etsy_readiness_state_id": None,
+}
+
+
 async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                   record: RecordFn, active: ActiveFn, *, confirm: bool = False,
                   shipping_profile_id: str | None = None, readiness_state_id: str | None = None,
@@ -839,6 +851,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                   default_renewal: str | None = None) -> dict:
     attempted = False
     rejected = False
+    draft_replaced = False
     try:
         shop_id = await asyncio.to_thread(connected_shop_id)
         account = (await asyncio.to_thread(get_marketplace_accounts)).get("etsy") or {}
@@ -923,7 +936,19 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
             if confirm is not True:
                 raise ValueError("Confirm listing on Etsy.")
             item_id = listing_id(binding.get("draft_url"))
-            remote = await _read(shop_id, item_id)
+            try:
+                remote = await _read(shop_id, item_id)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    return _failure(exc, safe=True, draft_gone=True)
+                raise
+            if remote.get("state") == "removed":
+                return failure(
+                    "Etsy could not find this listing. It may have been deleted in Etsy.",
+                    "rejected",
+                    safe=True,
+                    draft_gone=True,
+                )
             if remote.get("state") == "active" and _matches(remote, snapshot):
                 # An earlier activation finished after its reply was lost.
                 await _record(record, {"etsy_pending_write": None})
@@ -945,13 +970,31 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
         if action != "save_draft":
             raise ValueError("Unsupported Etsy API action.")
         creating = not binding.get("draft_url")
-        fields = draft_fields(snapshot, creating=True, default_renewal=default_renewal)
-        taxonomy = fields["taxonomy_id"]
+        create_fields = draft_fields(snapshot, creating=True, default_renewal=default_renewal)
+        taxonomy = create_fields["taxonomy_id"]
         properties = await marketplace_schemas.etsy_properties(taxonomy) if re.fullmatch(r"[1-9]\d*", taxonomy) else []
         assignments = property_values(snapshot, properties)
+        item_id = ""
+        existing_remote: dict | None = None
         if not creating:
-            fields = draft_fields(snapshot, creating=False)
+            item_id = listing_id(binding["draft_url"])
+            try:
+                existing_remote = await _read(shop_id, item_id)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    creating = True
+                    draft_replaced = True
+                else:
+                    raise
+            else:
+                if existing_remote.get("state") == "removed":
+                    creating = True
+                    draft_replaced = True
+            if creating:
+                binding.pop("etsy_video", None)
+                await _record(record, CLEARED_DRAFT)
         if creating:
+            fields = create_fields
             selected = shipping_profile_id or fields.get("shipping_profile_id")
             processing = readiness_state_id or fields.get("readiness_state_id")
             returns = return_policy_id or fields.get("return_policy_id")
@@ -968,8 +1011,9 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                     "etsy_photo_ids": [p.id for p in photos], "etsy_image_ids": {}, "etsy_image_checksums": {}, "etsy_photos_complete": False,
                     "etsy_shipping_profile_id": selected, "etsy_readiness_state_id": processing})
         else:
-            item_id = listing_id(binding["draft_url"])
-            remote = await _read(shop_id, item_id)
+            assert existing_remote is not None
+            remote = existing_remote
+            fields = draft_fields(snapshot, creating=False)
             if remote.get("state") != "draft":
                 raise ValueError("This Etsy listing is no longer a private draft.")
             # updateListing has no price parameter. Price is an inventory write;
@@ -1000,10 +1044,15 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
             raise ValueError("Etsy did not retain every draft photo. Check its result.")
         if not await _video_kept(item_id, snapshot, binding):
             raise ValueError("Etsy did not keep the listing video. Check its result.")
-        return _success(remote)
+        result = _success(remote)
+        if draft_replaced:
+            result["draft_replaced"] = True
+        return result
     except Exception as exc:
-        return _failure(exc, safe=not attempted or rejected,
-                        **({"draft_url": binding["draft_url"]} if binding.get("draft_url") else {}))
+        extra = {"draft_url": binding["draft_url"]} if binding.get("draft_url") else {}
+        if draft_replaced:
+            extra["draft_replaced"] = True
+        return _failure(exc, safe=not attempted or rejected, **extra)
 
 
 async def check(snapshot: dict, binding: dict, candidate: str | None) -> dict:
@@ -1018,7 +1067,19 @@ async def check(snapshot: dict, binding: dict, candidate: str | None) -> dict:
             if not candidate:
                 # The draft is created first; with no draft, nothing reached Etsy.
                 return {"ok": False, "safe_to_retry": True, "error": "Etsy has no draft from this listing. List again."}
-        remote = await _read(shop_id, listing_id(candidate))
+        try:
+            remote = await _read(shop_id, listing_id(candidate))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404 and binding.get("action") in {"save_draft", "publish"}:
+                return _failure(exc, safe=True, draft_gone=True)
+            raise
+        if remote.get("state") == "removed" and binding.get("action") in {"save_draft", "publish"}:
+            return failure(
+                "Etsy could not find this listing. It may have been deleted in Etsy.",
+                "rejected",
+                safe=True,
+                draft_gone=True,
+            )
         video_kept = await _video_kept(listing_id(candidate), snapshot, binding)
         if binding["action"] in {"publish", "update"}:
             if remote.get("state") == "active" and _matches(remote, snapshot) and video_kept:
