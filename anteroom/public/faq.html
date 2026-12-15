@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anteroom FAQ — Cross-Listing, Auto-Delist, AI Drafting &amp; MCP</title>
+<meta name="description" content="Frequently asked questions about Anteroom: supported marketplaces, post-sale auto-delist, AI photo measurements, iPhone and Mac apps, and connecting Claude, ChatGPT, or Gemini.">
+<link rel="canonical" href="https://myanteroom.com/faq">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Anteroom">
+<meta property="og:url" content="https://myanteroom.com/faq">
+<meta property="og:title" content="Anteroom FAQ — Cross-Listing, Auto-Delist, AI Drafting &amp; MCP">
+<meta property="og:description" content="Answers to common reseller questions about Anteroom on Web, iOS, and macOS.">
+<meta property="og:image" content="https://myanteroom.com/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Which marketplaces does Anteroom support?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Anteroom supports eBay, Poshmark, Mercari, Depop, and Etsy. eBay and Etsy connect through official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension or optional seller-approved cloud sessions."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Anteroom publish listings automatically without my review?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. Listing generation, category mapping, and draft creation always stop at a saved draft. Normal publishing, updating, and delisting require you to name the marketplaces and confirm. Scheduled publishing and auto-relist are strictly opt-in and off by default."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Anteroom automatically delist sold items on other marketplaces?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes, when you turn on 'Delist the other marketplaces' in Settings -> Connections. When a sale is detected, Anteroom ends the item on your other live marketplaces. If you also enable 'Auto-adjust quantity' for multi-quantity items with stock remaining, it decrements quantity instead of ending the listing."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How does AI photo measurement and size-tag reading work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "When you include photos of a garment's size tag or lay a yardstick across the garment, Anteroom runs independent photo reads and fills blank size and measurement fields in inches before generating your listing text."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use Anteroom on iPhone, Mac, and the web?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Anteroom is available as a web app at myanteroom.com, a native iPhone app for snapping photos and managing listings on the go, and a native macOS desktop app for high-volume batch listing."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I connect Claude, ChatGPT, or Gemini to my Anteroom account?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Anteroom provides a hosted MCP server at https://myanteroom.com/api/mcp. You control per-app permissions for reading inventory and analytics, editing drafts, and optionally saving drafts or running confirmed marketplace actions."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How does Anteroom protect my marketplace credentials and data?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Each seller's hosted data is isolated with per-seller row-level security on Supabase Postgres, and any stored API keys or optional cloud session cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom does not sell seller data or run analytics inside signed-in workspaces."
+      }
+    }
+  ]
+}
+</script>
+<style>
+  :root { --bg: #fafaf9; --surface: #f5f5f4; --text: #1c1917; --muted: #57534e; --rule: #e7e5e4; --accent: #1c1917; --accent-fg: #fafaf9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --surface: #262220; --text: #f5f5f4; --muted: #a8a29e; --rule: #44403c; --accent: #f5f5f4; --accent-fg: #1c1917; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 16px 72px; }
+  h1 { font-size: 32px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 18px; margin: 28px 0 8px; padding-top: 20px; border-top: 1px solid var(--rule); }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); }
+  .nav { margin-bottom: 28px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 14px; }
+  .nav a { text-decoration: none; }
+  .nav a:hover { text-decoration: underline; }
+  a { color: inherit; }
+  .cta { display: inline-block; margin-top: 12px; padding: 10px 18px; border-radius: 8px;
+         background: var(--accent); color: var(--accent-fg); text-decoration: none; font-weight: 600; font-size: 15px; }
+  footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <nav class="nav muted" aria-label="Primary">
+    <a href="/">Anteroom</a>
+    <a href="/cross-listing">Cross-Listing</a>
+    <a href="/compare">Compare</a>
+    <a href="/faq">FAQ</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+  </nav>
+
+  <h1>Frequently Asked Questions</h1>
+  <p class="muted">Straight answers on how Anteroom works for resellers on eBay, Poshmark, Mercari, Depop, and Etsy.</p>
+
+  <h2>Which marketplaces does Anteroom support?</h2>
+  <p>Anteroom supports <strong>eBay, Poshmark, Mercari, Depop, and Etsy</strong>. eBay and Etsy connect via official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension in your browser (or optional seller-approved cloud sessions for background automations).</p>
+
+  <h2>Does Anteroom publish listings automatically without my review?</h2>
+  <p>No. Listing generation, category mapping, and draft creation always stop at a saved draft. Ad-hoc publishing, updating, and delisting require you to name the marketplaces and explicitly confirm. Scheduled draft publishing and auto-relist are strictly opt-in and off by default.</p>
+
+  <h2>Does Anteroom automatically delist sold items on other marketplaces?</h2>
+  <p>Yes, when you turn on <strong>Delist the other marketplaces</strong> in <em>Settings &rarr; Connections</em>. When a sale is detected, Anteroom ends the item on your other live marketplaces and retries unconfirmed delists automatically. For multi-quantity items with stock left, turning on <strong>Auto-adjust quantity</strong> decrements the remaining count instead of ending the listing.</p>
+
+  <h2>How does AI photo measurement and size-tag reading work?</h2>
+  <p>When your listing photos include a clothing size tag or a yardstick laid across the garment, Anteroom runs independent photo reads and populates blank size and measurement fields in inches before drafting your title and description.</p>
+
+  <h2>Can I use Anteroom on iPhone, Mac, and the web?</h2>
+  <p>Yes. Anteroom runs on the web at <a href="/">myanteroom.com</a>, as a native iOS app for photographing and drafting items on the go, and as a native macOS desktop app for high-volume listing batches.</p>
+
+  <h2>Can I connect Claude, ChatGPT, or Gemini to my Anteroom account?</h2>
+  <p>Yes. Anteroom includes a hosted MCP connector at <code>https://myanteroom.com/api/mcp</code>. You choose per-app permissions in <em>Settings &rarr; Agents</em>: read-only access for inventory, analytics, and Needs Attention; draft editing; or opt-in marketplace actions with explicit confirmation.</p>
+
+  <h2>How does Anteroom protect my marketplace credentials and data?</h2>
+  <p>Hosted accounts isolate every seller's data with per-seller row-level security in Supabase Postgres, and stored API keys or optional cloud cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom never sells seller data and never runs analytics inside signed-in workspaces. See our <a href="/privacy">Privacy Policy</a> for full details.</p>
+
+  <p><a class="cta" href="/?create-account">Create your free account</a></p>
+
+  <footer>
+    <a href="/">Home</a> &middot; <a href="/cross-listing">Cross-Listing</a> &middot; <a href="/compare">Compare Cross-Listers</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="mailto:support@myanteroom.com">support@myanteroom.com</a>
+  </footer>
+</main>
+</body>
+</html>
