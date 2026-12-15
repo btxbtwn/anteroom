@@ -865,38 +865,79 @@ def _brief_field(value: Any) -> str | None:
 
 
 def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_RULES) -> dict | None:
-    """What the reviewed Update changes, with each named marketplace's expected price."""
+    """What the reviewed Update changes from each marketplace's last-sent revision.
+
+    Comparing against the last-sent revision rather than the new revision's local
+    parent makes hidden unsent edits and earlier scheduled runs visible before the
+    seller approves an Update.
+    """
     if row.action != "update" or not row.revision_id:
         return None
     revision = ListingRepo(db).get_revision(row.revision_id)
-    if revision is None or not isinstance(revision.listing_json, dict) or not revision.parent_revision_id:
+    if revision is None or not isinstance(revision.listing_json, dict):
         return None
-    parent = ListingRepo(db).get_revision(revision.parent_revision_id)
-    if parent is None or not isinstance(parent.listing_json, dict):
+    parent = ListingRepo(db).get_revision(revision.parent_revision_id) if revision.parent_revision_id else None
+    parent_json = parent.listing_json if parent is not None and isinstance(parent.listing_json, dict) else None
+    after = revision.listing_json
+
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+
+    records = MarketplaceListingRepo(db).for_conversation(row.conversation_id)
+    baselines: dict[str, dict | None] = {}
+    known_baselines: list[tuple[datetime, dict]] = []
+    for name in row.marketplaces or []:
+        record = records.get(name) or {}
+        sent_id = record.get("revision_id")
+        sent = ListingRepo(db).get_revision(sent_id) if sent_id else None
+        body = sent.listing_json if sent is not None and isinstance(sent.listing_json, dict) else None
+        if body is None:
+            body = parent_json
+        baselines[name] = body
+        if body is not None and sent is not None:
+            known_baselines.append((sent.created_at or datetime.min, body))
+    if known_baselines:
+        before = min(known_baselines, key=lambda item: item[0])[1]
+    else:
+        before = parent_json
+    if before is None:
         return None
-    before, after = parent.listing_json, revision.listing_json
+
     before_price = _number(before.get("price"))
     after_price = _number(after.get("price"))
     price = {"before": before_price, "after": after_price} if before_price != after_price else None
-    fields = []
+    fields: list[dict] = []
     for field in _APPROVAL_FIELDS:
         old, new = before.get(field), after.get(field)
         if old != new:
             fields.append({"field": field, "before": _brief_field(old), "after": _brief_field(new)})
+    from anteroom.services.pending_edits import marketplace_changes
+
+    extra: dict[str, dict] = {}
+    for name, baseline in baselines.items():
+        if baseline is None:
+            continue
+        for change in marketplace_changes(baseline, after, name):
+            path = str(change.get("field") or "")
+            if not path or path == "price" or path in _APPROVAL_FIELDS or path in extra:
+                continue
+            extra[path] = change
+    for path in sorted(extra):
+        change = extra[path]
+        fields.append({"field": path, "before": _brief_field(change.get("live")), "after": _brief_field(change.get("new"))})
     if rules is _UNSET_RULES:
         from anteroom.services.pricing_rules import active_rules
 
         rules = active_rules()
     from anteroom.services.seller_overrides import price_for
 
-    marketplaces = [
-        {
+    marketplaces = []
+    for name in (row.marketplaces or []):
+        baseline = baselines.get(name) or before
+        marketplaces.append({
             "marketplace": name,
-            "before": price_for(before, name, rules=rules),
+            "before": price_for(baseline, name, rules=rules),
             "after": price_for(after, name, rules=rules),
-        }
-        for name in (row.marketplaces or [])
-    ]
+        })
     return {"price": price, "fields": fields, "marketplaces": marketplaces}
 
 
