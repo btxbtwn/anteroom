@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1518 — 2026-12-15
+
+- Allow overriding global labels on individual items during bulk upload, with a one-click reset back to the global labels.
+
 ## 0.1.1517 — 2026-12-14
 
 - Clarified bilingual `S/P` (`Small / Petit`) tags in size-tag reading and listing generation so regular Small garments are no longer misclassified as Petite.
