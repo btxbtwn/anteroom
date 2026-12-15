@@ -67,7 +67,7 @@ const mercariUpdate = extra => ({ job_id: 'job-1', payload: { marketplace: 'merc
 test('a Mercari update sends one editListing with the live photos and values, changing only the price, and reads it back', async () => {
   const { c, requests, ops } = mercari();
   const result = plain(await c.runMercariNative(mercariUpdate()));
-  assert.deepEqual(result, { ok: true, state: 'published', listing_url: 'https://www.mercari.com/us/item/m12345678/' });
+  assert.deepEqual(result, { ok: true, state: 'published', listing_url: 'https://www.mercari.com/us/item/m12345678/', observedAccountId: '7' });
   assert.deepEqual(ops(), ['sellFetchItemsDetails', 'editListing', 'sellFetchItemsDetails']);
   const edit = requests[1];
   assert.equal(edit.extensions.persistedQuery.sha256Hash, '53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d');

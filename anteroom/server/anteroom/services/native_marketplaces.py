@@ -417,7 +417,27 @@ def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, acti
         if action in {"publish", "list"}:
             # A new listing went up, so its age starts over. An Update keeps the date.
             values["listed_at"] = datetime.now(UTC).replace(tzinfo=None)
-    stored = _store(db, conv_id, marketplace, values, connection_id=record.get("connection_id"), job_id=job_id)
+    pinned_connection_id = record.get("connection_id")
+    if isinstance(result, dict) and result.get("ok") is True and marketplace in ("poshmark", "depop", "mercari"):
+        from anteroom.services import marketplace_connections
+
+        observed = result.get("observedAccountId")
+        if observed:
+            conn = marketplace_connections.record_browser_account(db, marketplace, observed, commit=False)
+            if conn is not None and not pinned_connection_id:
+                pinned_connection_id = conn.id
+        elif record.get("executor") != "cloud" and marketplace_connections.expected_account_id(
+            db, marketplace, connection_id=pinned_connection_id,
+        ):
+            # Removal note: legacy Chrome extensions prior to 2026-12-15 do not return
+            # observedAccountId; require observedAccountId unconditionally after 2027-03-15.
+            pretty = marketplace_connections.NAMES.get(marketplace, marketplace)
+            update_notice = f"Update the Chrome extension so Anteroom can verify your connected {pretty} account."
+            existing_notice = str(values.get("error") or "").strip()
+            values["error"] = (f"{existing_notice} {update_notice}".strip() if existing_notice else update_notice)[:300]
+            if not values.get("error_code"):
+                values["error_code"] = "extension_update_required"
+    stored = _store(db, conv_id, marketplace, values, connection_id=pinned_connection_id, job_id=job_id)
     candidates = []
     matches = result.get("candidates")
     if marketplace == "depop" and action in {"list", "publish"} and stored["state"] == "unknown" and isinstance(matches, list):
@@ -833,10 +853,10 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                     or is_sold_or_has_sale(db, conv)
                 ):
                     raise NativeMarketplaceError(409, "This item has sold. It cannot be listed again.")
-            active_conn_id: str | None = None
-            if marketplace in {"ebay", "etsy"}:
-                from anteroom.services import marketplace_connections
+            from anteroom.services import marketplace_connections
 
+            active_conn_id: str | None = None
+            if marketplace in marketplace_connections.ALL_TRACKED_MARKETPLACES:
                 active_conn_id = marketplace_connections.active_connection_id(db, marketplace)
             record = _record(db, conv_id, marketplace)
             if (
@@ -1376,12 +1396,22 @@ def _for_chrome(snapshot: dict, marketplace: str) -> dict:
     return listing
 
 
-def _execute_payload(marketplace: str, step: str, record: dict, snapshot: dict, photos: list) -> dict:
+def _execute_payload(
+    marketplace: str,
+    step: str,
+    record: dict,
+    snapshot: dict,
+    photos: list,
+    *,
+    expected_account_id: str | None = None,
+) -> dict:
     extra: dict = {}
     if marketplace == "mercari" and step == "publish" and (receipt := snapshot.get("_mercari_replacement")):
         if receipt["draft_url"] != record.get("draft_url"):
             raise NativeMarketplaceError(409, "The verified Mercari draft link changed. Review the saved draft.")
         extra.update(action="publish_relist", expected_photo_ids=receipt["photo_ids"])
+    if expected_account_id:
+        extra["expected_account_id"] = expected_account_id
     return {
         "marketplace": marketplace, "action": step, "confirm": step in {"publish", "list", "update"},
         "operation_id": record["operation_id"], "draft_url": record.get("draft_url"), "listing_id": record.get("listing_id"),
@@ -1586,7 +1616,18 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
                         checked["warning"] = UNCONFIRMED
                 stored = await _joined_worker_session(_apply_result, conv_id, marketplace, job_id, step, checked)
         return stored
-    payload = await asyncio.to_thread(_execute_payload, marketplace, step, binding, snapshot, photos)
+    expected_acct = None
+    if marketplace in ("poshmark", "depop", "mercari"):
+        from anteroom.services import marketplace_connections
+
+        expected_acct = await _joined_worker_session(
+            lambda db: marketplace_connections.expected_account_id(
+                db, marketplace, connection_id=binding.get("connection_id"),
+            )
+        )
+    payload = await asyncio.to_thread(
+        _execute_payload, marketplace, step, binding, snapshot, photos, expected_account_id=expected_acct,
+    )
     if binding.get("executor") == "cloud":
         from anteroom.services import cloud_marketplace
 
@@ -1642,7 +1683,7 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
         )
     from anteroom.services.ebay_listing_promotion import WARNING_CODE
 
-    has_error = record.get("error") and record.get("error_code") != WARNING_CODE
+    has_error = record.get("error") and record.get("error_code") not in {WARNING_CODE, "extension_update_required"}
     live = record.get("state") in LIVE_STATES and not has_error
     if (job.cancel_requested or job_cancel_requested(job_id)) and not live:
         repo.update_status(job_id, "cancelled", job.current_step, error="Cancelled.")

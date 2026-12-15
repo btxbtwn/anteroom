@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
@@ -20,7 +22,14 @@ from anteroom.services.vendoo_import import parse_notes
 log = logging.getLogger("anteroom.marketplace_connections")
 
 TRACKED_MARKETPLACES = ("ebay", "etsy")
-NAMES = {"ebay": "eBay", "etsy": "Etsy"}
+BROWSER_MARKETPLACES = ("poshmark", "depop", "mercari")
+ALL_TRACKED_MARKETPLACES = TRACKED_MARKETPLACES + BROWSER_MARKETPLACES
+NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "depop": "Depop", "mercari": "Mercari"}
+_BROWSER_ID_PATTERNS = {
+    "poshmark": re.compile(r"^[a-f0-9]{24}$"),
+    "depop": re.compile(r"^\d{1,20}$"),
+    "mercari": re.compile(r"^\d{1,20}$"),
+}
 
 
 class DifferentSellerError(RuntimeError):
@@ -201,14 +210,14 @@ def active_connection_id(
     accounts: dict[str, dict] | None = None,
 ) -> str | None:
     """Resolve the active connection ID for ``marketplace``, syncing legacy credentials if needed."""
-    if marketplace not in TRACKED_MARKETPLACES:
+    if marketplace not in ALL_TRACKED_MARKETPLACES:
         return None
     if account_id:
         conn = connection_for_account(db, marketplace, account_id)
         if conn is not None:
             return conn.id
     conn = active_connection(db, marketplace)
-    if conn is None:
+    if conn is None and marketplace in TRACKED_MARKETPLACES:
         synced = sync_from_credentials(db, marketplace, accounts=accounts)
         conn = synced.get(marketplace)
     if conn is None:
@@ -216,6 +225,107 @@ def active_connection_id(
     if account_id and conn.account_id != str(account_id):
         return None
     return conn.id
+
+
+def valid_browser_account_id(marketplace: str, account_id: Any) -> str | None:
+    """Return the validated immutable browser-marketplace account ID, or None."""
+    pattern = _BROWSER_ID_PATTERNS.get(marketplace)
+    if pattern is None:
+        return None
+    cleaned = str(account_id or "").strip()
+    return cleaned if cleaned and pattern.fullmatch(cleaned) else None
+
+
+def record_browser_account(
+    db: Session,
+    marketplace: str,
+    account_id: Any,
+    *,
+    label: str | None = None,
+    allow_switch: bool = False,
+    commit: bool = True,
+) -> MarketplaceConnection | None:
+    """Persist a verified browser-marketplace account ID.
+
+    Passive session checks keep ``allow_switch=False`` so switching Chrome to another
+    account never silently overwrites the pinned connection. Explicit seller-initiated
+    reconnects pass ``allow_switch=True`` to disconnect the previous active connection
+    (retaining its history) and activate the newly signed-in account.
+    """
+    cleaned = valid_browser_account_id(marketplace, account_id)
+    if not cleaned:
+        return None
+    owner = _owner(db)
+    existing_active = active_connection(db, marketplace)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    changed = False
+    if existing_active is not None and existing_active.account_id != cleaned:
+        if not allow_switch:
+            return existing_active
+        existing_active.status = "disconnected"
+        existing_active.disconnected_at = now
+        changed = True
+    conn = connection_for_account(db, marketplace, cleaned)
+    clean_label = str(label).strip()[:80] if isinstance(label, str) and label.strip() else None
+    if conn is None:
+        conn = MarketplaceConnection(
+            user_id=owner,
+            marketplace=marketplace,
+            account_id=cleaned,
+            external_user_id=cleaned,
+            label=clean_label,
+            status="active",
+            connected_at=now,
+            disconnected_at=None,
+        )
+        try:
+            with db.begin_nested():
+                db.add(conn)
+                db.flush()
+        except IntegrityError:
+            conn = connection_for_account(db, marketplace, cleaned) or active_connection(db, marketplace)
+            if conn is None:
+                return None
+        else:
+            backfill_records(db, conn)
+            changed = True
+    else:
+        if conn.status != "active":
+            conn.status = "active"
+            conn.disconnected_at = None
+            conn.connected_at = now
+            changed = True
+        if clean_label and conn.label != clean_label:
+            conn.label = clean_label
+            changed = True
+    if changed and commit:
+        db.commit()
+        db.refresh(conn)
+    return conn
+
+
+def expected_account_id(
+    db: Session,
+    marketplace: str,
+    *,
+    connection_id: str | None = None,
+) -> str | None:
+    """Return the expected immutable account ID for ``marketplace`` (pinned connection or active connection)."""
+    if marketplace not in ALL_TRACKED_MARKETPLACES:
+        return None
+    owner = _owner(db)
+    if connection_id:
+        conn = db.scalars(
+            select(MarketplaceConnection).where(
+                MarketplaceConnection.user_id == owner,
+                MarketplaceConnection.id == connection_id,
+                MarketplaceConnection.marketplace == marketplace,
+            )
+        ).first()
+        if conn is not None and conn.account_id:
+            return conn.account_id
+    conn = active_connection(db, marketplace)
+    return conn.account_id if conn is not None and conn.account_id else None
 
 
 def record_sign_in(db: Session, marketplace: str, account: dict) -> MarketplaceConnection:
@@ -263,7 +373,13 @@ def record_sign_in(db: Session, marketplace: str, account: dict) -> MarketplaceC
     return conn
 
 
-def mark_disconnected(db: Session, marketplace: str, account_id: str | None = None) -> list[str]:
+def mark_disconnected(
+    db: Session,
+    marketplace: str,
+    account_id: str | None = None,
+    *,
+    commit: bool = True,
+) -> list[str]:
     """Mark matching active connection(s) disconnected, retaining history references."""
     owner = _owner(db)
     query = select(MarketplaceConnection).where(
@@ -282,7 +398,8 @@ def mark_disconnected(db: Session, marketplace: str, account_id: str | None = No
         row.status = "disconnected"
         row.disconnected_at = now
         ids.append(row.id)
-    db.commit()
+    if commit:
+        db.commit()
     return ids
 
 
@@ -319,7 +436,7 @@ def archive_listing(
     if not (resolved_id or row.listing_url or row.ebay_offer_id or row.ebay_sku):
         return None
     conn_id = row.connection_id
-    if conn_id is None and row.marketplace in TRACKED_MARKETPLACES:
+    if conn_id is None and row.marketplace in ALL_TRACKED_MARKETPLACES:
         conn_id = active_connection_id(
             db,
             row.marketplace,

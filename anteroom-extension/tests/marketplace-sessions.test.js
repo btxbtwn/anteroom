@@ -61,8 +61,28 @@ test('Mercari sign-in is read from its own initialize, never stored, and hides t
   const summary = await c.readExtensionSession('mercari');
   assert.equal(summary.state, 'signed_in');
   assert.equal(summary.label, 'mercari-seller');
+  assert.equal(summary.account_id, '5');
   for (const secret of [token, 'csrf-secret', 'secret@example.com']) assert.equal(JSON.stringify(summary).includes(secret), false);
   assert.equal(stored.mercari_session, undefined);
+});
+
+test('Poshmark and Depop sessions expose validated immutable account_id without secrets', async () => {
+  const later = Math.floor(Date.now() / 1000) + 86400;
+  const poshId = 'a1b2c3d4e5f6a1b2c3d4e5f6';
+  const poshJwt = jwt({ exp: later, username: 'ada', user_id: poshId });
+  const depopJwt = jwt({ exp: later, username: 'depop_ada', user_id: 987654 });
+  const { c } = worker({
+    cookies: {
+      'https://poshmark.com/ jwt': { value: poshJwt, expirationDate: later },
+      'https://www.depop.com/ access_token': { value: depopJwt, expirationDate: later },
+    },
+  });
+  const posh = await c.readExtensionSession('poshmark');
+  assert.equal(posh.state, 'signed_in');
+  assert.equal(posh.account_id, poshId);
+  const depop = await c.readExtensionSession('depop');
+  assert.equal(depop.state, 'signed_in');
+  assert.equal(depop.account_id, '987654');
 });
 
 test('Mercari is signed out when initialize has no user, and unknown when it cannot be reached', async () => {

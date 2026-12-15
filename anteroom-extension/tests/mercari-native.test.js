@@ -99,7 +99,7 @@ test('preparing an auto-relist requires a matching READY draft and never publish
 test('a new Mercari draft uploads photos, saves once, and is confirmed by reading it back, with no tab', async () => {
   const { c, requests, initializes, journal, opsOf } = worker();
   const result = await c.runMercariNative(message());
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/' });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/', observedAccountId: '7' });
   assert.deepEqual(opsOf(), ['uploadDraftItemImageMutation', 'uploadDraftItemImageMutation', 'addDraftItemMutation', 'draftItemQuery']);
   assert.equal(initializes.length, 1);
   assert.equal(initializes[0].credentials, 'include');
@@ -242,7 +242,7 @@ test('a single PersistedQueryNotFound from Mercari is sent once more with its qu
   const once = op => (missed.has(op) ? null : (missed.add(op), reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] })));
   const { c, requests, opsOf, initializes } = worker({ http: op => (op === 'addDraftItemMutation' || op === 'draftItemQuery' ? once(op) : null) });
   const result = await c.runMercariNative(message());
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/' });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'draft', draft_url: 'https://www.mercari.com/sell/draft/m9AbC123/', observedAccountId: '7' });
   assert.deepEqual(opsOf(), ['uploadDraftItemImageMutation', 'uploadDraftItemImageMutation',
     'addDraftItemMutation', 'addDraftItemMutation', 'draftItemQuery', 'draftItemQuery']);
   assert.equal(initializes.length, 1);
@@ -417,10 +417,34 @@ test('a READY Mercari draft is listed with one request, the way its drafts page 
   }[op]) });
   const result = await c.runMercariNative(publish());
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, state: 'published', draft_url: DRAFT_URL,
-    listing_url: 'https://www.mercari.com/us/item/m12345678901/' });
+    listing_url: 'https://www.mercari.com/us/item/m12345678901/', observedAccountId: '7' });
   assert.deepEqual(opsOf(), ['draftItemQuery', 'listDraftItemMutation']);
   assert.deepEqual(requests[1].body.variables, { input: { draftItemId: 'm9AbC123' } });
   assert.equal(journal['native_operation_op-1'].listing_url, 'https://www.mercari.com/us/item/m12345678901/');
+});
+
+test('Mercari refuses Save Draft, Publish, and Update when expected_account_id mismatches signed-in seller', async () => {
+  for (const msg of [
+    { ...message(), payload: { ...message().payload, expected_account_id: '999' } },
+    { ...publish(), payload: { ...publish().payload, expected_account_id: '999' } },
+    {
+      ...message(),
+      payload: {
+        ...message().payload,
+        action: 'update',
+        confirm: true,
+        listing_id: 'm12345678901',
+        expected_account_id: '999',
+      },
+    },
+  ]) {
+    const { c, opsOf } = worker();
+    const result = await c.runMercariNative(msg);
+    assert.equal(result.ok, false, msg.payload.action);
+    assert.equal(result.error_code, 'wrong_account', msg.payload.action);
+    assert.equal(result.safe_to_retry, true, msg.payload.action);
+    assert.deepEqual(opsOf(), [], msg.payload.action);
+  }
 });
 
 test('publishing an incomplete Mercari draft says what Mercari still needs, without listing it', async () => {

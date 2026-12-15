@@ -434,6 +434,23 @@ def save_uploaded_session(
         raise CloudSessionError("The cloud connection changed. Start connecting again.")
     if verified_label:
         label = _sanitize_label({"name": verified_label}) or label
+    poshmark_user_id: str | None = None
+    if market == "poshmark":
+        from anteroom.services import marketplace_connections
+
+        jwt_cookie = next((c for c in cookies if c.get("name") == "jwt" and c.get("value")), None)
+        claims = _jwt_claims(str(jwt_cookie["value"])) if jwt_cookie else None
+        poshmark_user_id = marketplace_connections.valid_browser_account_id(
+            "poshmark", claims.get("user_id") if isinstance(claims, dict) else None,
+        )
+        if poshmark_user_id:
+            existing_active = marketplace_connections.active_connection(db, "poshmark")
+            if existing_active is not None and existing_active.account_id != poshmark_user_id:
+                existing_label = existing_active.label or existing_active.account_id
+                raise CloudSessionError(
+                    f"Signed in to a different Poshmark account. Currently connected as {existing_label}. "
+                    "Disconnect Poshmark first."
+                )
     if not ctx.secrets.set(vault_account(market), payload):
         raise CloudSessionError("Could not store encrypted session.")
 
@@ -465,6 +482,12 @@ def save_uploaded_session(
         row.upload_token_expires_at = None
         row.updated_at = now
     _audit(db, market, "connect", detail=f"cookies={len(cookies)}")
+    if market == "poshmark" and poshmark_user_id:
+        from anteroom.services import marketplace_connections
+
+        marketplace_connections.record_browser_account(
+            db, "poshmark", poshmark_user_id, label=label, commit=False,
+        )
     if verified and market in CLOUD_WRITE_MARKETPLACES:
         count = resume_after_cloud_reconnect(db, _seller_id(), market)
         if count:
@@ -510,6 +533,10 @@ def revoke_session(db: Session, marketplace: str) -> dict[str, Any]:
         row.upload_token_expires_at = None
         row.updated_at = now
     _audit(db, market, "revoke")
+    if market in ("poshmark", "depop", "mercari"):
+        from anteroom.services import marketplace_connections
+
+        marketplace_connections.mark_disconnected(db, market, commit=False)
     db.commit()
     return serialize_session_row(market, row)
 

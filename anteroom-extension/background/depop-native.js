@@ -317,6 +317,14 @@ async function depopShippingFields(listing, category, deadline) {
 // fix it: a ship-from address lives in the Depop account, a package size in the form.
 function depopShippingProblem(from, parcel, listing, rows) {
   if (!from) {
+    const region = depopRegion(listing);
+    const zip = region === 'US' ? String(listing?.form?.ships_from_zip || '').replace(/\D/g, '').slice(0, 5) : '';
+    if (zip) {
+      return {
+        address: true,
+        message: `Depop has no saved ship-from address matching ZIP ${zip}. Add an address with ZIP ${zip} in Depop (Settings → Shipping), then List again.`,
+      };
+    }
     return { address: true, message: 'Depop has no ship-from address Anteroom can use. Add or choose a default '
       + 'shipping address in Depop (Settings → Shipping), then List again.' };
   }
@@ -594,6 +602,7 @@ function depopAddress(listing, data) {
   const postal = entry => String(entry?.postal_code ?? entry?.postalCode ?? entry?.zip ?? '').replace(/\D/g, '').slice(0, 5);
   const newest = group => group.slice().sort((a, b) => String(b.lastModified || b.last_modified || '').localeCompare(String(a.lastModified || a.last_modified || '')))[0];
   const matches = zip ? rows.filter(entry => postal(entry) === zip) : [];
+  if (zip && !matches.length) return null;
   const chosen = matches.length ? newest(matches)
     : rows.length === 1 ? rows[0]
     : rows.find(entry => entry?.is_default === true || entry?.default === true || entry?.primary === true);
@@ -1837,12 +1846,27 @@ function compactDepopShopBefore(before) {
   };
 }
 
+async function depopAccount(deadline) {
+  const authorization = await depopBearer();
+  const { data } = await marketplaceFetch('https://webapi.depop.com/presentation/api/v1/users/me/', {
+    marketplace: 'depop', step: 'account', method: 'GET', credentials: 'omit', deadline,
+    headers: { Accept: 'application/json', Authorization: authorization },
+  });
+  const id = String(data?.id ?? '').trim();
+  if (!/^\d{1,20}$/.test(id)) {
+    throw marketplaceError('Reconnect Depop in Anteroom first.', { code: 'signed_out' });
+  }
+  return { id };
+}
+
 async function runDepopNative(msg, recovery = false) {
   const payload = { ...msg.payload, deadline: Date.now() + 120000 };
   const key = `native_operation_${payload.operation_id}`;
   // Before the final save the draft has no photos, and a retry reuses it.
   let committed = recovery;
   let replacedDraft = false;
+  let observedAccountId;
+  const withAccount = result => (observedAccountId && result?.ok === true ? { ...result, observedAccountId } : result);
   const storeReceipt = async receipt => {
     const journal = (await chrome.storage.local.get(key))[key] || {};
     await chrome.storage.local.set({ [key]: { ...journal, ...receipt } });
@@ -1879,8 +1903,18 @@ async function runDepopNative(msg, recovery = false) {
     payload.photos = depopChosenPhotos(payload.photos);
   };
   try {
+    if (!recovery) {
+      if (payload.expected_account_id) {
+        const account = await depopAccount(payload.deadline);
+        observedAccountId = assertExpectedAccount('depop', account.id, payload.expected_account_id);
+      } else {
+        try {
+          observedAccountId = (await depopAccount(payload.deadline)).id;
+        } catch { /* Best-effort account observation when no expected_account_id is pinned. */ }
+      }
+    }
     if (payload.action === 'update') {
-      return await depopAction(recovery ? 'check_update' : 'update', payload);
+      return withAccount(await depopAction(recovery ? 'check_update' : 'update', payload));
     }
     if (payload.action === 'save_draft') {
       if (!recovery) payload.depop_fields = await depopResolvedFields(payload);
@@ -1934,7 +1968,7 @@ async function runDepopNative(msg, recovery = false) {
       committed = true;
       const verified = await verify();
       // What the save had to leave off, such as a SKU Depop already holds, belongs on the answer.
-      return saved?.warning ? { ...verified, warning: saved.warning } : verified;
+      return withAccount(saved?.warning ? { ...verified, warning: saved.warning } : verified);
     }
     if (!recovery) {
       // What this revision resolves to on Depop, so publish refuses a draft
@@ -1966,7 +2000,7 @@ async function runDepopNative(msg, recovery = false) {
       status = await depopAction('publish_status', { ...payload, evidence_until: evidenceUntil });
       if (status.candidates?.length > 1) return marketplaceFailure(
         marketplaceError('More than one new Depop listing matches this item.'), false, { candidates: status.candidates });
-      if (status.complete) return { ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) };
+      if (status.complete) return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
       if (status.status_unavailable && (Date.now() >= evidenceUntil
         || (status.draft_posted ? (postedPolls += 1) >= 2 : (queuedPolls += 1) >= DEPOP_UNAVAILABLE_STATUS_POLLS))) break;
       if (status.failed) {
@@ -2013,7 +2047,7 @@ async function runDepopNative(msg, recovery = false) {
       try {
         if (payload.publish_job_id) {
           const status = await depopAction('publish_status', { ...payload, evidence_until: Date.now() + 10000 });
-          if (status.complete) return { ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) };
+          if (status.complete) return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
         } else if (payload.action === 'save_draft') {
           return await verify();
         }

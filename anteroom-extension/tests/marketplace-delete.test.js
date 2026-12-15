@@ -20,7 +20,8 @@ function worker(routes) {
   const counts = {};
   const PAGE = `<html><script>window.__INITIAL_STATE__={"csrftoken":"page-csrf","userCookies":{"userInfo":{"uid":"${USER}"}}};</script></html>`;
   routes = { 'GET poshmark.com/create-listing': [200, PAGE, { 'content-type': 'text/html' }],
-    'GET www.mercari.com/v1/initialize': [200, { csrf: 'csrf', accessToken: 'token', user: { userId: 1, name: 'seller' } }], ...routes };
+    'GET www.mercari.com/v1/initialize': [200, { csrf: 'csrf', accessToken: 'token', user: { userId: 1, name: 'seller' } }],
+    'GET webapi.depop.com/presentation/api/v1/users/me/': [200, { id: 42 }], ...routes };
   c.fetch = async (url, options = {}) => {
     const parsed = new URL(url);
     const key = `${options.method || 'GET'} ${parsed.hostname}${parsed.pathname}`;
@@ -55,7 +56,7 @@ test('Poshmark delete reads, deletes once, and confirms it is gone', async () =>
     [`GET ${posh}`]: n => [200, n === 1 ? livePost : { error: { errorType: 'PostRemovedError' } }],
     [`DELETE ${posh}`]: [200, {}],
   });
-  assert.deepEqual({ ...(await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true })) }, { ok: true, state: 'deleted' });
+  assert.deepEqual({ ...(await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true })) }, { ok: true, state: 'deleted', observedAccountId: USER });
   assert.deepEqual(requests, ['GET poshmark.com/create-listing', `GET ${posh}`, `DELETE ${posh}`, `GET ${posh}`]);
 });
 
@@ -69,7 +70,7 @@ test('Canadian Poshmark delists and checks the same Canadian listing', async () 
   const cookies = [];
   c.chrome.cookies.get = async ({ url }) => { cookies.push(url); return { value: jwt }; };
   const result = await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true, seller_region: 'CA' });
-  assert.deepEqual({ ...result }, { ok: true, state: 'deleted' });
+  assert.deepEqual({ ...result }, { ok: true, state: 'deleted', observedAccountId: USER });
   assert.deepEqual(cookies, ['https://poshmark.ca/']);
   assert.deepEqual(requests, ['GET poshmark.ca/create-listing', `GET ${path}`, `DELETE ${path}`, `GET ${path}`]);
 });
@@ -79,7 +80,7 @@ test('Poshmark never deletes a sold or foreign listing, and a gone one is alread
   {
     const { c, requests } = worker({ [`GET ${posh}`]: [200, sold] });
     const result = await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true });
-    assert.deepEqual({ ...result }, { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.' });
+    assert.deepEqual({ ...result }, { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.', observedAccountId: USER });
     assert.ok(!requests.some(r => r.startsWith('DELETE')));
   }
   {
@@ -102,13 +103,13 @@ test('Poshmark never deletes a sold or foreign listing, and a gone one is alread
     const archived = { data: { ...livePost.data, status: 'archived' } };
     const { c, requests } = worker({ [`GET ${posh}`]: [200, archived] });
     assert.deepEqual({ ...(await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true })) },
-      { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.' });
+      { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.', observedAccountId: USER });
     assert.ok(!requests.some(r => r.startsWith('DELETE')));
   }
   const message = 'This listing was removed.';
   const { c, requests } = worker({ [`GET ${posh}`]: [200, { error: { errorType: 'NotFoundError', message } }] });
   const result = await c.runMarketplaceDelete({ marketplace: 'poshmark', listing_id: POST, confirm: true });
-  assert.deepEqual({ ...result }, { ok: true, state: 'deleted', already: true, marketplace_message: message });
+  assert.deepEqual({ ...result }, { ok: true, state: 'deleted', already: true, marketplace_message: message, observedAccountId: USER });
   assert.ok(!requests.some(r => r.startsWith('DELETE')));
 });
 
@@ -202,7 +203,7 @@ test('Mercari delists an inactive listing with its own Delete status', async () 
 
 test('Mercari answering a read of a missing item means the listing is already gone', async () => {
   const s = mercari({ data: { item: null } });
-  assert.deepEqual({ ...(await s.run()) }, { ok: true, state: 'deleted', already: true });
+  assert.deepEqual({ ...(await s.run()) }, { ok: true, state: 'deleted', already: true, observedAccountId: '1' });
   assert.deepEqual(s.operations, ['sellFetchItemsDetails']);
   // A successful envelope without the expected field is schema drift, not proof of deletion.
   for (const payload of [{ data: {} }, { data: { item: undefined } }, { data: { item: { itemId: 'm99999999999' } } }]) {
@@ -243,23 +244,68 @@ test('a refused delete carries the marketplace\'s own words and is safe to repea
 });
 
 test('Depop delete resolves the slug, refuses sold items, and confirms', async () => {
+  const me = 'GET webapi.depop.com/presentation/api/v1/users/me/';
   const slug = 'webapi.depop.com/presentation/api/v1/products/by-slug/shop-tee-136d/';
   const { c, requests } = worker({
-    [`GET ${slug}`]: n => (n === 1 ? [200, { id: 123456789, status: 'ONSALE' }] : [404, {}]),
+    [`GET ${slug}`]: n => (n === 1 ? [200, { id: 123456789, status: 'ONSALE', user_id: 42 }] : [404, {}]),
     'DELETE webapi.depop.com/presentation/api/v1/products/123456789/': [204, {}],
   });
-  assert.equal((await c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true })).state, 'deleted');
-  assert.deepEqual(requests, [`GET ${slug}`, 'DELETE webapi.depop.com/presentation/api/v1/products/123456789/', `GET ${slug}`]);
-  const sold = worker({ [`GET ${slug}`]: [200, { id: 123456789, status: 'PURCHASED' }] });
+  const res = await c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true });
+  assert.equal(res.state, 'deleted');
+  assert.equal(res.observedAccountId, '42');
+  assert.deepEqual(requests, [me, `GET ${slug}`, 'DELETE webapi.depop.com/presentation/api/v1/products/123456789/', `GET ${slug}`]);
+  const sold = worker({ [`GET ${slug}`]: [200, { id: 123456789, status: 'PURCHASED', user_id: 42 }] });
   const ended = await sold.c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true });
   assert.deepEqual({ ...ended }, { ok: true, state: 'sold', already: true, marketplace_message: 'This Depop listing has sold. It was not deleted.' });
   assert.ok(!sold.requests.some(r => r.startsWith('DELETE')));
   const lagging = worker({
-    [`GET ${slug}`]: n => [n < 3 ? 200 : 404, { id: 123456789, status: 'ONSALE' }],
+    [`GET ${slug}`]: n => [n < 3 ? 200 : 404, { id: 123456789, status: 'ONSALE', user_id: 42 }],
     'DELETE webapi.depop.com/presentation/api/v1/products/123456789/': [204, {}],
   });
   assert.equal((await lagging.c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true })).state, 'deleted');
-  assert.equal(lagging.requests.filter(request => request.startsWith('GET')).length, 3);
+  assert.equal(lagging.requests.filter(request => request === `GET ${slug}`).length, 3);
+});
+
+test('Depop delete refuses foreign listings and mismatched expected_account_id before deleting', async () => {
+  const slug = 'webapi.depop.com/presentation/api/v1/products/by-slug/shop-tee-136d/';
+  const meUrl = 'GET webapi.depop.com/presentation/api/v1/users/me/';
+  // Foreign listing owned by user 99 while signed in as 42 -> refused before DELETE.
+  const foreign = worker({
+    [meUrl]: [200, { id: 42 }],
+    [`GET ${slug}`]: [200, { id: 123456789, status: 'ONSALE', user_id: 99 }],
+  });
+  const foreignRes = await foreign.c.runMarketplaceDelete({ marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true });
+  assert.equal(foreignRes.ok, false);
+  assert.match(foreignRes.error, /another account/i);
+  assert.ok(!foreign.requests.some(r => r.startsWith('DELETE')));
+
+  // Wrong signed-in account vs expected_account_id -> refused on Poshmark, Mercari, and Depop before DELETE.
+  const poshWrong = worker({ [`GET ${posh}`]: [200, livePost] });
+  const poshRes = await poshWrong.c.runMarketplaceDelete({
+    marketplace: 'poshmark', listing_id: POST, confirm: true, expected_account_id: 'f'.repeat(24),
+  });
+  assert.equal(poshRes.ok, false);
+  assert.equal(poshRes.error_code, 'wrong_account');
+  assert.ok(!poshWrong.requests.some(r => r.startsWith('DELETE')));
+
+  const mercWrong = mercari(mercariItem());
+  const mercRes = await mercWrong.c.runMarketplaceDelete({
+    marketplace: 'mercari', listing_id: MERCARI_ID, confirm: true, expected_account_id: '999',
+  });
+  assert.equal(mercRes.ok, false);
+  assert.equal(mercRes.error_code, 'wrong_account');
+  assert.ok(!mercWrong.operations.includes('UpdateItemStatusMutation'));
+
+  const depopWrong = worker({
+    [meUrl]: [200, { id: 42 }],
+    [`GET ${slug}`]: [200, { id: 123456789, status: 'ONSALE', user_id: 42 }],
+  });
+  const depopRes = await depopWrong.c.runMarketplaceDelete({
+    marketplace: 'depop', listing_id: 'shop-tee-136d', confirm: true, expected_account_id: '999',
+  });
+  assert.equal(depopRes.ok, false);
+  assert.equal(depopRes.error_code, 'wrong_account');
+  assert.ok(!depopWrong.requests.some(r => r.startsWith('DELETE')));
 });
 
 test('nothing is deleted without confirmation or a valid ID', async () => {
@@ -281,12 +327,13 @@ const runDepop = c => c.runMarketplaceDelete({ marketplace: 'depop', listing_id:
 const timeout = () => { throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }); };
 
 test('Depop auto-relist checks access to drafts before deleting the live listing', async () => {
+  const me = 'GET webapi.depop.com/presentation/api/v1/users/me/';
   const drafts = 'GET webapi.depop.com/presentation/api/v1/drafts/';
   const remove = 'DELETE webapi.depop.com/presentation/api/v1/products/123456789/';
   for (const status of [401, 200]) {
     const { c, requests } = worker({
       [drafts]: [status, { objects: [] }],
-      [depopRead]: n => [n === 1 ? 200 : 404, { id: 123456789, status: 'ONSALE' }],
+      [depopRead]: n => [n === 1 ? 200 : 404, { id: 123456789, status: 'ONSALE', user_id: 42 }],
       [remove]: [204, {}],
     });
     const result = await c.runMarketplaceDelete({
@@ -297,19 +344,20 @@ test('Depop auto-relist checks access to drafts before deleting the live listing
       assert.deepEqual(requests, [drafts]);
     } else {
       assert.equal(result.state, 'deleted');
-      assert.deepEqual(requests, [drafts, depopRead, remove, depopRead]);
+      assert.deepEqual(requests, [drafts, me, depopRead, remove, depopRead]);
     }
   }
 });
 
 test('Depop reports a listing already gone on the first read as deleted, without a delete, every time', async () => {
+  const me = 'GET webapi.depop.com/presentation/api/v1/users/me/';
   for (const answer of [[404, {}], [200, { id: 123456789, status: 'DELETED' }]]) {
     const { c, requests } = worker({ [depopRead]: answer });
     for (let run = 0; run < 2; run += 1) {
       const result = await runDepop(c);
-      assert.deepEqual({ ...result }, { ok: true, state: 'deleted', already: true }, JSON.stringify(answer));
+      assert.deepEqual({ ...result }, { ok: true, state: 'deleted', already: true, observedAccountId: '42' }, JSON.stringify(answer));
     }
-    assert.deepEqual(requests, [depopRead, depopRead], JSON.stringify(answer));
+    assert.deepEqual(requests, [me, depopRead, me, depopRead], JSON.stringify(answer));
   }
 });
 

@@ -45,25 +45,60 @@ function soonestExpiry(cookie, token) {
   return times.length ? Math.min(...times) : null;
 }
 
-function publicExtensionSession(present, expiresAt, label, now = Date.now()) {
+function sessionAccountId(marketplace, record) {
+  if (!record || typeof record !== 'object') return null;
+  if (marketplace === 'poshmark') {
+    const id = String(record.user_id ?? '').trim();
+    return /^[a-f0-9]{24}$/.test(id) ? id : null;
+  }
+  if (marketplace === 'mercari') {
+    const id = String(record.userId ?? record.user_id ?? '').trim();
+    return /^\d{1,20}$/.test(id) ? id : null;
+  }
+  if (marketplace === 'depop') {
+    const id = String(record.user_id ?? record.id ?? record.sub ?? '').trim();
+    return /^\d{1,20}$/.test(id) ? id : null;
+  }
+  return null;
+}
+
+function assertExpectedAccount(marketplace, observedId, expectedId) {
+  const observed = String(observedId ?? '').trim();
+  const expected = expectedId == null ? '' : String(expectedId).trim();
+  if (!expected) return observed;
+  if (!observed || observed !== expected) {
+    const name = typeof marketplaceLabel === 'function' ? marketplaceLabel(marketplace) : marketplace;
+    throw marketplaceError(
+      `Chrome is signed in to a different ${name} account. Switch back to the connected ${name} account, then try again.`,
+      { code: 'wrong_account', rejected: true },
+    );
+  }
+  return observed;
+}
+
+function publicExtensionSession(present, expiresAt, label, now = Date.now(), accountId = null) {
   const expires_at = Number.isFinite(expiresAt) ? Math.floor(expiresAt) : null;
   const state = !present ? 'signed_out' : expires_at != null && expires_at * 1000 <= now ? 'expired' : 'signed_in';
   return {
     state,
     expires_at: state === 'signed_out' ? null : expires_at,
     label: state === 'signed_out' ? null : sessionLabel(label),
+    account_id: state === 'signed_out' ? null : (accountId || null),
     expiring: state === 'signed_in' && expires_at != null && expires_at * 1000 - now <= SESSION_EXPIRING_MS,
   };
 }
 
 function unknownExtensionSession() {
-  return { state: 'unknown', expires_at: null, label: null, expiring: false };
+  return { state: 'unknown', expires_at: null, label: null, account_id: null, expiring: false };
 }
 
-async function cookieSession(url, name) {
+async function cookieSession(url, name, marketplace) {
   const cookie = await chrome.cookies.get({ url, name });
   const token = cookieToken(cookie);
-  return publicExtensionSession(Boolean(token), soonestExpiry(cookie, token), jwtClaims(token));
+  const claims = jwtClaims(token);
+  return publicExtensionSession(
+    Boolean(token), soonestExpiry(cookie, token), claims, Date.now(), sessionAccountId(marketplace, claims),
+  );
 }
 
 // Mercari's own session start answers with the signed-in user, if any.
@@ -74,14 +109,17 @@ async function readMercariSession(now = Date.now()) {
   } catch (error) {
     return error.code === 'signed_out' ? publicExtensionSession(false, null, null, now) : unknownExtensionSession();
   }
-  return publicExtensionSession(true, soonestExpiry(null, session.accessToken), { name: session.user.name }, now);
+  return publicExtensionSession(
+    true, soonestExpiry(null, session.accessToken), { name: session.user.name }, now,
+    sessionAccountId('mercari', session.user),
+  );
 }
 
 
 async function readExtensionSession(marketplace, now = Date.now(), region) {
   try {
-    if (marketplace === 'depop') return await cookieSession('https://www.depop.com/', 'access_token');
-    if (marketplace === 'poshmark') return await cookieSession(poshmarkOrigin(region) + '/', 'jwt');
+    if (marketplace === 'depop') return await cookieSession('https://www.depop.com/', 'access_token', 'depop');
+    if (marketplace === 'poshmark') return await cookieSession(poshmarkOrigin(region) + '/', 'jwt', 'poshmark');
     if (marketplace === 'mercari') return await readMercariSession(now);
   } catch { /* one marketplace failing must not blank the others */ }
   return unknownExtensionSession();

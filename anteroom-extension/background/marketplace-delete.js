@@ -5,9 +5,10 @@
 const DELETE_DEADLINE_MS = 60000;
 const MERCARI_GONE = /^Item is no longer available\.?$/i;
 
-async function deletePoshmark(id, deadline, region, readOnly = false) {
+async function deletePoshmark(id, deadline, region, readOnly = false, expectedAccountId = undefined) {
   const origin = poshmarkOrigin(region);
   const account = await poshmarkAccount(origin);
+  assertExpectedAccount('poshmark', account.user_id, expectedAccountId);
   const client = poshmarkClient(deadline, await poshmarkCsrf(deadline, origin), origin);
   // Poshmark answers errors with HTTP 200 and an error body.
   const gone = error => ['PostRemovedError', 'NotFoundError'].includes(error?.marketplace_type);
@@ -23,41 +24,43 @@ async function deletePoshmark(id, deadline, region, readOnly = false) {
     }
   };
   const { post, message } = await read('read');
-  if (!post) return { ok: true, state: 'deleted', already: true, marketplace_message: message };
+  if (!post) return { ok: true, state: 'deleted', already: true, marketplace_message: message, observedAccountId: account.user_id };
   if (String(post.creator_id) !== account.user_id) throw marketplaceError('This Poshmark listing belongs to another account.');
-  if (readOnly) return { ok: true, state: 'present' };
+  if (readOnly) return { ok: true, state: 'present', observedAccountId: account.user_id };
   const sizes = post.inventory?.size_quantities || [];
   const sold = sizes.some(entry => Number(entry.quantity_sold) > 0);
   const available = sizes.reduce((total, entry) => total + Math.max(0, Number(entry.quantity_available) || 0), 0);
   const soldOut = ['sold_out', 'not_available'].includes(post.inventory?.status)
     || post.status === 'sold' || (sold && available === 0);
   if (soldOut) {
-    return { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.' };
+    return { ok: true, state: 'sold', already: true, marketplace_message: 'This Poshmark listing has sold. It was not deleted.', observedAccountId: account.user_id };
   }
   if (sold) throw marketplaceError('This Poshmark listing has partially sold and is still available. It was not deleted.');
-  if (post.status === 'archived') return { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.' };
+  if (post.status === 'archived') return { ok: true, state: 'deleted', already: true, marketplace_message: 'This Poshmark listing is archived. It was not deleted.', observedAccountId: account.user_id };
   await client.call('DELETE', `/vm-rest/posts/${id}?app_type=web`, undefined, { step: 'delete', what: 'the delete' });
   if ((await read('read-back')).post) throw marketplaceError('Poshmark has not confirmed the delete. Delist again to check.', { code: 'uncertain', rejected: false });
-  return { ok: true, state: 'deleted' };
+  return { ok: true, state: 'deleted', observedAccountId: account.user_id };
 }
 
-async function deleteMercari(id, deadline, _region, readOnly = false, verifyReplacement = undefined) {
+async function deleteMercari(id, deadline, _region, readOnly = false, verifyReplacement = undefined, expectedAccountId = undefined) {
   mercariSession = null;
   const session = await mercariCurrentSession(deadline);
+  const observedAccountId = String(session.user.userId);
+  assertExpectedAccount('mercari', observedAccountId, expectedAccountId);
   let item;
   try { item = await readMercariItem(id, deadline); }
   catch (error) {
     // Mercari answers the read of a deleted item with this refusal (2026-11-20).
-    if (error.code === 'rejected' && MERCARI_GONE.test(error.marketplace_message || '')) return { ok: true, state: 'deleted', already: true, marketplace_message: error.marketplace_message };
-    if (error.missing === true) return { ok: true, state: 'deleted', already: true };
+    if (error.code === 'rejected' && MERCARI_GONE.test(error.marketplace_message || '')) return { ok: true, state: 'deleted', already: true, marketplace_message: error.marketplace_message, observedAccountId };
+    if (error.missing === true) return { ok: true, state: 'deleted', already: true, observedAccountId };
     throw error;
   }
   // cancel / admin_cancel is the item status once it is gone.
-  if (['cancel', 'admin_cancel'].includes(item.status)) return { ok: true, state: 'deleted', already: true };
-  if (String(item.seller?.id ?? '') !== String(session.user.userId)) {
+  if (['cancel', 'admin_cancel'].includes(item.status)) return { ok: true, state: 'deleted', already: true, observedAccountId };
+  if (String(item.seller?.id ?? '') !== observedAccountId) {
     throw marketplaceError('This Mercari listing belongs to another account. It was not deleted.');
   }
-  if (readOnly) return { ok: true, state: 'present' };
+  if (readOnly) return { ok: true, state: 'present', observedAccountId };
   if (!['on_sale', 'inactive'].includes(item.status)) {
     const token = String(item.status || '').toLowerCase();
     if (token.includes('sold')) {
@@ -80,11 +83,11 @@ async function deleteMercari(id, deadline, _region, readOnly = false, verifyRepl
     throw marketplaceError('Mercari did not confirm the delete.', { marketplace_message: status ? `status ${status}` : '' });
   }
   // A status-only reply proves absence, but only OK confirms our own removal.
-  if (verifyReplacement && status.toUpperCase() !== 'OK') return { ok: true, state: 'deleted', already: true };
-  return { ok: true, state: 'deleted' };
+  if (verifyReplacement && status.toUpperCase() !== 'OK') return { ok: true, state: 'deleted', already: true, observedAccountId };
+  return { ok: true, state: 'deleted', observedAccountId };
 }
 
-async function deleteDepop(slug, deadline, _region, readOnly = false) {
+async function deleteDepop(slug, deadline, _region, readOnly = false, expectedAccountId = undefined) {
   const cookie = await chrome.cookies.get({ url: 'https://www.depop.com/', name: 'access_token' });
   if (!cookie?.value) throw marketplaceError('Reconnect Depop in Anteroom first.', { code: 'signed_out' });
   const call = async (method, path, step) => {
@@ -100,23 +103,40 @@ async function deleteDepop(slug, deadline, _region, readOnly = false) {
       throw error;
     }
   };
+  let observedAccountId;
+  if (!readOnly || expectedAccountId) {
+    const me = await call('GET', '/presentation/api/v1/users/me/', 'account');
+    const meId = String(me?.id ?? '').trim();
+    if (!/^\d{1,20}$/.test(meId)) {
+      throw marketplaceError('Reconnect Depop in Anteroom first.', { code: 'signed_out' });
+    }
+    observedAccountId = assertExpectedAccount('depop', meId, expectedAccountId);
+  }
   const product = await call('GET', `/presentation/api/v1/products/by-slug/${encodeURIComponent(slug)}/`, 'read');
   const status = String(product?.status || '').toUpperCase();
-  if (!product || status === 'DELETED') return { ok: true, state: 'deleted', already: true };
-  if (readOnly && /^\d{1,15}$/.test(String(product.id || ''))) return { ok: true, state: 'present' };
+  if (!product || status === 'DELETED') {
+    return { ok: true, state: 'deleted', already: true, ...(observedAccountId ? { observedAccountId } : {}) };
+  }
+  if (readOnly && /^\d{1,15}$/.test(String(product.id || ''))) {
+    return { ok: true, state: 'present', ...(observedAccountId ? { observedAccountId } : {}) };
+  }
   if (readOnly) throw marketplaceError('Depop returned no listing ID.');
   if (/SOLD|PURCHASED/.test(status) || product.sold === true) {
     return { ok: true, state: 'sold', already: true, marketplace_message: 'This Depop listing has sold. It was not deleted.' };
   }
   const id = String(product.id || '');
   if (!/^\d{1,15}$/.test(id)) throw marketplaceError('Depop did not return this listing\'s ID.', { code: 'schema_drift' });
+  const owner = product.user_id ?? product.seller?.id ?? product.user?.id;
+  if (String(owner ?? '') !== observedAccountId) {
+    throw marketplaceError('This Depop listing belongs to another account. It was not deleted.');
+  }
   await call('DELETE', `/presentation/api/v1/products/${id}/`, 'delete');
   // Depop's read lags the delete: the slug can still look on sale for a moment.
   const removed = product => !product || String(product.status || '').toUpperCase() === 'DELETED';
   let after = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     after = await call('GET', `/presentation/api/v1/products/by-slug/${encodeURIComponent(slug)}/`, 'read-back');
-    if (removed(after)) return { ok: true, state: 'deleted' };
+    if (removed(after)) return { ok: true, state: 'deleted', observedAccountId };
     if (attempt < 2) await marketplaceSleep(700);
   }
   const left = String(after?.status || '').toUpperCase().replace(/[^A-Z0-9_]/g, '').slice(0, 40);
@@ -155,7 +175,17 @@ async function runMarketplaceDelete(payload) {
       // API needed to recreate it. Check drafts before touching the live item.
       await depopAction('session', { deadline: Math.min(deadline, Date.now() + 10000) });
     }
-    return await entry[1](String(payload.listing_id), deadline, payload.marketplace === 'poshmark' ? payload.seller_region : undefined);
+    const expectedAccountId = payload.expected_account_id;
+    if (payload.marketplace === 'mercari') {
+      return await deleteMercari(String(payload.listing_id), deadline, undefined, false, undefined, expectedAccountId);
+    }
+    return await entry[1](
+      String(payload.listing_id),
+      deadline,
+      payload.marketplace === 'poshmark' ? payload.seller_region : undefined,
+      false,
+      expectedAccountId,
+    );
   } catch (error) {
     // Every delete reads the listing first, so repeating one is safe.
     return marketplaceFailure(error.code === 'uncertain' ? Object.assign(error, { code: 'network' }) : error, true);

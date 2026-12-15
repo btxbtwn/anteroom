@@ -996,7 +996,7 @@ async function runMercariNative(msg, recovery = false) {
       return await deleteMercari(payload.listing_id, payload.deadline, undefined, false, async () => {
         verifyMercariReplacement(await readMercariDraft(id, payload.deadline), id, common, payload.expected_photo_ids);
         stage = 'writing';
-      });
+      }, payload.expected_account_id);
     }
     if (payload.action === 'update') return await updateMercariItem(payload, recovery);
     const replacement = payload.action === 'prepare_relist';
@@ -1015,6 +1015,8 @@ async function runMercariNative(msg, recovery = false) {
       }
       return { ok: true, state: 'draft', draft_url: payload.draft_url };
     }
+    const session = await mercariCurrentSession(payload.deadline);
+    const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);
     const listing = await mercariPreparedListing(payload.listing, payload.deadline);
     const common = mercariCommon(listing);
     applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
@@ -1040,11 +1042,11 @@ async function runMercariNative(msg, recovery = false) {
     const draft = await readMercariDraft(id, payload.deadline);
     if (replacement) {
       verifyMercariReplacement(draft, id, common, common.imageIds);
-      return { ok: true, state: 'draft', draft_url: payload.draft_url, photo_ids: common.imageIds };
+      return { ok: true, state: 'draft', draft_url: payload.draft_url, photo_ids: common.imageIds, observedAccountId };
     }
     const mismatch = mercariDraftMismatch(draft, common, expectedPhotos, 'Mercari did not keep everything this listing sent');
     if (mismatch) throw mismatch;
-    return { ok: true, state: 'draft', draft_url: payload.draft_url };
+    return { ok: true, state: 'draft', draft_url: payload.draft_url, observedAccountId };
   } catch (error) {
     // A draft mutation Mercari clearly refused wrote nothing.
     const safe = !recovery && (stage === 'prepare' || (stage === 'writing' && error.rejected === true));
@@ -1080,6 +1082,8 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
   if (payload.confirm !== true) return marketplaceFailure(marketplaceError('Confirm publishing on Mercari.'), true);
   let stage = 'prepare';
   try {
+    const session = await mercariCurrentSession(payload.deadline);
+    const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);
     const listing = await mercariPreparedListing(payload.listing, payload.deadline);
     const common = mercariCommon(listing);
     applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
@@ -1098,7 +1102,7 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
     if (!/^m\d{6,}$/.test(itemId)) throw new Error('Mercari did not confirm the new listing. Check your Mercari listings before trying again.');
     const listingUrl = `https://www.mercari.com/us/item/${itemId}/`;
     await storeReceipt({ listing_url: listingUrl });
-    return { ok: true, state: 'published', draft_url: payload.draft_url, listing_url: listingUrl };
+    return { ok: true, state: 'published', draft_url: payload.draft_url, listing_url: listingUrl, observedAccountId };
   } catch (error) {
     const safe = stage === 'prepare' || (stage === 'publishing' && error.rejected === true);
     return marketplaceFailure(error, safe, { draft_url: payload.draft_url });
@@ -1250,14 +1254,15 @@ async function updateMercariItem(payload, recovery) {
     applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
     const wanted = mercariRevisionForm(common);
     const session = await mercariCurrentSession(payload.deadline);
+    const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);
     const item = await readMercariItem(id, payload.deadline);
-    if (String(item.seller?.id ?? '') !== String(session.user.userId)) {
+    if (String(item.seller?.id ?? '') !== observedAccountId) {
       throw marketplaceError('This Mercari listing belongs to another account. Nothing was changed.');
     }
     const form = mercariLiveForm(item);
     if (recovery) {
       const left = mercariLiveDifferences(form, wanted);
-      if (!left.length) return { ok: true, state: 'published', listing_url: listingUrl };
+      if (!left.length) return { ok: true, state: 'published', listing_url: listingUrl, observedAccountId };
       return marketplaceFailure(marketplaceError(`Mercari has not confirmed the update (${left.join(', ')} still differ). Check the live listing.`,
         { code: 'uncertain', rejected: false }), false);
     }
@@ -1268,7 +1273,7 @@ async function updateMercariItem(payload, recovery) {
       throw marketplaceError('Mercari did not return this listing\'s photos, so nothing was changed. Check the listing on Mercari.', { code: 'schema_drift' });
     }
     const changed = mercariLiveChanges(form, wanted);
-    if (!Object.keys(changed).length) return { ok: true, state: 'published', listing_url: listingUrl };
+    if (!Object.keys(changed).length) return { ok: true, state: 'published', listing_url: listingUrl, observedAccountId };
     const input = mercariEditInput(form, changed);
     stage = 'writing';
     await mercariRequest(mercariOperation('editListing', { input }), { deadline: payload.deadline });
@@ -1287,7 +1292,7 @@ async function updateMercariItem(payload, recovery) {
       throw marketplaceError(`Mercari did not keep this listing's ${differ.join(', ')}. Check the live listing.`,
         { code: 'uncertain', rejected: false, marketplace_message: `read back differs: ${differ.join(', ')}` });
     }
-    return { ok: true, state: 'published', listing_url: listingUrl };
+    return { ok: true, state: 'published', listing_url: listingUrl, observedAccountId };
   } catch (error) {
     const safe = !recovery && (stage === 'prepare' || (stage === 'writing' && error.rejected === true));
     return marketplaceFailure(error, safe);
