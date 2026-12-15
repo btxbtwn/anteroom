@@ -143,3 +143,34 @@ hosted write routes are enabled: revision pointers and approved revision IDs,
 assistant thread IDs, automation run IDs, copy source IDs and IDs embedded in
 JSON. Their retention/deletion semantics must be settled before adding
 constraints. File scoping, account import and client sign-in remain pending.
+
+## Workspace membership & multi-seller roadmap (#2357 / #2365)
+
+Hosted Anteroom is evolving from a single-login-per-tenant model toward optional
+multi-seller workspaces where two or more consented Anteroom accounts can
+collaborate on shared inventory while keeping distinct shop profiles and
+verified marketplace connections.
+
+To preserve the existing row-level security foundation without rewriting every
+table policy:
+
+- **`user_id` remains the tenant (`workspace_id`)** on all `SellerOwned` tables.
+  An item never changes tenant across shop handoffs; its history, listings, and
+  sales stay inside the same workspace.
+- **`actor_user_id` (authenticated login) vs. `workspace_id`:** Personal surfaces
+  — encrypted Vault secrets (`secret_read` / `secret_write`), account deletion
+  fencing, per-login email alerts, Chrome/Mac `device_routes`, and personal MCP
+  tokens — will key on `actor_id()` rather than `workspace_id` so one workspace
+  member cannot read another member's credentials or delete the workspace
+  owner's account (#2561).
+- **Non-negotiable invariants:**
+  1. Every `user_id` table in `Base.metadata` must enforce `ENABLE ROW LEVEL SECURITY`
+     with a non-tautological `RESTRICTIVE` policy (with `anteroom_seller` never
+     owning tables), verified continuously by the dynamic isolation test matrix in
+     `anteroom/server/tests/test_workspace_isolation_matrix.py`.
+  2. Ordinary hosted sessions can never transfer row ownership (`user_id`) or
+     read/write rows belonging to another workspace.
+  3. Each marketplace connection belongs to one authorizing member and one shop;
+     credentials are never shared across logins, and every write verifies the
+     expected seller account identity before mutating a marketplace.
+

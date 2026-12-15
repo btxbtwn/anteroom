@@ -790,6 +790,16 @@ Direct listing smoke test (a private draft on a disposable item):
 - LibreChat or T3 Code fork/integration.
 - Unapproved infrastructure (Redis, MongoDB, Celery).
 
+### Planned Multi-Seller Workspaces (#2357 / #2365)
+
+Hosted Anteroom's row-level security model (`docs/seller-isolation.md`) keeps
+`user_id` as the workspace tenant boundary on all `SellerOwned` tables while
+preparing `actor_id()` scoping for per-login personal surfaces (Vault secrets,
+account deletion, seller email, `device_routes`, and MCP tokens). Multi-seller
+workspaces remain strictly opt-in, preserve per-seller marketplace connection
+ownership and identity checks, and never relax cross-tenant isolation or the
+publishing/delisting confirmation invariants.
+
 
 ## Sale calendar in Marketing
 
