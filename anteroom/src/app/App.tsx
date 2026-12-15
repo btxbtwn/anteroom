@@ -1,7 +1,7 @@
 import { useWorkspaceRuntime } from "./runtime";
 import { useMobileLayout } from "../lib/useMobileLayout";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useReducer, type CSSProperties } from "react";
-import { discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
+import { bulkOriginToDiscard, discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { refreshInventory, refreshInventoryNow } from "../api/inventoryRefresh";
@@ -600,6 +600,12 @@ export function App() {
       if (discarded) void refreshInventoryNow(queryClient).catch(() => {});
     });
   }, [queryClient]);
+  const discardBlankOrigin = useCallback((originId: string | null | undefined, nextId: string) => {
+    const target = bulkOriginToDiscard(originId, nextId);
+    if (!target) return;
+    if (freshDraftId.current === target) freshDraftId.current = null;
+    discardFreshDraft(target);
+  }, [discardFreshDraft]);
   useEffect(() => {
     const fresh = freshDraftId.current;
     if (!fresh || fresh === selectedConvId) return;
@@ -699,8 +705,9 @@ export function App() {
         | { items: BulkUploadItem[]; bulkDefaults: BulkUploadDefaults; generate: boolean },
     ) => {
       if ("items" in upload) {
+        const originConvId = selectedConvIdRef.current;
         const listings = await createBulkPhotoListings(upload.items, upload.bulkDefaults, api.conversations);
-        return { mode: "bulk" as const, listings, generate: upload.generate };
+        return { mode: "bulk" as const, listings, generate: upload.generate, originConvId };
       }
 
       const { files } = upload;
@@ -734,6 +741,7 @@ export function App() {
           setMobileSidebarOpen(false);
           goListings();
           setMobilePane(runtime.hosted ? "editor" : "workspace");
+          discardBlankOrigin(result.originConvId, first);
         }
         const totalPhotos = result.listings.reduce((sum, row) => sum + row.count, 0);
         const errors = result.listings.flatMap((row) => row.errors);
@@ -807,14 +815,16 @@ export function App() {
       editInventoryLocation: openShipsFromZip,
       openConnections: (targetId) => openConnections(targetId),
       openProviders,
-      bulkCreated: (listings, generate) => {
+      bulkCreated: (listings, generate, originConvId) => {
         if (generate) void generateBatch(listings);
         const first = listings.find((listing) => listing.convId)?.convId;
         if (!first) return;
+        const previous = originConvId ?? selectedConvIdRef.current;
         setSelectedConvId(first);
         goListings();
         setMobilePane(runtime.hosted ? "editor" : "workspace");
         setMobileSidebarOpen(false);
+        discardBlankOrigin(previous, first);
       },
     };
   });
@@ -825,7 +835,7 @@ export function App() {
     editInventoryLocation: () => paneHandlers.current?.editInventoryLocation(),
     openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
     openProviders: () => paneHandlers.current?.openProviders?.(),
-    bulkCreated: (listings, generate) => paneHandlers.current?.bulkCreated(listings, generate),
+    bulkCreated: (listings, generate, originConvId) => paneHandlers.current?.bulkCreated(listings, generate, originConvId),
   }), []);
   const generation = runtime.features.has("generation");
   const activity = runtime.actionMarketplaces.size > 0

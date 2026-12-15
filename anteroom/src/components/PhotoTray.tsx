@@ -26,8 +26,8 @@ import {
 
 interface Props {
   convId: string;
-  /** When a folder pick expands into several item folders, App can focus the first draft. */
-  onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean) => void;
+  /** When a folder pick expands into several item folders, App can focus the first draft and discard a blank origin draft. */
+  onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
 }
 
 export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
@@ -162,8 +162,8 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
       await Promise.all(createdIds.map((id) => (
         queryClient.invalidateQueries({ queryKey: ["photos", id] })
       )));
+      onBulkListingsCreated?.(listings, generate, convId);
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      onBulkListingsCreated?.(listings, generate);
       const title = `Started ${createdIds.length} listings`;
       const description = `Added ${totalPhotos} photo${totalPhotos === 1 ? "" : "s"} from separate folders.`;
       if (errors.length) {

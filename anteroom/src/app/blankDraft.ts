@@ -57,3 +57,15 @@ export function discardBlankDraftOnExit(id: string, discard: Discard): boolean {
   void discard(id).catch(() => {});
   return true;
 }
+
+/**
+ * When a bulk upload starts from an open draft and creates at least one new
+ * draft, return that origin draft so the app can discard it if still blank.
+ */
+export function bulkOriginToDiscard(
+  originId: string | null | undefined,
+  createdFirstId: string | null | undefined,
+): string | null {
+  if (!originId || !createdFirstId || originId === createdFirstId) return null;
+  return originId;
+}
