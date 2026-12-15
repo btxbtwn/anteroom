@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1540 — 2026-12-15
+
+- Analytics now has a Tax summary by year or quarter with gross sales, refunds, fees, shipping, COGS or inventory purchases, operating expenses mapped to common US and Canadian lines, unsold inventory cost, optional 1099-K reconciliation, warnings for missing figures, and a CSV export.
+
 ## 0.1.1539 — 2026-12-15
 
 - An expired or failed marketplace sign-in stops showing an error after 15 minutes instead of leaving Home asking for sign-in indefinitely.

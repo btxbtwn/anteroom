@@ -1,1 +1,0 @@
-- Analytics now has a Tax summary by year or quarter with gross sales, refunds, fees, shipping, COGS or inventory purchases, operating expenses mapped to common US and Canadian lines, unsold inventory cost, optional 1099-K reconciliation, warnings for missing figures, and a CSV export.
