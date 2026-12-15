@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1536 — 2026-12-15
+
+- Verify the signed-in Poshmark, Depop, and Mercari account before Chrome extension and Poshmark Cloud listing, update, draft, and delist actions, add the missing owner check on Depop delists, and block Depop from silently falling back to a default ship-from address when a listing's stock location ZIP does not match any saved Depop address.
+
 ## 0.1.1535 — 2026-12-15
 
 - Update approvals now show common-field changes against every targeted marketplace's last-sent revision, with marketplace-specific before values when those revisions differ.
