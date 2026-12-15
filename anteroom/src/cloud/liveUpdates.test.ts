@@ -26,6 +26,8 @@ describe("queryKeyMatchesTopic", () => {
     expect(queryKeyMatchesTopic("settings", ["native-editor-form", "c1", "ebay", "123", "hash"])).toBe(true);
     expect(queryKeyMatchesTopic("assistant", ["assistant", "threads"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["marketplace-sales"])).toBe(true);
+    expect(queryKeyMatchesTopic("listings", ["marketplace-sales", "still-listed"])).toBe(true);
+    expect(queryKeyMatchesTopic("settings", ["marketplace-sales", "still-listed"])).toBe(true);
     expect(queryKeyMatchesTopic("sales", ["marketplace-history", "c1"])).toBe(true);
     expect(queryKeyMatchesTopic("promotions", ["promotion-automations"])).toBe(true);
     expect(queryKeyMatchesTopic("promotions", ["promotions"])).toBe(true);

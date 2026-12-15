@@ -599,3 +599,34 @@ def test_marketplace_sales_batches_and_reuses_hosted_snapshot(cloud, signing_key
         assert sales_queries == [], f'expected warm snapshot hit, got {len(sales_queries)} sales queries'
     finally:
         event.remove(engine, 'before_cursor_execute', listener)
+
+
+def test_still_listed_reuses_snapshot_past_one_minute(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """GET /api/marketplace-sales/still-listed keeps its cached snapshot well past 60s when unchanged (#3027)."""
+    client, engine = cloud
+    auth = headers(signing_keys)
+    clock = [1000.0]
+    monkeypatch.setattr(hosted_read_snapshots, 'monotonic', lambda: clock[0])
+
+    assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
+
+    statements = []
+
+    def listener(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', listener)
+    try:
+        # 2 minutes later with no sales/listings/settings changes: warm snapshot hit.
+        clock[0] = 1120.0
+        assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
+        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+        assert sales_queries == [], f'expected warm still_listed hit at +120s, got {len(sales_queries)}'
+
+        # Past the 30-minute window TTL: refreshes from Postgres.
+        clock[0] = 2801.0
+        assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
+        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+        assert len(sales_queries) == 1
+    finally:
+        event.remove(engine, 'before_cursor_execute', listener)

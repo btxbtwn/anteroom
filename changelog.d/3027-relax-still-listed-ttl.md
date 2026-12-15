@@ -1,0 +1,1 @@
+- Relax the hosted `/api/marketplace-sales/still-listed` time-window cache TTL from 60 seconds to 30 minutes and pause idle 60-second client polling while live updates are subscribed (#3027).

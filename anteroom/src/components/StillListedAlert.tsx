@@ -34,7 +34,7 @@ export function StillListedAlert({ onOpen }: { onOpen: (convId: string) => void 
   const { data } = useQuery({
     queryKey: ["marketplace-sales", "still-listed"],
     queryFn: ({ signal }) => api.marketplaceSales.stillListed({ signal }),
-    refetchInterval: () => pollMs(STILL_LISTED_POLL_MS),
+    refetchInterval: (query) => pollMs(STILL_LISTED_POLL_MS, query),
   });
   const [all, setAll] = useState(false);
   const items = data?.items ?? [];
