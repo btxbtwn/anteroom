@@ -122,7 +122,7 @@ def test_mcp_confirm_links_like_the_app_and_keeps_the_items_edits(chrome):  # no
     _held(chrome)
     review_id = _queue(chrome)[0]["id"]
     calls = len(chrome.remote.calls)
-    body, error = _call(chrome, "confirm_import_match", {"review_id": review_id})
+    body, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": "confirm"})
     assert not error, body
     assert (body["linked"], body["conversation_id"], body["listing_id"], body["pushed_to_marketplaces"]) == (
         True, item.id, POST, False)
@@ -133,7 +133,7 @@ def test_mcp_confirm_links_like_the_app_and_keeps_the_items_edits(chrome):  # no
     assert chrome.db.query(Conversation).count() == 1 and chrome.remote.downloads == []
     assert _queue(chrome) == []
     # Nothing left to confirm.
-    assert _call(chrome, "confirm_import_match", {"review_id": review_id})[1]
+    assert _call(chrome, "review_import_match", {"review_id": review_id, "decision": "confirm"})[1]
 
 
 def test_mcp_confirm_links_nothing_when_the_listing_is_no_longer_for_sale(chrome):  # noqa: F811
@@ -141,7 +141,7 @@ def test_mcp_confirm_links_nothing_when_the_listing_is_no_longer_for_sale(chrome
     _held(chrome)
     review_id = _queue(chrome)[0]["id"]
     chrome.remote.reply = {"ok": False, "error": "This Poshmark listing is sold.", "error_code": "rejected"}
-    message, error = _call(chrome, "confirm_import_match", {"review_id": review_id})
+    message, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": "confirm"})
     assert error and message.startswith("Nothing was linked") and "sold" in message
     assert "poshmark" not in listings(chrome.db, item.id)
     assert [review["id"] for review in _queue(chrome)] == [review_id]
@@ -161,7 +161,7 @@ def test_mcp_confirm_that_runs_out_of_time_links_nothing(chrome, monkeypatch):  
 
     monkeypatch.setattr(chrome_import, "_read", stall)
     monkeypatch.setattr("anteroom.routes.mcp._MCP_RPC_TIMEOUT_SECONDS", 2.5)
-    message, error = _call(chrome, "confirm_import_match", {"review_id": review_id})
+    message, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": "confirm"})
     assert error and "did not answer in time" in message
     assert "poshmark" not in listings(chrome.db, item.id)
 
@@ -193,7 +193,7 @@ def test_mcp_confirm_whose_link_step_ends_after_the_deadline_reports_what_was_sa
     # worker, and the call as a whole has 6 s more to reply.
     monkeypatch.setattr("anteroom.routes.mcp._MCP_RPC_TIMEOUT_SECONDS", 10.0)
     monkeypatch.setattr("anteroom.routes.mcp._MCP_REPLY_MARGIN_SECONDS", 6.0)
-    body, error = _call(chrome, "confirm_import_match", {"review_id": review_id})
+    body, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": "confirm"})
     # What the assistant is told matches the database.
     assert not error, body
     assert body["linked"] is True and body["conversation_id"] == item.id
@@ -230,11 +230,11 @@ def test_mcp_reject_marks_it_not_the_same_item(chrome):  # noqa: F811
     _look_alike(chrome)
     _held(chrome)
     review_id = _queue(chrome)[0]["id"]
-    body, error = _call(chrome, "reject_import_match", {"review_id": review_id})
+    body, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": "reject"})
     assert not error, body
     assert body["decision"] == "not_match" and body["pushed_to_marketplaces"] is False
     assert _queue(chrome) == []
-    assert _call(chrome, "reject_import_match", {"review_id": review_id})[1]
+    assert _call(chrome, "review_import_match", {"review_id": review_id, "decision": "reject"})[1]
 
 
 def test_a_read_only_token_cannot_confirm_or_reject(chrome):  # noqa: F811
@@ -245,7 +245,7 @@ def test_a_read_only_token_cannot_confirm_or_reject(chrome):  # noqa: F811
     assert created.status_code == 201, created.text
     bearer = {"Authorization": f"Bearer {created.json()['token']}"}
     assert not _call(chrome, "get_import_matches", headers=bearer)[1]
-    for tool in ("confirm_import_match", "reject_import_match"):
-        message, error = _call(chrome, tool, {"review_id": review_id}, headers=bearer)
+    for decision in ("confirm", "reject"):
+        message, error = _call(chrome, "review_import_match", {"review_id": review_id, "decision": decision}, headers=bearer)
         assert error and "not allowed" in message
     assert len(_queue(chrome)) == 1

@@ -103,16 +103,16 @@ def test_tools_need_the_right_permission():
     reader = _token(client, {"listings": "read", "attention": "read"})
     names = _tool_names(client, reader)
     assert {"get_pending_edits", "get_labels"} <= names
-    assert names.isdisjoint({"discard_pending_edits", "rename_label", "delete_label", "mark_not_duplicate"})
-    refused, is_error = _call_tool(client, "rename_label", {"label": "a", "new_label": "b"}, extra_headers=reader)
+    assert names.isdisjoint({"discard_pending_edits", "manage_label", "manage_attention_items"})
+    refused, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "a", "new_label": "b"}, extra_headers=reader)
     assert is_error and "Listings to Read and write" in refused["error"]
-    refused, is_error = _call_tool(client, "mark_not_duplicate", {"item_key": "duplicate:a:b"}, extra_headers=reader)
+    refused, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", "item_key": "duplicate:a:b"}, extra_headers=reader)
     assert is_error and "Needs Attention to Read and write" in refused["error"]
 
     writer = _token(client, {"listings": "write", "attention": "write"})
-    assert {"discard_pending_edits", "rename_label", "delete_label", "mark_not_duplicate"} <= _tool_names(client, writer)
+    assert {"discard_pending_edits", "manage_label", "manage_attention_items"} <= _tool_names(client, writer)
     nothing = _token(client, {"listings": "none", "attention": "none"})
-    assert _tool_names(client, nothing).isdisjoint({"get_pending_edits", "get_labels", "mark_not_duplicate"})
+    assert _tool_names(client, nothing).isdisjoint({"get_pending_edits", "get_labels", "manage_attention_items"})
 
 
 def test_pending_edits_name_the_marketplaces_behind_and_each_changed_field():
@@ -330,26 +330,26 @@ def test_labels_are_counted_renamed_and_deleted_across_the_inventory():
         {"label": "Summer", "items": 1},
     ]
 
-    renamed, is_error = _call_tool(client, "rename_label", {"label": "BIN 4", "new_label": "Shelf A"})
+    renamed, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "BIN 4", "new_label": "Shelf A"})
     assert not is_error, renamed
     assert renamed["items_changed"] == 2
     assert _labels("one") == "Shelf A, Summer"
     assert _labels("two") == "Shelf A, Sale"
 
     # Renaming onto a label an item already wears merges the two.
-    merged, is_error = _call_tool(client, "rename_label", {"label": "Summer", "new_label": "shelf a"})
+    merged, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "Summer", "new_label": "shelf a"})
     assert not is_error and merged["items_changed"] == 1
     assert _labels("one") == "Shelf A"
 
-    missing, is_error = _call_tool(client, "rename_label", {"label": "Nope", "new_label": "Other"})
+    missing, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "Nope", "new_label": "Other"})
     assert is_error and "No item" in missing["error"]
-    _, is_error = _call_tool(client, "rename_label", {"label": "Sale", "new_label": "  "})
+    _, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "Sale", "new_label": "  "})
     assert is_error
 
-    unconfirmed, is_error = _call_tool(client, "delete_label", {"label": "Sale"})
+    unconfirmed, is_error = _call_tool(client, "manage_label", {"action": "delete", "label": "Sale"})
     assert is_error and "confirm" in unconfirmed["error"]
     assert _labels("three") == "Sale"
-    deleted, is_error = _call_tool(client, "delete_label", {"label": "sale", "confirm": True})
+    deleted, is_error = _call_tool(client, "manage_label", {"action": "delete", "label": "sale", "confirm": True})
     assert not is_error and deleted["items_changed"] == 2
     assert _labels("two") == "Shelf A"
     assert _labels("three") == ""
@@ -391,10 +391,10 @@ def test_mark_not_duplicate_stops_the_pair_for_good():
         db.commit()
     assert _duplicate_keys(client) == {"duplicate:dup-a:dup-b", "duplicate:dup-c:dup-d"}
 
-    marked, is_error = _call_tool(client, "mark_not_duplicate", {"item_key": "duplicate:dup-a:dup-b"})
+    marked, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", "item_key": "duplicate:dup-a:dup-b"})
     assert not is_error, marked
     assert marked == {"ok": True, "first_id": "dup-a", "second_id": "dup-b", "not_duplicate": True}
-    by_ids, is_error = _call_tool(client, "mark_not_duplicate", {"first_id": "dup-d", "second_id": "dup-c"})
+    by_ids, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", "first_id": "dup-d", "second_id": "dup-c"})
     assert not is_error, by_ids
 
     assert _duplicate_keys(client) == set()
@@ -405,7 +405,7 @@ def test_mark_not_duplicate_stops_the_pair_for_good():
 
     for bad in ({"item_key": "failed-job:a:b"}, {"first_id": "dup-a"}, {"first_id": "dup-a", "second_id": "dup-a"},
                 {"first_id": "dup-a", "second_id": "gone"}, {}):
-        _, is_error = _call_tool(client, "mark_not_duplicate", bad)
+        _, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", **bad})
         assert is_error, bad
 
 
@@ -435,13 +435,13 @@ def test_hosted_tools_stay_inside_the_tokens_seller(cloud, signing_keys):  # noq
                                 extra_headers=bearer)
     assert not is_error and done["discarded"] is True, done
 
-    renamed, is_error = _call_tool(client, "rename_label", {"label": "Bin 4", "new_label": "Shelf"}, extra_headers=bearer)
+    renamed, is_error = _call_tool(client, "manage_label", {"action": "rename", "label": "Bin 4", "new_label": "Shelf"}, extra_headers=bearer)
     assert not is_error and renamed["items_changed"] == 1
 
-    _, is_error = _call_tool(client, "mark_not_duplicate", {"item_key": "duplicate:bob-edited:bob-twin"},
+    _, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", "item_key": "duplicate:bob-edited:bob-twin"},
                              extra_headers=bearer)
     assert is_error
-    marked, is_error = _call_tool(client, "mark_not_duplicate", {"item_key": "duplicate:alice-edited:alice-twin"},
+    marked, is_error = _call_tool(client, "manage_attention_items", {"action": "mark_not_duplicate", "item_key": "duplicate:alice-edited:alice-twin"},
                                   extra_headers=bearer)
     assert not is_error, marked
 

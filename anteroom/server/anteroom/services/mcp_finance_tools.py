@@ -2,11 +2,10 @@
 
 Read tools read through the service each Anteroom screen uses (Sales records,
 Profit & Loss, Expenses, Analytics) so an agent sees the seller's numbers, not
-a second calculation. Expense write tools (create_expense, update_expense,
-delete_expense) use the same ``business_expenses`` validation and persistence
-service as the Expenses screen, require ``analytics: write`` permission, and
-never reach a marketplace. Buyer names, addresses, emails and messages are
-never returned.
+a second calculation. Expense mutations go through ``manage_expense`` using the
+same ``business_expenses`` validation and persistence service as the Expenses
+screen, require ``analytics: write`` permission, and never reach a marketplace.
+Buyer names, addresses, emails and messages are never returned.
 """
 from __future__ import annotations
 
@@ -41,8 +40,6 @@ from anteroom.services.inventory_labels import MAX_LABEL_LENGTH
 from anteroom.services.marketplace_delist import removed_marketplaces
 from anteroom.services.mcp_schema import (
     DELETE_ANNOTATIONS,
-    IDEMPOTENT_WRITE_ANNOTATIONS,
-    WRITE_ANNOTATIONS,
     prop,
     tool_def,
 )
@@ -141,43 +138,21 @@ TOOLS: list[dict[str, Any]] = [
         },
     ),
     tool_def(
-        "create_expense",
-        "Create business expense",
-        "Record a new business expense in Anteroom (inventory purchase, shipping supplies, software, mileage, "
-        "etc.). Pass category='inventory_purchases' and label to link an inventory purchase to an inventory "
-        "label for pooled cost of goods. Saved in Anteroom only; never contacts a marketplace.",
-        _EXPENSE_FIELDS,
-        required=["date", "category"],
-        annotations=WRITE_ANNOTATIONS,
-    ),
-    tool_def(
-        "update_expense",
-        "Update business expense",
-        "Update an existing business expense in Anteroom. Pass expense_id and expected_revision (from "
-        "search_expenses or create_expense) plus any fields to change; omitted fields keep their current "
-        "values. Pass clear_label=true to unlink an inventory label. Saved in Anteroom only; never contacts "
-        "a marketplace.",
+        "manage_expense",
+        "Create, update, or delete business expense",
+        "Create, update, or delete a business expense in Anteroom (never contacts marketplaces). "
+        "create needs date and category (+ amount for non-mileage; pass label on inventory_purchases). "
+        "update needs expense_id and expected_revision (clear_label=true unlinks label). "
+        "delete needs expense_id, expected_revision, and confirm=true.",
         {
-            "expense_id": prop("string", "Expense ID from search_expenses or create_expense.", min_length=1, max_length=200),
-            "expected_revision": prop("integer", "Current revision from search_expenses or create_expense.", minimum=1),
+            "operation": prop("string", "Action to perform.", enum=["create", "update", "delete"]),
+            "expense_id": prop("string", "Expense ID (required for update/delete).", min_length=1, max_length=200),
+            "expected_revision": prop("integer", "Current revision from search_expenses or create (required for update/delete).", minimum=1),
             **_EXPENSE_FIELDS,
-            "clear_label": prop("boolean", "Set true to clear the linked inventory label."),
+            "clear_label": prop("boolean", "For update: set true to clear the linked inventory label."),
+            "confirm": prop("boolean", "For delete: must be true to permanently delete the expense."),
         },
-        required=["expense_id", "expected_revision"],
-        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
-    ),
-    tool_def(
-        "delete_expense",
-        "Delete business expense",
-        "Permanently delete a business expense in Anteroom. Pass expense_id, expected_revision (from "
-        "search_expenses or create_expense), and confirm=true. Saved in Anteroom only; never contacts "
-        "a marketplace.",
-        {
-            "expense_id": prop("string", "Expense ID from search_expenses or create_expense.", min_length=1, max_length=200),
-            "expected_revision": prop("integer", "Current revision from search_expenses or create_expense.", minimum=1),
-            "confirm": prop("boolean", "Must be true to permanently delete the expense."),
-        },
-        required=["expense_id", "expected_revision", "confirm"],
+        required=["operation"],
         annotations=DELETE_ANNOTATIONS,
     ),
     tool_def(
@@ -207,7 +182,7 @@ TOOLS: list[dict[str, Any]] = [
     ),
 ]
 
-_WRITE_TOOLS = frozenset({"create_expense", "update_expense", "delete_expense"})
+_WRITE_TOOLS = frozenset({"manage_expense"})
 PERMISSIONS: dict[str, tuple[str, str]] = {
     tool["name"]: ("analytics", "write" if tool["name"] in _WRITE_TOOLS else "read")
     for tool in TOOLS
@@ -740,13 +715,22 @@ def _export_inventory_csv(db: Session, args: dict[str, Any], **_kw: Any) -> dict
     }
 
 
+def _manage_expense(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    operation = _choice(args, "operation", ("create", "update", "delete"))
+    if operation == "create":
+        return _create_expense(db, args, **kw)
+    if operation == "update":
+        return _update_expense(db, args, **kw)
+    if operation == "delete":
+        return _delete_expense(db, args, **kw)
+    raise ValueError("operation is required and must be one of: create, update, delete.")
+
+
 HANDLERS = {
     "search_orders": _search_orders,
     "get_profit_and_loss": _profit_and_loss,
     "search_expenses": _search_expenses,
-    "create_expense": _create_expense,
-    "update_expense": _update_expense,
-    "delete_expense": _delete_expense,
+    "manage_expense": _manage_expense,
     "get_inventory_summary": _inventory_summary,
     "export_inventory_csv": _export_inventory_csv,
 }

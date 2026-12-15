@@ -45,9 +45,9 @@ def test_each_seller_sees_and_settles_only_their_own_import_reviews(cloud, signi
     bearer = {"Authorization": f"Bearer {token['token']}"}
     body, error = _call(client, "get_import_matches", {}, bearer)
     assert not error and [review["id"] for review in body["reviews"]] == ["bbbbbbbb"]
-    for tool in ("reject_import_match", "confirm_import_match"):
-        assert _call(client, tool, {"review_id": "aaaaaaaa"}, bearer)[1]
-    body, error = _call(client, "reject_import_match", {"review_id": "bbbbbbbb"}, bearer)
+    for decision in ("reject", "confirm"):
+        assert _call(client, "review_import_match", {"review_id": "aaaaaaaa", "decision": decision}, bearer)[1]
+    body, error = _call(client, "review_import_match", {"review_id": "bbbbbbbb", "decision": "reject"}, bearer)
     assert not error and body["decision"] == "not_match"
     with Session(engine) as db:
         assert {row.id: row.decision for row in db.query(ImportReview)} == {"aaaaaaaa": "pending", "bbbbbbbb": "not_match"}

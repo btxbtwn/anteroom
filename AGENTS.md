@@ -22,6 +22,7 @@ No other automatic publish or delist is allowed.
 - **`skills/`** — Canonical listing rules, templates, and research loops; do not duplicate across components.
 - **`ANTEROOM_SPEC.md`** & **`DESIGN.md`** — Product architecture spec and web UI design rules.
 - **`anteroom/server/anteroom/routes/api_contract.py`** — Shared web/iPhone API contract; regenerate generated files with `python anteroom/scripts/api-contract.py` and never edit generated contract files by hand.
+- **`docs/mcp.md`** — MCP tool design rules and the ≤ 64-tool ceiling; read before adding or changing MCP tools.
 - **`docs/market-watch.md`** — Marketplace API, form, policy, fee, and feature change procedures.
 
 ## Engineering Principles

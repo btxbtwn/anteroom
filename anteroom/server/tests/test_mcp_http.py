@@ -232,9 +232,7 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
         "manage_listing_photos",
         "manage_labels_and_notes",
         "delete_draft_listing",
-        "dismiss_attention_items",
-        "resolve_attention_items",
-        "restore_attention_items",
+        "manage_attention_items",
     }
     assert expected_tools.issubset(tool_names)
     for forbidden in ("publish", "delist", "push_live", "send_to_marketplace"):
@@ -757,20 +755,19 @@ READ_TOOLS = {
 READ_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "read"}
 LISTING_WRITE_TOOLS = {
     "create_draft_listing", "edit_listing", "manage_listing_photos",
-    "manage_labels_and_notes", "delete_draft_listing", "set_favorite", "confirm_import_match", "reject_import_match",
+    "manage_labels_and_notes", "delete_draft_listing", "set_favorite", "review_import_match",
     "add_listing_photos", "create_photo_upload_url", "set_cover_photo", "crop_listing_photos",
 }
 LISTING_WRITE_TOOLS |= {name for name, (_, level) in mcp_catalog_tools.PERMISSIONS.items() if level == "write"}
-ATTENTION_WRITE_TOOLS = {"dismiss_attention_items", "resolve_attention_items", "restore_attention_items"}
-ANALYTICS_WRITE_TOOLS = {"create_expense", "update_expense", "delete_expense"}
+ATTENTION_WRITE_TOOLS = {"manage_attention_items"}
+ANALYTICS_WRITE_TOOLS = {"manage_expense"}
 # Inventory tidying tools (services/mcp_organize_tools.py).
 READ_TOOLS |= {"get_pending_edits", "get_labels"}
-LISTING_WRITE_TOOLS |= {"discard_pending_edits", "rename_label", "delete_label"}
+LISTING_WRITE_TOOLS |= {"discard_pending_edits", "manage_label"}
 # Item Details' read buttons (services/mcp_reading_tools.py).
-LISTING_WRITE_TOOLS |= {"read_size_tag", "read_measurements"}
+LISTING_WRITE_TOOLS |= {"read_listing_details"}
 # Generate for named drafts (services/mcp_generation_tools.py).
 LISTING_WRITE_TOOLS |= {"generate_listings"}
-ATTENTION_WRITE_TOOLS |= {"mark_not_duplicate"}
 # Wholesale sourcing tools (services/mcp_sourcing_tools.py).
 READ_TOOLS |= {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot"}
 # Automation read tools (services/mcp_automation_tools.py).
@@ -788,6 +785,12 @@ def _tool_names(client: TestClient, extra_headers: dict | None = None) -> set[st
 
 def test_every_mcp_tool_needs_a_named_permission():
     assert {tool["name"] for tool in mcp_http.tool_definitions()} == set(mcp_http.TOOL_PERMISSIONS)
+
+
+def test_mcp_tool_count_stays_within_client_cap():
+    # Major MCP clients cap enabled tools per server at 64 (see docs/mcp.md).
+    tools = mcp_http.tool_definitions()
+    assert len(tools) <= 64, f"MCP tool count {len(tools)} exceeds 64-tool client cap; consolidate related tools (see docs/mcp.md)."
 
 
 def test_every_mcp_tool_handler_has_a_permission_entry():
@@ -1145,13 +1148,13 @@ def test_mcp_token_with_needs_attention_write_dismisses_and_restores_alerts():
     # Read access sees the alert but cannot dismiss it.
     assert key in _attention_keys(client, bearer)
     assert ATTENTION_WRITE_TOOLS.isdisjoint(_tool_names(client, bearer))
-    refused, is_error = _call_tool(client, "dismiss_attention_items", {"item_keys": [key]}, extra_headers=bearer)
+    refused, is_error = _call_tool(client, "manage_attention_items", {"action": "dismiss", "item_keys": [key]}, extra_headers=bearer)
     assert is_error and "Needs Attention to Read and write" in refused["error"]
     assert key in _attention_keys(client, bearer)
 
     client.patch(f"/api/settings/mcp-tokens/{created['id']}", json={"permissions": {"attention": "write"}})
     result, is_error = _call_tool(
-        client, "dismiss_attention_items", {"item_keys": [key, "failed-job:gone:gone"]}, extra_headers=bearer,
+        client, "manage_attention_items", {"action": "dismiss", "item_keys": [key, "failed-job:gone:gone"]}, extra_headers=bearer,
     )
     assert not is_error, result
     assert [row["item_key"] for row in result["dismissed"]] == [key]
@@ -1164,16 +1167,16 @@ def test_mcp_token_with_needs_attention_write_dismisses_and_restores_alerts():
     assert key not in {item["key"] for item in home.json()["needs_attention"]}
 
     restored, is_error = _call_tool(
-        client, "restore_attention_items", {"item_keys": [key, "never-dismissed"]}, extra_headers=bearer,
+        client, "manage_attention_items", {"action": "restore", "item_keys": [key, "never-dismissed"]}, extra_headers=bearer,
     )
     assert not is_error, restored
     assert restored == {"restored": [key], "not_hidden": ["never-dismissed"]}
     assert key in _attention_keys(client, bearer)
 
-    _, is_error = _call_tool(client, "dismiss_attention_items", {"item_keys": []}, extra_headers=bearer)
+    _, is_error = _call_tool(client, "manage_attention_items", {"action": "dismiss", "item_keys": []}, extra_headers=bearer)
     assert is_error
     _, is_error = _call_tool(
-        client, "dismiss_attention_items", {"item_keys": ["k"] * 101}, extra_headers=bearer,
+        client, "manage_attention_items", {"action": "dismiss", "item_keys": ["k"] * 101}, extra_headers=bearer,
     )
     assert is_error
 
@@ -1194,7 +1197,7 @@ def test_hosted_mcp_dismissal_belongs_to_the_tokens_seller(cloud, signing_keys):
     bearer = {"Authorization": f"Bearer {created['token']}"}
 
     result, is_error = _call_tool(
-        client, "dismiss_attention_items", {"item_keys": [alice_key, bob_key]}, extra_headers=bearer,
+        client, "manage_attention_items", {"action": "dismiss", "item_keys": [alice_key, bob_key]}, extra_headers=bearer,
     )
     assert not is_error, result
     assert [row["item_key"] for row in result["dismissed"]] == [alice_key]
@@ -1732,7 +1735,7 @@ def test_mcp_resolve_hides_an_alert_until_it_changes_and_restore_brings_it_back(
     bearer = {"Authorization": f"Bearer {created['token']}"}
 
     result, is_error = _call_tool(
-        client, "resolve_attention_items", {"item_keys": [key, "failed-job:gone:gone"]}, extra_headers=bearer,
+        client, "manage_attention_items", {"action": "resolve", "item_keys": [key, "failed-job:gone:gone"]}, extra_headers=bearer,
     )
     assert not is_error, result
     assert [row["item_key"] for row in result["resolved"]] == [key]
@@ -1741,7 +1744,7 @@ def test_mcp_resolve_hides_an_alert_until_it_changes_and_restore_brings_it_back(
     summary, _ = _call_tool(client, "get_needs_attention", {}, extra_headers=bearer)
     assert [item["key"] for item in summary["resolved"]] == [key]
 
-    restored, is_error = _call_tool(client, "restore_attention_items", {"item_keys": [key]}, extra_headers=bearer)
+    restored, is_error = _call_tool(client, "manage_attention_items", {"action": "restore", "item_keys": [key]}, extra_headers=bearer)
     assert not is_error, restored
     assert restored == {"restored": [key], "not_hidden": []}
     assert key in _attention_keys(client, bearer)
