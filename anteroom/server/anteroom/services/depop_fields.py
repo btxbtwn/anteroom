@@ -12,11 +12,14 @@ from anteroom.services.ebay_fields import (
 from anteroom.models.listing_values import (
     as_list,
     canonical_option,
+    collapse_option,
     infer_known_options,
     text_value,
 )
 from anteroom.models.schema import (
+    VALID_DEPOP_AGE,
     VALID_DEPOP_OCCASION,
+    VALID_DEPOP_SOURCE,
     VALID_DEPOP_STYLE,
 )
 
@@ -44,6 +47,32 @@ DEPOP_OPTIONAL_MUST_FILL_LOOKUPS = frozenset({
     "size grouping",
     "material",
 })
+
+# Native Depop option values / form labels whose spelling differs from the
+# canonical label stored in Anteroom. Keyed by depop_fields field name.
+_DEPOP_OPTION_ALIASES: dict[str, dict[str, str]] = {
+    "style": {"techwear": "Utility", "y2_k": "Y2K", "avant_garde": "Avant Garde"},
+    "age": {"00s": "y2k"},
+    "source": {"reworked / upcycled": "Reworked"},
+}
+
+
+def canonical_depop_option(value: Any, field: str, allowed=None) -> str | None:
+    """Match a Depop label or native option value to the one canonical label."""
+    labels = allowed
+    if labels is None:
+        labels = {
+            "style": VALID_DEPOP_STYLE,
+            "age": VALID_DEPOP_AGE,
+            "source": VALID_DEPOP_SOURCE,
+        }.get(field, ())
+    text = str(value or "").strip()
+    if not text:
+        return None
+    alias = _DEPOP_OPTION_ALIASES.get(field, {}).get(collapse_option(text))
+    if alias is not None:
+        return alias
+    return canonical_option(text, labels)
 DEPOP_OPTIONAL_DNA_LOOKUPS = frozenset({
     "size grouping",
 })
@@ -215,7 +244,7 @@ def infer_depop_styles(
             text = text_value(part)
             if not text:
                 continue
-            hit = canonical_option(text, VALID_DEPOP_STYLE)
+            hit = canonical_depop_option(text, "style", VALID_DEPOP_STYLE)
             if hit and hit not in blocked:
                 scores[hit] += 2
             folded = text.casefold()
@@ -384,7 +413,7 @@ def ensure_depop_category_optionals(listing: dict) -> bool:
     styles = as_list(depop.get("style"))
     mapped: list[str] = []
     for style in styles:
-        hit = canonical_option(style, VALID_DEPOP_STYLE)
+        hit = canonical_depop_option(style, "style", VALID_DEPOP_STYLE)
         if hit and hit not in mapped:
             mapped.append(hit)
     # A seller who cleared or chose style owns that list, including fewer than three.

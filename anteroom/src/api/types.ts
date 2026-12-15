@@ -374,6 +374,7 @@ export interface SubscriptionSummary {
     one_time: boolean;
     breakdown: {
       ai_listing: { count: number; credits: number };
+      ai_listing_refund: { count: number; credits: number };
       photo_cutout: { count: number; credits: number };
       photo_studio: { count: number; credits: number };
       photo_refund: { count: number; credits: number };

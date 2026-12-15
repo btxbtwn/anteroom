@@ -79,6 +79,20 @@ class DepopFormTest(unittest.TestCase):
             self.assertIn(label, row["options"])
             self.assertEqual(row["option_values"][label], native_id)
 
+    def test_validation_accepts_every_depop_option_label_and_native_value(self):
+        from anteroom.services.depop_fields import canonical_depop_option
+        from anteroom.services.depop_form import catalog
+
+        for field in ("style", "age", "source"):
+            for label, native_value in catalog()["fixed_option_values"][field].items():
+                with self.subTest(field=field, label=label):
+                    self.assertIsNotNone(canonical_depop_option(label, field))
+                    self.assertIsNotNone(canonical_depop_option(native_value, field))
+                    self.assertEqual(
+                        canonical_depop_option(label, field),
+                        canonical_depop_option(native_value, field),
+                    )
+
     def test_worldwide_fee_is_required_only_when_worldwide_shipping_is_enabled(self):
         for enabled in (False, True):
             form = depop_form.form({"depop_specifics": {"worldwideShipping": {"enabled": enabled}}})
@@ -240,4 +254,3 @@ class DepopFormTest(unittest.TestCase):
         chrome_cleared = _for_chrome(cleared, "depop")
         self.assertEqual(chrome_cleared["depop_specifics"]["condition"], "")
         self.assertEqual(chrome_cleared["depop_specifics"]["colour"], [])
-

@@ -99,6 +99,7 @@ function formatPlanSummary(plan: SubscriptionPlanOption): string {
 function PlanBreakdown({ data }: { data: SubscriptionSummary }) {
   const {
     ai_listing,
+    ai_listing_refund,
     photo_cutout,
     photo_studio,
     photo_refund,
@@ -127,8 +128,8 @@ function PlanBreakdown({ data }: { data: SubscriptionSummary }) {
       `${comps_refresh.count.toLocaleString()} comps refresh${comps_refresh.count === 1 ? "" : "es"} (${comps_refresh.credits.toLocaleString()} cr)`,
     );
   }
-  const refundCount = photo_refund.count + measurement_refund.count + comps_refund.count;
-  const refundCredits = photo_refund.credits + measurement_refund.credits + comps_refund.credits;
+  const refundCount = ai_listing_refund.count + photo_refund.count + measurement_refund.count + comps_refund.count;
+  const refundCredits = ai_listing_refund.credits + photo_refund.credits + measurement_refund.credits + comps_refund.credits;
   if (refundCount > 0) {
     parts.push(`${refundCount.toLocaleString()} refunded (${refundCredits.toLocaleString()} cr)`);
   }

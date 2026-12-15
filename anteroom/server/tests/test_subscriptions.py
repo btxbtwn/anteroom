@@ -194,6 +194,63 @@ def test_ai_listing_generation_charges_and_enforces_free_tier_when_enabled(db, m
         assert chat_task.kind == "chat"
 
 
+def test_ai_listing_credits_refund_when_a_generation_never_ran_or_failed(db):
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.database import SessionLocal
+    from anteroom.models.background_task import BackgroundTask
+
+    def draft(conv_id: str) -> str:
+        db.add(Conversation(id=conv_id, user_id=SELLER_A, title=conv_id))
+        db.commit()
+        return conv_id
+
+    def used() -> int:
+        db.rollback()
+        return subscriptions.credits_used(db, SELLER_A, subscriptions.current_period())
+
+    engine = db.get_bind()
+    with service_context.use(_ctx(SELLER_A, SessionLocal)):
+        queued = background_tasks.enqueue(db, draft("refund-cancel-queued"), "generate", {"text": ""})
+        assert used() == 5
+        background_tasks.cancel(db, queued.id)
+        assert used() == 0
+
+        refunds = 1
+        if engine.dialect.name == "postgresql":
+            expired = background_tasks.enqueue(db, draft("refund-expire-queued"), "generate", {"text": ""})
+            row = db.get(BackgroundTask, expired.id)
+            row.created_at = datetime.now(UTC) - timedelta(seconds=background_tasks.UNCLAIMED_LIMIT_S + 10)
+            db.commit()
+            assert background_tasks.expire_unclaimed(db, expired.id)
+            assert used() == 0
+            refunds += 1
+
+            failed = background_tasks.enqueue(db, draft("refund-worker-failed"), "generate", {"text": ""})
+            claimed = background_tasks.claim(engine)
+            assert claimed[:2] == (failed.id, SELLER_A)
+            background_tasks.finish(
+                failed.id, claimed[2], error="The draft task stopped. Review the saved draft and try again.",
+            )
+            assert used() == 0
+            refunds += 1
+
+        summary = subscriptions.seller_subscription_summary(db, SELLER_A)
+        assert summary["credits"]["used"] == 0
+        assert summary["credits"]["breakdown"]["ai_listing_refund"] == {"count": refunds, "credits": -5 * refunds}
+
+        # Stopping a generation that was already running keeps its charge.
+        if engine.dialect.name == "postgresql":
+            running = background_tasks.enqueue(db, draft("refund-cancel-running"), "generate", {"text": ""})
+            queued_row = db.get(BackgroundTask, running.id)
+            assert queued_row.status == "queued"
+            claimed = background_tasks.claim(engine)
+            assert claimed[:2] == (running.id, SELLER_A)
+            assert queued_row.status == "queued"  # the caller session loaded it before the claim
+            background_tasks.cancel(db, running.id)
+            assert used() == 5
+
+
 def test_photo_studio_meters_and_refunds_past_free_threshold_when_limits_off(db, monkeypatch, tmp_path):
     from anteroom.database import SessionLocal
 
@@ -1073,5 +1130,3 @@ def test_comps_refresh_and_feature_entitlements(db, monkeypatch):
         subscriptions.require_feature(db, "growth_automations")
         subscriptions.require_feature(db, "plaid_expenses")
         subscriptions.require_feature(db, "mcp_access")
-
-

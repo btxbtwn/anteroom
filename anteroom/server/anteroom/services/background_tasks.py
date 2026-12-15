@@ -146,13 +146,17 @@ def finish(task_id, token, *, error=None):
             BackgroundTask.lease_token == token, BackgroundTask.leased_until > func.now(),
         ).values(status='failed' if error else 'completed', error=error,
                  lease_token=None, leased_until=None, updated_at=func.now())
-            .returning(BackgroundTask.id, BackgroundTask.conversation_id)).first()
+            .returning(BackgroundTask.id, BackgroundTask.conversation_id, BackgroundTask.kind, BackgroundTask.user_id)).first()
         if finished is None:
             db.rollback()
             raise _lost(db, task_id)
         if finished.conversation_id is not None:
             db.execute(update(Conversation).where(Conversation.id == finished.conversation_id, Conversation.status == 'in_progress')
                        .values(status='draft'))
+        if error is not None and finished.kind == 'generate' and finished.conversation_id is not None:
+            from anteroom.services import subscriptions
+
+            subscriptions.refund_ai_listing(db, finished.conversation_id, finished.id, user_id=finished.user_id)
         # The task has settled; drop the lease marker so this terminal commit
         # announces `listings` once to every open tab.
         db.info.pop('background_lease', None)
@@ -178,22 +182,36 @@ def expire_unclaimed(db, task_id):
         BackgroundTask.created_at < func.now() - text(f"interval '{UNCLAIMED_LIMIT_S} seconds'"),
         ~worker_progress,
     ).values(status='failed', error=WORKER_UNAVAILABLE, updated_at=func.now())
-        .returning(BackgroundTask.conversation_id)).first()
+        .returning(BackgroundTask.conversation_id, BackgroundTask.kind, BackgroundTask.user_id)).first()
     if expired is not None and expired.conversation_id is not None:
         db.execute(update(Conversation).where(Conversation.id == expired.conversation_id, Conversation.status == 'in_progress')
                    .values(status='draft'))
+    if expired is not None and expired.kind == 'generate' and expired.conversation_id is not None:
+        from anteroom.services import subscriptions
+
+        subscriptions.refund_ai_listing(db, expired.conversation_id, task_id, user_id=expired.user_id)
     db.commit()
     return expired is not None
 
 
 def cancel(db, task_id):
-    row = db.scalar(select(BackgroundTask).where(BackgroundTask.id == task_id).with_for_update())
+    row = db.scalar(
+        select(BackgroundTask)
+        .where(BackgroundTask.id == task_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if row is None:
         raise HTTPException(404, 'Task not found')
     if row.status in ACTIVE:
+        was_queued = row.status == 'queued'
         row.status, row.lease_token, row.leased_until = 'cancelled', None, None
         db.execute(update(Conversation).where(Conversation.id == row.conversation_id, Conversation.status == 'in_progress')
                    .values(status='draft'))
+        if was_queued and row.kind == 'generate' and row.conversation_id is not None:
+            from anteroom.services import subscriptions
+
+            subscriptions.refund_ai_listing(db, row.conversation_id, row.id, user_id=row.user_id)
         db.commit()
     return row
 

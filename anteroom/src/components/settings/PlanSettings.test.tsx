@@ -95,6 +95,7 @@ const WEIGHTS = {
 
 const ZERO_BREAKDOWN = {
   ai_listing: { count: 0, credits: 0 },
+  ai_listing_refund: { count: 0, credits: 0 },
   photo_cutout: { count: 0, credits: 0 },
   photo_studio: { count: 0, credits: 0 },
   photo_refund: { count: 0, credits: 0 },
@@ -221,6 +222,45 @@ it.each([false, true])("explains Free thresholds with enforcement set to %s", (l
     expect(html).not.toContain("Starter Smart Credits are used up.");
     expect(html).not.toContain("bg-destructive");
   }
+});
+
+it("counts a refunded AI listing generation in the usage summary", () => {
+  const html = renderWithSummary({
+    plan: {
+      id: "free",
+      name: "Free",
+      tagline: "Try Anteroom with real listings and 25 starter credits",
+      monthly_price_cents: 0,
+      annual_price_cents: 0,
+      monthly_credits: 25,
+      credits_one_time: true,
+      monthly_listed_items: 10,
+      features: FREE_FEATURES,
+      billing_interval: "monthly",
+      unlimited: false,
+    },
+    period: "2026-11",
+    resets_at: "2026-12-01T00:00:00Z",
+    limits_enforced: false,
+    credits: {
+      used: 0,
+      limit: 25,
+      remaining: 25,
+      one_time: true,
+      breakdown: {
+        ...ZERO_BREAKDOWN,
+        ai_listing: { count: 1, credits: 5 },
+        ai_listing_refund: { count: 1, credits: -5 },
+      },
+    },
+    listed_items: { used: 1, limit: 10, remaining: 9 },
+    credit_weights: WEIGHTS,
+    plans: PUBLIC_PLANS,
+  });
+
+  expect(html).toContain("1 AI listing (5 cr)");
+  expect(html).toContain("1 refunded (-5 cr)");
+  expect(html).toContain("0 / 25");
 });
 
 it("shows unlimited items when a paid plan runs out of Smart Credits", () => {

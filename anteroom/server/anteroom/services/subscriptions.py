@@ -69,6 +69,7 @@ MEASUREMENT_READ_CREDITS = 4
 COMPS_REFRESH_CREDITS = 2
 
 KIND_AI_LISTING = "ai_listing"
+KIND_AI_LISTING_REFUND = "ai_listing_refund"
 KIND_PHOTO_CUTOUT = "photo_cutout"
 KIND_PHOTO_STUDIO = "photo_studio"
 KIND_PHOTO_REFUND = "photo_refund"
@@ -506,6 +507,62 @@ def charge_ai_listing(
     return charge.credits if charge is not None else 0
 
 
+def refund_ai_listing(
+    db: Session,
+    conversation_id: str,
+    task_id: str,
+    *,
+    user_id: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """Refund the charge for a generation task that never ran or failed, in its charged period.
+
+    Adds an append-only negative ledger row for the task's original charge. Does
+    not commit; the caller commits alongside the task's terminal status.
+    """
+    active = _active_seller()
+    owner = active[0] if active is not None else user_id
+    if owner is None or (user_id is not None and owner != user_id):
+        return False
+    charge = db.scalar(
+        select(PlanUsageEvent)
+        .where(
+            PlanUsageEvent.user_id == owner,
+            PlanUsageEvent.kind == KIND_AI_LISTING,
+            PlanUsageEvent.reference_id == task_id,
+            PlanUsageEvent.credits > 0,
+        )
+        .order_by(PlanUsageEvent.created_at.desc())
+        .limit(1)
+    )
+    if charge is None:
+        return False
+    already = db.scalar(
+        select(PlanUsageEvent.id)
+        .where(
+            PlanUsageEvent.user_id == owner,
+            PlanUsageEvent.kind == KIND_AI_LISTING_REFUND,
+            PlanUsageEvent.reference_id == task_id,
+        )
+        .limit(1)
+    )
+    if already is not None:
+        return False
+    db.add(
+        PlanUsageEvent(
+            user_id=owner,
+            period=charge.period,
+            kind=KIND_AI_LISTING_REFUND,
+            credits=-charge.credits,
+            starter_credit=charge.starter_credit,
+            conversation_id=conversation_id,
+            reference_id=task_id,
+            created_at=now or datetime.now(UTC),
+        )
+    )
+    return True
+
+
 def charge_comps_refresh(
     db: Session,
     conversation_id: str,
@@ -763,6 +820,10 @@ def seller_subscription_summary(
                 KIND_AI_LISTING: {
                     "count": by_kind.get(KIND_AI_LISTING, (0, 0))[0],
                     "credits": by_kind.get(KIND_AI_LISTING, (0, 0))[1],
+                },
+                KIND_AI_LISTING_REFUND: {
+                    "count": by_kind.get(KIND_AI_LISTING_REFUND, (0, 0))[0],
+                    "credits": by_kind.get(KIND_AI_LISTING_REFUND, (0, 0))[1],
                 },
                 KIND_PHOTO_CUTOUT: {
                     "count": by_kind.get(KIND_PHOTO_CUTOUT, (0, 0))[0],
