@@ -303,10 +303,16 @@ test('several Depop addresses at the ships-from ZIP use the one updated most rec
   const data = [
     { id: 1, postalCode: '70115', lastModified: '2026-08-17T06:04:41Z' },
     { id: 2, postalCode: '70115', lastModified: '2026-08-23T16:17:37Z' },
-    { id: 3, postalCode: '70125', lastModified: '2026-05-20T15:55:18Z' },
+    { id: 3, postalCode: '70125', lastModified: '2026-05-20T15:55:18Z', is_default: true },
   ];
   assert.equal(call(c, 'depopAddress', { form: { ships_from_zip: '70115' } }, data).id, 2);
   assert.equal(call(c, 'depopAddress', { form: { ships_from_zip: '70125' } }, data).id, 3);
+  // When a ships-from ZIP is requested and no saved address matches it, never fall back to default or sole address.
+  assert.equal(call(c, 'depopAddress', { form: { ships_from_zip: '71101' } }, data), null);
+  assert.equal(call(c, 'depopAddress', { form: { ships_from_zip: '71101' } }, [{ id: 1, postalCode: '70115', is_default: true }]), null);
+  const problem = call(c, 'depopShippingProblem', null, null, { form: { ships_from_zip: '71101' } }, []);
+  assert.equal(problem.address, true);
+  assert.match(problem.message, /71101/);
 });
 
 test('Depop accepts only durable native edit links', () => {
@@ -2175,4 +2181,39 @@ test('compactDepopShopBefore stores compact slugs and depopPublishEvidence match
   });
   assert.equal(status.complete, true);
   assert.equal(status.listing_url, 'https://www.depop.com/products/seller-brand-new/');
+});
+
+test('Depop refuses Save Draft, Publish, and Update when expected_account_id mismatches signed-in seller', async () => {
+  for (const [action, extra] of [
+    ['save_draft', { confirm: false }],
+    ['publish', { confirm: true, draft_url: DRAFT }],
+    ['update', { confirm: true, listing_id: 'shop-tee-136d' }],
+  ]) {
+    const c = loadWorker();
+    c.AbortSignal = AbortSignal;
+    c.chrome.cookies = { get: async () => ({ value: 'private-session' }) };
+    const writes = [];
+    c.fetch = async (url, options = {}) => {
+      const { pathname } = new URL(url);
+      if ((options.method || 'GET') !== 'GET') writes.push(`${options.method} ${pathname}`);
+      if (pathname === '/presentation/api/v1/users/me/') return reply(200, { id: 42 });
+      return reply(500, {});
+    };
+    const result = await c.runDepopNative({
+      job_id: 'job-1',
+      payload: {
+        marketplace: 'depop',
+        action,
+        operation_id: `op-depop-${action}`,
+        listing,
+        photos: [],
+        expected_account_id: '999',
+        ...extra,
+      },
+    });
+    assert.equal(result.ok, false, action);
+    assert.equal(result.error_code, 'wrong_account', action);
+    assert.equal(result.safe_to_retry, true, action);
+    assert.deepEqual(writes, [], action);
+  }
 });

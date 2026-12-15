@@ -821,6 +821,18 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
                 )
             permits.require_permit(write_permit, marketplace=name, action="delist", listing_id=entry["listing_id"])
             payload = {"marketplace": name, "listing_id": entry["listing_id"], "confirm": True}
+            if name in ("poshmark", "depop", "mercari"):
+                from anteroom.services import marketplace_connections
+
+                def _expected_browser_account(db: Session, market: str = name) -> str | None:
+                    row = MarketplaceListingRepo(db).row(conv_id, market)
+                    return marketplace_connections.expected_account_id(
+                        db, market, connection_id=row.connection_id if row is not None else None,
+                    )
+
+                expected_acct = await in_worker_session(_expected_browser_account)
+                if expected_acct:
+                    payload["expected_account_id"] = expected_acct
             if relist_rule_id is not None and name == "depop":
                 payload["action"] = "relist"
             # A saved listing keeps its original site when the seller moves.
@@ -853,6 +865,14 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
                 gone = not replacement and _mercari_gone(name, result)
                 sold_here = not replacement and result.get("ok") is True and result.get("state") == "sold"
                 if result.get("ok") is True and result.get("state") in {"deleted", "sold"} or gone:
+                    if name in ("poshmark", "depop", "mercari") and isinstance(result, dict) and result.get("observedAccountId"):
+                        from anteroom.services import marketplace_connections
+
+                        await in_worker_session(
+                            marketplace_connections.record_browser_account,
+                            name,
+                            result["observedAccountId"],
+                        )
                     # Already absent is a reconciliation of the listing, never evidence of a sale.
                     # Who removed it is not known: only that the marketplace no longer has it.
                     already = gone or sold_here or result.get("already") is True

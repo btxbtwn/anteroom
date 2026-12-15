@@ -854,3 +854,111 @@ def test_verify_active_account_fails_closed_when_no_connection_row_exists(isolat
     with pytest.raises(etsy_workspace.EtsyFailure):
         etsy_workspace.assert_identity(("555", "200"))
 
+
+def test_browser_marketplace_account_persistence_expected_id_and_legacy_warning(isolated_accounts):
+    """Issue #2564: persist browser account IDs, pass expected_account_id, warn on legacy extensions."""
+    from anteroom.repositories.queries import JobRepo
+    from anteroom.services import native_marketplaces
+
+    posh_id = "a1b2c3d4e5f6a1b2c3d4e5f6"
+    other_posh_id = "f6e5d4c3b2a1f6e5d4c3b2a1"
+
+    with SessionLocal() as db:
+        # Invalid formats are ignored.
+        assert marketplace_connections.record_browser_account(db, "poshmark", "not-24-hex") is None
+        assert marketplace_connections.record_browser_account(db, "depop", "not-numeric") is None
+        assert marketplace_connections.record_browser_account(db, "mercari", "abc") is None
+
+        # Valid IDs are persisted and never silently overwritten by a different account.
+        posh_conn = marketplace_connections.record_browser_account(db, "poshmark", posh_id, label="closet_a")
+        depop_conn = marketplace_connections.record_browser_account(db, "depop", "42", label="depop_a")
+        merc_conn = marketplace_connections.record_browser_account(db, "mercari", "7", label="merc_a")
+        assert posh_conn is not None and posh_conn.account_id == posh_id
+        assert depop_conn is not None and depop_conn.account_id == "42"
+        assert merc_conn is not None and merc_conn.account_id == "7"
+
+        kept = marketplace_connections.record_browser_account(db, "poshmark", other_posh_id, label="closet_b")
+        assert kept is not None and kept.id == posh_conn.id and kept.account_id == posh_id
+        assert marketplace_connections.expected_account_id(db, "poshmark") == posh_id
+        assert marketplace_connections.expected_account_id(db, "depop") == "42"
+        assert marketplace_connections.expected_account_id(db, "mercari") == "7"
+
+        # _execute_payload carries expected_account_id when provided.
+        payload = native_marketplaces._execute_payload(
+            "poshmark",
+            "list",
+            {"operation_id": "op-1"},
+            {"title": "Tee", "price": 20},
+            [],
+            expected_account_id=posh_id,
+        )
+        assert payload["expected_account_id"] == posh_id
+
+        # Legacy extension omitting observedAccountId gets a clear "Update the Chrome extension" warning.
+        conv = _make_item(db, "Vintage Tee")
+        job = JobRepo(db).create(conv.id, "rev-2564", {"title": "Vintage Tee", "price": 20})
+        MarketplaceListingRepo(db).save(conv.id, "poshmark", {
+            "state": "listing",
+            "job_id": job.id,
+            "action": "list",
+        })
+        stored = native_marketplaces._apply_result(
+            db,
+            conv.id,
+            "poshmark",
+            job.id,
+            "list",
+            {"ok": True, "state": "published", "listing_url": f"https://poshmark.com/listing/{'b' * 24}"},
+        )
+        assert stored["state"] == "published"
+        assert "Update the Chrome extension" in (stored.get("error") or "")
+        assert stored.get("error_code") == "extension_update_required"
+
+        # Updated extension returning observedAccountId stamps connection_id without the update warning.
+        job2 = JobRepo(db).create(conv.id, "rev-2564", {"title": "Vintage Tee", "price": 20})
+        MarketplaceListingRepo(db).save(conv.id, "depop", {
+            "state": "saving",
+            "job_id": job2.id,
+            "action": "save_draft",
+        })
+        stored_depop = native_marketplaces._apply_result(
+            db,
+            conv.id,
+            "depop",
+            job2.id,
+            "save_draft",
+            {
+                "ok": True,
+                "state": "draft",
+                "draft_url": "https://www.depop.com/sellinghub/drafts/edit/123456/",
+                "observedAccountId": "42",
+            },
+        )
+        assert stored_depop["state"] == "draft"
+        assert "Update the Chrome extension" not in (stored_depop.get("error") or "")
+        row = MarketplaceListingRepo(db).row(conv.id, "depop")
+        assert row is not None and row.connection_id == depop_conn.id
+
+        # Explicit reconnect (allow_switch=True) disconnects the old browser account while preserving history.
+        switched = marketplace_connections.record_browser_account(
+            db, "poshmark", other_posh_id, label="closet_b", allow_switch=True,
+        )
+        assert switched is not None and switched.account_id == other_posh_id and switched.status == "active"
+        old_posh = db.get(MarketplaceConnection, posh_conn.id)
+        assert old_posh is not None and old_posh.status == "disconnected"
+        assert marketplace_connections.expected_account_id(db, "poshmark") == other_posh_id
+
+        # Resting (delisted) browser listing from account A starts cleanly under newly connected account B,
+        # never reusing account A's connection_id or stale draft_url.
+        conv2 = _make_item(db, "Delisted Jacket")
+        MarketplaceListingRepo(db).save(conv2.id, "poshmark", {
+            "state": "not_saved",
+            "draft_url": f"https://poshmark.com/edit-listing/{'c' * 24}",
+        }, connection_id=posh_conn.id, resolve_active_connection=False)
+        resting = native_marketplaces._record(db, conv2.id, "poshmark")
+        assert resting.get("connection_id") == posh_conn.id
+        rebound = native_marketplaces._record(db, conv2.id, "poshmark", connection_id=switched.id)
+        assert rebound.get("connection_id") != posh_conn.id
+        assert rebound.get("draft_url") is None
+
+

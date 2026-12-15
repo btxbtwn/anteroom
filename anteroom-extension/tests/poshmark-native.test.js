@@ -90,7 +90,7 @@ function rejectPost(c, requests, message = 'Please correct the selected fields.'
 test('Poshmark lists in one step with every field, no draft save, no tab', async () => {
   const { c, msg, requests, journal } = setup();
   const result = JSON.parse(JSON.stringify(await c.runPoshmarkApi(msg)));
-  assert.deepEqual(result, { ok: true, state: 'published', listing_url: `https://poshmark.com/listing/${POST}` });
+  assert.deepEqual(result, { ok: true, state: 'published', listing_url: `https://poshmark.com/listing/${POST}`, observedAccountId: USER });
   assert.deepEqual(requests.map(r => `${r.method} ${r.path}`), [...CATALOG_READS, 'GET /create-listing', `POST /vm-rest/users/${USER}/posts`,
     `POST /api/posts/${POST}/media/scratch`, `POST /api/posts/${POST}/media/scratch`, `POST /vm-rest/posts/${POST}`,
     `GET /vm-rest/posts/${POST}`, `PUT /vm-rest/posts/${POST}/status/published`, `GET /vm-rest/posts/${POST}`]);
@@ -138,7 +138,7 @@ test('Save Draft uses the native user_draft transition and never publishes, incl
   msg.payload.action = 'save_draft';
   msg.payload.confirm = false;
   const result = JSON.parse(JSON.stringify(await c.runNativeMarketplace(msg)));
-  assert.deepEqual(result, { ok: true, state: 'draft', draft_url: `https://poshmark.com/edit-listing/${POST}` });
+  assert.deepEqual(result, { ok: true, state: 'draft', draft_url: `https://poshmark.com/edit-listing/${POST}`, observedAccountId: USER });
   const transition = requests.find(r => r.path.endsWith('/status/user_draft'));
   assert.equal(transition.method, 'PUT');
   assert.equal(transition.body.post.title, LISTING.title);
@@ -438,7 +438,7 @@ test('an update writes the live Poshmark post and does not create or publish ano
   msg.payload.listing_id = POST;
   msg.payload.listing = { ...LISTING, price: 17.6 };
   const result = JSON.parse(JSON.stringify(await c.runPoshmarkApi(msg)));
-  assert.deepEqual(result, { ok: true, state: 'published', listing_url: `https://poshmark.com/listing/${POST}` });
+  assert.deepEqual(result, { ok: true, state: 'published', listing_url: `https://poshmark.com/listing/${POST}`, observedAccountId: USER });
   assert.deepEqual(requests.map(r => `${r.method} ${r.path}`), ['GET /vm-rest/posts/' + POST, ...CATALOG_READS, 'GET /create-listing',
     `POST /api/posts/${POST}/media/scratch`, `POST /api/posts/${POST}/media/scratch`, `POST /vm-rest/posts/${POST}`, `GET /vm-rest/posts/${POST}`]);
   const post = requests.find(r => r.method === 'POST' && r.path === `/vm-rest/posts/${POST}`).body.post;
@@ -446,6 +446,22 @@ test('an update writes the live Poshmark post and does not create or publish ano
   assert.equal(post.title, 'Vintage tee');
   assert.equal(post.original_price_amount.val, '0');
   assert.ok(!requests.some(r => r.path.includes('/users/') || r.path.endsWith('/status/published') || r.method === 'DELETE'));
+});
+
+test('Poshmark refuses List, Save Draft, and Update when expected_account_id mismatches signed-in seller', async () => {
+  for (const [action, extra] of [
+    ['list', { confirm: true }],
+    ['save_draft', { confirm: false }],
+    ['update', { confirm: true, listing_id: POST }],
+  ]) {
+    const { c, msg, requests } = setup();
+    msg.payload = { ...msg.payload, action, ...extra, expected_account_id: 'f'.repeat(24) };
+    const result = await c.runPoshmarkApi(msg);
+    assert.equal(result.ok, false, action);
+    assert.equal(result.error_code, 'wrong_account', action);
+    assert.equal(result.safe_to_retry, true, action);
+    assert.equal(requests.length, 0, action);
+  }
 });
 
 test('Poshmark gets whole dollars rounded to the nearest dollar', async () => {

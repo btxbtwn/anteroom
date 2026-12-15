@@ -540,6 +540,22 @@ async def marketplace_sessions():
         name: _public_session(sessions.get(name) if chrome_connected else None)
         for name in _SESSION_MARKETS
     }
+    if chrome_connected:
+        observed_accounts = [
+            (name, raw_item.get("account_id"), chrome_sessions[name].get("label"))
+            for name in _SESSION_MARKETS
+            if isinstance(raw_item := sessions.get(name), dict)
+            and chrome_sessions[name]["state"] == "signed_in"
+            and raw_item.get("account_id")
+        ]
+        if observed_accounts:
+            from anteroom.services import marketplace_connections
+
+            def _record_observed(db):
+                for market, account_id, label in observed_accounts:
+                    marketplace_connections.record_browser_account(db, market, account_id, label=label)
+
+            await in_worker_session(_record_observed)
     result_sessions: dict[str, dict] = {}
     for name, chrome_summary in chrome_sessions.items():
         if name in cloud_map:
@@ -583,9 +599,9 @@ async def marketplace_sessions():
 async def connect_marketplace(marketplace: str):
     from types import SimpleNamespace
 
+    from anteroom.database import in_worker_session
+    from anteroom.services import browser_bridge, marketplace_connections
     from anteroom.services.seller_region import seller_region
-
-    from anteroom.services import browser_bridge
 
     if marketplace not in set(_SESSION_MARKETS):
         raise HTTPException(404, "Unknown marketplace.")
@@ -593,13 +609,30 @@ async def connect_marketplace(marketplace: str):
     if marketplace == "poshmark" and (await asyncio.to_thread(seller_region)).country == "CA":
         payload["seller_region"] = "CA"
     raw = await _web_chrome("marketplace.connect", payload, 45)
-    if raw is not None:
-        return _public_connect(raw)
-    try:
-        raw = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.connect", payload, timeout=40)
-    except browser_bridge.BrowserBridgeError as exc:
-        raise HTTPException(502, "Finish signing in in Chrome, then reconnect.") from exc
-    return _public_connect(raw)
+    if raw is None:
+        try:
+            raw = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.connect", payload, timeout=40)
+        except browser_bridge.BrowserBridgeError as exc:
+            raise HTTPException(502, "Finish signing in in Chrome, then reconnect.") from exc
+    public = _public_connect(raw)
+    if public.get("ok") is True and public.get("signed_in") is True:
+        observed_id = raw.get("account_id") if isinstance(raw, dict) else None
+        if marketplace_connections.valid_browser_account_id(marketplace, observed_id):
+            await in_worker_session(
+                lambda db: marketplace_connections.record_browser_account(
+                    db,
+                    marketplace,
+                    observed_id,
+                    label=public.get("label"),
+                    allow_switch=True,
+                )
+            )
+        else:
+            # Explicit seller reconnect with an opaque cookie (e.g. Depop): clear any
+            # prior active pin (preserving history) so the next write observes and pins
+            # the newly signed-in account.
+            await in_worker_session(marketplace_connections.mark_disconnected, marketplace)
+    return public
 
 
 async def extension_websocket(ws: WebSocket):

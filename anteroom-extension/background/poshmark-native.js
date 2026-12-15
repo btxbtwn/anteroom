@@ -650,6 +650,7 @@ async function updatePoshmarkPost(msg, recovery = false) {
       return marketplaceFailure(marketplaceError('Confirm updating the live Poshmark listing.'), true);
     }
     const account = await poshmarkAccount(origin);
+    assertExpectedAccount('poshmark', account.user_id, p.expected_account_id);
     const client = poshmarkClient(deadline, '', origin);
     const existing = await client.call('GET', `/vm-rest/posts/${id}`, undefined, { step: 'read' });
     if (String(existing.creator_id) !== account.user_id) throw marketplaceError('This Poshmark listing belongs to another account.');
@@ -663,7 +664,7 @@ async function updatePoshmarkPost(msg, recovery = false) {
     if (recovery) {
       if (!matches(existing)) return marketplaceFailure(new Error('Poshmark has not confirmed the update. Check the live listing before trying again.'), false);
       const warning = [poshmarkSmartWarning(post, existing), poshmarkVideoPending(existing, post) ? 'Poshmark is still processing the video.' : ''].filter(Boolean).join(' ');
-      return { ok: true, state: 'published', listing_url: poshmarkListingUrl(id, origin), ...(warning ? { warning } : {}) };
+      return { ok: true, state: 'published', listing_url: poshmarkListingUrl(id, origin), observedAccountId: account.user_id, ...(warning ? { warning } : {}) };
     }
     post.inventory.size_quantity_revision = Number(existing.inventory?.size_quantity_revision) || 0;
     client.csrf = await poshmarkCsrf(deadline, origin);
@@ -679,7 +680,7 @@ async function updatePoshmarkPost(msg, recovery = false) {
     const saved = await client.call('GET', `/vm-rest/posts/${id}`, undefined, { step: 'read-back' });
     if (!matches(saved)) throw new Error('Poshmark did not keep this listing revision. Check the live listing before trying again.');
     const warning = [poshmarkSmartWarning(post, saved), poshmarkVideoPending(saved, post) ? 'Poshmark is still processing the video.' : ''].filter(Boolean).join(' ');
-    return { ok: true, state: 'published', listing_url: poshmarkListingUrl(id, origin), ...(warning ? { warning } : {}) };
+    return { ok: true, state: 'published', listing_url: poshmarkListingUrl(id, origin), observedAccountId: account.user_id, ...(warning ? { warning } : {}) };
   } catch (error) {
     const safe = stage === 'prepare' || (stage === 'saving' && error.rejected === true);
     return marketplaceFailure(error, safe && !recovery);
@@ -713,7 +714,7 @@ async function runPoshmarkApi(msg, recovery = false) {
           return marketplaceFailure(marketplaceError('Poshmark has not confirmed this draft revision. Check your Poshmark drafts before trying again.'), false);
         }
         const pendingVideo = poshmarkVideoPending(post, expected);
-        return { ok: true, state: 'draft', draft_url: poshmarkDraftUrl(journal.poshmark_post_id, origin),
+        return { ok: true, state: 'draft', draft_url: poshmarkDraftUrl(journal.poshmark_post_id, origin), observedAccountId: account.user_id,
           ...(pendingVideo ? { warning: 'Poshmark is still processing the video. List will wait for it to finish.' } : {}) };
       }
       if (post.status === 'published') return { ok: true, state: 'published', listing_url: poshmarkListingUrl(journal.poshmark_post_id, origin) };
@@ -721,6 +722,7 @@ async function runPoshmarkApi(msg, recovery = false) {
     }
     if (!draftOnly && p.confirm !== true) return marketplaceFailure(marketplaceError('Confirm listing on Poshmark.'), true);
     const account = await poshmarkAccount(origin);
+    assertExpectedAccount('poshmark', account.user_id, p.expected_account_id);
     const post = await poshmarkPreparedPost(p.listing || {}, deadline, origin, { draft: draftOnly });
     poshmarkVideoData(p);
     client = poshmarkClient(deadline, await poshmarkCsrf(deadline, origin), origin);
@@ -762,7 +764,7 @@ async function runPoshmarkApi(msg, recovery = false) {
         throw marketplaceError(`Poshmark did not keep this draft revision${differences.length ? ` (${differences.join(', ')})` : ''}. Check your Poshmark drafts.`, { code: 'uncertain', rejected: false });
       }
       const pendingVideo = poshmarkVideoPending(saved, post);
-      return { ok: true, state: 'draft', draft_url: poshmarkDraftUrl(created, origin),
+      return { ok: true, state: 'draft', draft_url: poshmarkDraftUrl(created, origin), observedAccountId: account.user_id,
         ...(pendingVideo ? { warning: 'Poshmark is still processing the video. List will wait for it to finish.' } : {}) };
     }
     const checked = await client.call('GET', `/vm-rest/posts/${created}`, undefined, { step: 'verify-before-publish' });
@@ -782,7 +784,7 @@ async function runPoshmarkApi(msg, recovery = false) {
       throw new Error('Poshmark did not keep the selected video. Check the live listing before trying again.');
     }
     const warning = poshmarkSmartWarning(post, published);
-    return { ok: true, state: 'published', listing_url: poshmarkListingUrl(created, origin), ...(warning ? { warning } : {}) };
+    return { ok: true, state: 'published', listing_url: poshmarkListingUrl(created, origin), observedAccountId: account.user_id, ...(warning ? { warning } : {}) };
   } catch (error) {
     if (recovery) return marketplaceFailure(error, false);
     // Until the publish request, nothing is public; a clear refusal of it is safe too.

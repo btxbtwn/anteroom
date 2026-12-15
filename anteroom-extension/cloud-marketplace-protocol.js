@@ -171,6 +171,8 @@
     if (value.type === 'job.cancel') return /^[A-Za-z0-9-]{1,64}$/.test(String(payload.job_id || '')) ? value : null;
     // Video is not part of the web app; a relayed List never carries one.
     if (!MARKETPLACES.has(payload.marketplace) || payload.video) return null;
+    if (Object.hasOwn(payload, 'expected_account_id') && payload.expected_account_id != null &&
+        (typeof payload.expected_account_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(payload.expected_account_id))) return null;
     if (value.type === 'marketplace.delete' && Object.hasOwn(payload, 'seller_region') &&
         (payload.marketplace !== 'poshmark' || payload.seller_region !== 'CA')) return null;
     return value;
