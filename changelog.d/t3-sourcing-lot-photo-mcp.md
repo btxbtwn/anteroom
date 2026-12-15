@@ -1,1 +1,0 @@
-- Add the read-only `get_sourcing_lot_photos` MCP tool so connected agents can visually inspect wholesale sourcing lot photos and optional walkthrough video keyframes as resized images.

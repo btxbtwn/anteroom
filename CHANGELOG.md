@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1546 — 2026-12-15
+
+- Add the read-only `get_sourcing_lot_photos` MCP tool so connected agents can visually inspect wholesale sourcing lot photos and optional walkthrough video keyframes as resized images.
+
 ## 0.1.1545 — 2026-12-15
 
 - Relax the hosted `/api/marketplace-sales/still-listed` time-window cache TTL from 60 seconds to 30 minutes and pause idle 60-second client polling while live updates are subscribed (#3027).
