@@ -1,1 +1,0 @@
-- Scheduled price drops and field changes on live listings now wait in Automations for your Update approval, showing what changed and each marketplace's price, then send once per named marketplace.

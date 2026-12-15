@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1532 — 2026-12-15
+
+- Scheduled price drops and field changes on live listings now wait in Automations for your Update approval, showing what changed and each marketplace's price, then send once per named marketplace.
+
 ## 0.1.1531 — 2026-12-15
 
 - Retry a draft generation that OpenRouter temporarily refuses because too many requests are in flight, waiting only for a valid bounded Retry-After and leaving real credit or key failures alone.
