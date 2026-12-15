@@ -254,12 +254,21 @@ def report(
         bucket[0] += expense.amount_cents
         bucket[1] += 1
 
+    sold_units: dict[str, int] = {}
+    for row in analytics_rows:
+        if row.status == "sold" and row.sale_id:
+            sold_units[row.conversation_id] = sold_units.get(row.conversation_id, 0) + max(1, row.sale_quantity)
     active = [row for row in analytics_rows if row.status == "active" and row.stock]
     known = [row for row in active if row.has_cost]
+    remaining_units = {
+        row.conversation_id: max(0, row.listing_quantity - sold_units.get(row.conversation_id, 0))
+        for row in known
+    }
     inventory = TaxInventory(
         active_listings=len(active),
         cost_known=len(known),
-        unsold_cost_cents=round(sum(row.cost or 0.0 for row in known) * 100) if known else None,
+        unsold_cost_cents=round(sum(remaining_units[row.conversation_id] * (row.cost or 0.0) for row in known) * 100)
+        if known else None,
     )
     warnings: list[str] = []
     if inventory.active_listings > inventory.cost_known:

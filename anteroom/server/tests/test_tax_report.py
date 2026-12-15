@@ -242,3 +242,27 @@ def test_tax_report_reads_the_shop_once(client, monkeypatch):
     response = api.get(f"{ROOT}/tax-report", params=PERIOD)
     assert response.status_code == 200, response.text
     assert len(calls) == 1
+
+
+def test_tax_report_counts_remaining_units_for_multi_quantity_inventory(client):
+    api, db, _factory = client
+    _seed_books(db)
+    conv = Conversation(title="Three pack", status="active")
+    db.add(conv)
+    db.flush()
+    listing_persistence.save_revision(db, conv.id, {
+        "title": "Three pack", "price": 60, "quantity": 3, "cost": 20,
+    }, "test", commit=False)
+    sale = _sale(db, "ebay", "pack-1")
+    sale.conversation_id = conv.id
+    db.add(MarketplaceListing(
+        conversation_id=conv.id, marketplace="ebay", state="published", listing_id=f"test-{conv.id}",
+    ))
+    db.commit()
+    body = api.get(f"{ROOT}/tax-report", params=PERIOD).json()
+    assert body["inventory"] == {"active_listings": 3, "cost_known": 2, "unsold_cost_cents": 6000}
+    csv_response = api.get(f"{ROOT}/tax-report.csv", params=PERIOD)
+    assert csv_response.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(csv_response.text.removeprefix("\ufeff"))))
+    inventory_rows = [row for row in rows if row["section"] == "inventory"]
+    assert [row["amount"] for row in inventory_rows] == ["60.00"]
