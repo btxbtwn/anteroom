@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1523 — 2026-12-15
+
+- Update frontend build dependencies to patch a WebSocket security advisory and keep Vite current.
+
 ## 0.1.1522 — 2026-12-15
 
 - Fixed recurring and small-percentage automated price drops stalling instead of stepping down toward the price floor.

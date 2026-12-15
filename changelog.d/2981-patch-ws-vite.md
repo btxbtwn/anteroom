@@ -1,1 +1,0 @@
-- Update frontend build dependencies to patch a WebSocket security advisory and keep Vite current.
