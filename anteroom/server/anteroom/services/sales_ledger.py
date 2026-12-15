@@ -393,6 +393,10 @@ def record_seller_sale(db: Session, conv_id: str, body: SellerSale) -> dict:
 
     if body.marketplace not in SALE_MARKETPLACES:
         raise LedgerError("Choose where the item sold.")
+    from anteroom.services import bundles
+
+    if blocked := bundles.bundle_block(db, conv_id):
+        raise LedgerError(blocked, 409)
     today = datetime.now(UTC).date()
     if body.sold_on > today or body.sold_on < date(1970, 1, 1):
         raise LedgerError("Choose the day it sold, today or earlier.")

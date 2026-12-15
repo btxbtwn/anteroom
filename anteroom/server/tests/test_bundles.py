@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy.orm import sessionmaker
 
 from anteroom.database import get_db, load_models
@@ -87,6 +88,28 @@ def test_unbundle_requires_confirmation_and_blocks_while_bundle_is_live(migrated
         assert released.json()["released"] == ["item-0", "item-1"]
         assert db.query(BundleComponent).count() == 0
         assert service.bundle_block(db, "item-0") is None
+    finally:
+        client.close()
+        db.close()
+
+
+def test_bundled_component_cannot_be_recorded_as_an_independent_sale(migrated_engine):
+    from datetime import UTC, datetime
+    from anteroom.services import sales_ledger
+
+    db, client = _setup(migrated_engine)
+    try:
+        client.post("/api/bundles", json={
+            "request_id": "d" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Bundle", "price": 45, "include_photos": False,
+        })
+        with pytest.raises(sales_ledger.LedgerError) as error:
+            sales_ledger.record_seller_sale(db, "item-0", sales_ledger.SellerSale(
+                marketplace="ebay", sold_on=datetime.now(UTC).date(), request_id="e" * 32,
+                currency="USD", item_revenue="20", shipping_credit="0", refunds="0",
+                fees="1", shipping_cost="1", item_cost="5",
+            ))
+        assert error.value.status == 409 and "part of a bundle" in str(error.value)
     finally:
         client.close()
         db.close()
