@@ -53,7 +53,7 @@ def upgrade() -> None:
     created = TABLE not in set(inspector.get_table_names())
     if created:
         op.create_table(
-            TABLE,
+            "sale_returns",
             sa.Column("id", sa.String(), nullable=False),
             sa.Column(
                 "user_id", sa.String(36), nullable=False, server_default=LOCAL_OWNER
@@ -82,34 +82,10 @@ def upgrade() -> None:
                 "user_id", "sale_id", name="uq_sale_returns_owner_sale"
             ),
             sa.UniqueConstraint("user_id", "id", name="uq_sale_returns_seller_id"),
-            sa.ForeignKeyConstraint(
-                ["sale_id"],
-                ["marketplace_sales.id"],
-                ondelete="CASCADE",
-                name="fk_sale_returns_sale_id",
-            ),
-            sa.ForeignKeyConstraint(
-                ["conversation_id"],
-                ["conversations.id"],
-                ondelete="SET NULL",
-                name="fk_sale_returns_conversation_id",
-            ),
-            sa.ForeignKeyConstraint(
-                ["restock_location_id"],
-                ["stock_locations.id"],
-                ondelete="SET NULL",
-                name="fk_sale_returns_restock_location_id",
-            ),
-            sa.ForeignKeyConstraint(
-                ["return_expense_id"],
-                ["business_expenses.id"],
-                ondelete="SET NULL",
-                name="fk_sale_returns_return_expense_id",
-            ),
         )
-        op.create_index("ix_sale_returns_user_id", TABLE, ["user_id"])
-        op.create_index("ix_sale_returns_sale_id", TABLE, ["sale_id"])
-        op.create_index("ix_sale_returns_conversation_id", TABLE, ["conversation_id"])
+        op.create_index("ix_sale_returns_user_id", "sale_returns", ["user_id"])
+        op.create_index("ix_sale_returns_sale_id", "sale_returns", ["sale_id"])
+        op.create_index("ix_sale_returns_conversation_id", "sale_returns", ["conversation_id"])
         if bind.dialect.name == "postgresql":
             _enable_rls(bind)
 

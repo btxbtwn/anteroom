@@ -7,7 +7,6 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    ForeignKey,
     Index,
     String,
     Text,
@@ -39,12 +38,9 @@ class SaleReturn(SellerOwned, Base):
     id: Mapped[str] = mapped_column(
         String, primary_key=True, default=new_id, nullable=False
     )
-    sale_id: Mapped[str] = mapped_column(
-        String, ForeignKey("marketplace_sales.id", ondelete="CASCADE"), nullable=False
-    )
+    sale_id: Mapped[str] = mapped_column(String, nullable=False)
     conversation_id: Mapped[str | None] = mapped_column(
         String,
-        ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,
     )
     reason: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -60,12 +56,10 @@ class SaleReturn(SellerOwned, Base):
     )
     restock_location_id: Mapped[str | None] = mapped_column(
         String,
-        ForeignKey("stock_locations.id", ondelete="SET NULL"),
         nullable=True,
     )
     return_expense_id: Mapped[str | None] = mapped_column(
         String,
-        ForeignKey("business_expenses.id", ondelete="SET NULL"),
         nullable=True,
     )
     restocked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
