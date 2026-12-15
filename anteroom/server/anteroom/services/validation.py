@@ -10,6 +10,7 @@ from anteroom.services.depop_fields import (
     DEPOP_CATEGORY_OPTIONAL_KEYS,
     VALID_DEPOP_GROUPING,
     VALID_DEPOP_PARCEL,
+    canonical_depop_option,
     depop_offers_sizes,
     ensure_depop_category_optionals,
     infer_depop_styles,
@@ -509,7 +510,7 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
                 continue
             canonical_values: list[str] = []
             for item in values:
-                hit = canonical_option(item, allowed)
+                hit = canonical_depop_option(item, key, allowed)
                 if hit and hit not in canonical_values:
                     canonical_values.append(hit)
             if not canonical_values:
@@ -526,7 +527,7 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
         mapped: list[str] = []
         had_invalid = False
         for style in styles:
-            hit = canonical_option(style, VALID_DEPOP_STYLE)
+            hit = canonical_depop_option(style, "style", VALID_DEPOP_STYLE)
             if hit:
                 if hit not in mapped:
                     mapped.append(hit)
@@ -534,16 +535,21 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
                 had_invalid = True
         from anteroom.services.seller_overrides import is_locked
 
-        if styles and had_invalid and not is_locked(listing, "depop_specifics.style"):
-            if len(mapped) < 3:
-                inferred = infer_depop_styles(listing, limit=3, exclude=mapped)
-                for style in inferred:
-                    if style not in mapped:
-                        mapped.append(style)
-                    if len(mapped) >= 3:
-                        break
-            mapped = mapped[:3]
-            if mapped != styles:
+        if styles:
+            if had_invalid:
+                if not is_locked(listing, "depop_specifics.style"):
+                    if len(mapped) < 3:
+                        inferred = infer_depop_styles(listing, limit=3, exclude=mapped)
+                        for style in inferred:
+                            if style not in mapped:
+                                mapped.append(style)
+                            if len(mapped) >= 3:
+                                break
+                    mapped = mapped[:3]
+                    if mapped != styles:
+                        depop["style"] = mapped
+                        depop_changed = True
+            elif mapped != styles:
                 depop["style"] = mapped
                 depop_changed = True
         if depop_changed:
@@ -1119,7 +1125,7 @@ def validate_listing(
         sources = as_list(depop.get("source"))
         if sources:
             for source in sources:
-                if not allowed_match(source, VALID_DEPOP_SOURCE):
+                if not canonical_depop_option(source, "source", VALID_DEPOP_SOURCE):
                     add_issue(result, "depop_specifics.source", "Depop source is not a current dropdown value")
                     break
         else:
@@ -1127,7 +1133,7 @@ def validate_listing(
         ages = as_list(depop.get("age"))
         if ages:
             for age in ages:
-                if not allowed_match(age, VALID_DEPOP_AGE):
+                if not canonical_depop_option(age, "age", VALID_DEPOP_AGE):
                     add_issue(result, "depop_specifics.age", "Depop age is not a current dropdown value")
                     break
         else:
@@ -1138,7 +1144,7 @@ def validate_listing(
         elif len(styles) > 3:
             add_issue(result, "depop_specifics.style", "Depop allows only 3 style tags")
         for style in styles:
-            if not allowed_match(style, VALID_DEPOP_STYLE):
+            if not canonical_depop_option(style, "style", VALID_DEPOP_STYLE):
                 add_issue(result, "depop_specifics.style", f"Depop style '{style}' is not a current dropdown value")
                 break
         occasions = as_list(depop.get("occasion"))

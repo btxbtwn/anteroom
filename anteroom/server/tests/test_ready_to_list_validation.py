@@ -89,6 +89,54 @@ def test_normalize_keeps_every_depop_source_from_a_comma_separated_scalar():
     assert listing["depop_specifics"]["source"] == ["Vintage", "Preloved"]
 
 
+@pytest.mark.parametrize(
+    ("field", "given", "canonical"),
+    [
+        ("style", ["techwear", "casual", "retro"], ["Utility", "Casual", "Retro"]),
+        ("style", ["Utility", "Casual", "Retro"], ["Utility", "Casual", "Retro"]),
+        ("style", ["y2_k", "avant_garde", "goth"], ["Y2K", "Avant Garde", "Goth"]),
+        ("age", ["00s"], ["y2k"]),
+        ("age", ["y2k"], ["y2k"]),
+        ("source", ["Reworked / Upcycled"], ["Reworked"]),
+        ("source", ["reworked"], ["Reworked"]),
+    ],
+)
+def test_normalize_canonicalizes_depop_tags_from_labels_and_native_values(field, given, canonical):
+    listing = {"depop_specifics": {field: copy.deepcopy(given)}}
+
+    assert normalize_listing_dropdowns(listing) is True
+    assert listing["depop_specifics"][field] == canonical
+
+
+@pytest.mark.parametrize(
+    ("field", "given"),
+    [
+        ("style", ["Utility", "Casual"]),
+        ("style", ["techwear", "casual"]),
+        ("style", ["y2_k", "avant_garde"]),
+        ("age", ["00s"]),
+        ("age", ["y2k"]),
+        ("source", ["Reworked / Upcycled"]),
+        ("source", ["reworked"]),
+    ],
+)
+def test_ready_to_list_accepts_depop_option_labels_and_native_values(field, given):
+    listing = copy.deepcopy(VALID)
+    listing["depop_specifics"] = {
+        "source": ["Preloved"],
+        "age": ["Modern"],
+        "style": ["Casual"],
+        "parcelSize": "Medium",
+        "occasion": ["Casual"],
+        field: copy.deepcopy(given),
+    }
+
+    result = validate_listing(listing, 1, selected_marketplaces=["depop"])
+
+    assert result.valid, result.errors
+    assert not any(err["field"] == f"depop_specifics.{field}" for err in result.errors)
+
+
 def test_ready_to_list_uses_saved_mercari_shoebox_default(settings_file):
     listing = copy.deepcopy(VALID)
     listing["direct_category_ids"] = {"mercari": "303"}

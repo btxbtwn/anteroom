@@ -326,6 +326,46 @@ def test_an_expired_sign_in_is_refused(sign_in, monkeypatch):
     assert relay.claims == [] and saved == {}
 
 
+def test_an_expired_sign_in_error_clears_after_a_short_window(sign_in, monkeypatch):
+    from datetime import timedelta
+
+    relay, saved = sign_in
+    asyncio.run(accounts.start_sign_in("etsy"))
+    expired = accounts._now() + timedelta(seconds=accounts.SIGN_IN_TIMEOUT_S + 1)
+    monkeypatch.setattr(accounts, "_now", lambda: expired)
+    _new_process(monkeypatch)
+    assert "expired" in accounts.status()["accounts"]["etsy"]["error"]
+
+    stale = expired + timedelta(seconds=accounts.SIGN_IN_ERROR_WINDOW_S + 1)
+    monkeypatch.setattr(accounts, "_now", lambda: stale)
+    assert accounts.status()["accounts"]["etsy"]["error"] is None
+    with pytest.raises(accounts.SignInNotFound):
+        asyncio.run(accounts.finish_sign_in("etsy", "state-1", "claim"))
+    assert relay.claims == [] and saved == {}
+
+
+def test_a_finished_sign_in_error_clears_after_a_short_window(sign_in, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from anteroom.database import SessionLocal
+    from anteroom.models.marketplace_sign_in import MarketplaceSignIn
+
+    relay, _saved = sign_in
+    asyncio.run(accounts.start_sign_in("etsy"))
+    now = accounts._now()
+    with SessionLocal() as db:
+        row = db.scalar(select(MarketplaceSignIn).where(MarketplaceSignIn.marketplace == "etsy"))
+        row.error = "The Etsy sign-in failed."
+        row.finished_at = now
+        db.commit()
+    later = now + timedelta(seconds=accounts.SIGN_IN_ERROR_WINDOW_S + 1)
+    monkeypatch.setattr(accounts, "_now", lambda: later)
+    _new_process(monkeypatch)
+    assert accounts.status()["accounts"]["etsy"]["error"] is None
+
+
 def test_only_the_latest_state_finishes(sign_in):
     relay, _ = sign_in
     asyncio.run(accounts.start_sign_in("etsy"))

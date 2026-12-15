@@ -56,6 +56,9 @@ NAMES = {
 }
 # The relay forgets a sign-in after 15 minutes, so Anteroom does too.
 SIGN_IN_TIMEOUT_S = 15 * 60
+# A failed or expired sign-in error is shown only briefly; an abandoned tab must
+# not keep Home asking for sign-in for days.
+SIGN_IN_ERROR_WINDOW_S = 15 * 60
 POLL_INTERVAL_S = 2
 # Refresh a little before the marketplace says the token expires.
 REFRESH_MARGIN_S = 120
@@ -850,12 +853,15 @@ def _sign_ins() -> dict[str, tuple[str | None, str | None]]:
     with SessionLocal() as db:
         rows = db.scalars(select(MarketplaceSignIn).where(MarketplaceSignIn.user_id == _owner())).all()
     now, out = _now(), {}
+    window = timedelta(seconds=SIGN_IN_ERROR_WINDOW_S)
     for row in rows:
         if row.finished_at is not None:
-            out[row.marketplace] = (None, row.error)
+            if now - _aware(row.finished_at) <= window:
+                out[row.marketplace] = (None, row.error)
         elif _aware(row.expires_at) <= now:
             # Nobody is watching it any more (the process that started it is gone).
-            out[row.marketplace] = (None, f"The {NAMES.get(row.marketplace, row.marketplace)} sign-in expired. Try again.")
+            if now - _aware(row.expires_at) <= window:
+                out[row.marketplace] = (None, f"The {NAMES.get(row.marketplace, row.marketplace)} sign-in expired. Try again.")
         else:
             out[row.marketplace] = (row.authorize_url, None)
     return out
