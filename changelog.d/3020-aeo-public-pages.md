@@ -1,1 +1,0 @@
-- Add public server-rendered AEO pages (`/cross-listing`, `/compare`, `/faq`), `/llms.txt`, and `SoftwareApplication` / `FAQPage` JSON-LD structured data on `myanteroom.com`.

@@ -1,3 +1,0 @@
-- Items automatically moved to Finished after a marketplace sale now reopen when that sale is cancelled or refunded.
-- eBay 409 conflict responses on refunds, shipments, and offers are now treated as uncertain instead of definite failures, preventing accidental repeats before checking eBay.
-- Operator error alerts that recur after 24 hours now send immediately instead of waiting behind the hourly repeat digest gate.

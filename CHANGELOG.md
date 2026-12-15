@@ -6,6 +6,16 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1538 — 2026-12-15
+
+- Add public server-rendered AEO pages (`/cross-listing`, `/compare`, `/faq`), `/llms.txt`, and `SoftwareApplication` / `FAQPage` JSON-LD structured data on `myanteroom.com`.
+
+## 0.1.1537 — 2026-12-15
+
+- Items automatically moved to Finished after a marketplace sale now reopen when that sale is cancelled or refunded.
+- eBay 409 conflict responses on refunds, shipments, and offers are now treated as uncertain instead of definite failures, preventing accidental repeats before checking eBay.
+- Operator error alerts that recur after 24 hours now send immediately instead of waiting behind the hourly repeat digest gate.
+
 ## 0.1.1536 — 2026-12-15
 
 - Verify the signed-in Poshmark, Depop, and Mercari account before Chrome extension and Poshmark Cloud listing, update, draft, and delist actions, add the missing owner check on Depop delists, and block Depop from silently falling back to a default ship-from address when a listing's stock location ZIP does not match any saved Depop address.
