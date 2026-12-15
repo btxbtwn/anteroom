@@ -1,1 +1,0 @@
-- Support optional environment-driven Google Analytics 4, Microsoft Clarity, and search-engine verification meta tags on the signed-out `myanteroom.com` landing page without loading analytics inside signed-in seller workspaces.
