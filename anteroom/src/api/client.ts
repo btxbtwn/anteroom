@@ -18,6 +18,7 @@ import type { LabelColor } from "../labelColors";
 import type { BulkMarketplaceAction, BulkMarketplacePerform, BulkMarketplacePreview, BulkMarketplaceResult } from "./bulkMarketplace";
 import { salesLedgerParams, salesOverviewParams, type FinancialSave, type SalesOverview, type SalesLedgerFilters, type SalesLedgerPage, type SalesLedgerRow } from "./salesLedger";
 import type { OrderRecoveryRequest, OrderRecoveryResult } from "./orderRecovery";
+import type { TaxReport } from "./taxReport";
 import type {
   Promotion, PromotionActivity, PromotionAutomation, PromotionAutomationBody, PromotionAutomations, PromotionCoverage, PromotionFloor,
   PromotionHistory, PromotionMarketplace, PromotionPreview, PromotionPreviewRequest, PromotionResult,
@@ -568,6 +569,7 @@ export const api = {
     list: (params: string, signal: AbortSignal) => read<Expense[]>(`/business-expenses?${params}`, { signal }),
     labelCosts: (signal?: AbortSignal) => read<LabelCostsResponse>("/business-expenses/label-costs", { signal }),
     report: (params: string, signal: AbortSignal) => read<CurrencyReport[]>(`/business-expenses/profit-and-loss?${params}`, { signal }),
+    taxReport: (params: string, signal: AbortSignal) => read<TaxReport>(`/business-expenses/tax-report?${params}`, { signal }),
     create: (body: ExpenseInput) => postJson<Expense>("/business-expenses", body),
     update: (id: string, body: ExpenseUpdate) => putJson<Expense>(`/business-expenses/${seg(id)}`, body),
     remove: ({ id, revision }: Pick<Expense, "id" | "revision">) => del<void>(`/business-expenses/${seg(id)}?expected_revision=${revision}`),

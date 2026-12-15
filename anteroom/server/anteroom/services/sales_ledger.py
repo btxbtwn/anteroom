@@ -277,7 +277,8 @@ def _record_moment(row: dict) -> datetime | None:
 
 def sale_records(db: Session, start: date, end: date, marketplace: str | None = None, conversation_id: str | None = None,
                  q: str = "", attention: str = "all", sort: str = "newest", tz_name: str = "UTC", *, release: bool = False,
-                 include_edit_basis: bool = True, out_sales_by_id: dict[str, MarketplaceSale] | None = None):
+                 include_edit_basis: bool = True, out_sales_by_id: dict[str, MarketplaceSale] | None = None,
+                 preloaded_records: list[dict] | None = None):
     from anteroom.services.sales_records import records
 
     tz = _zone(tz_name)
@@ -290,8 +291,10 @@ def sale_records(db: Session, start: date, end: date, marketplace: str | None = 
     start_utc = datetime(start.year, start.month, start.day, tzinfo=tz).astimezone(UTC)
     end_utc = (datetime(end.year, end.month, end.day, tzinfo=tz) + timedelta(days=1)).astimezone(UTC)
     search = q.strip().casefold()
-    rows = [row for row in records(db, conversation_id, release=release,
-                                   include_edit_basis=include_edit_basis, out_sales_by_id=out_sales_by_id)
+    source = preloaded_records if preloaded_records is not None else records(
+        db, conversation_id, release=release, include_edit_basis=include_edit_basis, out_sales_by_id=out_sales_by_id,
+    )
+    rows = [row for row in source
             if (moment := _record_moment(row)) is not None and start_utc <= moment < end_utc
             and (marketplace is None or row["marketplace"] == marketplace)
             and (not search or search in " ".join(str(row.get(key) or "") for key in ("title", "order_id", "line_id", "marketplace")).casefold())

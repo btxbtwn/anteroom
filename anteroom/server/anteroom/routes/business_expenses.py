@@ -9,7 +9,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from anteroom.database import get_db
 from anteroom.models.business_expense import BusinessExpense
-from anteroom.services import expense_csv, label_costs, profit_and_loss, sales_ledger
+from anteroom.services import expense_csv, label_costs, profit_and_loss, sales_ledger, tax_report
 from anteroom.services.business_expenses import (
     Category, Expense, ExpenseInput, ExpenseUpdate, MileageAmount, MileageInput, entries, mileage, save,
 )
@@ -115,6 +115,38 @@ def export_profit_report(start: date, end: date, mode: profit_and_loss.Accountin
     )
     return _csv(expense_csv.render(("start", "end", "mode", "currency", "line", "amount", "incomplete_sales"), rows),
                 "profit-and-loss.csv")
+
+
+def _tax_report(db: Session, start: date, end: date, mode: tax_report.AccountingMode,
+                k1099: str | None, *, release: bool = False) -> tax_report.TaxReport:
+    try:
+        return tax_report.report(db, start, end, mode, reported_1099k=k1099, release=release)
+    except sales_ledger.LedgerError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/tax-report")
+def get_tax_report(start: date, end: date, mode: tax_report.AccountingMode = "accrual",
+                   k1099: str | None = None, db: Session = Depends(get_db, scope="function")) -> tax_report.TaxReport:
+    return _tax_report(db, start, end, mode, k1099)
+
+
+@hosted_router.get("/tax-report")
+async def hosted_tax_report(request: Request, start: date, end: date,
+                            mode: tax_report.AccountingMode = "accrual",
+                            k1099: str | None = None) -> tax_report.TaxReport:
+    return await request.app.state.seller_reads.read(
+        f"tax:{start}:{end}:{mode}:{k1099 or ''}",
+        lambda db: _tax_report(db, start, end, mode, k1099, release=True))
+
+
+@router.get("/tax-report.csv")
+def export_tax_report(start: date, end: date, mode: tax_report.AccountingMode = "accrual",
+                      k1099: str | None = None, db: Session = Depends(get_db, scope="function")) -> Response:
+    report = _tax_report(db, start, end, mode, k1099)
+    return _csv(tax_report.tax_report_csv(report), "tax-report.csv")
 
 
 @router.post("", status_code=201)

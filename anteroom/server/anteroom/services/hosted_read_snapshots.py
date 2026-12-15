@@ -38,6 +38,7 @@ _SIDEBAR_TOPICS = {
     'overview': ('listings', 'sales', 'settings'),
     'ledger': ('listings', 'sales', 'settings'),
     'profit': ('listings', 'sales', 'settings'),
+    'tax': ('listings', 'sales', 'settings'),
 }
 
 # The shortest time between two builds of one seller's snapshot. A burst of
@@ -48,7 +49,7 @@ _SIDEBAR_TOPICS = {
 # connection, so no answer is older than the request and the change after
 # the last one is always built.
 REBUILD_SECONDS = {'inventory': 5.0, 'still_listed': 15.0, 'home': 15.0, 'analytics': 15.0,
-                   'overview': 15.0, 'ledger': 15.0}
+                   'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
 
 
 def family(name: str) -> str:
