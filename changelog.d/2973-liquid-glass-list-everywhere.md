@@ -1,0 +1,1 @@
+- Render the desktop **List everywhere…** toolbar button with Liquid Glass styling to match the other primary Liquid Glass buttons.

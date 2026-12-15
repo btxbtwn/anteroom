@@ -596,6 +596,7 @@ describe("marketplaces section", () => {
     const buttons = toolbar.slice(0, toolbar.indexOf('aria-label="More listing actions"'));
     const button = (label: string) => toolbar.match(new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}(?:(?!</button>).)*</button>`))?.[0] ?? "";
     expect(button("List everywhere…")).toContain("bg-primary");
+    expect(button("List everywhere…")).toContain("data-glass-host");
     expect(buttons.match(/<button[^>]*\bbg-primary\b/g)).toHaveLength(1);
     const menu = toolbar.slice(toolbar.indexOf('aria-label="More listing actions"'));
     const items = [...menu.matchAll(/<div role="menuitem"[^>]*>(?:<svg\b[^>]*>.*?<\/svg>)?([^<]*)<\/div>|<hr\/>/g)].map((match) => match[1] ?? "—");

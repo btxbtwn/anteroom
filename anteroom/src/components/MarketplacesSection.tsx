@@ -24,6 +24,7 @@ import { deletable, delistPrompt, delistTargets } from "./marketplaceDelist";
 import { marketplaceName } from "./marketplaceNames";
 import { missingDetail, needsText } from "./readiness";
 import { Button } from "./ui/button";
+import { GlassButton } from "./liquid-glass/glass-button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import { Input } from "./ui/input";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu";
@@ -1441,8 +1442,19 @@ export function MarketplacesLayout({
       )}
       {railActions}
       {showListEverywhere && (
-        <Button size="sm" variant="default" disabled={busy || noRevision} title={`List on ${readyToList.map(marketplaceName).join(", ")}`}
-          onClick={() => setPicking(true)}><SendIcon />List everywhere…</Button>
+        <GlassButton
+          type="button"
+          material="tinted"
+          size="sm"
+          className="bg-primary text-primary-foreground"
+          disabled={busy || noRevision}
+          title={`List on ${readyToList.map(marketplaceName).join(", ")}`}
+          icon={<SendIcon />}
+          iconPosition="start"
+          onClick={() => setPicking(true)}
+        >
+          List everywhere…
+        </GlassButton>
       )}
       {railFavorite}
       {listingMenu}
