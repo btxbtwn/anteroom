@@ -38,3 +38,6 @@ deploy/fly/staging.generated.toml
 
 # Local formal verification outputs from the code-proof skill (Breeze/Flight).
 .code-proof/
+
+# Local pre-PR code review eval datasets and run outputs (scripts/review_eval.py).
+.review-eval/
