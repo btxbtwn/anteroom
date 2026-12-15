@@ -68,7 +68,7 @@ def _without_zero_dates(notes: dict[str, Any]) -> dict[str, Any]:
 
 def split_vendoo_labels(raw: str | None) -> list[str]:
     """Vendoo labels are stored on the conversation as one comma-separated string."""
-    return [label.strip() for label in str(raw or "").split(",") if label.strip()]
+    return [cleaned for part in str(raw or "").split(",") if (cleaned := " ".join(part.split()))]
 
 
 def vendoo_binding(notes: str | None) -> dict[str, str]:

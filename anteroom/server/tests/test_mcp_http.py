@@ -1532,6 +1532,101 @@ def test_search_inventory_uses_sales_ledger_for_sold_out_marketplaces(quantity):
     assert inv["items"][0]["sold_marketplaces"] == (["ebay"] if quantity == 1 else [])
 
 
+def test_search_inventory_derives_effective_status_from_live_and_sold_marketplaces():
+    """#2308: search_inventory derives active/sold/draft from live and sold records, not stale Conversation.status."""
+    client = TestClient(app)
+    with SessionLocal() as db:
+        live_conv = Conversation(id="stale-draft-live", title="Stale Draft Live Tee", status="draft")
+        sold_conv = Conversation(id="stale-active-sold", title="Stale Active Sold Jacket", status="active")
+        db.add_all([live_conv, sold_conv])
+        db.flush()
+        db.add_all([
+            MarketplaceListing(conversation_id=live_conv.id, marketplace="ebay", state="published",
+                               listing_id="e-1", listing_url="https://www.ebay.com/itm/e-1"),
+            MarketplaceListing(conversation_id=live_conv.id, marketplace="poshmark", state="published",
+                               listing_id="p-1", listing_url="https://poshmark.com/listing/p-1"),
+            MarketplaceListing(conversation_id=sold_conv.id, marketplace="ebay", state="published",
+                               listing_id="e-2", listing_url="https://www.ebay.com/itm/e-2"),
+            MarketplaceSale(conversation_id=sold_conv.id, marketplace="ebay", listing_id="e-2",
+                            order_id="ord-stale-sold", line_id="line-stale-sold", quantity=1),
+        ])
+        db.commit()
+
+    drafts, err = _call_tool(client, "search_inventory", {"status": "draft"})
+    assert not err
+    assert "stale-draft-live" not in {item["conversation_id"] for item in drafts["items"]}
+
+    active, err = _call_tool(client, "search_inventory", {"status": "active"})
+    assert not err
+    active_by_id = {item["conversation_id"]: item for item in active["items"]}
+    assert "stale-draft-live" in active_by_id
+    assert active_by_id["stale-draft-live"]["status"] == "active"
+    assert active_by_id["stale-draft-live"]["live_marketplaces"] == ["ebay", "poshmark"]
+    assert "stale-active-sold" not in active_by_id
+
+    sold, err = _call_tool(client, "search_inventory", {"status": "sold"})
+    assert not err
+    sold_by_id = {item["conversation_id"]: item for item in sold["items"]}
+    assert "stale-active-sold" in sold_by_id
+    assert sold_by_id["stale-active-sold"]["status"] == "sold"
+
+
+def test_search_inventory_returns_readiness_and_excludes_publishing_when_unscheduled_only():
+    """#2503: search_inventory returns ready_to_list + validation readiness and excludes publishing drafts."""
+    from datetime import UTC, datetime, timedelta
+
+    client = TestClient(app)
+    future = datetime.now(UTC) + timedelta(hours=4)
+    with SessionLocal() as db:
+        for conv_id, title, ready, sched_status, sched_at, val_status, val_errors in [
+            ("readiness-unsched", "Readiness Unscheduled Draft", True, None, None, "valid",
+             [{"field": "tags", "message": "Optional", "severity": "warning"}]),
+            ("readiness-sched", "Readiness Scheduled Draft", False, "scheduled", future, "error",
+             [{"field": "price", "message": "Required", "severity": "error"}]),
+            ("readiness-pub", "Readiness Publishing Draft", True, "publishing", future, "valid", []),
+        ]:
+            db.add(Conversation(id=conv_id, title=title, status="draft"))
+            db.flush()
+            rev = ListingRevision(id=f"{conv_id}-rev", conversation_id=conv_id,
+                                  listing_json={"title": title}, source="test")
+            db.add(rev)
+            db.flush()
+            db.add(Listing(
+                conversation_id=conv_id,
+                current_revision_id=rev.id,
+                ready_to_list=ready,
+                scheduled_status=sched_status,
+                scheduled_publish_at=sched_at,
+                validation_status=val_status,
+                validation_errors=val_errors,
+            ))
+        db.commit()
+
+    all_drafts, err = _call_tool(client, "search_inventory", {"status": "draft", "query": "Readiness"})
+    assert not err
+    by_id = {item["conversation_id"]: item for item in all_drafts["items"]}
+    assert set(by_id) == {"readiness-unsched", "readiness-sched", "readiness-pub"}
+
+    assert by_id["readiness-unsched"]["ready_to_list"] is True
+    assert by_id["readiness-unsched"]["validation_status"] == "valid"
+    assert by_id["readiness-unsched"]["validation_valid"] is True
+    assert by_id["readiness-unsched"]["validation_error_count"] == 0
+    assert by_id["readiness-unsched"]["scheduled_status"] is None
+
+    assert by_id["readiness-sched"]["ready_to_list"] is False
+    assert by_id["readiness-sched"]["validation_status"] == "error"
+    assert by_id["readiness-sched"]["validation_valid"] is False
+    assert by_id["readiness-sched"]["validation_error_count"] == 1
+    assert by_id["readiness-sched"]["scheduled_status"] == "scheduled"
+    assert by_id["readiness-sched"]["scheduled_publish_at"] is not None
+
+    unsched, err = _call_tool(client, "search_inventory", {
+        "status": "draft", "query": "Readiness", "unscheduled_only": True,
+    })
+    assert not err
+    assert [item["conversation_id"] for item in unsched["items"]] == ["readiness-unsched"]
+
+
 def test_an_mcp_write_that_finishes_after_the_timeout_is_not_saved(monkeypatch):
     import time
 

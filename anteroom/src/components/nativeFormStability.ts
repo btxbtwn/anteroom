@@ -292,6 +292,9 @@ export function presentNativeField<T extends NativeFormRow>(field: T, context: N
   if (context.tab === "ebay" && field.key === "ebay_specifics.listingDuration") {
     return presentDuration(field, ebayFormat(context) === "AUCTION");
   }
+  if (context.tab === "ebay" && field.key === "ebay_specifics.auctionStartPrice") {
+    return { ...field, required: ebayFormat(context) === "AUCTION" };
+  }
   if (context.tab === "ebay" && field.key === "ebay_specifics.listingFormat") {
     return presentFormat(field, ebayVaried(context.listing), ebayFormat(context));
   }

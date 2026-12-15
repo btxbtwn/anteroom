@@ -232,13 +232,18 @@ _MEASUREMENT_UNIT = re.compile(r'\s*(?:IN\.?|["”″])$', re.IGNORECASE)
 # The range a tag gives after the size, like ``M (8-10)``, is not the size.
 _TAG_RANGE = re.compile(r"(?<=\S)\s*\([^)]*\)\s*$")
 _SIZE_WORDS = {
-    "EXTRASMALL": "XS", "XSMALL": "XS", "SMALL": "S", "MEDIUM": "M", "LARGE": "L",
-    "EXTRALARGE": "XL", "XLARGE": "XL", "XXLARGE": "XXL", "XXXLARGE": "XXXL",
+    "EXTRASMALL": "XS", "XSMALL": "XS", "XSM": "XS", "XSML": "XS", "EXSM": "XS", "EXSML": "XS",
+    "SMALL": "S", "SML": "S", "SM": "S",
+    "MEDIUM": "M", "MED": "M", "MD": "M",
+    "LARGE": "L", "LRG": "L", "LG": "L", "LGE": "L",
+    "EXTRALARGE": "XL", "XLARGE": "XL", "XLG": "XL", "XLRG": "XL", "XLGE": "XL",
+    "XXLARGE": "XXL", "XXLG": "XXL", "XXLRG": "XXL",
+    "XXXLARGE": "XXXL", "XXXLG": "XXXL", "XXXLRG": "XXXL",
 }
 # Extra Extra Large and Extra Extra Small, as XXL and XXS.
-_EXTRA_WORD = re.compile(r"^((?:EXTRA){1,4})(LARGE|SMALL)$")
+_EXTRA_WORD = re.compile(r"^((?:EXTRA){1,4})(LARGE|LRG|LG|SMALL|SML|SM)$")
 # 3X-Large and XX-Small, as 3XL and XXS.
-_X_WORD = re.compile(r"^([2-9]?X+)(LARGE|SMALL)$")
+_X_WORD = re.compile(r"^([2-9]?X+)(LARGE|LRG|LG|SMALL|SML|SM)$")
 # 2XL, 3XS, and plus sizing's 2X, which is 2XL.
 _COUNTED_SIZE = re.compile(r"^([2-9])X([SL]?)$")
 # XS, XXL, XXXL.

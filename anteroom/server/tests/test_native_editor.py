@@ -951,6 +951,7 @@ class NativeEbayFieldsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(fields["ebay_specifics.listingDuration"].get("locked"))
         self.assertEqual(fields["ebay_specifics.listingDuration"]["value"], "DAYS_7")
         self.assertEqual(fields["ebay_specifics.auctionStartPrice"]["value"], "9.99")
+        self.assertTrue(fields["ebay_specifics.auctionStartPrice"]["required"])
         self.assertIn("ebay_specifics.auctionBuyItNow", fields)
         self.assertIn("ebay_specifics.bestOffer.enabled", fields)
         fixed_fields = {row["path"]: row for row in fixed["fields"]}
@@ -958,6 +959,7 @@ class NativeEbayFieldsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fixed_fields["ebay_specifics.listingFormat"]["value"], "FIXED_PRICE")
         self.assertEqual(fixed_fields["ebay_specifics.listingDuration"]["value"], "GTC")
         self.assertIn("ebay_specifics.auctionStartPrice", fixed_fields)
+        self.assertFalse(fixed_fields["ebay_specifics.auctionStartPrice"]["required"])
         self.assertIn("ebay_specifics.bestOffer.enabled", fixed_fields)
         # No auction in the category: Auction is not offered.
         with patch.object(marketplace_schemas, "fields", new=AsyncMock(return_value=rows)), \

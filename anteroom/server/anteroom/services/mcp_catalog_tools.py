@@ -559,7 +559,7 @@ def _tool_get_marketplace_form(db: Session, args: dict[str, Any], **_kw: Any) ->
         form = _catalog_form(inputs.snapshot, market)
         out.update(available=True, source="catalog", source_detail=_FORM_SOURCES["catalog"],
                    catalog_read=_catalog_source(market))
-    return _form_result(out, form)
+    return _form_result(out, form, snapshot=inputs.snapshot, market=market)
 
 
 def _tool_reload_marketplace_form(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
@@ -631,12 +631,37 @@ def _row_missing_required(row: dict) -> bool:
     return row.get("value") in (None, "", [], {})
 
 
-def _form_result(out: dict[str, Any], form: dict) -> dict[str, Any]:
+def _form_result(
+    out: dict[str, Any],
+    form: dict,
+    *,
+    snapshot: dict | None = None,
+    market: str | None = None,
+) -> dict[str, Any]:
+    from anteroom.services import native_contract
+
     out["category_id"] = form.get("category_id")
     visible = [row for row in form.get("fields") or [] if not _photo_or_note(row)]
-    out["fields"] = [_summary(row, with_value=True) for row in visible]
-    out["missing_required"] = [str(row.get("path") or row.get("key") or "") for row in visible
-                               if _row_missing_required(row)]
+    rows_by_path = {native_contract.path_of(row): row for row in visible}
+    effective_market = market or str(out.get("marketplace") or "")
+    fields_out: list[dict[str, Any]] = []
+    missing_required: list[str] = []
+    for row in visible:
+        summary = _summary(row, with_value=True)
+        if snapshot is not None and effective_market:
+            resolved = native_contract.resolve_form_row(snapshot, effective_market, row, rows_by_path, visible)
+            summary["required"] = resolved["required"]
+            if resolved["filled_by_list"]:
+                summary["filled_by_list"] = True
+                if resolved["effective_value"] is not None:
+                    summary["effective_value"] = copy.deepcopy(resolved["effective_value"])
+            if resolved["missing_required"]:
+                missing_required.append(summary["path"])
+        elif _row_missing_required(row):
+            missing_required.append(summary["path"])
+        fields_out.append(summary)
+    out["fields"] = fields_out
+    out["missing_required"] = missing_required
     notes = [str(note) for note in form.get("notes") or [] if note]
     if notes:
         out["notes"] = notes
@@ -749,11 +774,18 @@ async def _refresh_marketplace_form(spec: dict, timeout: float) -> dict:
                 choices["shipping_choices"] = "seller_entered"
     if out["source"] == "live":
         out["fetched_at"] = _iso(datetime.now(UTC))
-    return await asyncio.to_thread(_refreshed_form_result, out, form, spec["field"], spec["query"])
+    return await asyncio.to_thread(_refreshed_form_result, out, form, spec["field"], spec["query"], snapshot, market)
 
 
-def _refreshed_form_result(out: dict, form: dict, path: str, query: str) -> dict:
-    result = _form_result(out, form)
+def _refreshed_form_result(
+    out: dict,
+    form: dict,
+    path: str,
+    query: str,
+    snapshot: dict | None = None,
+    market: str | None = None,
+) -> dict:
+    result = _form_result(out, form, snapshot=snapshot, market=market)
     if path:
         row = _find_row([row for row in form.get("fields") or [] if not _photo_or_note(row)], path)
         if row is None:

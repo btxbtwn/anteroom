@@ -1,0 +1,4 @@
+- Fixed eBay marketplace form checks reporting Starting bid as missing on fixed-price listings, and aligned Mercari and Poshmark form missing-field checks with values List fills automatically from General and Settings.
+- Updated MCP `search_inventory` to derive each item's effective active/sold/draft status from live and sold marketplace records, include `ready_to_list` and validation readiness fields, and exclude `publishing` drafts when `unscheduled_only` is set.
+- Normalized common garment tag size abbreviations (`SML`, `SM`, `MED`, `MD`, `LRG`, `LG`, `XSM`, `XLG`, etc.) to standard letter sizes across all marketplaces.
+- Collapsed repeated internal spaces in item labels so purchase expenses attach consistently and labels appear once in the picker.

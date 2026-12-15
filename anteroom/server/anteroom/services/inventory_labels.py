@@ -31,7 +31,7 @@ def item_labels(notes: dict[str, Any], listing: dict[str, Any] | None) -> list[s
     if "vendooLabels" in notes:
         return split_vendoo_labels(notes.get("vendooLabels"))
     raw = (listing or {}).get("labels")
-    return [str(label).strip() for label in raw if str(label).strip()] if isinstance(raw, list) else []
+    return [cleaned for label in raw if (cleaned := " ".join(str(label).split()))] if isinstance(raw, list) else []
 
 
 def _clean(label: Any, name: str) -> str:
@@ -107,7 +107,7 @@ def _rewrite(db: Session, label: Any, replacement: str | None) -> dict[str, Any]
             .with_for_update()
         )
         for expense in db.scalars(exp_query).all():
-            if expense.label and expense.label.strip().casefold() == target:
+            if expense.label and " ".join(expense.label.split()).casefold() == target:
                 expense.label = replacement
                 expenses_changed += 1
     if not changed and not expenses_changed:
