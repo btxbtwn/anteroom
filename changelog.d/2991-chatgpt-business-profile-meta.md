@@ -1,1 +1,0 @@
-- Emit `<meta name="business-profile-verification">` for `ANTEROOM_OPENAI_SITE_VERIFICATION` to match ChatGPT Business Hub's HTML verification tag.

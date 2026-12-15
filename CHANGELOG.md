@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1527 — 2026-12-15
+
+- Emit `<meta name="business-profile-verification">` for `ANTEROOM_OPENAI_SITE_VERIFICATION` to match ChatGPT Business Hub's HTML verification tag.
+
 ## 0.1.1526 — 2026-12-15
 
 - Etsy: deleting a saved Etsy draft in Etsy no longer blocks listing or saving a new draft—Anteroom now clears the deleted draft and creates a replacement automatically.
