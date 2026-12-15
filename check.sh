@@ -290,6 +290,7 @@ if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
   run "Repo script tests" bash -c "
     python3 .github/scripts/test_outcome_tracker.py
     python3 scripts/test_review_eval.py
+    python3 scripts/test_eval_hillclimb.py
   "
 fi
 

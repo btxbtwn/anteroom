@@ -41,3 +41,6 @@ deploy/fly/staging.generated.toml
 
 # Local pre-PR code review eval datasets and run outputs (scripts/review_eval.py).
 .review-eval/
+
+# Local eval hillclimb state, reports, and round outputs (scripts/eval_hillclimb.py).
+.hillclimb/

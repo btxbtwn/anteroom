@@ -5,6 +5,8 @@
 # Usage: ./scripts/setup-agent-tools.sh [--force]
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 FORCE=0
 for arg in "$@"; do
   case "$arg" in
@@ -61,6 +63,30 @@ fi
 if [[ -d "$HOME/.gemini/config/skills" ]]; then
   ln -sfn "$SKILL_DIR" "$HOME/.gemini/config/skills/code-proof"
 fi
+
+echo
+echo "== eval-hillclimb skill (repo-backed)"
+EVAL_SKILL_SRC="$REPO_ROOT/scripts/agent-skills/eval-hillclimb"
+if [[ ! -f "$EVAL_SKILL_SRC/SKILL.md" ]]; then
+  echo "Missing $EVAL_SKILL_SRC/SKILL.md" >&2
+  exit 1
+fi
+mkdir -p "$HOME/.agents/skills"
+link_eval_skill() {
+  local dest="$1"
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    echo "Skipping $dest: exists and is not a symlink" >&2
+    return 0
+  fi
+  ln -sfn "$EVAL_SKILL_SRC" "$dest"
+  echo "Linked $dest"
+}
+link_eval_skill "$HOME/.agents/skills/eval-hillclimb"
+for skill_dir in "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills"; do
+  if [[ -d "$skill_dir" ]]; then
+    link_eval_skill "$skill_dir/eval-hillclimb"
+  fi
+done
 
 echo
 echo "== Breeze preflight"
