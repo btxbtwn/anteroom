@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1545 — 2026-12-15
+
+- Relax the hosted `/api/marketplace-sales/still-listed` time-window cache TTL from 60 seconds to 30 minutes and pause idle 60-second client polling while live updates are subscribed (#3027).
+
 ## 0.1.1544 — 2026-12-15
 
 - Add a dynamic multi-seller isolation test matrix generated from `Base.metadata` covering every `user_id` table, 3-seller Storage/Realtime/device-route isolation, and updated workspace isolation documentation.
