@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1543 — 2026-12-15
+
+- Keep hosted inventory snapshots cached across promotion sharing and offer rounds, batch `/api/marketplace-sales` reads with per-seller snapshot caching, and narrow MCP finance SKU lookups to small inventory fields to reduce hosted database egress (#2984).
+
 ## 0.1.1542 — 2026-12-15
 
 - Automation approvals can now be dismissed locally without touching a marketplace, and a reviewed set of pending approvals can be dismissed or approved in bulk with one explicit confirmation per item and named marketplace.

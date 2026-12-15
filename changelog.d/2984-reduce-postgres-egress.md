@@ -1,1 +1,0 @@
-- Keep hosted inventory snapshots cached across promotion sharing and offer rounds, batch `/api/marketplace-sales` reads with per-seller snapshot caching, and narrow MCP finance SKU lookups to small inventory fields to reduce hosted database egress (#2984).
