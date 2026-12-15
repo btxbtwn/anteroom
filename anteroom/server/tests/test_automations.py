@@ -1175,6 +1175,51 @@ def test_scheduled_update_that_normalizes_to_the_saved_listing_queues_no_approva
     assert client.get("/api/automations/approvals").json() == []
 
 
+def test_update_approval_reviews_hidden_unsent_edits_and_earlier_runs(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    updates = []
+
+    async def fake_update(conv_id, name, body, **_kwargs):
+        updates.append((conv_id, name, body.revision_id, body.confirm))
+        return {"ok": True, "state": "published"}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", fake_update)
+    conv = _item(db, title="Unsent tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    current = ListingRepo(db).get_current(conv.id)
+    live = db.query(MarketplaceListing).filter_by(conversation_id=conv.id, marketplace="ebay").one()
+    live.revision_id = current.current_revision_id
+    db.commit()
+    listing_persistence.save_revision(db, conv.id, {
+        "title": "Unsent tee", "price": 100, "department": "Men", "category_path": "T-Shirts", "brand": "Nike",
+        "description": "Unsent description",
+    }, "user_form")
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    first = client.post(f"/api/automations/{task.json()['id']}/run", json={})
+    assert first.status_code == 200, first.text
+    approval = client.get("/api/automations/approvals").json()[0]
+    assert approval["changes"]["price"] == {"before": 100.0, "after": 90.0}
+    assert {"field": "description", "before": None, "after": "Unsent description"} in approval["changes"]["fields"]
+    assert approval["changes"]["marketplaces"] == [{"marketplace": "ebay", "before": 100.0, "after": 90.0}]
+
+    second = client.post(f"/api/automations/{task.json()['id']}/run", json={})
+    assert second.status_code == 200, second.text
+    waiting = client.get("/api/automations/approvals").json()
+    assert len(waiting) == 1
+    assert waiting[0]["id"] != approval["id"]
+    assert waiting[0]["changes"]["price"] == {"before": 100.0, "after": 80.0}
+    assert {"field": "description", "before": None, "after": "Unsent description"} in waiting[0]["changes"]["fields"]
+    assert waiting[0]["changes"]["marketplaces"] == [{"marketplace": "ebay", "before": 100.0, "after": 80.0}]
+
+
 def test_shared_proposal_updates_every_run_history_once_and_is_not_replayed(db, client, monkeypatch):
     calls = []
     async def remove(_conv_id, marketplaces, _confirm):
