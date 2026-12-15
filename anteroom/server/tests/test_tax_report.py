@@ -4,10 +4,9 @@ import io
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from anteroom.database import Base, get_db, load_models
+from anteroom.database import get_db, load_models
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import MarketplaceSale
@@ -22,10 +21,9 @@ PERIOD = {"start": "2026-01-01", "end": "2026-01-31"}
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, migrated_engine):
     load_models()
-    engine = create_engine(f"sqlite:///{tmp_path / 'tax.db'}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
+    engine = migrated_engine
     factory = sessionmaker(bind=engine)
     app = FastAPI()
     app.include_router(router)
@@ -38,7 +36,6 @@ def client(monkeypatch, tmp_path):
     with factory() as seed:
         yield TestClient(app), seed, factory
         seed.close()
-    engine.dispose()
 
 
 def _sale(db: Session, marketplace: str, order_id: str, **financials):
