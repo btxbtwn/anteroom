@@ -82,7 +82,7 @@ interface Props {
   /** "general" or a marketplace id; App keeps it so other pages can open a tab. */
   editTab: string;
   onEditTabChange: (tab: string) => void;
-  onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean) => void;
+  onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
   onEditInventoryLocation?: () => void;
   onOpenConnections?: (targetId?: string) => void;
   /** The listing's chat, beside the form or floated over its corner on desktop. */

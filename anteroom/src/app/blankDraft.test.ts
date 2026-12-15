@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetComposerDrafts, setComposerDraftImages, setComposerDraftText } from "../components/chat/composerDrafts";
 import { notifyUnsavedWork, registerUnsavedWork } from "../lib/unsavedWork";
 import { trackPhotoUpload } from "../photoUploads";
-import { discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
+import { bulkOriginToDiscard, discardBlankDraft, discardBlankDraftOnExit } from "./blankDraft";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -106,5 +106,19 @@ describe("discardBlankDraftOnExit", () => {
     const discard = vi.fn(async () => ({ discarded: true }));
     expect(discardBlankDraftOnExit("new", discard)).toBe(false);
     expect(discard).not.toHaveBeenCalled();
+  });
+});
+
+describe("bulkOriginToDiscard", () => {
+  it("returns the origin draft when bulk upload created a different draft", () => {
+    expect(bulkOriginToDiscard("blank-1", "bulk-1")).toBe("blank-1");
+  });
+
+  it("returns null when there is no origin draft, no created draft, or they match", () => {
+    expect(bulkOriginToDiscard(null, "bulk-1")).toBeNull();
+    expect(bulkOriginToDiscard(undefined, "bulk-1")).toBeNull();
+    expect(bulkOriginToDiscard("blank-1", null)).toBeNull();
+    expect(bulkOriginToDiscard("blank-1", undefined)).toBeNull();
+    expect(bulkOriginToDiscard("bulk-1", "bulk-1")).toBeNull();
   });
 });

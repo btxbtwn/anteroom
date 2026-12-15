@@ -38,6 +38,8 @@ test("a photo turned in the folder preview is saved turned on its own draft", as
       return [draft.title, photos.map((photo: { width: number; height: number }) => `${photo.width}x${photo.height}`)];
     })));
     await expect.poll(saved, { timeout: 30_000 }).toEqual({ Coat: ["6x4"], Jeans: ["4x6"] });
+    // A non-blank origin draft (custom title) stays intact after a bulk upload.
+    expect((await request.get(`/api/conversations/${id}`)).status()).toBe(200);
   } finally {
     for (const draftID of [id, ...created]) await request.delete(`/api/conversations/${draftID}`);
     await rm(directory, { recursive: true, force: true });
@@ -112,6 +114,43 @@ test("cancels one bulk item, retries it, and rates a generated draft", async ({ 
     }
   } finally {
     for (const draftId of [id, ...created.values()]) await request.delete(`/api/conversations/${draftId}`);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("bulk upload from an open blank draft discards the blank draft", async ({ page, phone, request }) => {
+  test.setTimeout(90_000);
+  const status = await (await request.get("/api/status")).json();
+  expect(status.sandbox, "browser tests only run against the sandbox").toBe(true);
+  const blankRes = await request.post("/api/conversations", { data: { title: "New Listing" } });
+  expect(blankRes.ok()).toBe(true);
+  const blankId: string = (await blankRes.json()).id;
+  const directory = await mkdtemp(join(tmpdir(), "bulk-blank-origin-"));
+  const created: string[] = [];
+  try {
+    for (const name of ["Coat", "Jeans"]) {
+      await mkdir(join(directory, name));
+      await writeFile(join(directory, name, "front.png"), portrait);
+    }
+    await page.goto(`/?listing=${encodeURIComponent(blankId)}`);
+    if (phone) await page.getByRole("tab", { name: "Listing" }).click();
+    await page.locator("input[webkitdirectory]").setInputFiles(directory);
+    const dialog = page.getByRole("dialog", { name: "Set details for 2 listings" });
+    await expect(dialog).toBeVisible();
+    page.on("response", async response => {
+      if (response.request().method() === "POST" && response.url().endsWith("/api/conversations") && response.ok()) {
+        created.push((await response.json()).id);
+      }
+    });
+    await dialog.getByRole("button", { name: "Create drafts only" }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => created.length, { timeout: 30_000 }).toBe(2);
+    await expect.poll(
+      async () => (await request.get(`/api/conversations/${blankId}`)).status(),
+      { timeout: 15_000 },
+    ).toBe(404);
+  } finally {
+    for (const draftId of [blankId, ...created]) await request.delete(`/api/conversations/${draftId}`).catch(() => {});
     await rm(directory, { recursive: true, force: true });
   }
 });
