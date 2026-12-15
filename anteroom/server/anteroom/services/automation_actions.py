@@ -100,6 +100,30 @@ async def _relist(conv_id: str, marketplaces: list[str], revision_id: str | None
         if confirmed:
             return {**taken_down, "state": DOWN_STATE, "down": confirmed}
         return taken_down
+    detail = taken_down.get("detail") or {}
+    ended = [name for name in marketplaces if (detail.get(name) or {}).get("ended_by_sale")]
+    if ended:
+        # The marketplace refused the delete because the old listing sold there;
+        # relisting it automatically could double-list an item that already sold.
+        sold_errors = {
+            name: f"The old {_MARKET_NAMES.get(name, name.title())} listing has sold there. Check it before relisting."
+            for name in ended
+        }
+        remaining = [name for name in marketplaces if name not in ended]
+        listed = (
+            await _list_remaining(conv_id, remaining, revision_id, confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
+            if remaining else {"ok": True, "detail": []}
+        )
+        down = [*(listed.get("down") or []), *ended]
+        errors = {**sold_errors, **(listed.get("errors") or {})}
+        return {
+            "ok": False,
+            "state": DOWN_STATE,
+            "down": down,
+            "errors": errors,
+            "error": "; ".join(f"{name}: {errors.get(name) or _down_message([name])}" for name in down),
+            "detail": listed.get("detail") or [],
+        }
     from anteroom.services import subscriptions
 
     with subscriptions.exempt_listed_item_count():

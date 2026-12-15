@@ -550,7 +550,8 @@ async def _default_mercari_relister(
             if require_setting and await _quantity_opted_out():
                 return _quantity_skipped()
             res = await list_now(
-                conv_id, "mercari", ListRequest(revision_id=revision_id, confirm=True), count_for_plan=False,
+                conv_id, "mercari", ListRequest(revision_id=revision_id, confirm=True),
+                count_for_plan=False, automation=True,
             )
             dispatched_job_id = res.get("job_id")
             if event_id and dispatched_job_id:

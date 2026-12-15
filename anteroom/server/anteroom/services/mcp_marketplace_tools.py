@@ -185,6 +185,15 @@ def agent_name(requested_by: str | None) -> str | None:
     return requested_by.removeprefix("mcp:") or "AI assistant"
 
 
+def job_starter(job) -> str:
+    """Who started a job: the agent, Anteroom automation, or the seller."""
+    agent = agent_name(getattr(job, "requested_by", None))
+    if agent:
+        return agent
+    snapshot = getattr(job, "listing_snapshot", None) or {}
+    return "Anteroom" if isinstance(snapshot, dict) and snapshot.get("_started_by") == "automation" else "seller"
+
+
 # --- argument checks (in the call's database session) --------------------------
 
 def _require_str(args: dict[str, Any], key: str) -> str:
@@ -383,7 +392,7 @@ def _get_action_status(db: Session, args: dict[str, Any], *, agent: str | None =
                 "action": _job_label(job.current_step),
                 "status": job.status,
                 "error": job.last_error,
-                "started_by": agent_name(getattr(job, "requested_by", None)) or "seller",
+                "started_by": job_starter(job),
                 "created_at": job.created_at,
                 "updated_at": job.updated_at,
             }

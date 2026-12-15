@@ -273,7 +273,8 @@ def known_listings(notes: dict, native: dict, sold: dict) -> dict:
                                "error": record.get("error"), "error_code": record.get("error_code"),
                                "marketplace_message": record.get("marketplace_message"),
                                "at": record.get("at"), "attempts": record.get("attempts"),
-                               "already_gone": record.get("already") is True}
+                               "already_gone": record.get("already") is True,
+                               "ended_by_sale": record.get("ended_by_sale") is True}
         if record.get("verification") == "removed" and record.get("state") == "deleted":
             result[marketplace]["verification"] = "removed"
         elif record.get("check_job") and record.get("state") == "failed":
@@ -530,7 +531,8 @@ async def _delete_etsy(item_id: str) -> dict:
     if str(remote.get("shop_id")) != shop_id:
         raise ValueError("This Etsy listing belongs to another shop. Connect the shop that owns it.")
     if remote.get("state") == "sold_out":
-        raise ValueError("This Etsy listing has sold out. It was not deleted.")
+        return {"ok": True, "state": "sold", "already": True,
+                "marketplace_message": "This Etsy listing has sold out. It was not deleted."}
     await _verify_shop()
     await marketplace_accounts.etsy_api("DELETE", f"listings/{item_id}", expected_identity=expected_identity)
     await _verify_shop()
@@ -849,12 +851,14 @@ async def delist(conv_id: str, marketplaces: list[str], confirm: bool, *, expect
                 else:
                     result = await browser_bridge.request(job, "marketplace.delete", payload, timeout=90)
                 gone = not replacement and _mercari_gone(name, result)
-                if result.get("ok") is True and result.get("state") == "deleted" or gone:
+                sold_here = not replacement and result.get("ok") is True and result.get("state") == "sold"
+                if result.get("ok") is True and result.get("state") in {"deleted", "sold"} or gone:
                     # Already absent is a reconciliation of the listing, never evidence of a sale.
                     # Who removed it is not known: only that the marketplace no longer has it.
-                    already = gone or result.get("already") is True
+                    already = gone or sold_here or result.get("already") is True
                     receipt = {
                         **base, "already": True, "marketplace_message": scrub(result.get("marketplace_message")),
+                        **({"ended_by_sale": True} if sold_here else {}),
                     } if already else base
                     if replacement:
                         await in_worker_session(_deleted_with_replacement, conv_id, receipt, {
@@ -969,7 +973,10 @@ def _open_delist(db: Session, conv_id: str, marketplaces: list[str], confirm: bo
 
         if repo.get_active() or has_active_account_send(db):
             raise DelistError(409, "Another automation job is queued or running. Wait for it to finish.")
-        job = repo.create(conv_id, (listing.current_revision_id or "") if listing else "", {"delist": names},
+        snapshot: dict[str, object] = {"delist": names}
+        if sale_id is not None or relist_rule_id is not None:
+            snapshot["_started_by"] = "automation"
+        job = repo.create(conv_id, (listing.current_revision_id or "") if listing else "", snapshot,
                           status="dispatched", current_step="native_delist", requested_by=requested_by)
         claim_api_job(db, job.id)
     return names, known, job.id, cloud_names

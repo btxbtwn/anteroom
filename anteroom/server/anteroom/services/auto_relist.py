@@ -2714,6 +2714,9 @@ async def run_auto_relist(
                 "pre_dispatch_busy": exc.status_code == 409 and "Another automation job is queued or running" in str(exc),
             }
         entry_res = res.get(marketplace) or {}
+        if entry_res.get("state") == "deleted" and entry_res.get("ended_by_sale"):
+            return {"ok": False, "already_gone": True, "ended_by_sale": True,
+                    "error": f"The old {marketplace.title()} listing has sold there. Check it before relisting."}
         if marketplace == "mercari" and entry_res.get("state") == "deleted" and entry_res.get("already_gone"):
             return {"ok": False, "already_gone": True,
                     "error": "The original Mercari listing was already absent. Check why it was removed before using the saved draft."}

@@ -647,7 +647,8 @@ def _photos(db: Session, conv_id: str, snapshot: dict, marketplace: str) -> tupl
 async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
                  relist_rule_id: str | None = None, requested_by: str | None = None, *,
                  promotion_mode: PromotionMode = "confirm", count_for_plan: bool = True,
-                 prepared_photos: PreparedEbayPhotos | None = None) -> dict:
+                 prepared_photos: PreparedEbayPhotos | None = None,
+                 automation: bool = False) -> dict:
     """Check, ask Chrome or eBay, then open the job. Each database step runs on a worker thread
     with its own session, so no pooled connection is held while Chrome or eBay answers."""
     from anteroom import sandbox
@@ -715,7 +716,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         scheduled_confirmed = draft_scheduling.scheduled_confirmed_at()
         record, job_id, steps = await in_worker_session(
             _open_job, conv_id, marketplace, body, kind, snapshot, photos, deleted_here,
-            relist_rule_id, requested_by, enforced_plan_listing,
+            relist_rule_id, requested_by, enforced_plan_listing, automation or scheduled_confirmed is not None,
         )
         try:
             _launch(run_job(
@@ -798,7 +799,8 @@ def _after_preview(db: Session, marketplace: str, body: ListRequest, snapshot: d
 
 def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, kind: str, snapshot: dict,
               photos: list, deleted_here: bool, relist_rule_id: str | None = None,
-              requested_by: str | None = None, record_plan_listing: bool = False) -> tuple[dict, str, list[str]]:
+              requested_by: str | None = None, record_plan_listing: bool = False,
+              automation: bool = False) -> tuple[dict, str, list[str]]:
     from anteroom.services import approved_photos
     from anteroom.services.pricing_rules import SNAPSHOT_RULES
 
@@ -904,6 +906,8 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
                     subscriptions.require_and_record_listed_item(db, conv_id, marketplace=marketplace)
                 except subscriptions.PlanLimitError as exc:
                     raise NativeMarketplaceError(402, str(exc.detail), reason=exc.reason) from None
+            if automation or relist_rule_id is not None:
+                snapshot["_started_by"] = "automation"
             prior_record = dict(record)
             executor: str | None = None
             if marketplace not in API_MARKETPLACES:
@@ -1107,7 +1111,8 @@ async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
                    relist_rule_id: str | None = None, requested_by: str | None = None,
                    promotion_mode: Literal["confirm", "leave"] = "confirm",
                    count_for_plan: bool = True,
-                   prepared_photos: PreparedEbayPhotos | None = None) -> dict:
+                   prepared_photos: PreparedEbayPhotos | None = None,
+                   automation: bool = False) -> dict:
     """Start listing on one marketplace in one seller-confirmed step. Returns at once; poll status.
 
     ``requested_by`` names the agent the seller allowed to ask for it (``services/mcp_marketplace_tools.py``).
@@ -1116,6 +1121,7 @@ async def list_now(conv_id: str, marketplace: Marketplace, body: ListRequest, *,
     return await _start(
         conv_id, marketplace, body, "list", relist_rule_id, requested_by,
         promotion_mode=mode, count_for_plan=count_for_plan, prepared_photos=prepared_photos,
+        automation=automation,
     )
 
 
@@ -1150,7 +1156,11 @@ async def prepare_mercari_relist(conv_id: str, revision_id: str, job_id: str) ->
             if job is None or job.approved_revision_id != revision_id:
                 raise NativeMarketplaceError(409, "The approved Mercari revision changed.")
             pinned = {key: value for key, value in snapshot.items() if key not in {FORM_CONTRACTS, "_mercari_replacement"}}
-            job.listing_snapshot = {**pinned, "delist": ["mercari"], approved_photos.KEY: manifest}
+            existing = job.listing_snapshot or {}
+            job.listing_snapshot = {
+                **pinned, "delist": ["mercari"], approved_photos.KEY: manifest,
+                **({"_started_by": existing["_started_by"]} if existing.get("_started_by") else {}),
+            }
             db.commit()
         except Exception:
             db.rollback()
@@ -2122,5 +2132,4 @@ def listing_package(snapshot: dict) -> dict | None:
 
 
 POSHMARK_CONDITIONS = ["New With Tags (NWT)", "Like New", "Good", "Fair"]
-
 

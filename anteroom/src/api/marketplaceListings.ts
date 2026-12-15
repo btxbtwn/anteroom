@@ -12,6 +12,8 @@ export interface MarketplaceListing {
   at?: string | null;
   /** The marketplace no longer had the listing when Anteroom went to delist it; who removed it isn't known. */
   already_gone?: boolean;
+  /** The marketplace refused the delete because the listing had already sold there. */
+  ended_by_sale?: boolean;
   verification?: "checking" | "waiting_for_chrome" | "reconnect" | "needs_review" | "still_present" | "removed";
 }
 /** What reading this item's live listings found just now: a sale it had not recorded yet, if any. */
