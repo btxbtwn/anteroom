@@ -1,15 +1,19 @@
 """Removing, clearing or regenerating an item in a seller's account. Never contacts a marketplace.
 
-Only an unsent draft can be removed or cleared here: an item with a Send or a
-marketplace record keeps its identities and history until the web app can act
-on those marketplaces. Regenerate keeps photos, jobs and marketplace records, so
-it may rewrite a listed item, as it does on the Mac.
+Unsold drafts with no live marketplace listings and no active jobs or tasks can
+be removed from the workspace, including drafts that were previously sent,
+failed to publish, or were listed and later unlisted. Sold items are always
+blocked so sales records stay intact. Clear still applies to unsent drafts only,
+and Regenerate keeps photos, jobs and marketplace records so it may rewrite a
+listed item.
 """
 from sqlalchemy import delete, select
 
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job
+from anteroom.models.diagnostics import DiagnosticRun, FieldObservation
+from anteroom.models.fill_log import FillLogEntry
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 from anteroom.models.marketplace_listing import MarketplaceListing
@@ -18,20 +22,24 @@ from anteroom.services.background_tasks import ACTIVE
 NOT_REMOVABLE = 'Only an unsent draft can be removed from this workspace'
 
 
-def blocker(db, identity, *, regenerate: bool = False) -> str | None:
+def blocker(db, identity, *, regenerate: bool = False, unsent_only: bool = False) -> str | None:
     """Why this owned item cannot be removed (or, with ``regenerate``, rewritten) right now, or None."""
-    row = db.get(Conversation, identity)
-    if row is None:
-        return 'This item is no longer in Anteroom.'
-    if db.scalar(select(BackgroundTask.id).where(
-            BackgroundTask.conversation_id == identity, BackgroundTask.status.in_(ACTIVE)).limit(1)):
-        return 'Wait for the draft task to finish, or stop it first.'
-    if regenerate:
+    if regenerate or unsent_only:
+        row = db.get(Conversation, identity)
+        if row is None:
+            return 'This item is no longer in Anteroom.'
+        if db.scalar(select(BackgroundTask.id).where(
+                BackgroundTask.conversation_id == identity, BackgroundTask.status.in_(ACTIVE)).limit(1)):
+            return 'Wait for the draft task to finish, or stop it first.'
+        if regenerate:
+            return None
+        if row.status != 'draft' or db.scalar(select(Job.id).where(Job.conversation_id == identity).limit(1)) or db.scalar(
+                select(MarketplaceListing.id).where(MarketplaceListing.conversation_id == identity).limit(1)):
+            return NOT_REMOVABLE
         return None
-    if row.status != 'draft' or db.scalar(select(Job.id).where(Job.conversation_id == identity).limit(1)) or db.scalar(
-            select(MarketplaceListing.id).where(MarketplaceListing.conversation_id == identity).limit(1)):
-        return NOT_REMOVABLE
-    return None
+    from anteroom.services import bulk_delete
+
+    return bulk_delete.review_row(db, identity, hosted=True)['skip_reason']
 
 
 def _photo_keys(db, identity) -> set[str]:
@@ -69,8 +77,8 @@ def _attachment_keys(db, identity) -> set[str]:
     return keys
 
 
-def remove_unsent_draft(db, identity) -> set[str]:
-    """Delete the locked, idle draft's rows and return its Storage keys. The caller commits."""
+def remove_draft(db, identity) -> tuple[set[str], int]:
+    """Delete the locked, idle draft's rows and return (Storage keys, deleted_jobs). The caller commits."""
     from anteroom.services import draft_scheduling
     from anteroom.services.background_tasks import delete_history
 
@@ -100,6 +108,16 @@ def remove_unsent_draft(db, identity) -> set[str]:
     )
     keys = _photo_keys(db, identity) | _attachment_keys(db, identity) | _video_keys(db, identity)
     delete_history(db, identity)
+    db.execute(delete(MarketplaceListing).where(MarketplaceListing.conversation_id == identity))
+    job_ids = list(db.scalars(select(Job.id).where(Job.conversation_id == identity)))
+    if job_ids:
+        diag_ids = select(DiagnosticRun.id).where(DiagnosticRun.job_id.in_(job_ids))
+        db.execute(delete(FieldObservation).where(FieldObservation.diagnostic_run_id.in_(diag_ids)))
+        db.execute(delete(DiagnosticRun).where(DiagnosticRun.job_id.in_(job_ids)))
+        db.execute(delete(FillLogEntry).where(FillLogEntry.job_id.in_(job_ids)))
+        db.execute(delete(JobEvent).where(JobEvent.job_id.in_(job_ids)))
+        db.execute(delete(VendooDraftCache).where(VendooDraftCache.job_id.in_(job_ids)))
+        db.execute(delete(Job).where(Job.id.in_(job_ids)))
     # Evidence rows reference the item without a cascade, as on the Mac (listing_delete.py).
     for model in (Listing, ListingRevision, Photo, Message, ListingCorrection, SaleSnapshot):
         db.execute(delete(model).where(model.conversation_id == identity))
@@ -112,7 +130,7 @@ def remove_unsent_draft(db, identity) -> set[str]:
         draft_scheduling.reflow_cadence(db, commit=False)
     if was_relist_scheduled:
         auto_relist.reflow_relist_cadence(db, commit=False)
-    return keys
+    return keys, len(job_ids)
 
 
 def carried_notes(db, identity, notes):
@@ -136,7 +154,7 @@ def reset_unsent_draft(db, identity, *, keep_inputs: bool) -> set[str]:
     from anteroom.services.listing_generate import regenerate_reading, restamp_reading
     from anteroom.services.vendoo_import import parse_notes
 
-    reason = blocker(db, identity, regenerate=keep_inputs)
+    reason = blocker(db, identity, regenerate=keep_inputs, unsent_only=not keep_inputs)
     if reason:
         raise ValueError(reason)
     row = db.get(Conversation, identity)

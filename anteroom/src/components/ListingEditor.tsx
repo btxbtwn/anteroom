@@ -44,7 +44,7 @@ import { FavoriteToggle } from "./favorites";
 import { type ListingReviewTab } from "./ListingReviewTabs";
 import type { BulkListingUploadResult } from "../bulkPhotoUpload";
 import { GenerationFeedback } from "./GenerationFeedback";
-import { BookmarkCheckIcon, BookmarkPlusIcon, CircleAlertIcon, HistoryIcon, SparklesIcon } from "lucide-react";
+import { BookmarkCheckIcon, BookmarkPlusIcon, CircleAlertIcon, HistoryIcon, SparklesIcon, Trash2Icon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { cn } from "../lib/utils";
 import { pathCategoryChoices } from "./categoryTree";
@@ -77,6 +77,7 @@ interface Props {
   onAskChat?: (text: string) => void;
   onOpenChat?: () => void;
   onCleared?: () => void;
+  onDelete?: (id: string, title: string) => void;
   reviewTab: ListingReviewTab;
   onReviewTabChange: (tab: ListingReviewTab) => void;
   /** "general" or a marketplace id; App keeps it so other pages can open a tab. */
@@ -162,6 +163,7 @@ export function ListingEditor({
   onAskChat,
   onOpenChat,
   onCleared,
+  onDelete,
   reviewTab,
   onReviewTabChange,
   editTab: requestedTab,
@@ -347,9 +349,20 @@ export function ListingEditor({
           )
         ) : undefined}
         railFavorite={conversation ? <FavoriteToggle id={convId} title={String(listing.title || conversation.title || "Listing")} favorite={Boolean(conversation.favorite)} /> : undefined}
-        railMenuItems={<MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
-          {clearing.isPending ? "Clearing…" : "Clear listing"}
-        </MenuItem>}
+        railMenuItems={<>
+          <MenuItem variant="destructive" disabled={clearing.isPending} onClick={() => void clearing.clear()}>
+            {clearing.isPending ? "Clearing…" : "Clear listing"}
+          </MenuItem>
+          {onDelete ? (
+            <MenuItem
+              variant="destructive"
+              onClick={() => onDelete(convId, String(listing.title || conversation?.title || "Untitled item"))}
+            >
+              <Trash2Icon />
+              Delete listing…
+            </MenuItem>
+          ) : null}
+        </>}
         railStatus={editState.saving ? <span role="status" className="text-xs text-muted-foreground">{generating ? EDITOR_COPY.savingAfterAnt : "Saving…"}</span> : undefined}
         onSelect={(id) => {
           setFieldTarget(null);

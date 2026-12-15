@@ -36,7 +36,7 @@ import { workspaceCrumbs, type WorkspaceView } from "../components/workspaceCrum
 import { isConfirmDialogOpen } from "../ui/confirmDialog";
 import { isSetupGuideDismissed, reopenGettingStarted } from "../onboarding";
 import { toastManager } from "../components/ui/toast";
-import { clearComposerDraft } from "../components/chat/composerDrafts";
+import { DeleteListingDialog } from "../components/DeleteListingDialog";
 import { takeMarketplaceSignIn } from "../lib/marketplaceSignIn";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog";
@@ -770,28 +770,19 @@ export function App() {
     },
   });
 
-  const { mutate: deleteConversation } = useMutation({
-    mutationFn: (convId: string) => api.conversations.delete(convId),
-    onSuccess: (_data, convId) => {
-      clearComposerDraft(`listing:${convId}`);
-      dispatchOpenListing({ type: "close", id: convId });
-      if (selectedConvId === convId) {
-        setMobilePane(runtime.hosted ? "editor" : "workspace");
-        if (isMobile) setMobileSidebarOpen(true);
-      }
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      queryClient.invalidateQueries({ queryKey: ["jobs"] });
-    },
-    onError: (err: Error) => {
-      toastManager.add({
-        type: "error",
-        title: "Could not delete the listing",
-        description: err.message || "Check your connection and try again.",
-      });
-    },
-  });
+  const [deletingListing, setDeletingListing] = useState<{ id: string; title: string } | null>(null);
 
-  const deleteListing = useCallback((id: string) => deleteConversation(id), [deleteConversation]);
+  const deleteListing = useCallback((id: string, title: string) => {
+    setDeletingListing({ id, title });
+  }, []);
+
+  const handleListingDeleted = useCallback((convId: string) => {
+    dispatchOpenListing({ type: "close", id: convId });
+    if (selectedConvId === convId) {
+      setMobilePane(runtime.hosted ? "editor" : "workspace");
+      if (isMobile) setMobileSidebarOpen(true);
+    }
+  }, [isMobile, runtime.hosted, selectedConvId]);
 
   // The open listing's panes get one stable set of actions; each call reads
   // the workspace as it is now, so the panes need not re-render when it changes.
@@ -804,6 +795,7 @@ export function App() {
         setChatOpen(true);
       },
       cleared: clearListingWorkspace,
+      deleteListing,
       editInventoryLocation: openShipsFromZip,
       openConnections: (targetId) => openConnections(targetId),
       openProviders,
@@ -822,6 +814,7 @@ export function App() {
     dispatch: dispatchOpenListing,
     askChat: (id, text) => paneHandlers.current?.askChat(id, text),
     cleared: (id) => paneHandlers.current?.cleared(id),
+    deleteListing: (id, title) => paneHandlers.current?.deleteListing(id, title),
     editInventoryLocation: () => paneHandlers.current?.editInventoryLocation(),
     openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
     openProviders: () => paneHandlers.current?.openProviders?.(),
@@ -1274,6 +1267,14 @@ export function App() {
             onDone={(id) => setBulkPhotoBatches((batches) => batches.filter((batch) => batch.id !== id))} />
         </Suspense>
       )}
+      {deletingListing ? (
+        <DeleteListingDialog
+          conversationId={deletingListing.id}
+          title={deletingListing.title}
+          onClose={() => setDeletingListing(null)}
+          onDeleted={handleListingDeleted}
+        />
+      ) : null}
       {pendingBulkGroups ? (
         <BulkUploadDialog
           groups={pendingBulkGroups}

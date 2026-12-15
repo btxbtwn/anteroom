@@ -11,10 +11,11 @@ test("shows removable active filter chips and Clear filters in empty sidebar and
   const res = await createConversation({ title, notes: "" });
   expect(res.ok(), await res.text()).toBe(true);
   const { id } = await res.json();
-  const mark = await request.post(`/api/conversations/${id}/marketplace-listings/ebay/mark`, {
-    data: { state: "listed", url: `https://www.ebay.com/itm/256499${String(stamp).slice(-6)}` },
-  });
-  expect(mark.ok(), await mark.text()).toBe(true);
+  try {
+    const mark = await request.post(`/api/conversations/${id}/marketplace-listings/ebay/mark`, {
+      data: { state: "listed", url: `https://www.ebay.com/itm/256499${String(stamp).slice(-6)}` },
+    });
+    expect(mark.ok(), await mark.text()).toBe(true);
 
   await page.goto("/");
   if (phone) {
@@ -99,6 +100,11 @@ test("shows removable active filter chips and Clear filters in empty sidebar and
 
   await main.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(tableChips).toHaveCount(0);
-  await expect(tableSearch).toHaveValue("");
-  await expect(tableRegion.getByText(title)).toBeVisible();
+    await expect(tableSearch).toHaveValue("");
+    await expect(tableRegion.getByText(title)).toBeVisible();
+  } finally {
+    await request.post(`/api/conversations/${id}/marketplace-listings/ebay/mark`, {
+      data: { state: "not_listed" },
+    });
+  }
 });

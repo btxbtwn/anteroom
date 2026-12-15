@@ -14,6 +14,7 @@ test("a tablet can delete a draft from the sidebar", async ({ page, request }, i
 
   await page.getByRole("button", { name: `Actions for ${title}` }).tap();
   await page.getByRole("menuitem", { name: "Delete" }).tap();
-  await page.getByRole("button", { name: "Delete", exact: true }).tap();
+  await page.getByRole("button", { name: "Continue", exact: true }).tap();
+  await page.getByRole("button", { name: "Delete from Anteroom", exact: true }).tap();
   await expect(listings.getByRole("link", { name: title, exact: true })).toHaveCount(0);
 });

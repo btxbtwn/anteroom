@@ -93,3 +93,33 @@ def test_an_item_that_went_live_or_got_a_job_after_review_is_kept(db, client):
     result = _delete(client, [rows["First"], rows["Second"]]).json()
     assert result["deleted"] == []
     assert db.get(Conversation, first.id) is not None and db.get(Conversation, second.id) is not None
+
+
+def test_sold_items_are_blocked_even_as_draft_and_private_drafts_are_warned(db, client):
+    from anteroom.models.marketplace_sale import MarketplaceSale
+
+    sold = _item(db, "Sold draft")
+    db.add(MarketplaceSale(conversation_id=sold.id, marketplace="ebay", order_id="o-1", line_id="l-1", order_status="paid"))
+    private_draft = _item(db, "Private draft")
+    MarketplaceListingRepo(db).save(private_draft.id, "poshmark", {"state": "draft", "draft_url": "https://poshmark.com/draft/1"})
+    db.commit()
+
+    rows = _preview(client, [sold.id, private_draft.id])
+    assert rows["Sold draft"]["review_token"] is None
+    assert "sales" in rows["Sold draft"]["skip_reason"].lower()
+    assert rows["Private draft"]["review_token"] and rows["Private draft"]["skip_reason"] is None
+    assert "private draft" in (rows["Private draft"]["warning"] or "").lower()
+    assert "Poshmark" in (rows["Private draft"]["warning"] or "")
+
+
+def test_relisted_pending_review_is_not_suppressed_by_stale_delist_note(db, client):
+    import json
+
+    relisted = _item(db, "Relisted pending")
+    relisted.notes = json.dumps({"marketplaceDelists": {"mercari": {"state": "deleted", "listing_id": "m11111111111"}}})
+    MarketplaceListingRepo(db).save(relisted.id, "mercari", {"state": "pending_review"})
+    db.commit()
+
+    rows = _preview(client, [relisted.id])
+    assert rows["Relisted pending"]["review_token"] is None
+    assert "Still listed on Mercari" in rows["Relisted pending"]["skip_reason"]

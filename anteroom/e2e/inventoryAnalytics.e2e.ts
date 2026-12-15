@@ -4,9 +4,10 @@ test("inventory analytics periods and breakdown search remain clear on every scr
   const created = await createConversation({ title: "Analytics sample sale", notes: "" });
   expect(created.ok()).toBe(true);
   const { id } = await created.json();
-  const saved = await request.put(`/api/conversations/${id}/listing`, { data: { listing: { title: "Analytics sample sale", brand: "Acme", price: 40, quantity: 1 }, expected_revision_id: "" } });
-  expect(saved.ok()).toBe(true);
-  await recordSale(request, id, { marketplace: "ebay", item_revenue: "40", item_cost: "5", fees: "8", shipping_cost: "4" });
+  try {
+    const saved = await request.put(`/api/conversations/${id}/listing`, { data: { listing: { title: "Analytics sample sale", brand: "Acme", price: 40, quantity: 1 }, expected_revision_id: "" } });
+    expect(saved.ok()).toBe(true);
+    await recordSale(request, id, { marketplace: "ebay", item_revenue: "40", item_cost: "5", fees: "8", shipping_cost: "4" });
   await page.goto("/");
   if (phone) {
     await page.getByRole("button", { name: "Open navigation" }).click();
@@ -33,6 +34,16 @@ test("inventory analytics periods and breakdown search remain clear on every scr
   await page.screenshot({ path: info.outputPath("inventory-health-dark.png") });
   await panel.getByRole("combobox", { name: "Sales period", exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("inventory-analytics-dark.png") });
-  await page.evaluate(() => document.documentElement.classList.remove("dark"));
-  await page.screenshot({ path: info.outputPath("inventory-analytics-light.png") });
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+    await page.screenshot({ path: info.outputPath("inventory-analytics-light.png") });
+  } finally {
+    const end = new Date().toISOString().slice(0, 10);
+    const ledger = await request.get(`/api/sales-ledger?start=2000-01-01&end=${end}&conversation_id=${id}`);
+    if (ledger.ok()) {
+      const { rows = [] } = await ledger.json();
+      for (const row of rows as { id: string; financial_revision?: number }[]) {
+        await request.delete(`/api/sales-ledger/${row.id}?expected_revision=${row.financial_revision ?? 0}`);
+      }
+    }
+  }
 });

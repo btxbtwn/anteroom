@@ -8,7 +8,6 @@ import { LayoutTemplateIcon, CopyIcon, EllipsisIcon, PencilIcon, StarIcon, StarO
 import { FavoriteStar, useSetFavorite } from "../favorites";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "../../lib/utils";
-import { confirmDialog } from "../../ui/confirmDialog";
 import { DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
 import { displayCoverUrl } from "./coverSrc";
 import { statusIsListed } from "../fillLog/marketplaces";
@@ -330,10 +329,9 @@ export const ListingRow = memo(function ListingRow({
             className={actionClass}
             title="Delete"
             aria-label={`Delete ${title}`}
-            onClick={async (e) => {
+            onClick={(e) => {
               e.stopPropagation();
-              const ok = await confirmDialog(`Delete "${title}"?`, { variant: "destructive", confirmLabel: "Delete" });
-              if (ok) onDelete(listing.id, title);
+              onDelete(listing.id, title);
             }}
           >
             <XIcon className="size-3.5" />
@@ -362,10 +360,7 @@ export const ListingRow = memo(function ListingRow({
             <MenuItem onClick={() => setCopyOpen(true)}><CopyIcon />Copy listing</MenuItem>
             <MenuItem
               variant="destructive"
-              onClick={async () => {
-                const ok = await confirmDialog(`Delete "${title}"?`, { variant: "destructive", confirmLabel: "Delete" });
-                if (ok) onDelete(listing.id, title);
-              }}
+              onClick={() => onDelete(listing.id, title)}
             >
               <Trash2Icon />
               Delete
