@@ -517,3 +517,85 @@ def test_photos_and_job_progress_rebuild_only_the_screens_that_show_them(cloud, 
                 assert shop_rows == [], (topic, path, shop_rows)
     finally:
         event.remove(engine, 'after_cursor_execute', count)
+
+
+def test_promotion_round_does_not_rebuild_inventory_snapshot(cloud, signing_keys):  # noqa: F811
+    """Promotion rounds announce on `promotions`, never invalidating /api/conversations (#2984)."""
+    from anteroom.models.listing_promotion import ListingPromotion
+    from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    client, engine = cloud
+    auth = headers(signing_keys)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with Session(engine) as db:
+        db.add(Conversation(user_id=USER_ID, id='p1', title='Vintage Tee', status='active'))
+        db.add(PromotionAutomation(
+            user_id=USER_ID, id='pa1', marketplace='poshmark', action='share',
+            name='Closet share', enabled=True,
+        ))
+        db.commit()
+
+    # Warm the inventory snapshot.
+    assert client.get('/api/conversations', headers=auth).status_code == 200
+    assert client.get('/api/conversations', headers=auth).status_code == 200
+
+    # Simulate a completed promotion round writing PromotionRun + ListingPromotion.
+    with SellerDatabaseSession(bind=engine, user_id=USER_ID) as db:
+        db.add(PromotionRun(automation_id='pa1', started_at=now, finished_at=now, sent=1))
+        db.add(ListingPromotion(
+            batch_id='b1', conversation_id='p1', marketplace='poshmark', action='share',
+            listing_id='posh-1', title='Vintage Tee', automation_id='pa1', state='sent',
+            sent_at=now, expires_at=now + timedelta(minutes=10),
+        ))
+        db.commit()
+
+    shop_queries = []
+
+    def count(_conn, _cursor, statement, *_args):
+        if re.search(r'\bFROM (conversations|listings|listing_revisions)\b', statement):
+            shop_queries.append(statement[:120])
+
+    event.listen(engine, 'after_cursor_execute', count)
+    try:
+        assert client.get('/api/conversations', headers=auth).status_code == 200
+    finally:
+        event.remove(engine, 'after_cursor_execute', count)
+    assert shop_queries == [], shop_queries
+
+
+def test_marketplace_sales_batches_and_reuses_hosted_snapshot(cloud, signing_keys):  # noqa: F811
+    """GET /api/marketplace-sales batches item lookups and reuses seller_reads when unchanged (#2984)."""
+    client, engine = cloud
+    auth = headers(signing_keys)
+    with Session(engine) as db:
+        for i in range(6):
+            db.add(Conversation(user_id=USER_ID, id=f's{i}', title=f'Item {i}', status='active'))
+            db.add(MarketplaceSale(
+                user_id=USER_ID, marketplace='ebay', order_id=f'ord-{i}', line_id='1',
+                conversation_id=f's{i}', state='new', order_status='paid',
+            ))
+        db.commit()
+
+    statements = []
+
+    def listener(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', listener)
+    try:
+        first = client.get('/api/marketplace-sales', headers=auth)
+        assert first.status_code == 200
+        assert len(first.json()['sales']) == 6
+        # Batched reads: never one marketplace_listings query per sold item.
+        ml_queries = [s for s in statements if 'FROM marketplace_listings' in s]
+        assert len(ml_queries) <= 2, f'expected batched marketplace_listings read, got {len(ml_queries)}'
+
+        statements.clear()
+        second = client.get('/api/marketplace-sales', headers=auth)
+        assert second.status_code == 200
+        assert second.json() == first.json()
+        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+        assert sales_queries == [], f'expected warm snapshot hit, got {len(sales_queries)} sales queries'
+    finally:
+        event.remove(engine, 'before_cursor_execute', listener)

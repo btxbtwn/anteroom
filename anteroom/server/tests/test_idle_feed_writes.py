@@ -242,7 +242,7 @@ def test_a_promotion_pass_that_finds_a_like_announces_it(shop):
     before = feed(engine)
     market['likes'] = [{'listing_id': _post(LIVE[0]), 'at': (now - timedelta(minutes=2)).isoformat() + 'Z'}]
     asyncio.run(_promotion_check())
-    assert feed(engine)['automations'] > before.get('automations', datetime.min.replace(tzinfo=UTC))
+    assert feed(engine)['promotions'] > before.get('promotions', datetime.min.replace(tzinfo=UTC))
     assert 'marketplace.promotion_check' in market['calls']
 
 

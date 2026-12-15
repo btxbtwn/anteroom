@@ -40,10 +40,13 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   sales: ["marketplace-sales", "marketplace-history", "sales-ledger", "sale-calendar", "sale-detection", "analytics", "conversations",
     "business-expenses", "profit-and-loss", "plaid-status", "boxes", "home"],
   automations: [
-    "automations", "automation-approvals", "automation-gaps", "promotion-automations", "promotions",
-    "promotion-floors", "ebay-offers", "price-drop-preview", "offer-analytics", "offer-log", "home",
+    "automations", "automation-approvals", "automation-gaps",
+    "ebay-offers", "price-drop-preview", "offer-analytics", "offer-log", "home",
     "conversations", "conversation",
     "scheduled-draft-cadence", "auto-relist-rules", "auto-relist-cadence", "auto-relist-scheduled", "auto-relist-logs",
+  ],
+  promotions: [
+    "promotion-automations", "promotions", "promotion-floors", "offer-analytics", "offer-log", "home",
   ],
 };
 

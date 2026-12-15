@@ -21,12 +21,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from anteroom.database import json_value
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES
 from anteroom.models.marketplace_sale import ORDER_STATUSES
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
-from anteroom.services import inventory_facets, ledger_exports, profit_and_loss, sales_ledger
+from anteroom.services import ledger_exports, profit_and_loss, sales_ledger
 from anteroom.services.business_expenses import (
     Category,
     Expense,
@@ -247,6 +249,20 @@ def _amount(cents: int) -> str:
     return format(Decimal(cents) / 100, ".2f")
 
 
+def _skus_by_conv(db: Session) -> dict[str, str]:
+    """Read each listing's SKU from small ``inventory_fields``, never ``listing_json``."""
+    rows = db.execute(
+        select(Listing.conversation_id, json_value(ListingRevision.inventory_fields, "sku"))
+        .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+    )
+    out: dict[str, str] = {}
+    for conv_id, raw_sku in rows:
+        sku = str(raw_sku or "").strip()
+        if sku:
+            out[conv_id] = sku
+    return out
+
+
 def _search_orders(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     start, end = _period(args, _last_days)
     marketplace = _choice(args, "marketplace", sales_ledger.SALE_MARKETPLACES)
@@ -256,7 +272,7 @@ def _search_orders(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, A
     limit = _int(args, "limit", 25, MAX_PAGE, minimum=1)
     offset = _int(args, "offset", 0, MAX_OFFSET)
     rows = sales_ledger.sale_records(db, start, end, marketplace, sort=sort)
-    skus = {conv_id: facet["sku"] for conv_id, facet in inventory_facets.listing_facets(db).items() if facet["sku"]}
+    skus = _skus_by_conv(db)
     matched = [
         row for row in rows
         if (status is None or row["order_status"] == status)
@@ -658,7 +674,7 @@ def _export_inventory_csv(db: Session, args: dict[str, Any], **_kw: Any) -> dict
         elif row.sold_at is not None and (existing[1] is None or row.sold_at > existing[1]):
             by_conv[row.conversation_id] = (existing[0], row.sold_at)
 
-    skus = {conv_id: str(facet["sku"]) for conv_id, facet in inventory_facets.listing_facets(db).items() if facet["sku"]}
+    skus = _skus_by_conv(db)
     created_by_conv: dict[str, datetime | None] = {
         conv_id: created_at for conv_id, created_at in db.execute(select(Conversation.id, Conversation.created_at))
     }

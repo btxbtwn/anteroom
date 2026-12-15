@@ -29,9 +29,11 @@ _SIDEBAR_TOPICS = {
     # Sales, stock and listings, and the seller's delist setting: a photo or
     # a job's progress cannot change which sold items are still listed.
     'still_listed': ('listings', 'sales', 'settings'),
+    # New marketplace sales alert feed: listings and sales only.
+    'marketplace_sales': ('listings', 'sales'),
     # Today and Needs attention: failed sends, sessions, approvals, goals,
-    # and the photos similar-item checks compare.
-    'home': ('automations', 'jobs', 'listings', 'photos', 'sales', 'settings'),
+    # promotion counts, and the photos similar-item checks compare.
+    'home': ('automations', 'promotions', 'jobs', 'listings', 'photos', 'sales', 'settings'),
     # Analytics, the sales overview and the sales ledger read items, sales and
     # the seller's preferences; photos and jobs never change them.
     'analytics': ('listings', 'sales', 'settings'),
@@ -48,8 +50,8 @@ _SIDEBAR_TOPICS = {
 # out of date inside the interval waits for the next build, holding no
 # connection, so no answer is older than the request and the change after
 # the last one is always built.
-REBUILD_SECONDS = {'inventory': 5.0, 'still_listed': 15.0, 'home': 15.0, 'analytics': 15.0,
-                   'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
+REBUILD_SECONDS = {'inventory': 5.0, 'marketplace_sales': 5.0, 'still_listed': 15.0, 'home': 15.0,
+                   'analytics': 15.0, 'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
 
 
 def family(name: str) -> str:

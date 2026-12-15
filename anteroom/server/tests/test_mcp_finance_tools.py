@@ -630,3 +630,33 @@ def test_hosted_expense_write_tools_enforce_seller_isolation(cloud, signing_keys
         "confirm": True,
     }, extra_headers=alice_bearer)
     assert not err and alice_del["deleted_id"] == alice_id
+
+
+def test_finance_sku_reads_avoid_listing_json():
+    """search_orders and export_inventory_csv read SKUs from inventory_fields, never listing_json (#2984)."""
+    from sqlalchemy import event
+
+    from anteroom.database import engine
+
+    with SessionLocal() as db:
+        _item(db, "conv-a7", "Derek Heart Tank", status="active", price=12.5, cost=1.24, sku="DH-1",
+              brand="Derek Heart", labels=["A7"], listed_days_ago=2)
+        _sale(db, "conv-a7", "ebay", "ord-a7", days_ago=1)
+        db.commit()
+    client = TestClient(app)
+    statements: list[str] = []
+
+    def listener(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        res_orders, err = _call(client, "search_orders", {"query": "DH-1"})
+        assert not err, res_orders
+        res_csv, err = _call(client, "export_inventory_csv", {})
+        assert not err, res_csv
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+
+    blob_reads = [s for s in statements if "listing_json" in s]
+    assert blob_reads == [], blob_reads
