@@ -177,6 +177,43 @@ class SplitTests(HillclimbFlowCase):
         self.assertEqual(len(state["train_ids"]), 60)
         self.assertTrue(state["split"]["directional"])
 
+    def test_singleton_strata_are_pooled_and_randomized(self) -> None:
+        singleton_cases = [
+            {"id": f"u{i:02d}", "tags": [f"tag{i}"]} for i in range(20)
+        ]
+        cases_path = self.root / "singleton-cases.json"
+        cases_path.write_text(json.dumps(singleton_cases), encoding="utf-8")
+        flows = {}
+        for seed in (7, 7, 99):
+            flow = self.root / f"singleton-{seed}-{len(flows)}"
+            self.run_ok(
+                "split",
+                "--flow",
+                str(flow),
+                "--cases",
+                str(cases_path),
+                "--goal",
+                "pass",
+                "--test-fraction",
+                "0.3",
+                "--seed",
+                str(seed),
+            )
+            flows[(seed, len(flows))] = json.loads(
+                (flow / "_state.json").read_text(encoding="utf-8")
+            )
+        first = flows[(7, 0)]
+        repeat = flows[(7, 1)]
+        other = flows[(99, 2)]
+        self.assertEqual(len(first["test_ids"]), 6)
+        self.assertEqual(len(first["train_ids"]), 14)
+        self.assertEqual(len(set(first["test_ids"]) & set(first["train_ids"])), 0)
+        self.assertEqual(first["test_ids"], repeat["test_ids"])
+        self.assertNotEqual(first["test_ids"], other["test_ids"])
+        self.assertEqual(
+            sum(info["test"] for info in first["split"]["strata"].values()), 6
+        )
+
 
 class IngestAdapterTests(HillclimbFlowCase):
     def test_generation_report_adapter(self) -> None:
@@ -396,6 +433,85 @@ class IngestAdapterTests(HillclimbFlowCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("--rep applies to adapter formats", err)
+
+    def test_generation_report_masks_empty_checks(self) -> None:
+        cases = self.cases[:2]
+        cases_path = self.root / "mask-cases.json"
+        cases_path.write_text(json.dumps(cases), encoding="utf-8")
+        flow = self.root / "mask-flow"
+        self.run_ok(
+            "split",
+            "--flow",
+            str(flow),
+            "--cases",
+            str(cases_path),
+            "--goal",
+            "pass",
+            "--hold",
+            "photo_flaws_disclosed",
+            "--test-fraction",
+            "0",
+        )
+        report = {
+            "model": "m",
+            "cases": [
+                {
+                    "id": cases[0]["id"],
+                    "passed": True,
+                    "checks": {"photo_flaws_disclosed": [True]},
+                },
+                {
+                    "id": cases[1]["id"],
+                    "passed": True,
+                    "checks": {"photo_flaws_disclosed": []},
+                },
+            ],
+            "runs": [
+                {"id": cases[0]["id"], "outcome": "saved_draft", "calls": []},
+                {"id": cases[1]["id"], "outcome": "saved_draft", "calls": []},
+            ],
+        }
+        report_path = self.root / "mask-report.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        self.run_ok(
+            "ingest",
+            "--flow",
+            str(flow),
+            "--variant",
+            "baseline",
+            "--input",
+            str(report_path),
+            "--format",
+            "generation-report",
+        )
+        rows = [
+            json.loads(line)
+            for line in (flow / "baseline" / "results.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        by_id = {row["prompt_id"]: row for row in rows}
+        self.assertEqual(
+            by_id[cases[0]["id"]]["grade"]["photo_flaws_disclosed"], 1.0
+        )
+        self.assertNotIn(
+            "photo_flaws_disclosed", by_id[cases[1]["id"]]["grade"]
+        )
+        self.assertEqual(
+            by_id[cases[1]["id"]]["masked"], ["photo_flaws_disclosed"]
+        )
+        summary = self.evaluate("baseline", flow=flow)
+        self.assertEqual(
+            summary["splits"]["train"]["metrics"]["photo_flaws_disclosed"]["masked_cases"],
+            1,
+        )
+        self.assertEqual(
+            summary["splits"]["train"]["metrics"]["photo_flaws_disclosed"]["mean"],
+            1.0,
+        )
+        code, out, _ = self.run_cli("audit", "--flow", str(flow))
+        result = json.loads(out)
+        self.assertEqual(code, 0, result)
 
     def test_agent_rules_and_review_eval_adapters(self) -> None:
         agent_report = {
@@ -816,6 +932,54 @@ class GateTests(HillclimbFlowCase):
         self.assertTrue(summary["guardrails"]["noise_rate"]["violated"])
         self.assertTrue(summary["deltas"]["test"]["significant"])
         self.assertEqual(summary["best"]["round"], 0)
+
+    def test_round_with_changed_successful_repetitions_is_rejected(self) -> None:
+        state = self.split("--test-fraction", "0.3", "--reps", "2")
+        rows = []
+        for case in self.cases:
+            for rep in (0, 1):
+                rows.append(
+                    {
+                        "prompt_id": case["id"],
+                        "rep": rep,
+                        "grade": {"pass": 1.0 if rep == 1 else 0.0},
+                        "tags": case["tags"],
+                        "model": "m",
+                    }
+                )
+        self.ingest("baseline", rows)
+        baseline = self.evaluate("baseline")
+        self.assertAlmostEqual(
+            baseline["splits"]["test"]["metrics"]["pass"]["mean"], 0.5
+        )
+
+        # Drop the zero-scoring repetition as a timeout; the remaining rep 1
+        # would otherwise manufacture a 1.0 mean from half the evidence.
+        candidate_rows = [
+            row
+            for row in rows
+            if row["rep"] == 1
+        ]
+        candidate_rows = [dict(row, grade={"pass": 1.0}) for row in candidate_rows]
+        self.ingest("v1", candidate_rows)
+        conflicts = [
+            {"prompt_id": case["id"], "rep": 0, "error_class": "timeout"}
+            for case in self.cases
+        ]
+        (self.flow / "v1" / "errors.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in conflicts) + "\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            "evaluate", "--flow", str(self.flow), "--variant", "v1"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "successful (case, rep) coverage differs from baseline", err
+        )
+        saved = json.loads((self.flow / "_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["best"]["round"], 0)
+        self.assertEqual(len(state["train_ids"]) + len(state["test_ids"]), 60)
 
     def test_lower_is_better_goal_and_directional_mode(self) -> None:
         cost_flow = self.root / "cost-flow"

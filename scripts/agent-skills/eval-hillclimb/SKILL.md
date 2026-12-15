@@ -97,4 +97,6 @@ When `--reps > 1`, repeat each single-run adapter output with `--rep 0`,
 `pass`, `bug_recall` (bug cases) and `noise_rate` (clean cases) as masked
 metrics, so target `bug_recall` and hold `noise_rate` separately. Never drop a
 metric on hard cases: every ok row must carry the target/hold metric or
-explicitly mask it (same applicability as baseline).
+explicitly mask it (same applicability as baseline), and every round must keep
+the same successful `(case, rep)` set as baseline — changing repetition
+coverage is rejected as void-and-rerun.

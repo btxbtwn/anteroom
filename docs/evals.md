@@ -138,6 +138,9 @@ append as each case finishes, resume idempotently at `(case, rep)`):
   `cost_usd` when the provider reports it; otherwise configure `--prices` so
   the harness prices each call's recorded `model` and `usage`. The generation
   adapter aggregates call cost/cache tokens and prices per-call models.
+  Generation checks with empty assertion lists (not applicable to that case)
+  are emitted as explicit masks instead of silently disappearing, so targeting
+  or holding such a check still has complete coverage.
 - Existing runners emit one report per run with `rep: 0`. To satisfy
   `split --reps N`, repeat the run and `ingest` each report with
   `--rep 0`, `--rep 1`, ... (same-rep ingests replace that rep; other reps are
@@ -145,8 +148,10 @@ append as each case finishes, resume idempotently at `(case, rep)`):
 - Harness/serving failures go to `errors.jsonl` beside `results.jsonl` with
   `prompt_id`, `rep`, `error_class`, and the attempt's `model`/`usage` when the
   call completed. They never occupy a `(case, rep)` slot in `results.jsonl`.
-  Keep the same scored case set across rounds; a round whose error profile
-  differs from baseline is void-and-rerun, not a comparable data point.
+  Keep the same successful `(case, rep)` set across rounds: a candidate that
+  loses or adds a successful repetition (or moves a baseline-scored repetition
+  into `errors.jsonl`) is rejected as void-and-rerun so missing failures cannot
+  manufacture a higher mean.
 - Give every outside call a hard wall-clock ceiling; back off 429/overloaded
   retries with jitter and record attempts; score strict per attempt (a pass
   only after retry is a failure unless the seller decides otherwise).
@@ -190,7 +195,8 @@ Decide with the seller:
 ### 2.3 Split and baseline
 
 - Draw a **random, tag-stratified train/test split** and fix it before seeing
-  scores. Never split by baseline score or hand-pick the worst cases for train:
+  scores (single-case strata are pooled and allocated with the seeded RNG).
+  Never split by baseline score or hand-pick the worst cases for train:
   that tail selection regresses to the mean and produces "train up, test flat".
 - At baseline, train and test means must agree within noise; otherwise re-draw
   before round 1. Check ground truth stays out of the model's reach.

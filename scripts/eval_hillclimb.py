@@ -368,22 +368,30 @@ def split_case_entries(
     rng = random.Random(seed)
     train: list[str] = []
     test: list[str] = []
+    singletons: list[str] = []
     for key in sorted(strata):
         group = sorted(strata[key])
         rng.shuffle(group)
         if len(group) == 1:
-            train.extend(group)
+            singletons.append(group[0])
             continue
         count = int(round(len(group) * test_fraction))
         count = max(1, min(len(group) - 1, count))
         test.extend(group[:count])
         train.extend(group[count:])
+    if singletons:
+        # Strata too small to split on their own are pooled and allocated with
+        # the seeded RNG at the requested fraction instead of all landing in train.
+        rng.shuffle(singletons)
+        count = int(round(len(singletons) * test_fraction))
+        test.extend(singletons[:count])
+        train.extend(singletons[count:])
     if not test:
-        moved = sorted(train)[0]
+        moved = train[rng.randrange(len(train))]
         train.remove(moved)
         test.append(moved)
     if not train:
-        moved = sorted(test)[0]
+        moved = test[rng.randrange(len(test))]
         test.remove(moved)
         train.append(moved)
     stratum_info = {
@@ -1318,14 +1326,20 @@ def adapt_generation_report(
         if not isinstance(case, dict) or not isinstance(case.get("id"), str):
             raise EvalError("generation-report cases must have an 'id'")
         cid = case["id"]
-        grade: dict[str, float] = {"pass": 1.0 if case.get("passed") else 0.0}
+        grade: dict[str, Any] = {"pass": 1.0 if case.get("passed") else 0.0}
         if "complete" in case:
             grade["complete"] = 1.0 if case.get("complete") else 0.0
         checks = case.get("checks")
         if isinstance(checks, dict):
             for name, values in checks.items():
-                if isinstance(values, list) and values:
-                    grade[str(name)] = 1.0 if all(bool(value) for value in values) else 0.0
+                if isinstance(values, list):
+                    # Empty asserts mean the check does not apply to this case;
+                    # emit an explicit mask so a goal/hold metric keeps coverage.
+                    grade[str(name)] = (
+                        (1.0 if all(bool(value) for value in values) else 0.0)
+                        if values
+                        else None
+                    )
         run = runs_by_id.get(cid)
         usage, cost_usd, call_models = (
             _aggregate_calls(run.get("calls"), price_table) if run else ({}, None, [])
@@ -1719,6 +1733,30 @@ def _evaluate_round(
         )
         _fill_row_costs(best_rows, prices)
         _fill_row_costs(baseline_rows, prices)
+        expected_id_set = set(train_ids) | set(test_ids)
+        baseline_ok_keys = {
+            (row["prompt_id"], int(row["rep"]))
+            for row in baseline_rows
+            if row.get("status", "ok") == "ok"
+            and row["prompt_id"] in expected_id_set
+            and 0 <= int(row["rep"]) < reps
+        }
+        candidate_ok_keys = {
+            (row["prompt_id"], int(row["rep"]))
+            for row in rows
+            if row.get("status", "ok") == "ok"
+            and row["prompt_id"] in expected_id_set
+            and 0 <= int(row["rep"]) < reps
+        }
+        if candidate_ok_keys != baseline_ok_keys:
+            missing_keys = sorted(baseline_ok_keys - candidate_ok_keys)
+            extra_keys = sorted(candidate_ok_keys - baseline_ok_keys)
+            raise EvalError(
+                "candidate successful (case, rep) coverage differs from baseline "
+                f"(missing {len(missing_keys)} e.g. {missing_keys[:3]}, "
+                f"extra {len(extra_keys)} e.g. {extra_keys[:3]}); void and rerun the "
+                "round with the same scored repetitions instead of comparing"
+            )
         for split_name in active_splits:
             ids = train_ids if split_name == "train" else test_ids
             base_cov = _metric_coverage(baseline_rows, ids, target)
