@@ -25,14 +25,14 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   // without re-fetching the whole form on every plain field edit.
   listings: [
     "status", "conversations", "conversation", "listing", "messages", "revisions", "revision",
-    "published-versions", "marketplace-listings", "marketplace-history", "marketplace-statuses", "native-marketplaces",
+    "published-versions", "marketplace-listings", "marketplace-history", "marketplace-sales", "marketplace-statuses", "native-marketplaces",
     "native-preflight", "listing-videos", "similar-items", "import-reviews", "activity", "analytics", "sales-ledger",
     "profit-and-loss", "home", "scheduled-draft-cadence", "auto-relist-scheduled", "price-drop-preview",
   ],
   photos: ["photos", "conversations", "conversation", "listing", "marketplace-media"],
   jobs: ["status", "jobs", "queue", "fill-log", "activity", "conversations", "marketplace-statuses", "home"],
   settings: [
-    "settings-*", "ai-keys", "ai-key-models", "direct-connections", "marketplace-sessions", "listing-templates",
+    "settings-*", "ai-keys", "ai-key-models", "direct-connections", "marketplace-sessions", "marketplace-sales", "listing-templates",
     "ebay-listing-defaults", "ebay-listing-profiles", "etsy-listing-defaults", "etsy-listing-profiles",
     "native-editor-form", "status", "home",
   ],

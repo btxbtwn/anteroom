@@ -72,11 +72,12 @@ async def still_listed(request: Request):
     Every open tab and device polls this alert, and the read loads two weeks of
     sales, stock and listings. Concurrent requests wait on one build instead of
     each holding a connection. Sales, listings and settings changes invalidate
-    it; the sale window is time based, so it also refreshes after 60 seconds.
+    it immediately; the 14-day sale window is time based, so it also refreshes
+    after 30 minutes.
     """
     from anteroom.services import sale_delist_followup
     from anteroom.services.user_settings import autodelist_enabled
 
     return await request.app.state.seller_reads.read(
         'still_listed', lambda db: {'items': sale_delist_followup.still_listed(db), 'autodelist': autodelist_enabled()},
-        refresh_seconds=60)
+        refresh_seconds=1800)
