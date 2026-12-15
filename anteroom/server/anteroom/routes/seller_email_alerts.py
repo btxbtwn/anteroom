@@ -41,7 +41,7 @@ def update_email_settings(values: preferences.SellerEmailPreferences, response: 
                           db=Depends(get_seller_db, scope="function")):
     response.headers["Cache-Control"] = "no-store"
     preferences.save_preferences(db, values)
-    return _settings(db, values)
+    return _settings(db, preferences.read_preferences(db))
 
 
 _EXAMPLES = {
@@ -64,6 +64,12 @@ _EXAMPLES = {
         AlertCard("3 sales yesterday", "", prices_and_profit="$126.50 total sale price"),
         AlertCard("Vintage denim jacket", "Still listed on Poshmark after a sale on eBay."),
         AlertCard("Mercari", "Reconnect to resume sync."),
+    ]),
+    "weekly_review": ("Your weekly business review", "Sales, goals, inventory and follow-ups from the last 7 days.", [
+        AlertCard("Sales: 3 in the last 7 days", "Amounts follow the Prices and estimated profit setting.",
+                  prices_and_profit="$126.50 gross sales · $78.20 known profit"),
+        AlertCard("Sell-through and stale inventory", "4.2% sell-through; 2 active listings older than 90 days."),
+        AlertCard("Missing data", "1 active listing lacks cost; 1 sale has incomplete figures."),
     ]),
 }
 

@@ -13,11 +13,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
-from anteroom.models.conversation import Conversation, utcnow
+from anteroom.models.conversation import Conversation, new_id, utcnow
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
 from anteroom.models.seller_email import SellerEmailDelivery, SellerEmailPreference
 from anteroom.models.stock_location import StockLocation
-from anteroom.services import home_dashboard, sales_ledger
+from anteroom.services import home_dashboard, sales_ledger, weekly_review
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.sale_quantity_sync import resolve_skus
 from anteroom.services.seller_email_content import AlertCard, render_email
@@ -65,6 +65,7 @@ class Alert:
     introduction: str
     cards: tuple[AlertCard, ...]
     included: tuple[tuple[str, str], ...] = ()
+    report_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -333,7 +334,35 @@ def _collect(db: Session, owner: str, now: datetime) -> SellerCheck | None:
         if empty_digest:
             _record_digest_check(db, owner, revision, now)
     db.commit()
-    return SellerCheck(values, revision, tuple(instant))
+    weekly = _weekly_review_alert(db, owner, values, now)
+    db.commit()
+    return SellerCheck(values, revision, tuple([*instant, *([weekly] if weekly is not None else [])]))
+
+
+def _weekly_review_alert(
+    db: Session, owner: str, values: SellerEmailPreferences, now: datetime,
+) -> Alert | None:
+    week_day = weekly_review.due_day(values, now)
+    if week_day is None:
+        return None
+    key = weekly_review.week_key(week_day)
+    existing = db.scalar(select(SellerEmailDelivery.id).where(
+        SellerEmailDelivery.user_id == owner, SellerEmailDelivery.kind == "weekly_review",
+        SellerEmailDelivery.dedup_key == key, SellerEmailDelivery.cleared_at.is_(None),
+    ))
+    if existing is not None or not verified_address(db):
+        return None
+    try:
+        review = weekly_review.build(db, owner, now, values)
+    except Exception as exc:
+        db.rollback()
+        log.warning("Weekly business review could not be built (%s)", type(exc).__name__)
+        db.add(SellerEmailDelivery(
+            id=new_id(), user_id=owner, kind="weekly_review", dedup_key=key, status="failed",
+            error_class="build", created_at=now.replace(tzinfo=None),
+        ))
+        return None
+    return Alert("weekly_review", key, review.subject, review.introduction, review.cards, report_text=review.text)
 
 
 def _record_digest_check(db: Session, owner: str, revision: datetime, now: datetime) -> None:
@@ -361,6 +390,8 @@ def _reserve(
         return None
     if not (address := verified_address(db)):
         return None
+    if alert.kind == "weekly_review" and alert.report_text:
+        weekly_review.save_thread(db, alert.key, alert.report_text)
     delivery_id = reserve_delivery(db, alert.kind, alert.key, limit, included_incidents=alert.included)
     if delivery_id is None:
         return None

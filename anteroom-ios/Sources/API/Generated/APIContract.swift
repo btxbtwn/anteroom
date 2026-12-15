@@ -1832,6 +1832,7 @@ struct SellerEmailPreferences: Codable, Hashable, Sendable {
     var includePrices: Bool = false
     var includeMarketplaceStatus: Bool = false
     var digestHour: Int = 8
+    var weeklyReviewDay: Int = 0
     var timezone: String?
 
     enum CodingKeys: String, CodingKey {
@@ -1840,6 +1841,7 @@ struct SellerEmailPreferences: Codable, Hashable, Sendable {
         case includePrices = "include_prices"
         case includeMarketplaceStatus = "include_marketplace_status"
         case digestHour = "digest_hour"
+        case weeklyReviewDay = "weekly_review_day"
     }
 }
 
@@ -1853,6 +1855,7 @@ extension SellerEmailPreferences {
         includePrices = try values.decodeIfPresent(Bool.self, forKey: .includePrices) ?? false
         includeMarketplaceStatus = try values.decodeIfPresent(Bool.self, forKey: .includeMarketplaceStatus) ?? false
         digestHour = try values.decodeIfPresent(Int.self, forKey: .digestHour) ?? 8
+        weeklyReviewDay = try values.decodeIfPresent(Int.self, forKey: .weeklyReviewDay) ?? 0
         timezone = try values.decodeIfPresent(String.self, forKey: .timezone)
     }
 }
@@ -1865,7 +1868,7 @@ struct SellerEmailPreview: Codable, Hashable, Sendable {
 
 struct SellerEmailPreviewInput: Codable, Hashable, Sendable {
     var preferences: SellerEmailPreferences
-    /// One of: item_sold, still_listed, expired_session, relist_gap, daily_digest.
+    /// One of: item_sold, still_listed, expired_session, relist_gap, daily_digest, weekly_review.
     var example: String = "item_sold"
 }
 

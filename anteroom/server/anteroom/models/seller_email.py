@@ -30,6 +30,7 @@ class SellerEmailPreference(SellerOwned, Base):
         Boolean, nullable=False, default=False, server_default=false(),
     )
     digest_hour: Mapped[int] = mapped_column(Integer, nullable=False, default=8, server_default="8")
+    weekly_review_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     timezone: Mapped[str | None] = mapped_column(String(64))
     sales_started_at: Mapped[datetime | None] = mapped_column(DateTime)
     next_check_at: Mapped[datetime | None] = mapped_column(DateTime)

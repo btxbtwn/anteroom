@@ -16,8 +16,8 @@ from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.models.seller_email import SellerEmailPreference
 from anteroom.services.seller_email_content import EmailAppearance
 
-EmailAlertKind = Literal["item_sold", "still_listed", "expired_session", "relist_gap", "daily_digest"]
-EmailAlertMode = Literal["off", "instant", "daily"]
+EmailAlertKind = Literal["item_sold", "still_listed", "expired_session", "relist_gap", "daily_digest", "weekly_review"]
+EmailAlertMode = Literal["off", "instant", "daily", "weekly"]
 
 
 class SellerEmailPreferences(BaseModel):
@@ -30,6 +30,7 @@ class SellerEmailPreferences(BaseModel):
     include_prices: bool = False
     include_marketplace_status: bool = False
     digest_hour: int = Field(default=8, ge=0, le=23)
+    weekly_review_day: int = Field(default=0, ge=0, le=6)
 
     timezone: str | None = Field(default=None, max_length=64)
 
@@ -48,6 +49,12 @@ class SellerEmailPreferences(BaseModel):
     def validate_modes(cls, kinds: dict[str, EmailAlertMode]) -> dict[str, EmailAlertMode]:
         if set(kinds) - set(get_args(EmailAlertKind)):
             raise ValueError("Choose a supported email alert.")
+        for kind, mode in kinds.items():
+            if kind == "weekly_review":
+                if mode not in ("off", "weekly"):
+                    raise ValueError("The weekly business review can only be off or weekly.")
+            elif mode == "weekly":
+                raise ValueError("Only the weekly business review can use a weekly schedule.")
         if kinds.get("daily_digest") == "instant":
             raise ValueError("The daily summary can only be sent as a digest.")
         return kinds
@@ -67,12 +74,16 @@ def read_preferences(db: Session) -> SellerEmailPreferences:
 
 def save_preferences(db: Session, preferences: SellerEmailPreferences) -> None:
     owner = getattr(db, "user_id", LOCAL_USER_ID)
+    existing = db.get(SellerEmailPreference, owner)
     moment = utcnow()
     active = preferences.enabled and any(mode != "off" for mode in preferences.kinds.values())
     sold_enabled = preferences.enabled and preferences.kinds.get("item_sold", "off") != "off"
     values = {**preferences.model_dump(), "updated_at": moment,
               "next_check_at": moment if active else None, "sales_started_at": moment if sold_enabled else None}
     changes = dict(values)
+    if existing is not None and "weekly_review_day" not in preferences.model_fields_set:
+        values.pop("weekly_review_day", None)
+        changes.pop("weekly_review_day", None)
     if sold_enabled:
         changes["sales_started_at"] = case(
             (SellerEmailPreference.enabled.is_(True), func.coalesce(SellerEmailPreference.sales_started_at, moment)),
