@@ -247,7 +247,7 @@ def test_migration_blocks_legacy_source_box_writes_from_seller_role(migration_en
     from anteroom.services.hosted_database import SellerDatabaseSession
 
     config = schema_migrations.alembic_config(migration_engine.url.render_as_string(hide_password=False))
-    command.upgrade(config, REVISION)
+    command.upgrade(config, "head")
 
     with SellerDatabaseSession(user_id=SELLER_A, bind=migration_engine) as db:
         # SELECT and DELETE stay permitted for legacy reads and account deletion.
@@ -347,4 +347,3 @@ def test_hosted_conversations_tolerate_legacy_box_id_during_transition_window(cl
     assert updated.status_code == 200, updated.text
     assert updated.json()["title"] == "Winter Coat"
     assert "box_id" not in updated.json()
-
