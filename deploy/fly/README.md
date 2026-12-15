@@ -595,7 +595,7 @@ Optional environment variables configure public-landing telemetry and HTML site-
 - `ANTEROOM_CLARITY_PROJECT_ID`: Microsoft Clarity project ID.
 - `ANTEROOM_GOOGLE_SITE_VERIFICATION`: Optional `<meta name="google-site-verification">` token (if not using DNS TXT).
 - `ANTEROOM_BING_SITE_VERIFICATION`: Optional `<meta name="msvalidate.01">` token (if not using DNS TXT or GSC import).
-- `ANTEROOM_OPENAI_SITE_VERIFICATION`: Optional `<meta name="openai-domain-verification">` token (if not using DNS TXT).
+- `ANTEROOM_OPENAI_SITE_VERIFICATION`: Optional `<meta name="business-profile-verification">` token for ChatGPT Business Hub (if not using DNS TXT).
 
 ```sh
 fly secrets set --config deploy/fly/fly.toml \

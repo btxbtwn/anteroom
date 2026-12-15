@@ -171,7 +171,7 @@ _SITE_VERIFICATION_RE = re.compile(r"^[A-Za-z0-9._=-]{4,256}$")
 _SITE_VERIFICATION_ENVS = (
     ("google-site-verification", "ANTEROOM_GOOGLE_SITE_VERIFICATION"),
     ("msvalidate.01", "ANTEROOM_BING_SITE_VERIFICATION"),
-    ("openai-domain-verification", "ANTEROOM_OPENAI_SITE_VERIFICATION"),
+    ("business-profile-verification", "ANTEROOM_OPENAI_SITE_VERIFICATION"),
 )
 
 
