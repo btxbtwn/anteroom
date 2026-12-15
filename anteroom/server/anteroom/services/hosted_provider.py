@@ -74,9 +74,25 @@ def managed_provider(task: ManagedTask = 'default') -> HostedProvider | None:
     )
 
 
+DEFAULT_UNAVAILABLE_MESSAGE = 'The AI provider could not complete the request. Check its connection and try again.'
+
+
 class ProviderUnavailable(RuntimeError):
-    def __init__(self):
-        super().__init__('The AI provider could not complete the request. Check its connection and try again.')
+    def __init__(self, message: str = DEFAULT_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
+
+
+def _exception_attr(exc: BaseException, name: str):
+    """The nearest attribute on an exception or its cause chain, keeping wrapper diagnostics."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        value = getattr(current, name, None)
+        if value is not None:
+            return value
+        current = current.__cause__
+    return None
 
 
 def _log_failure(provider: Any, operation: str, exc: Exception) -> None:
@@ -86,17 +102,21 @@ def _log_failure(provider: Any, operation: str, exc: Exception) -> None:
         if operation in {"analyze_photos", "vision_chat"}
         else getattr(provider, "listing_model", "")
     )
-    status = getattr(exc, "status", None)
+    status = _exception_attr(exc, "status")
     if not isinstance(status, int):
-        response = getattr(exc, "response", None)
+        response = _exception_attr(exc, "response")
         status = getattr(response, "status_code", None)
+    reason = _exception_attr(exc, "reason")
+    retry_after = _exception_attr(exc, "retry_after")
     log.warning(
-        "hosted provider %s failed: provider=%s model=%s error=%s status=%s",
+        "hosted provider %s failed: provider=%s model=%s error=%s status=%s reason=%s retry_after=%s",
         operation,
         getattr(provider, "name", "") or "unknown",
         model or "unknown",
         type(exc).__name__,
         status if isinstance(status, int) else "-",
+        reason if isinstance(reason, str) and reason else "-",
+        f"{retry_after:g}" if isinstance(retry_after, int | float) else "-",
     )
 
 
@@ -140,7 +160,7 @@ class HostedProvider:
                         yield item
                 except Exception as exc:
                     _log_failure(self._provider, name, exc)
-                    raise ProviderUnavailable() from None
+                    raise ProviderUnavailable(_exception_attr(exc, "public_message") or DEFAULT_UNAVAILABLE_MESSAGE) from None
             if sig is not None:
                 stream.__signature__ = sig  # type: ignore[attr-defined]
             return stream
@@ -150,7 +170,7 @@ class HostedProvider:
                 return await operation(*args, **kwargs)
             except Exception as exc:
                 _log_failure(self._provider, name, exc)
-                raise ProviderUnavailable() from None
+                raise ProviderUnavailable(_exception_attr(exc, "public_message") or DEFAULT_UNAVAILABLE_MESSAGE) from None
         if sig is not None:
             call.__signature__ = sig  # type: ignore[attr-defined]
         return call

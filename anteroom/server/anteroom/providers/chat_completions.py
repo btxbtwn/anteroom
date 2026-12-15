@@ -14,6 +14,7 @@ from anteroom.services import model_usage
 import asyncio
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 
@@ -38,12 +39,49 @@ from anteroom.version import app_version
 # OpenRouter shows the calling app on the seller's activity page.
 APP_URL = "https://myanteroom.com"
 APP_TITLE = "Anteroom"
+OPENROUTER_IN_FLIGHT_REASON = "in_flight_budget_exhausted"
 
 log = logging.getLogger(__name__)
 _VALUE_FIELDS = ("brand", "size", "color", "material", "style", "graphic", "category", "department")
 _TAG_TEXT_FIELDS = ("brand_label", "size_tag", "care_tag", "rn_number")
 _SLAB_LABEL_FIELDS = ("grader", "grade", "certification_number")
 _PHOTO_EVIDENCE_VALIDATOR = Draft202012Validator(PHOTO_EVIDENCE_SCHEMA)
+
+
+def _response_payload(response: httpx.Response) -> dict | None:
+    try:
+        payload = response.json()
+    except Exception:
+        return None
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        payload = payload[0]  # Gemini wraps errors in a list
+    return payload if isinstance(payload, dict) else None
+
+
+def openrouter_error_reason(response: httpx.Response) -> str | None:
+    """OpenRouter's structured ``error.metadata.reason``, normalized for logs and decisions."""
+    payload = _response_payload(response)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    metadata = error.get("metadata") if isinstance(error, dict) else None
+    reason = metadata.get("reason") if isinstance(metadata, dict) else None
+    if not isinstance(reason, str):
+        return None
+    token = re.sub(r"[^a-z0-9_]+", "_", reason.strip().lower()).strip("_")[:64]
+    return token or None
+
+
+def _retry_after_label(value: float | None) -> str:
+    return "-" if value is None else f"{value:g}"
+
+
+def _retry_failure(message: str, exc: BaseException) -> RuntimeError:
+    """Preserve a provider failure's public message and sanitized diagnostics through fallback wrappers."""
+    error = RuntimeError(message)
+    for attr in ("status", "reason", "retry_after", "public_message"):
+        value = getattr(exc, attr, None)
+        if value is not None:
+            setattr(error, attr, value)
+    return error
 
 
 def _as_text(value):
@@ -206,20 +244,54 @@ class ChatCompletionsProvider:
         return headers
 
     def _http_error(self, resp: httpx.Response) -> http_retry.ProviderHTTPError:
-        try:
-            payload = resp.json()
-        except Exception:
-            payload = None
-        if isinstance(payload, list) and payload and isinstance(payload[0], dict):
-            payload = payload[0]  # Gemini wraps errors in a list
-        error = payload.get("error") if isinstance(payload, dict) else None
-        detail = error.get("message") if isinstance(error, dict) else error
-        if not detail and isinstance(payload, dict):
-            detail = payload.get("message") or payload.get("detail")
-        text = " ".join(str(detail or resp.text or "").split())[:240]
+        payload = _response_payload(resp)
+        reason = openrouter_error_reason(resp) if self.name == "openrouter" and resp.status_code == 402 else None
+        requested = http_retry.retry_after(resp) if self.name == "openrouter" and resp.status_code == 402 else None
+        if requested is not None and not math.isfinite(requested):
+            requested = None
         label = self.spec.label
-        message = f"{label} HTTP {resp.status_code}: {text}" if text else f"{label} HTTP {resp.status_code}"
-        return http_retry.ProviderHTTPError(message, resp.status_code)
+        if reason == OPENROUTER_IN_FLIGHT_REASON:
+            if requested is not None and requested > http_retry.MAX_WAIT_SEC:
+                wait = f" (about {math.ceil(requested)}s)"
+            else:
+                wait = ""
+            message = f"{label}'s in-flight request limit is full; try again later{wait}. The saved draft was not changed."
+            public_message = message
+        else:
+            public_message = None
+            error = payload.get("error") if isinstance(payload, dict) else None
+            detail = error.get("message") if isinstance(error, dict) else error
+            if not detail and isinstance(payload, dict):
+                detail = payload.get("message") or payload.get("detail")
+            text = " ".join(str(detail or resp.text or "").split())[:240]
+            message = f"{label} HTTP {resp.status_code}: {text}" if text else f"{label} HTTP {resp.status_code}"
+        if self.name == "openrouter" and resp.status_code == 402:
+            if reason == OPENROUTER_IN_FLIGHT_REASON:
+                outcome = "no_retry" if requested is None else "retry_later" if requested > http_retry.MAX_WAIT_SEC else "retry_exhausted"
+            else:
+                outcome = "no_retry"
+            log.warning(
+                "provider request failed: provider=%s status=%s reason=%s retry_after=%s outcome=%s",
+                self.name, resp.status_code, reason or "missing", _retry_after_label(requested), outcome,
+            )
+        return http_retry.ProviderHTTPError(
+            message, resp.status_code, reason=reason, retry_after=requested, public_message=public_message,
+        )
+
+    def _retry_402(self, response: httpx.Response) -> float | None:
+        """Wait only for OpenRouter's documented temporary in-flight budget refusal."""
+        if self.name != "openrouter" or response.status_code != 402:
+            return None
+        if openrouter_error_reason(response) != OPENROUTER_IN_FLIGHT_REASON:
+            return None
+        asked = http_retry.retry_after(response)
+        if asked is None or not math.isfinite(asked) or asked > http_retry.MAX_WAIT_SEC:
+            return None
+        log.info(
+            "provider request will retry: provider=%s status=%s reason=%s retry_after=%s outcome=%s",
+            self.name, response.status_code, OPENROUTER_IN_FLIGHT_REASON, _retry_after_label(asked), "retry",
+        )
+        return asked
 
     async def list_model_entries(self) -> list[ModelEntry]:
         async with http_client() as client:
@@ -307,7 +379,7 @@ class ChatCompletionsProvider:
                 yield await self._complete(messages, model)
                 return
             except EmptyCompletionError as exc:
-                raise RuntimeError(f"{first} {exc}") from exc
+                raise _retry_failure(f"{first} {exc}", exc) from exc
         # A reasoning model can spend the whole reply thinking and stop before
         # writing the listing. Ask again with reasoning off so the visible answer
         # gets the entire budget. Models that always reason may reject
@@ -317,7 +389,7 @@ class ChatCompletionsProvider:
             async for chunk in self._stream(messages, model, reasoning=False):
                 yield chunk
         except EmptyCompletionError as exc:
-            raise RuntimeError(f"{first} Retried with reasoning off and {exc}") from exc
+            raise _retry_failure(f"{first} Retried with reasoning off and {exc}", exc) from exc
         except http_retry.ProviderHTTPError as exc:
             if exc.status == 400 and self._can_retry_minimal_reasoning(model):
                 try:
@@ -325,12 +397,12 @@ class ChatCompletionsProvider:
                         yield chunk
                     return
                 except EmptyCompletionError as fallback:
-                    raise RuntimeError(f"{first} Retried with minimal reasoning and {fallback}") from fallback
+                    raise _retry_failure(f"{first} Retried with minimal reasoning and {fallback}", fallback) from fallback
                 except Exception as fallback:
-                    raise RuntimeError(f"{first} Retrying with minimal reasoning failed: {fallback}") from fallback
-            raise RuntimeError(f"{first} Retrying with reasoning off failed: {exc}") from exc
+                    raise _retry_failure(f"{first} Retrying with minimal reasoning failed: {fallback}", fallback) from fallback
+            raise _retry_failure(f"{first} Retrying with reasoning off failed: {exc}", exc) from exc
         except Exception as exc:
-            raise RuntimeError(f"{first} Retrying with reasoning off failed: {exc}") from exc
+            raise _retry_failure(f"{first} Retrying with reasoning off failed: {exc}", exc) from exc
 
     async def structured_chat(self, messages: list[dict], schema: dict):
         payload = await self._post(self._body(messages, self.listing_model,
@@ -377,7 +449,8 @@ class ChatCompletionsProvider:
         with model_usage.observe(self.name, str(body.get("model") or "")) as call:
             async with http_client() as client:
                 resp = await http_retry.send(lambda: client.post(
-                    f"{self.base_url}/{endpoint}", headers=self._headers(), json=body, timeout=timeout))
+                    f"{self.base_url}/{endpoint}", headers=self._headers(), json=body, timeout=timeout),
+                    retry_policy=self._retry_402)
             if resp.status_code >= 400:
                 raise self._http_error(resp)
             payload = resp.json()
@@ -405,18 +478,18 @@ class ChatCompletionsProvider:
                 try:
                     return await self._complete(messages, model, reasoning=False)
                 except EmptyCompletionError as retry:
-                    raise RuntimeError(f"{error} Retried with reasoning off and {retry}") from retry
+                    raise _retry_failure(f"{error} Retried with reasoning off and {retry}", retry) from retry
                 except http_retry.ProviderHTTPError as retry:
                     if retry.status == 400 and not already_minimal:
                         try:
                             return await self._complete(messages, model, reasoning={"effort": "minimal"})
                         except EmptyCompletionError as fallback:
-                            raise RuntimeError(f"{error} Retried with minimal reasoning and {fallback}") from fallback
+                            raise _retry_failure(f"{error} Retried with minimal reasoning and {fallback}", fallback) from fallback
                         except Exception as fallback:
-                            raise RuntimeError(f"{error} Retrying with minimal reasoning failed: {fallback}") from fallback
-                    raise RuntimeError(f"{error} Retrying with reasoning off failed: {retry}") from retry
+                            raise _retry_failure(f"{error} Retrying with minimal reasoning failed: {fallback}", fallback) from fallback
+                    raise _retry_failure(f"{error} Retrying with reasoning off failed: {retry}", retry) from retry
                 except Exception as retry:
-                    raise RuntimeError(f"{error} Retrying with reasoning off failed: {retry}") from retry
+                    raise _retry_failure(f"{error} Retrying with reasoning off failed: {retry}", retry) from retry
             raise error
         return text
 
@@ -427,6 +500,7 @@ class ChatCompletionsProvider:
             async with http_client() as client:
                 async with http_retry.stream(
                     client, "POST", f"{self.base_url}/chat/completions", headers=self._headers(), json=body, timeout=300,
+                    retry_policy=self._retry_402,
                 ) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
