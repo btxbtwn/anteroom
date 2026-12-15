@@ -29,10 +29,10 @@ class BundleComponent(SellerOwned, Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
     bundle_conversation_id: Mapped[str] = mapped_column(
-        String, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False,
+        String, ForeignKey("conversations.id", ondelete="CASCADE", name="fk_bundle_components_bundle"), nullable=False,
     )
     component_conversation_id: Mapped[str] = mapped_column(
-        String, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False,
+        String, ForeignKey("conversations.id", ondelete="CASCADE", name="fk_bundle_components_component"), nullable=False,
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     cost_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -50,7 +50,7 @@ def upgrade() -> None:
     created = TABLE not in set(inspector.get_table_names())
     if created:
         op.create_table(
-            TABLE,
+            "bundle_components",
             sa.Column("id", sa.String(), nullable=False),
             sa.Column("user_id", sa.String(36), nullable=False, server_default=LOCAL_OWNER),
             sa.Column("bundle_conversation_id", sa.String(), nullable=False),
@@ -66,10 +66,14 @@ def upgrade() -> None:
                                     name="fk_bundle_components_bundle"),
             sa.ForeignKeyConstraint(["component_conversation_id"], ["conversations.id"], ondelete="CASCADE",
                                     name="fk_bundle_components_component"),
+            sa.ForeignKeyConstraint(["user_id", "bundle_conversation_id"], ["conversations.user_id", "conversations.id"],
+                                    name="fk_bundle_components_seller_bundle", deferrable=True, initially="DEFERRED"),
+            sa.ForeignKeyConstraint(["user_id", "component_conversation_id"], ["conversations.user_id", "conversations.id"],
+                                    name="fk_bundle_components_seller_component", deferrable=True, initially="DEFERRED"),
         )
-        op.create_index("ix_bundle_components_user_id", TABLE, ["user_id"])
-        op.create_index("ix_bundle_components_bundle", TABLE, ["bundle_conversation_id"])
-        op.create_index("ix_bundle_components_component", TABLE, ["component_conversation_id"])
+        op.create_index("ix_bundle_components_user_id", "bundle_components", ["user_id"])
+        op.create_index("ix_bundle_components_bundle", "bundle_components", ["bundle_conversation_id"])
+        op.create_index("ix_bundle_components_component", "bundle_components", ["component_conversation_id"])
         if bind.dialect.name == "postgresql":
             _enable_rls(bind)
 
