@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1528 — 2026-12-15
+
+- You can now delete unsold drafts that were previously listed and unlisted or failed to publish, from the sidebar, bulk select, or the listing editor's menu. Deletion uses a two-step review and confirmation, warns when a private marketplace draft may still exist, and continues to block sold or live items so sales records and active listings stay protected.
+
 ## 0.1.1527 — 2026-12-15
 
 - Emit `<meta name="business-profile-verification">` for `ANTEROOM_OPENAI_SITE_VERIFICATION` to match ChatGPT Business Hub's HTML verification tag.
