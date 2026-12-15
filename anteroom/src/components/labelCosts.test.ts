@@ -91,4 +91,17 @@ describe("labelCosts helpers", () => {
     expect(resolved.warnings.some((w) => w.includes("Multiple expense-linked labels"))).toBe(true);
     expect(resolved.warnings.some((w) => w.includes("Mixed currencies"))).toBe(true);
   });
+
+  it("matches item labels with repeated spaces to normalized expense pools (#2689)", () => {
+    const pool = makePool({
+      label: "Spaced Label",
+      key: "spaced label",
+      cost_per_unit: 12.34,
+    });
+    expect(resolveItemLabelCost(["Spaced  Label"], "", [pool])).toMatchObject({
+      source: "label",
+      effectiveCost: 12.34,
+      primaryPool: pool,
+    });
+  });
 });

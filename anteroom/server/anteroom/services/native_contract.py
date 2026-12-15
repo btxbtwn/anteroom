@@ -853,6 +853,109 @@ def account_resolved(row: dict) -> bool:
                                                "merchantLocationKey"}
 
 
+def _row_is_empty(row: dict, value: Any) -> bool:
+    if row.get("input_type") == "inventory":
+        return not inventory_has_size(value)
+    return value in (None, "", [], {})
+
+
+def resolve_form_row(
+    listing: dict,
+    market: str,
+    row: dict,
+    rows: dict[str, dict],
+    fields: list[dict],
+) -> dict[str, Any]:
+    """Resolve one form row the same way List and ``gaps()`` do.
+
+    Used by MCP ``get_marketplace_form`` so ``required``, ``missing_required``,
+    and ``filled_by_list`` match what publish validation actually requires.
+    """
+    path = path_of(row)
+    applies = required_for_this_listing(row, listing, path)
+    effective_required = bool(row.get("required")) and applies
+    if row.get("locked") or row.get("input_type") in {"note", "badge", "photos", "variations"} or not applies:
+        return {
+            "required": effective_required,
+            "effective_value": row.get("value"),
+            "filled_by_list": False,
+            "missing_required": False,
+        }
+
+    row_val = row.get("value")
+    row_empty = _row_is_empty(row, row_val)
+    value = get_path(listing, path)
+    if path == "price":
+        value = price_for(listing, market)
+    name = path.rsplit(".", 1)[-1]
+    if value is None and name in {"title", "description", "brand"}:
+        value = _followed_text(listing, market, name)
+    if _row_is_empty(row, value) and not is_locked(listing, path):
+        value = _first_answer(_row_values(listing, market, path, rows))
+    if _row_is_empty(row, value) and not is_locked(listing, path):
+        value = shared_answer(listing, row, market, path)
+    if _row_is_empty(row, value) and not is_locked(listing, path):
+        value = settings_answer(listing, path)
+
+    note_blocking = False
+    mercari_catalog_label_ok = False
+    if _row_is_empty(row, value) and not is_locked(listing, path) and market == "mercari":
+        from anteroom.services import mercari_shipping_label as labels
+
+        if path == labels.PATH and row.get("required") and labels.needs_label(listing) and not row.get("option_values"):
+            # Catalog Mercari form has no live shipping quotes yet; accept a saved
+            # carrier or resolved form label just like direct_preflight does.
+            answer = labels.label_answer(listing)
+            if answer.source != "none":
+                value = answer.value
+                mercari_catalog_label_ok = True
+        else:
+            note, note_blocking, value = _mercari_label(listing, row, path, value)
+            if note and note_blocking:
+                return {
+                    "required": effective_required,
+                    "effective_value": None,
+                    "filled_by_list": False,
+                    "missing_required": effective_required,
+                }
+
+    if account_resolved(row) and _row_is_empty(row, value):
+        return {
+            "required": effective_required,
+            "effective_value": None,
+            "filled_by_list": row_empty,
+            "missing_required": False,
+        }
+    if mercari_catalog_label_ok:
+        return {
+            "required": effective_required,
+            "effective_value": value,
+            "filled_by_list": row_empty,
+            "missing_required": False,
+        }
+    if market == "etsy":
+        canonical = _etsy_canonical_value(path, row, value)
+        if canonical is not None:
+            value = canonical
+    if path == "mercari_specifics.brand":
+        from anteroom.services.mercari_form import resolve_brand
+
+        value = resolve_brand(listing)[0]
+    if _row_is_empty(row, value) and not row_empty:
+        value = row_val
+
+    error = value_error(applicable_row(row, listing, fields), value)
+    blocking = bool(error and not account_resolved(row))
+    filled_by_list = bool(row_empty and not _row_is_empty(row, value) and not blocking)
+    missing_required = bool(effective_required and row_empty and (_row_is_empty(row, value) or blocking))
+    return {
+        "required": effective_required,
+        "effective_value": value if not _row_is_empty(row, value) else None,
+        "filled_by_list": filled_by_list,
+        "missing_required": missing_required,
+    }
+
+
 def required_for_this_listing(row: dict, listing: dict, path: str) -> bool:
     """Whether this row's requirement applies to the listing as it is set up.
 

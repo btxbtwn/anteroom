@@ -38,4 +38,11 @@ describe("removeLabel", () => {
   it("clears the last remaining label", () => {
     expect(removeLabel("vintage", "Vintage")).toBe("");
   });
+
+  it("collapses repeated internal spaces across split, add, and remove (#2689)", () => {
+    expect(splitLabels("Spaced  Label,  Other   Tag ")).toEqual(["Spaced Label", "Other Tag"]);
+    expect(addLabel("Spaced Label", "Spaced  Label")).toBe("Spaced Label");
+    expect(addLabel("", "Spaced  Label")).toBe("Spaced Label");
+    expect(removeLabel("Spaced  Label, NWT", "spaced label")).toBe("NWT");
+  });
 });

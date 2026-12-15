@@ -353,7 +353,7 @@ def compute_label_pools(
 
     for item in item_list:
         matched = sorted(
-            {lbl.strip().casefold() for lbl in item.labels if lbl.strip().casefold() in cents_by_key_currency},
+            {key for lbl in item.labels if (key := " ".join(lbl.split()).casefold()) in cents_by_key_currency},
             key=lambda key: (0 if "USD" in cents_by_key_currency[key] else 1, key),
         )
         if not matched:

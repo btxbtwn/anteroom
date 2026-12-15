@@ -145,3 +145,57 @@ def test_the_depop_form_offers_the_size_it_spells_for_the_category():
                if row["path"] == "depop_specifics.size")
     assert row["value"] == '36"'
     assert row["value"] in row["options"]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("SML", "S"), ("SM", "S"), ("sml", "S"),
+    ("MED", "M"), ("MD", "M"),
+    ("LRG", "L"), ("LG", "L"), ("LGE", "L"),
+    ("XSM", "XS"), ("XSML", "XS"),
+    ("XLG", "XL"), ("XLRG", "XL"), ("XLGE", "XL"),
+    ("XXLG", "XXL"), ("XXLRG", "XXL"),
+    ("2XLRG", "2XL"), ("3XLG", "3XL"),
+])
+def test_tag_size_abbreviations_normalize_to_standard_letters(raw, expected):
+    from anteroom.models.sizes import canonical_size, letter_size, size_key
+
+    assert canonical_size(raw) == expected
+    expected_key = "2XL" if expected == "XXL" else expected
+    assert size_key(raw) == expected_key
+    assert letter_size(raw) == expected_key
+
+
+@pytest.mark.parametrize(("tag", "expected_letter"), [
+    ("SML", "S"), ("MED", "M"), ("LRG", "L"), ("XLG", "XL"),
+])
+def test_tag_size_abbreviations_map_across_all_four_marketplaces(tag, expected_letter):
+    from anteroom.services import depop_form, mercari_form, poshmark_form
+    from anteroom.services.category_fields import save_fields
+    from anteroom.services.native_contract import shared_answer
+
+    save_fields("ebay", "990002", {"Size": FieldSpec("Size", display="Size", selection_only=True,
+                                                     options={s: s for s in ["XS", "S", "M", "L", "XL"]})})
+    listing = {
+        "title": f"High Noon {tag} Western Snap Shirt",
+        "brand": "High Noon",
+        "size": tag,
+        "marketplace_category_ids": {"ebay": "990002"},
+        "ebay_specifics": {"size": tag},
+        "direct_category_ids": {"depop": "menswear_tshirts", "mercari": "275", "poshmark": "Men > Shirts > Tees - Short Sleeve"},
+    }
+    align_size_fields(listing)
+    assert listing["ebay_specifics"]["size"] == expected_letter
+
+    depop_row = next(r for r in depop_form.form(listing)["fields"] if r["path"] == "depop_specifics.size")
+    assert depop_row["value"] == expected_letter
+
+    mercari_row = next(r for r in mercari_form.form(listing)["fields"] if r["path"] == "mercari_specifics.nativeSizeId")
+    assert shared_answer(listing, mercari_row, "mercari", "mercari_specifics.nativeSizeId") is not None
+
+    from anteroom.services.native_category_match import native_rows
+
+    posh_cat = next(str(r["id"]) for r in native_rows()["poshmark"]
+                    if "Tees" in r.get("path", "") or "Shirts" in r.get("path", ""))
+    posh_listing = {**listing, "direct_category_ids": {**listing["direct_category_ids"], "poshmark": posh_cat}}
+    posh_row = next(r for r in poshmark_form.form(posh_listing)["fields"] if r["path"] == "poshmark_specifics.inventoryRows")
+    assert shared_answer(posh_listing, posh_row, "poshmark", "poshmark_specifics.inventoryRows") is not None

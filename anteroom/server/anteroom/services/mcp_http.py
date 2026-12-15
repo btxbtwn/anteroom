@@ -723,28 +723,29 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     offset = _bounded_int(args.get("offset"), default=0, minimum=0, maximum=10000)
 
     conv_query = select(Conversation).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
-    if status_filter:
-        conv_query = conv_query.where(Conversation.status == status_filter)
     if favorites_only:
         conv_query = conv_query.where(Conversation.favorite.is_(True))
     convs = list(db.scalars(conv_query).all())
     if not convs:
         return {"total": 0, "offset": offset, "limit": limit, "items": []}
 
-    has_conv_filter = bool(status_filter or favorites_only)
+    has_conv_filter = bool(favorites_only)
     conv_ids = [c.id for c in convs]
 
     # Read compact stored inventory_fields plus only the two extra keys search_inventory
     # uses (condition and revision-only labels), avoiding ~35 KB full listing_json blobs.
     revisions_by_conv: dict[str, str] = {}
     fields_by_conv: dict[str, dict[str, Any]] = {}
-    schedule_by_conv: dict[str, tuple[str | None, Any]] = {}
+    readiness_by_conv: dict[str, tuple[bool, str | None, Any, str | None, int | None]] = {}
     listing_query = (
         select(
             Listing.conversation_id,
             Listing.current_revision_id,
+            Listing.ready_to_list,
             Listing.scheduled_status,
             Listing.scheduled_publish_at,
+            Listing.validation_status,
+            Listing.validation_errors,
             ListingRevision.inventory_fields,
             json_value(ListingRevision.listing_json, "condition"),
             json_value(ListingRevision.listing_json, "labels"),
@@ -758,10 +759,29 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             listing_rows.extend(db.execute(listing_query.where(Listing.conversation_id.in_(batch))).all())
     else:
         listing_rows = db.execute(listing_query).all()
-    for conv_id, rev_id, sched_status, sched_at, inv_fields, condition, doc_labels in listing_rows:
+    for (
+        conv_id,
+        rev_id,
+        ready_to_list,
+        sched_status,
+        sched_at,
+        val_status,
+        val_errors,
+        inv_fields,
+        condition,
+        doc_labels,
+    ) in listing_rows:
         if rev_id:
             revisions_by_conv[conv_id] = rev_id
-        schedule_by_conv[conv_id] = (sched_status, sched_at)
+        if isinstance(val_errors, list):
+            err_count: int | None = sum(
+                1 for item in val_errors if not isinstance(item, dict) or item.get("severity") != "warning"
+            )
+        elif val_status == "valid":
+            err_count = 0
+        else:
+            err_count = None
+        readiness_by_conv[conv_id] = (bool(ready_to_list), sched_status, sched_at, val_status, err_count)
         if isinstance(inv_fields, dict):
             doc = dict(inv_fields)
             if condition is not None:
@@ -771,7 +791,8 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             fields_by_conv[conv_id] = doc
 
     direct_summaries = MarketplaceListingRepo(db).summaries()
-    ledger_statuses = item_status.sold_units(db, convs)
+    notes_by_conv = {conv.id: parse_notes(conv.notes) for conv in convs}
+    own_statuses = item_status.statuses(db, list(notes_by_conv.items()), whole_shop=not favorites_only)
     unsent_ids = pending_edit_ids(db, convs, revisions_by_conv, commit_backfill=False)
 
     photo_count_query = (
@@ -792,7 +813,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     matched: list[dict[str, Any]] = []
     for conv in convs:
         doc = fields_by_conv.get(conv.id) or {}
-        notes = parse_notes(conv.notes)
+        notes = notes_by_conv[conv.id]
         labels = inventory_labels.item_labels(notes, doc)
         direct = direct_summaries.get(conv.id) or {}
         sold = {m for m, rec in direct.items() if rec.get("state") == "sold"} | {
@@ -800,9 +821,19 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items()
             if when
         }
-        ledger_status = ledger_statuses.get(conv.id)
-        if ledger_status is not None:
-            sold.update(ledger_status.sold_on)
+        own_status = own_statuses.get(conv.id)
+        if own_status is not None:
+            sold.update(own_status.sold_on)
+        if own_status is not None and (
+            own_status.own
+            or notes.get("vendooStatus") in item_status.VENDOO_STATUSES
+            or conv.status not in item_status.VENDOO_STATUSES
+        ):
+            effective_status = own_status.status
+        else:
+            effective_status = conv.status
+        if status_filter and effective_status != status_filter:
+            continue
         # As the web app reads it: the import's marketplaces less the ones Anteroom
         # delisted or the seller marked not listed, plus Anteroom's own live
         # listings, less the marketplaces the item sold on.
@@ -819,9 +850,12 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             continue
         if unsent_only and not has_unsent:
             continue
-        sched_status, sched_at = schedule_by_conv.get(conv.id, (None, None))
-        if unscheduled_only and sched_status == "scheduled":
+        ready_to_list, sched_status, sched_at, val_status, val_error_count = readiness_by_conv.get(
+            conv.id, (False, None, None, None, None)
+        )
+        if unscheduled_only and sched_status in {"scheduled", "publishing"}:
             continue
+        val_valid = True if val_status == "valid" else False if val_status == "error" else None
 
         title = str(doc.get("title") or conv.title or "Untitled")
         sku = str(doc.get("sku") or notes.get("sku") or "")
@@ -835,7 +869,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         matched.append({
             "conversation_id": conv.id,
             "title": title,
-            "status": conv.status,
+            "status": effective_status,
             "price": doc.get("price"),
             "cost": doc.get("cost"),
             "quantity": doc.get("quantity"),
@@ -846,8 +880,12 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             "live_marketplaces": live_markets,
             "sold_marketplaces": sold_markets,
             "unsent_edits": has_unsent,
+            "ready_to_list": ready_to_list,
             "scheduled_status": sched_status,
             "scheduled_publish_at": sched_at.isoformat() if sched_at else None,
+            "validation_status": val_status,
+            "validation_valid": val_valid,
+            "validation_error_count": val_error_count,
             "photo_count": photo_counts.get(conv.id, 0),
             "favorite": bool(conv.favorite),
             "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,

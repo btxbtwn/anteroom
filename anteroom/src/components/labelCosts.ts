@@ -49,12 +49,12 @@ export function resolveItemLabelCost(
 ): ResolvedItemCost {
   const byKey = new Map<string, LabelPoolSummary>();
   for (const pool of pools) {
-    byKey.set(pool.key.toLowerCase(), pool);
+    byKey.set(pool.key.trim().replace(/\s+/g, " ").toLowerCase(), pool);
   }
   const seen = new Set<string>();
   const matchingPools: LabelPoolSummary[] = [];
   for (const label of labels) {
-    const key = label.trim().toLowerCase();
+    const key = label.trim().replace(/\s+/g, " ").toLowerCase();
     if (!key || seen.has(key)) continue;
     const pool = byKey.get(key);
     if (pool) {

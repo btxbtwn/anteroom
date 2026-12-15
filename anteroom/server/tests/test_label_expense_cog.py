@@ -602,3 +602,29 @@ def test_hosted_postgres_rls_isolates_label_expenses_between_sellers(cloud, sign
     bob_pools = client.get(f"{ROOT}/label-costs", headers=bob_headers)
     assert bob_pools.status_code == 200, bob_pools.text
     assert bob_pools.json()["pools"] == []
+
+
+def test_double_spaced_item_label_attaches_to_purchase_expense_and_deduplicates_picker(isolated_app):
+    """#2689: Item labels saved with extra internal spaces match expense pools and show once in picker."""
+    client, engine, _config = isolated_app
+    with Session(engine) as db:
+        _seed_item(db, "spaced-1", "Spaced Label Tee", labels="Spaced  Label", status="draft")
+        db.commit()
+
+    resp = client.post(ROOT, json={
+        "incurred_date": "2026-03-01",
+        "amount_cents": 1234,
+        "category": "inventory_purchases",
+        "label": "Spaced  Label",
+    })
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["label"] == "Spaced Label"
+
+    pools_resp = client.get(f"{ROOT}/label-costs")
+    assert pools_resp.status_code == 200, pools_resp.text
+    body = pools_resp.json()
+    assert len(body["pools"]) == 1
+    assert body["pools"][0]["label"] == "Spaced Label"
+    assert body["pools"][0]["item_count"] == 1
+    assert body["pools"][0]["cost_per_unit"] == 12.34
+    assert body["available_labels"] == ["Spaced Label"]
