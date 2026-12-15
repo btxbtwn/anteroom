@@ -11,9 +11,10 @@ import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, PlusI
 import { OfferAnalytics } from "./OfferAnalytics";
 import { api } from "../api/client";
 import { automationApprovalsQuery, automationGapsQuery, automationsQuery, ebayOffersQuery, promotionAutomationsQuery } from "../api/pageQueries";
-import type { Automation, AutomationApproval, AutomationDraft, AutomationPreview, AutomationRun, RelistGap } from "../api/automations";
+import type { Automation, AutomationApproval, AutomationDraft, AutomationPreview, AutomationRun, BulkApprovalResult, RelistGap } from "../api/automations";
 import type { PromotionAutomation } from "../api/promotions";
 import { confirmDialog } from "../ui/confirmDialog";
+import { BULK_APPROVE_LIMIT, BULK_DISMISS_LIMIT, chunkApprovals } from "./approvalBulk";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
@@ -134,6 +135,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
   const [panelOpen, setPanelOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [selectedApprovals, setSelectedApprovals] = useState<string[]>([]);
 
   const openPanel = (next: PanelContent) => {
     setPanel((current) => ({ ...next, key: (current?.key ?? 0) + 1 }));
@@ -151,6 +153,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
     void queryClient.invalidateQueries({ queryKey: GAP_KEY });
     void queryClient.invalidateQueries({ queryKey: EBAY_KEY });
     void queryClient.invalidateQueries({ queryKey: PROMOTION_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["home"] });
   };
 
   /** Runs one change for one row, keeping the row's switch busy until it lands. */
@@ -227,10 +230,85 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
       setError((err as Error).message);
     } finally {
       refresh();
+      setSelectedApprovals((current) => current.filter((id) => id !== row.id));
+    }
+  };
+  const dismiss = async (row: AutomationApproval) => {
+    const ok = await confirmDialog(
+      `Dismiss this proposal for “${row.title || row.conversation_id}”? Nothing changes on any marketplace.`,
+      { confirmLabel: "Dismiss" },
+    );
+    if (!ok) return;
+    setError("");
+    setBusy(`approval:${row.id}`);
+    try {
+      await api.automations.dismiss(row);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+      refresh();
+      setSelectedApprovals((current) => current.filter((id) => id !== row.id));
     }
   };
 
   const waiting = approvals.data ?? [];
+  const selectedRows = waiting.filter((row) => selectedApprovals.includes(row.id));
+  const toggleSelected = (row: AutomationApproval, on: boolean) => {
+    setSelectedApprovals((current) => on
+      ? [...new Set([...current, row.id])]
+      : current.filter((id) => id !== row.id));
+  };
+  const toggleAll = (on: boolean) => {
+    setSelectedApprovals(on ? waiting.map((row) => row.id) : []);
+  };
+  const bulkDismiss = async () => {
+    if (!selectedRows.length) return;
+    const list = selectedRows.map((row) => `“${row.title || row.conversation_id}” (${row.marketplaces.map(marketplaceName).join(", ")})`).join(", ");
+    const ok = await confirmDialog(
+      `Dismiss ${selectedRows.length} ${selectedRows.length === 1 ? "proposal" : "proposals"} for ${list}? Nothing changes on any marketplace.`,
+      { confirmLabel: `Dismiss ${selectedRows.length}` },
+    );
+    if (!ok) return;
+    setError("");
+    try {
+      for (const chunk of chunkApprovals(selectedRows, BULK_DISMISS_LIMIT)) {
+        await api.automations.bulkDismiss(chunk);
+      }
+      setSelectedApprovals([]);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      refresh();
+    }
+  };
+  const bulkApprove = async () => {
+    if (!selectedRows.length) return;
+    const list = selectedRows.map((row) => `${approvalActionLabel(row.action)} “${row.title || row.conversation_id}” on ${row.marketplaces.map(marketplaceName).join(", ")}`).join("; ");
+    const ok = await confirmDialog(
+      `Approve ${selectedRows.length} reviewed ${selectedRows.length === 1 ? "action" : "actions"}? ${list}. Each makes one attempt per marketplace.`,
+      { confirmLabel: `Approve ${selectedRows.length}` },
+    );
+    if (!ok) return;
+    setError("");
+    try {
+      const results: BulkApprovalResult[] = [];
+      for (const chunk of chunkApprovals(selectedRows, BULK_APPROVE_LIMIT)) {
+        const { results: chunkResults } = await api.automations.bulkApprove(chunk);
+        results.push(...chunkResults);
+      }
+      const failed = results.filter((entry) => !entry.ok);
+      if (failed.length) {
+        const row = selectedRows.find((item) => item.id === failed[0].approval_id);
+        setError(`${failed.length} ${failed.length === 1 ? "approval" : "approvals"} could not run${row ? ` (${row.title || row.conversation_id})` : ""}: ${failed[0].error || "Review a new proposal."}`);
+      }
+      setSelectedApprovals([]);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      refresh();
+    }
+  };
   const down = gaps.data ?? [];
   const tasks = list.data ?? [];
   const sharing = hasPromotions ? promotions.data?.automations ?? [] : [];
@@ -262,10 +340,28 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
         <PageSection
           title="Waiting for approval"
           description="Review each item, action and marketplace before approving one attempt."
+          actions={waiting.length ? <>
+            <label className="inline-flex min-h-7 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox aria-label="Select all awaiting approvals" checked={waiting.every((row) => selectedApprovals.includes(row.id))}
+                onCheckedChange={(next) => toggleAll(next === true)} />
+              Select all
+            </label>
+            {selectedRows.length ? <>
+              <Button size="sm" variant="outline" disabled={!canApprove} aria-describedby={canApprove ? undefined : "bulk-approve-reason"} onClick={() => void bulkApprove()}>
+                Approve selected ({selectedRows.length})
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => void bulkDismiss()}>
+                Dismiss selected ({selectedRows.length})
+              </Button>
+              {!canApprove ? <span id="bulk-approve-reason" className="basis-full text-xs text-muted-foreground">Approving marketplace actions isn't available in your account yet. Selected items can still be dismissed.</span> : null}
+            </> : null}
+          </> : undefined}
         >
           <RowList>
             {waiting.map((row) => (
               <li key={row.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
+                <Checkbox aria-label={`Select ${row.title || row.conversation_id}`} checked={selectedApprovals.includes(row.id)}
+                  onCheckedChange={(next) => toggleSelected(row, next === true)} />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate text-foreground">{row.title || row.conversation_id}</span>
                   <span className="truncate text-xs text-muted-foreground">
@@ -290,6 +386,14 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
                   onClick={() => void approve(row)}
                 >
                   Review and approve
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy === `approval:${row.id}`}
+                  onClick={() => void dismiss(row)}
+                >
+                  {busy === `approval:${row.id}` ? "Dismissing…" : "Dismiss"}
                 </Button>
                 {!canApprove ? (
                   <p id={`approval-reason-${row.id}`} className="basis-full text-xs text-muted-foreground">Approving marketplace actions isn't available in your account yet. This item stays waiting.</p>

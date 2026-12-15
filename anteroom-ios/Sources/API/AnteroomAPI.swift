@@ -630,6 +630,10 @@ final class AnteroomAPI: Sendable {
         try await decode(request("GET", "api/automations/approvals"))
     }
 
+    func dismissAutomationApproval(_ id: String) async throws -> AutomationApproval {
+        try await decode(request("POST", "api/automations/approvals/\(id)/dismiss"))
+    }
+
     // MARK: eBay offers (no listing or delisting; sending and automation carry `confirm`)
 
     func ebayOffers() async throws -> EbayOffersStatus {

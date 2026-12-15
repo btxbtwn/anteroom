@@ -16,6 +16,8 @@ for path, handler, methods in (
     ('/draft', automations.draft_automation, ['POST']),
     ('/preview', automations.preview_automation, ['POST']),
     ('/approvals', automations.list_approvals, ['GET']),
+    ('/approvals/{approval_id}/dismiss', automations.dismiss_approval, ['POST']),
+    ('/approvals/bulk-dismiss', automations.bulk_dismiss, ['POST']),
     ('/scheduled-drafts', automations.list_scheduled_drafts, ['GET']),
     ('/scheduled-drafts/logs', automations.list_scheduled_draft_logs, ['GET']),
     ('/scheduled-drafts/cadence', automations.get_scheduled_draft_cadence, ['GET']),
@@ -45,6 +47,11 @@ for path, handler, methods in (
 @router.post('/approvals/{approval_id}/approve')
 def approve_listing(approval_id: str):
     raise HTTPException(409, 'Marketplace actions are not available on the web yet. This approval stays waiting.')
+
+
+@router.post('/approvals/bulk-approve')
+def bulk_approve():
+    raise HTTPException(409, 'Marketplace actions are not available on the web yet. These approvals stay waiting.')
 
 
 errors_router = errors.router

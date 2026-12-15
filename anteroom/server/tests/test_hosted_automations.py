@@ -73,6 +73,12 @@ def test_web_automations_run_per_seller_and_only_propose_marketplace_writes(clou
         'confirm': True, 'action': row['action'], 'marketplaces': row['marketplaces'],
         'revision_id': row['revision_id'], 'review_token': row['review_token']})
     assert refused.status_code == 409
+    assert client.post('/api/automations/approvals/bulk-approve', headers=alice, json={}).status_code == 409
+    dismissed = client.post('/api/automations/approvals/' + row['id'] + '/dismiss', headers=alice)
+    assert dismissed.status_code == 200, dismissed.text
+    assert dismissed.json()['state'] == 'dismissed'
+    assert client.get('/api/automations/approvals', headers=alice).json() == []
+    assert client.post('/api/automations/approvals/' + row['id'] + '/dismiss', headers=bob).status_code == 404
     with Session(engine) as db:
         # Only the run's own job-log record, as on the Mac. No marketplace job was started.
         assert [(job.status, job.current_step) for job in db.query(Job)] == [('completed', 'automation')]

@@ -82,6 +82,27 @@ class ConfirmBody(BaseModel):
     review_token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class BulkApproveItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    approval_id: str = Field(min_length=1, max_length=200)
+    action: Literal["publish", "delist", "relist", "update"]
+    marketplaces: list[str] = Field(min_length=1, max_length=7)
+    revision_id: str | None
+    review_token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class BulkApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    items: list[BulkApproveItem] = Field(min_length=1, max_length=50)
+    confirm: StrictBool = False
+
+
+class BulkDismissBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    approval_ids: list[str] = Field(min_length=1, max_length=100)
+    confirm: StrictBool = False
+
+
 def _fail(exc: AutomationError) -> HTTPException:
     return HTTPException(exc.status_code, exc.detail)
 
@@ -190,6 +211,57 @@ async def approve_listing(approval_id: str, body: ConfirmBody):
             await asyncio.shield(in_worker_session(_fail_executing, approval_id))
             raise
     return await asyncio.shield(in_worker_session(_settle_approval, approval_id, claimed, item, result))
+
+
+@router.post("/approvals/bulk-approve")
+async def bulk_approve(body: BulkApproveBody):
+    """Run each reviewed item/action/marketplace set once; no retries or duplicate sends."""
+    from anteroom import sandbox
+
+    if body.confirm is not True:
+        raise HTTPException(400, "Confirm each reviewed item and marketplace action.")
+    if sandbox.enabled():
+        raise HTTPException(403, sandbox.LISTING_DETAIL)
+    ids = [item.approval_id for item in body.items]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(400, "Review each approval once.")
+    results = []
+    for item in body.items:
+        try:
+            result = await approve_listing(item.approval_id, ConfirmBody(
+                confirm=True, action=item.action, marketplaces=item.marketplaces,
+                revision_id=item.revision_id, review_token=item.review_token,
+            ))
+            outcome = result.get("result") if isinstance(result.get("result"), dict) else {}
+            ok = bool(outcome.get("ok"))
+            entry = {"approval_id": item.approval_id, "ok": ok, "approval": result}
+            if not ok:
+                entry["error"] = outcome.get("error") or "The marketplace action did not succeed."
+            results.append(entry)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            results.append({"approval_id": item.approval_id, "ok": False, "error": detail})
+    return {"results": results}
+
+
+@router.post("/approvals/{approval_id}/dismiss")
+def dismiss_approval(approval_id: str, db: Session = Depends(get_db, scope="function")):
+    """Dismiss one pending proposal locally; never touches a marketplace."""
+    try:
+        return automations.dismiss_approval(db, approval_id)
+    except AutomationError as exc:
+        raise _fail(exc) from exc
+
+
+@router.post("/approvals/bulk-dismiss")
+def bulk_dismiss(body: BulkDismissBody, db: Session = Depends(get_db, scope="function")):
+    """Dismiss a reviewed set of pending proposals locally; never touches a marketplace."""
+    if body.confirm is not True:
+        raise HTTPException(400, "Confirm dismissing these reviewed approvals.")
+    try:
+        return {"results": automations.bulk_dismiss_approvals(db, body.approval_ids)}
+    except AutomationError as exc:
+        raise _fail(exc) from exc
 
 
 class BulkScheduleBody(BaseModel):

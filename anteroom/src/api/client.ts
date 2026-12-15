@@ -90,6 +90,7 @@ import { readSse } from "./sse";
 import { AssistantRefused, type AssistantMemory, type AssistantMessage, type AssistantStreamHandlers, type AssistantThread } from "./assistant";
 import type {
   Automation, AutomationApproval, AutomationBody, AutomationDraft, AutomationHistory, AutomationPreview, AutomationRun,
+  BulkApprovalResult,
   AutoRelistLog, AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody, BulkScheduleResult,
   DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleState,
   RelistGap, RelistScheduleCadence, RelistScheduleCadenceBody, ScheduledPublishLog, ScheduledRelistItem,
@@ -772,6 +773,21 @@ export const api = {
     approvals: () => request<AutomationApproval[]>("/automations/approvals"),
     approve: (row: AutomationApproval) =>
       postJson<AutomationApproval>(`/automations/approvals/${seg(row.id)}/approve`, { confirm: true, action: row.action, marketplaces: row.marketplaces, revision_id: row.revision_id, review_token: row.review_token }),
+    dismiss: (row: AutomationApproval) =>
+      postJson<AutomationApproval>(`/automations/approvals/${seg(row.id)}/dismiss`),
+    bulkDismiss: (rows: AutomationApproval[]) =>
+      postJson<{ results: AutomationApproval[] }>("/automations/approvals/bulk-dismiss", { approval_ids: rows.map((row) => row.id), confirm: true }),
+    bulkApprove: (rows: AutomationApproval[]) =>
+      postJson<{ results: BulkApprovalResult[] }>("/automations/approvals/bulk-approve", {
+        confirm: true,
+        items: rows.map((row) => ({
+          approval_id: row.id,
+          action: row.action,
+          marketplaces: row.marketplaces,
+          revision_id: row.revision_id,
+          review_token: row.review_token,
+        })),
+      }),
     scheduledDrafts: (options?: ReadOptions) => read<{ drafts: DraftScheduleState[] }>("/automations/scheduled-drafts", options).then((r) => r.drafts),
     scheduledDraftLogs: (limit = 50) =>
       request<{ logs: ScheduledPublishLog[] }>(`/automations/scheduled-drafts/logs?limit=${limit}`).then((r) => r.logs),
