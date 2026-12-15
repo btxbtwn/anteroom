@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1521 — 2026-12-15
+
+- Render the desktop **List everywhere…** toolbar button with Liquid Glass styling to match the other primary Liquid Glass buttons.
+
 ## 0.1.1520 — 2026-12-15
 
 - Consolidated overlapping MCP write tools (`manage_expense`, `manage_attention_items`, `manage_label`, `review_import_match`, and `read_listing_details`) so full-access MCP connections stay under clients' 64-tool limit without losing any functionality.
