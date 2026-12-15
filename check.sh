@@ -286,6 +286,13 @@ if component relay; then
   "
 fi
 
+if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
+  run "Repo script tests" bash -c "
+    python3 .github/scripts/test_outcome_tracker.py
+    python3 scripts/test_review_eval.py
+  "
+fi
+
 if changed '^skills/'; then
   run "Skills" bash -c "
     test -f skills/list-this/SKILL.md
