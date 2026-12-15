@@ -1,0 +1,1 @@
+- Updated frontend build dependencies to Vite 8.4.3 and patched the `ws` security advisory (`GHSA-37g9-w4hg-h9qr`).
