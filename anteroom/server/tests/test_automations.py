@@ -1260,6 +1260,38 @@ def test_update_approval_collects_common_fields_from_every_marketplace_baseline(
     }
 
 
+def test_update_approval_handles_list_valued_changes(db, client):
+    conv = _item(db, title="Tagged tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    current = ListingRepo(db).get_current(conv.id)
+    live = db.query(MarketplaceListing).filter_by(conversation_id=conv.id, marketplace="ebay").one()
+    live.revision_id = current.current_revision_id
+    base = {
+        "title": "Tagged tee", "price": 100, "department": "Men", "category_path": "T-Shirts",
+        "brand": "Nike", "tags": ["old"],
+    }
+    listing_persistence.save_revision(db, conv.id, base, "user_form")
+    live.revision_id = ListingRepo(db).get_current(conv.id).current_revision_id
+    listing_persistence.save_revision(db, conv.id, {**base, "tags": ["new"]}, "user_form")
+    db.commit()
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    assert client.post(f"/api/automations/{task.json()['id']}/run", json={}).status_code == 200
+    response = client.get("/api/automations/approvals")
+    assert response.status_code == 200, response.text
+    changes = response.json()[0]["changes"]
+    assert any(
+        "old" in str(item["before"]) and "new" in str(item["after"])
+        for item in changes["fields"]
+    )
+
+
 def test_shared_proposal_updates_every_run_history_once_and_is_not_replayed(db, client, monkeypatch):
     calls = []
     async def remove(_conv_id, marketplaces, _confirm):

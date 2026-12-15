@@ -908,8 +908,9 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     market_labels = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
     def before_summary(entries: list[tuple[str, Any]]) -> str | None:
-        if len({value for _name, value in entries}) <= 1:
-            return _brief_field(entries[0][1])
+        first = entries[0][1]
+        if all(value == first for _name, value in entries):
+            return _brief_field(first)
         return "; ".join(
             f"{market_labels.get(name, name)}: {_brief_field(value) if _brief_field(value) is not None else 'blank'}"
             for name, value in entries
