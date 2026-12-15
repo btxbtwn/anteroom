@@ -111,15 +111,16 @@ class CaseScore:
     pr_number: int | None
     subject: str
     finding_count: int
-    caught: bool | None  # True/False for bug cases; None for clean cases
+    caught: bool | None  # True/False for bug cases; None for clean or missing cases
     false_positive: bool  # True if clean case has Critical/Major findings
-    grading_mode: str  # "explicit" | "heuristic" | "clean_rule"
+    grading_mode: str  # "explicit" | "heuristic" | "clean_rule" | "missing"
     note: str = ""
 
 
 @dataclass(frozen=True)
 class EvalSummary:
     total_cases: int
+    missing_cases: int
     bug_cases: int
     bugs_caught: int
     bug_recall: float
@@ -624,6 +625,8 @@ def _normalize_results(raw: Any) -> dict[str, dict[str, Any]]:
             return {str(item["case_id"]): item for item in raw["results"] if "case_id" in item}
         if "cases" in raw and isinstance(raw["cases"], list):
             return {str(item["case_id"]): item for item in raw["cases"] if "case_id" in item}
+        if "case_id" in raw and not isinstance(raw["case_id"], dict):
+            return {str(raw["case_id"]): raw}
         return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
     if isinstance(raw, list):
         return {str(item["case_id"]): item for item in raw if isinstance(item, dict) and "case_id" in item}
@@ -647,6 +650,7 @@ def score_results(dataset: dict[str, Any], raw_results: Any) -> EvalSummary:
     results_by_id = _normalize_results(raw_results)
     case_scores: list[CaseScore] = []
 
+    missing_cases = 0
     bug_cases = 0
     bugs_caught = 0
     clean_cases = 0
@@ -657,7 +661,24 @@ def score_results(dataset: dict[str, Any], raw_results: Any) -> EvalSummary:
     for case in dataset.get("cases", ()):
         cid = str(case["id"])
         kind = str(case["kind"])
-        result = results_by_id.get(cid, {})
+        if cid not in results_by_id:
+            missing_cases += 1
+            case_scores.append(
+                CaseScore(
+                    case_id=cid,
+                    kind=kind,
+                    pr_number=case.get("pr_number"),
+                    subject=str(case.get("subject", "")),
+                    finding_count=0,
+                    caught=None,
+                    false_positive=False,
+                    grading_mode="missing",
+                    note="missing from results",
+                )
+            )
+            continue
+
+        result = results_by_id[cid]
         findings = _high_severity_findings(list(result.get("findings") or ()))
 
         if kind == "bug":
@@ -712,6 +733,7 @@ def score_results(dataset: dict[str, Any], raw_results: Any) -> EvalSummary:
     noise = (clean_fps / clean_cases) if clean_cases else 0.0
     return EvalSummary(
         total_cases=len(case_scores),
+        missing_cases=missing_cases,
         bug_cases=bug_cases,
         bugs_caught=bugs_caught,
         bug_recall=recall,
@@ -732,6 +754,7 @@ def format_scorecard_markdown(summary: EvalSummary) -> str:
         "| --- | --- |",
         f"| Bug recall | **{summary.bugs_caught} / {summary.bug_cases}** ({summary.bug_recall:.1%}) |",
         f"| Clean false-positive rate (noise) | **{summary.clean_false_positives} / {summary.clean_cases}** ({summary.noise_rate:.1%}) |",
+        f"| Unreviewed / missing cases | {summary.missing_cases} / {summary.total_cases} |",
         f"| Critical/Major findings on bug PRs | {summary.total_bug_findings} |",
         f"| Critical/Major findings on clean PRs | {summary.total_clean_findings} |",
         "",
@@ -741,7 +764,9 @@ def format_scorecard_markdown(summary: EvalSummary) -> str:
         "| --- | --- | --- | ---: | --- | --- |",
     ]
     for c in summary.cases:
-        if c.kind == "bug":
+        if c.grading_mode == "missing":
+            outcome = "MISSING"
+        elif c.kind == "bug":
             outcome = "CAUGHT" if c.caught else "MISSED"
         else:
             outcome = "FALSE_POSITIVE" if c.false_positive else "CLEAN"

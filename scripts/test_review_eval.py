@@ -316,6 +316,39 @@ class ReviewEvalUnitTests(unittest.TestCase):
             self.assertIn(201, clean_prs)
             self.assertNotIn(202, clean_prs)
 
+    def test_score_accepts_single_case_prompt_json_and_tracks_missing(self) -> None:
+        dataset = {
+            "cases": [
+                {
+                    "id": "pr-1",
+                    "kind": "bug",
+                    "pr_number": 1,
+                    "subject": "Buggy PR (#1)",
+                    "ground_truth": {"fix_files": ["app/foo.py"]},
+                },
+                {
+                    "id": "pr-2",
+                    "kind": "clean",
+                    "pr_number": 2,
+                    "subject": "Clean PR (#2)",
+                    "ground_truth": None,
+                },
+            ]
+        }
+        single_case_output = {
+            "case_id": "pr-1",
+            "findings": [{"severity": "Major", "file": "app/foo.py", "summary": "Bug"}],
+        }
+        summary = review_eval.score_results(dataset, single_case_output)
+        self.assertEqual(summary.bug_cases, 1)
+        self.assertEqual(summary.bugs_caught, 1)
+        self.assertAlmostEqual(summary.bug_recall, 1.0)
+        self.assertEqual(summary.clean_cases, 0)
+        self.assertEqual(summary.missing_cases, 1)
+        md = review_eval.format_scorecard_markdown(summary)
+        self.assertIn("MISSING", md)
+        self.assertIn("Unreviewed / missing cases | 1 / 2", md)
+
 
 if __name__ == "__main__":
     unittest.main()
