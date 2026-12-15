@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import math
 import random
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -36,9 +37,20 @@ RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolEr
 class ProviderHTTPError(RuntimeError):
     """A model API answered with an error status."""
 
-    def __init__(self, message: str, status: int):
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        *,
+        reason: str | None = None,
+        retry_after: float | None = None,
+        public_message: str | None = None,
+    ):
         super().__init__(message)
         self.status = status
+        self.reason = reason
+        self.retry_after = retry_after
+        self.public_message = public_message
 
 
 def retry_after(response: httpx.Response) -> float | None:
@@ -46,21 +58,26 @@ def retry_after(response: httpx.Response) -> float | None:
     value = (response.headers.get("retry-after-ms") or "").strip()
     if value:
         try:
-            return max(0.0, float(value) / 1000)
+            seconds = float(value) / 1000
         except ValueError:
             pass
+        else:
+            return seconds if math.isfinite(seconds) and seconds >= 0 else None
     value = (response.headers.get("retry-after") or "").strip()
     if not value:
         return None
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
     except ValueError:
         pass
+    else:
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
     try:
         when = email.utils.parsedate_to_datetime(value)
     except (TypeError, ValueError):
         return None
-    return max(0.0, when.timestamp() - time.time())
+    seconds = when.timestamp() - time.time()
+    return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def backoff(attempt: int) -> float:
@@ -68,8 +85,17 @@ def backoff(attempt: int) -> float:
     return random.uniform(0, min(MAX_DELAY_SEC, BASE_DELAY_SEC * 2 ** attempt))
 
 
-async def send(request: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
-    """``request()``, sent again up to ``MAX_RETRIES`` times while it fails retryably."""
+async def send(
+    request: Callable[[], Awaitable[httpx.Response]],
+    *,
+    retry_policy: Callable[[httpx.Response], float | None] | None = None,
+) -> httpx.Response:
+    """``request()``, sent again up to ``MAX_RETRIES`` times while it fails retryably.
+
+    ``retry_policy`` may name a wait in seconds for an error status outside
+    ``RETRY_STATUSES`` (such as OpenRouter's temporary in-flight budget 402).
+    It is only called after the error body is read, and only with a bounded wait.
+    """
     for attempt in range(MAX_RETRIES + 1):
         last = attempt == MAX_RETRIES
         try:
@@ -79,20 +105,42 @@ async def send(request: Callable[[], Awaitable[httpx.Response]]) -> httpx.Respon
                 raise
             await asyncio.sleep(backoff(attempt))
             continue
-        if last or response.status_code not in RETRY_STATUSES:
-            return response
-        asked = retry_after(response)
-        if asked is not None and asked > MAX_WAIT_SEC:
+        if response.status_code in RETRY_STATUSES:
+            if last:
+                return response
+            asked = retry_after(response)
+            if asked is not None and asked > MAX_WAIT_SEC:
+                return response
+            wait = asked if asked is not None else backoff(attempt)
+        elif retry_policy is not None and response.status_code >= 400:
+            if last:
+                return response
+            await response.aread()
+            asked = retry_policy(response)
+            if asked is None or not math.isfinite(asked) or not 0 <= asked <= MAX_WAIT_SEC:
+                return response
+            wait = asked
+        else:
             return response
         await response.aclose()
-        await asyncio.sleep(asked if asked is not None else backoff(attempt))
+        await asyncio.sleep(wait)
     raise AssertionError("unreachable")
 
 
 @asynccontextmanager
-async def stream(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> AsyncIterator[httpx.Response]:
+async def stream(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    retry_policy: Callable[[httpx.Response], float | None] | None = None,
+    **kwargs,
+) -> AsyncIterator[httpx.Response]:
     """``client.stream(...)``, with its opening retried like ``send``."""
-    response = await send(lambda: client.send(client.build_request(method, url, **kwargs), stream=True))
+    response = await send(
+        lambda: client.send(client.build_request(method, url, **kwargs), stream=True),
+        retry_policy=retry_policy,
+    )
     try:
         yield response
     finally:

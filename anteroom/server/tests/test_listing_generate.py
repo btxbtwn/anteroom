@@ -2099,6 +2099,38 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ListingRepo(db).get_revisions(self.conv_id), [])
         db.close()
 
+    async def test_generate_in_flight_budget_failure_keeps_saved_draft_unchanged(self):
+        from anteroom.providers.http_retry import ProviderHTTPError
+
+        message = "OpenRouter's in-flight request limit is full; try again later. The saved draft was not changed."
+        db = self.Session()
+        listing_persistence.save_revision(
+            db, self.conv_id, {"title": "Seller draft", "description": "Warm.", "price": 30}, source="user_form",
+        )
+        db.close()
+
+        async def fail(*args, **kwargs):
+            raise ProviderHTTPError(
+                message, 402, reason="in_flight_budget_exhausted", retry_after=1.0, public_message=message,
+            )
+            yield
+
+        self.provider.chat = fail
+        transport = ASGITransport(app=app)
+        body = ""
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
+            async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
+                body = "".join([chunk async for chunk in resp.aiter_text()])
+        self.assertIn(message, body)
+        db = self.Session()
+        conv = ConversationRepo(db).get(self.conv_id)
+        self.assertEqual(conv.status, "draft")
+        revisions = ListingRepo(db).get_revisions(self.conv_id)
+        self.assertTrue(revisions)
+        self.assertEqual({revision.listing_json["title"] for revision in revisions}, {"Seller draft"})
+        self.assertTrue(all(revision.listing_json["price"] == 30 for revision in revisions))
+        db.close()
+
     async def test_generate_stops_and_offers_retry_when_photo_analysis_fails(self):
         self.provider.analysis = {"error": "TLS connection failed", "evidence": {}}
         transport = ASGITransport(app=app)

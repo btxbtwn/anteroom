@@ -830,3 +830,146 @@ def test_mimo_analyze_photos_uses_8192_max_tokens(fake_http, tmp_path):
     result = run(MiMoProvider(api_key="mimo-key").analyze_photos([str(photo)]))
     assert result["evidence"]["brand"]["value"] == "Nike"
     assert json.loads(calls[0].content)["max_tokens"] == 8192
+
+
+def _openrouter() -> OpenRouterProvider:
+    return OpenRouterProvider(KEY_PROVIDERS["openrouter"], "sk-or", "vision-m", "listing-m")
+
+
+IN_FLIGHT_402 = {
+    "error": {
+        "message": "Too many requests with this API key in flight",
+        "code": 402,
+        "metadata": {"reason": "in_flight_budget_exhausted"},
+    },
+}
+
+
+def test_openrouter_waits_and_retries_a_temporary_in_flight_budget_402(fake_http, no_wait, caplog):
+    replies = iter([
+        httpx.Response(402, json=IN_FLIGHT_402, headers={"retry-after": "2"}),
+        httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}),
+    ])
+    calls = fake_http(lambda request: next(replies))
+    with caplog.at_level("INFO", logger="anteroom.providers.chat_completions"):
+        assert run(collect(_openrouter().chat([{"role": "user", "content": "Fill"}], stream=False))) == ["ok"]
+    assert len(calls) == 2
+    assert no_wait == [2.0]
+    bodies = [json.loads(call.content) for call in calls]
+    assert bodies[0]["model"] == bodies[1]["model"] == "listing-m"
+    logs = [record.getMessage() for record in caplog.records]
+    assert any(
+        "provider=openrouter status=402 reason=in_flight_budget_exhausted retry_after=2 outcome=retry" in line
+        for line in logs
+    )
+    assert all("Too many requests with this API key" not in line for line in logs)
+
+
+def test_openrouter_stream_waits_and_retries_in_flight_budget_before_output(fake_http, no_wait):
+    replies = iter([
+        httpx.Response(402, json=IN_FLIGHT_402, headers={"retry-after": "1"}),
+        httpx.Response(200, content=sse({"choices": [{"delta": {"content": "Hi"}}]})),
+    ])
+    calls = fake_http(lambda request: next(replies))
+    chunks = run(collect(_openrouter().chat([{"role": "user", "content": "Hi"}])))
+    assert chunks == [StreamChunk("Hi", "content")]
+    assert len(calls) == 2
+    assert no_wait == [1.0]
+
+
+def test_openrouter_exhausting_in_flight_retries_gives_a_clear_retry_later_result(fake_http, no_wait, caplog):
+    calls = fake_http(lambda request: httpx.Response(402, json=IN_FLIGHT_402, headers={"retry-after": "1"}))
+    with caplog.at_level("WARNING", logger="anteroom.providers.chat_completions"):
+        with pytest.raises(RuntimeError, match="in-flight request limit is full; try again later.*saved draft was not changed"):
+            run(collect(_openrouter().chat([{"role": "user", "content": "Fill"}], stream=False)))
+    assert len(calls) == 3
+    assert no_wait == [1.0, 1.0]
+    assert [json.loads(call.content)["model"] for call in calls] == ["listing-m"] * 3
+    logs = [record.getMessage() for record in caplog.records]
+    assert any(
+        "provider=openrouter status=402 reason=in_flight_budget_exhausted retry_after=1 outcome=retry_exhausted" in line
+        for line in logs
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "outcome"),
+    [
+        ({}, "no_retry"),
+        ({"retry-after": "not-a-number"}, "no_retry"),
+        ({"retry-after": "-5"}, "no_retry"),
+        ({"retry-after": "1e999"}, "no_retry"),
+        ({"retry-after": "Infinity"}, "no_retry"),
+        ({"retry-after": "600"}, "retry_later"),
+    ],
+)
+def test_openrouter_does_not_retry_without_valid_bounded_retry_timing(fake_http, no_wait, caplog, headers, outcome):
+    calls = fake_http(lambda request: httpx.Response(402, json=IN_FLIGHT_402, headers=headers))
+    with caplog.at_level("WARNING", logger="anteroom.providers.chat_completions"):
+        with pytest.raises(RuntimeError, match="in-flight request limit is full; try again later"):
+            run(collect(_openrouter().chat([{"role": "user", "content": "Fill"}], stream=False)))
+    assert len(calls) == 1
+    assert no_wait == []
+    logs = [record.getMessage() for record in caplog.records]
+    assert any(
+        "provider=openrouter status=402 reason=in_flight_budget_exhausted" in line and f"outcome={outcome}" in line
+        for line in logs
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"error": {"message": "Insufficient credits"}}, "missing"),
+        ({"error": {"message": "Rejected", "metadata": {"reason": "insufficient_credits"}}}, "insufficient_credits"),
+        ({"error": {"message": "Rejected", "metadata": {"reason": "some new cap"}}}, "some_new_cap"),
+        # Message wording alone is never enough to retry.
+        ({"error": {"message": "in_flight_budget_exhausted"}}, "missing"),
+    ],
+)
+def test_hard_or_unknown_402_does_not_retry(fake_http, no_wait, caplog, payload, reason):
+    calls = fake_http(lambda request: httpx.Response(402, json=payload, headers={"retry-after": "1"}))
+    with caplog.at_level("WARNING", logger="anteroom.providers.chat_completions"):
+        with pytest.raises(RuntimeError, match="HTTP 402"):
+            run(collect(_openrouter().chat([{"role": "user", "content": "Fill"}], stream=False)))
+    assert len(calls) == 1
+    assert no_wait == []
+    logs = [record.getMessage() for record in caplog.records]
+    assert any(
+        f"provider=openrouter status=402 reason={reason} retry_after=1 outcome=no_retry" in line
+        for line in logs
+    )
+
+
+def test_hosted_provider_exposes_clear_retry_later_for_in_flight_budget(fake_http, no_wait):
+    from anteroom.services.hosted_provider import HostedProvider, ProviderUnavailable
+
+    fake_http(lambda request: httpx.Response(402, json=IN_FLIGHT_402, headers={"retry-after": "600"}))
+    hosted = HostedProvider(_openrouter())
+    with pytest.raises(ProviderUnavailable, match="in-flight request limit is full; try again later"):
+        run(collect(hosted.chat([{"role": "user", "content": "Fill"}], stream=False)))
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_hosted_provider_keeps_retry_later_message_after_a_reasoning_fallback(fake_http, no_wait, stream):
+    from anteroom.services.hosted_provider import HostedProvider, ProviderUnavailable
+
+    if stream:
+        first = httpx.Response(200, content=sse(
+            {"choices": [{"delta": {"reasoning_content": "weighing it"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}]},
+        ))
+    else:
+        first = httpx.Response(200, json={
+            "choices": [{"message": {"content": "", "reasoning": "weighing it"}, "finish_reason": "length"}],
+        })
+    replies = iter([
+        first,
+        httpx.Response(402, json=IN_FLIGHT_402, headers={"retry-after": "600"}),
+    ])
+    calls = fake_http(lambda request: next(replies))
+    hosted = HostedProvider(_openrouter())
+    with pytest.raises(ProviderUnavailable, match="in-flight request limit is full; try again later"):
+        run(collect(hosted.chat([{"role": "user", "content": "Fill"}], stream=stream)))
+    assert len(calls) == 2
+    assert no_wait == []
