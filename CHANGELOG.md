@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1542 — 2026-12-15
+
+- Automation approvals can now be dismissed locally without touching a marketplace, and a reviewed set of pending approvals can be dismissed or approved in bulk with one explicit confirmation per item and named marketplace.
+
 ## 0.1.1541 — 2026-12-15
 
 - Seller email alerts can now include an opt-in weekly business review on your chosen weekday, time and timezone. It covers sales and profit, goals and pace, sell-through and stale inventory, missing data, duplicate candidates, price-floor hits, unresolved returns and offers, and Needs attention, saves the report in an Assistant thread, calls no marketplace, and emails once per week.

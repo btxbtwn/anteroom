@@ -1,1 +1,0 @@
-- Automation approvals can now be dismissed locally without touching a marketplace, and a reviewed set of pending approvals can be dismissed or approved in bulk with one explicit confirmation per item and named marketplace.
