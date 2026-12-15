@@ -1,0 +1,1 @@
+- Allow overriding global labels on individual items during bulk upload, with a one-click reset back to the global labels.

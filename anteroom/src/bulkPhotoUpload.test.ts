@@ -41,6 +41,21 @@ describe("bulkListingNotes", () => {
   it("omits notes when both shared fields are blank", () => {
     expect(bulkListingNotes({ cog: "", labels: " , " })).toBeUndefined();
   });
+
+  it("uses per-item labels when overridden, including clearing global labels to empty", () => {
+    expect(JSON.parse(bulkListingNotes(
+      { cog: "8", labels: "Box 1, To List" },
+      { labels: "Box 2, Damaged" },
+    ) || "{}")).toEqual({ cog: "8", vendooLabels: "Box 2, Damaged" });
+
+    expect(bulkListingNotes({ cog: "", labels: "Box 1" }, { labels: "" })).toBeUndefined();
+
+    expect(JSON.parse(bulkListingNotes({ cog: "8", labels: "Box 1" }, { labels: "" }) || "{}"))
+      .toEqual({ cog: "8", vendooLabels: "" });
+
+    expect(JSON.parse(bulkListingNotes({ cog: "", labels: "" }, { labels: " Bin 4, " }) || "{}"))
+      .toEqual({ cog: "", vendooLabels: "Bin 4" });
+  });
 });
 
 describe("createBulkPhotoListings", () => {
@@ -240,6 +255,34 @@ describe("createBulkPhotoListings", () => {
 
     expect(create).toHaveBeenNthCalledWith(1, { title: "Item A", notes: JSON.stringify({ sku: "A1" }) });
     expect(create).toHaveBeenNthCalledWith(2, { title: "Item B" });
+  });
+
+  it("applies global labels to inheriting drafts and per-item label overrides to overridden drafts", async () => {
+    const create = vi.fn()
+      .mockResolvedValueOnce({ id: "listing-a" })
+      .mockResolvedValueOnce({ id: "listing-b" })
+      .mockResolvedValueOnce({ id: "listing-c" });
+    const uploadPhotos = vi.fn().mockResolvedValue({ ok: true, count: 1, photos: [] });
+
+    await createBulkPhotoListings(
+      [
+        { folder: "upload/Item A", files: [photo("a.jpg")] },
+        { folder: "upload/Item B", files: [photo("b.jpg")], labels: "Box 2, Damaged" },
+        { folder: "upload/Item C", files: [photo("c.jpg")], labels: "" },
+      ],
+      { cog: "", labels: "Box 1, To List" },
+      { create, uploadPhotos, rotatePhoto: vi.fn(), photos: noPhotos },
+    );
+
+    expect(create).toHaveBeenNthCalledWith(1, {
+      title: "Item A",
+      notes: JSON.stringify({ cog: "", vendooLabels: "Box 1, To List" }),
+    });
+    expect(create).toHaveBeenNthCalledWith(2, {
+      title: "Item B",
+      notes: JSON.stringify({ cog: "", vendooLabels: "Box 2, Damaged" }),
+    });
+    expect(create).toHaveBeenNthCalledWith(3, { title: "Item C" });
   });
 
   it("turns the photos rotated in the window once they are saved", async () => {

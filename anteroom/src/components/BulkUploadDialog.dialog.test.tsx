@@ -33,6 +33,7 @@ describe("BulkUploadDialog shared dialog contract", () => {
   const groups = [{ folder: "Coat", files: [new File(["img"], "coat.jpg", { type: "image/jpeg" })] }];
 
   async function mountBulk({
+    groups: customGroups = groups,
     onCancel = vi.fn(),
     onConfirm = vi.fn(),
     recentLabels = [],
@@ -42,6 +43,7 @@ describe("BulkUploadDialog shared dialog contract", () => {
     availableLabels = [],
     pools = [],
   }: {
+    groups?: typeof groups;
     onCancel?: () => void;
     onConfirm?: (...args: unknown[]) => void;
     recentLabels?: string[];
@@ -86,7 +88,7 @@ describe("BulkUploadDialog shared dialog contract", () => {
     await act(async () => root.render(
       <WorkspaceRuntimeProvider value={desktopRuntime}>
         <QueryClientProvider client={client}>
-          <BulkUploadDialog groups={groups} onCancel={onCancel} onConfirm={onConfirm as never} />
+          <BulkUploadDialog groups={customGroups} onCancel={onCancel} onConfirm={onConfirm as never} />
         </QueryClientProvider>
       </WorkspaceRuntimeProvider>,
     ));
@@ -215,6 +217,140 @@ describe("BulkUploadDialog shared dialog contract", () => {
       expect(setUi).toHaveBeenCalledWith({
         remember_labels: ["Bin", "Raghouse Lot", "FreshTag"],
         restore_labels: ["Bin", "Raghouse Lot", "FreshTag"],
+      });
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      host.remove();
+    }
+  });
+
+  it("inherits global labels by default and allows per-item label overrides, clearing, and resetting", async () => {
+    const onConfirm = vi.fn();
+    const multiGroups = [
+      { folder: "Coat", files: [new File(["img"], "coat.jpg", { type: "image/jpeg" })] },
+      { folder: "Jeans", files: [new File(["img"], "jeans.jpg", { type: "image/jpeg" })] },
+      { folder: "Hat", files: [new File(["img"], "hat.jpg", { type: "image/jpeg" })] },
+    ];
+    const { root, client, host, setUi } = await mountBulk({
+      groups: multiGroups,
+      onConfirm,
+      pools: [{
+        label: "Raghouse Lot",
+        key: "raghouse lot",
+        currency: "USD",
+        currencies: ["USD"],
+        mixed_currencies: false,
+        expense_count: 1,
+        total_spent_cents: 10000,
+        spent: 100,
+        item_count: 10,
+        total_units: 10,
+        sold_units: 0,
+        pooled_units: 10,
+        overridden_units: 0,
+        overridden_cost_cents: 0,
+        remaining_pool_cents: 10000,
+        cost_per_unit: 10,
+        pool_exceeded: false,
+        multi_label_item_count: 0,
+        returned: 0,
+        profit: -100,
+        roi: -1,
+        warnings: [],
+      }],
+    });
+    try {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      const globalLabels = document.querySelector<HTMLInputElement>("#bulk-upload-labels")!;
+      const coatLabels = document.querySelector<HTMLInputElement>("#bulk-upload-item-labels-0")!;
+      const jeansLabels = document.querySelector<HTMLInputElement>("#bulk-upload-item-labels-1")!;
+      const hatLabels = document.querySelector<HTMLInputElement>("#bulk-upload-item-labels-2")!;
+
+      // Set global label "Box 1" -> every inheriting row shows it.
+      await act(async () => {
+        setter.call(globalLabels, "Box 1,");
+        globalLabels.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const rows = Array.from(document.querySelectorAll<HTMLLIElement>("li.bulk-upload-group"));
+      expect(rows[0]!.querySelector('[aria-label="Remove Box 1 from this item"]')).not.toBeNull();
+      expect(rows[1]!.querySelector('[aria-label="Remove Box 1 from this item"]')).not.toBeNull();
+      expect(rows[2]!.querySelector('[aria-label="Remove Box 1 from this item"]')).not.toBeNull();
+      expect(document.querySelector('[aria-label="Use global labels for Jeans"]')).toBeNull();
+
+      // Override Jeans: remove "Box 1" and add "Raghouse Lot" -> shows expense pool hint on Jeans only.
+      await act(async () => {
+        rows[1]!.querySelector<HTMLButtonElement>('[aria-label="Remove Box 1 from this item"]')!.click();
+      });
+      expect(jeansLabels.placeholder).toBe("No labels (overrides global)");
+      expect(document.querySelector('[aria-label="Use global labels for Jeans"]')).not.toBeNull();
+      await act(async () => {
+        setter.call(jeansLabels, "Raghouse Lot,");
+        jeansLabels.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(rows[1]!.textContent).toContain("Raghouse Lot's inventory expense pool");
+
+      // Override Hat: clear "Box 1" so Hat has empty override ("").
+      await act(async () => {
+        rows[2]!.querySelector<HTMLButtonElement>('[aria-label="Remove Box 1 from this item"]')!.click();
+      });
+      expect(hatLabels.placeholder).toBe("No labels (overrides global)");
+
+      // Updating global labels updates Coat (inheriting) but leaves Jeans and Hat (overridden) untouched.
+      await act(async () => {
+        setter.call(globalLabels, "Spring,");
+        globalLabels.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(rows[0]!.querySelector('[aria-label="Remove Spring from this item"]')).not.toBeNull();
+      expect(rows[1]!.querySelector('[aria-label="Remove Spring from this item"]')).toBeNull();
+      expect(rows[2]!.querySelector('[aria-label="Remove Spring from this item"]')).toBeNull();
+
+      // Type uncommitted text in Hat, blur (starting the 120ms blur commit timer), then click "Use global"
+      // within that window -> resets Hat back to global labels cleanly without flushing "DiscardMe".
+      await act(async () => {
+        hatLabels.focus();
+        setter.call(hatLabels, "DiscardMe");
+        hatLabels.dispatchEvent(new Event("input", { bubbles: true }));
+        hatLabels.blur();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[aria-label="Use global labels for Hat"]')!.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+      expect(document.querySelector('[aria-label="Use global labels for Hat"]')).toBeNull();
+      expect(rows[2]!.querySelector('[aria-label="Remove DiscardMe from this item"]')).toBeNull();
+      expect(rows[2]!.querySelector('[aria-label="Remove Box 1 from this item"]')).not.toBeNull();
+      expect(rows[2]!.querySelector('[aria-label="Remove Spring from this item"]')).not.toBeNull();
+
+      // Clear Hat again to verify empty override submits labels: "" and type uncommitted text in Coat to verify draft merge.
+      await act(async () => {
+        rows[2]!.querySelector<HTMLButtonElement>('[aria-label="Remove Box 1 from this item"]')!.click();
+      });
+      await act(async () => {
+        rows[2]!.querySelector<HTMLButtonElement>('[aria-label="Remove Spring from this item"]')!.click();
+      });
+      await act(async () => {
+        setter.call(coatLabels, "PendingTag");
+        coatLabels.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const createOnly = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+        .find((b) => b.textContent?.trim() === "Create drafts only")!;
+      await act(async () => createOnly.click());
+
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onConfirm.mock.calls[0][0]).toEqual({ cog: "", labels: "Box 1, Spring" });
+      const items = onConfirm.mock.calls[0][1] as Array<{ folder: string; labels?: string }>;
+      expect(items.map((item) => ({ folder: item.folder, labels: item.labels }))).toEqual([
+        { folder: "Coat", labels: "Box 1, Spring, PendingTag" },
+        { folder: "Jeans", labels: "Raghouse Lot" },
+        { folder: "Hat", labels: "" },
+      ]);
+      expect(setUi).toHaveBeenCalledWith({
+        remember_labels: ["Box 1", "Spring", "PendingTag", "Raghouse Lot"],
+        restore_labels: ["Box 1", "Spring", "PendingTag", "Raghouse Lot"],
       });
     } finally {
       await act(async () => root.unmount());

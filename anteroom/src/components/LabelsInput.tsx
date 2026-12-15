@@ -147,6 +147,8 @@ export interface LabelsInputProps {
   onDraftChange?: (draft: string) => void;
   /** Reset open menu and uncommitted text when switching items. */
   resetKey?: string;
+  /** Flush a pending blur-commit draft when `resetKey` changes (default true, for switching items). */
+  flushOnReset?: boolean;
   placeholder?: string;
   /** Called when Enter is pressed with an empty draft and no suggestion selected. */
   onEmptyEnter?: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -154,6 +156,8 @@ export interface LabelsInputProps {
   floating?: boolean;
   /** Optional externally-fetched label history (avoids duplicate hook calls when parent needs pools). */
   history?: ReturnType<typeof useLabelHistory>;
+  /** Optional accessible name for the text input (overrides the associated `<label>`). */
+  ariaLabel?: string;
   disabled?: boolean;
 }
 
@@ -163,10 +167,12 @@ export function LabelsInput({
   onChange,
   onDraftChange,
   resetKey,
+  flushOnReset = true,
   placeholder = "Add labels",
   onEmptyEnter,
   floating = false,
   history,
+  ariaLabel,
   disabled = false,
 }: LabelsInputProps) {
   const internalHistory = useLabelHistory(!history);
@@ -186,6 +192,7 @@ export function LabelsInput({
   const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
   const onDraftChangeRef = useRef(onDraftChange);
+  const flushOnResetRef = useRef(flushOnReset);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
 
@@ -202,6 +209,10 @@ export function LabelsInput({
   }, [onDraftChange]);
 
   useEffect(() => {
+    flushOnResetRef.current = flushOnReset;
+  }, [flushOnReset]);
+
+  useEffect(() => {
     if (resetKey !== undefined) {
       draftRef.current = "";
       onDraftChangeRef.current?.("");
@@ -209,17 +220,19 @@ export function LabelsInput({
     return () => {
       // If blur already started the 120 ms commit timer right before switching
       // listings (unmount or resetKey change), flush the typed label to the
-      // previous item's onChange before cancelling the timer.
+      // previous item's onChange before cancelling the timer unless flushOnReset is false.
       if (blurTimerRef.current !== null) {
         window.clearTimeout(blurTimerRef.current);
         blurTimerRef.current = null;
-        const parts = splitLabels(draftRef.current);
-        if (parts.length) {
-          let next = valueRef.current;
-          for (const part of parts) next = addLabel(next, part);
-          draftRef.current = "";
-          valueRef.current = next;
-          onChangeRef.current(next);
+        if (flushOnResetRef.current) {
+          const parts = splitLabels(draftRef.current);
+          if (parts.length) {
+            let next = valueRef.current;
+            for (const part of parts) next = addLabel(next, part);
+            draftRef.current = "";
+            valueRef.current = next;
+            onChangeRef.current(next);
+          }
         }
       }
     };
@@ -324,6 +337,7 @@ export function LabelsInput({
           placeholder={currentLabels.length ? "Add another" : placeholder}
           autoComplete="off"
           role="combobox"
+          aria-label={ariaLabel}
           aria-expanded={menuOpen && suggestions.length > 0}
           aria-controls={listboxId}
           aria-autocomplete="list"
