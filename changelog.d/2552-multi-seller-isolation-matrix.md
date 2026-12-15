@@ -1,0 +1,1 @@
+- Add a dynamic multi-seller isolation test matrix generated from `Base.metadata` covering every `user_id` table, 3-seller Storage/Realtime/device-route isolation, and updated workspace isolation documentation.
