@@ -938,12 +938,13 @@ export interface ReportLine {
 
 export interface SellerEmailPreferences {
   enabled?: boolean;
-  kinds?: Record<string, "off" | "instant" | "daily">;
+  kinds?: Record<string, "off" | "instant" | "daily" | "weekly">;
   format?: "html" | "plain";
   include_sku?: boolean;
   include_prices?: boolean;
   include_marketplace_status?: boolean;
   digest_hour?: number;
+  weekly_review_day?: number;
   timezone?: string | null;
 }
 
@@ -955,7 +956,7 @@ export interface SellerEmailPreview {
 
 export interface SellerEmailPreviewInput {
   preferences: SellerEmailPreferences;
-  example?: "item_sold" | "still_listed" | "expired_session" | "relist_gap" | "daily_digest";
+  example?: "item_sold" | "still_listed" | "expired_session" | "relist_gap" | "daily_digest" | "weekly_review";
 }
 
 export interface SellerEmailSettings {

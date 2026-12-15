@@ -22,6 +22,7 @@ struct NotificationsSettingsView: View {
         case expiredSession = "expired_session"
         case relistGap = "relist_gap"
         case dailySummary = "daily_digest"
+        case weeklyReview = "weekly_review"
 
         var id: Self { self }
 
@@ -32,6 +33,7 @@ struct NotificationsSettingsView: View {
             case .expiredSession: "Marketplace needs to reconnect"
             case .relistGap: "Auto-Relist needs attention"
             case .dailySummary: "Daily listing summary"
+            case .weeklyReview: "Weekly business review"
             }
         }
     }
@@ -71,8 +73,19 @@ struct NotificationsSettingsView: View {
             ForEach(Category.allCases) { category in
                 Picker(category.label, selection: mode(for: category)) {
                     Text("Off").tag("off")
-                    if category != .dailySummary { Text("Instant").tag("instant") }
-                    Text("Daily digest").tag("daily")
+                    if category == .weeklyReview {
+                        Text("Weekly").tag("weekly")
+                    } else {
+                        if category != .dailySummary { Text("Instant").tag("instant") }
+                        Text("Daily digest").tag("daily")
+                    }
+                }
+            }
+            if draft.kinds?["weekly_review"] == "weekly" {
+                Picker("Weekly review day", selection: $draft.weeklyReviewDay) {
+                    ForEach(0..<7, id: \.self) { day in
+                        Text(weekdayLabel(day)).tag(day)
+                    }
                 }
             }
             Picker("Digest time", selection: $draft.digestHour) {
@@ -138,6 +151,10 @@ struct NotificationsSettingsView: View {
     private func hourLabel(_ hour: Int) -> String {
         let date = Date(timeIntervalSince1970: Double(hour * 3600))
         return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
+    }
+
+    private func weekdayLabel(_ day: Int) -> String {
+        ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][max(0, min(6, day))]
     }
 
     private func load() async {

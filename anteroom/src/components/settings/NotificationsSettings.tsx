@@ -17,6 +17,7 @@ const categories = [
   { value: "expired_session", label: "Marketplace needs to reconnect" },
   { value: "relist_gap", label: "Auto-Relist needs attention" },
   { value: "daily_digest", label: "Daily listing summary" },
+  { value: "weekly_review", label: "Weekly business review" },
 ] as const;
 
 const deliveryModes = [
@@ -25,6 +26,7 @@ const deliveryModes = [
   { value: "daily", label: "Daily digest" },
 ] as const;
 const summaryModes = deliveryModes.filter(({ value }) => value !== "instant");
+const weeklyModes = [{ value: "off", label: "Off" }, { value: "weekly", label: "Weekly" }] as const;
 const formats = [{ value: "html", label: "HTML" }, { value: "plain", label: "Plain text" }] as const;
 const content = [
   { key: "include_sku", label: "SKU and bin" },
@@ -36,6 +38,9 @@ const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const digestHours = Array.from({ length: 24 }, (_, hour) => ({
   value: String(hour), label: hourFormat.format(new Date(Date.UTC(2026, 0, 1, hour))),
 }));
+const weekdayOptions = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+].map((label, value) => ({ value: String(value), label }));
 
 
 export function NotificationsSettings({ hosted }: { hosted: boolean }) {
@@ -99,10 +104,16 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
         {categories.map(({ value, label }) => (
           <SettingsRow key={value} title={label} control={
             <SettingsSelect<Mode> aria-label={`${label} delivery`} value={values.kinds?.[value] ?? "off"}
-              options={value === "daily_digest" ? summaryModes : deliveryModes}
+              options={value === "daily_digest" ? summaryModes : value === "weekly_review" ? weeklyModes : deliveryModes}
               onChange={(mode) => update({ kinds: { ...values.kinds, [value]: mode } })} />
           } />
         ))}
+        {values.kinds?.weekly_review === "weekly" ? (
+          <SettingsRow title="Weekly review day" description="Uses the digest time and timezone below." control={
+            <SettingsSelect aria-label="Weekly review day" value={String(values.weekly_review_day ?? 0)} options={weekdayOptions}
+              onChange={(day) => update({ weekly_review_day: Number(day) })} />
+          } />
+        ) : null}
         <SettingsRow title="Digest time" description={values.timezone ?? localTimezone} control={
           <SettingsSelect aria-label="Digest time" value={String(values.digest_hour ?? 8)} options={digestHours}
             onChange={(hour) => update({ digest_hour: Number(hour) })} />

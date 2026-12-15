@@ -72,6 +72,53 @@ def test_email_preview_uses_unsaved_appearance(client, signing_keys):  # noqa: F
     assert "3 sales yesterday" in preview["text"]
 
 
+def test_weekly_review_preview_respects_price_content_setting(client, signing_keys):  # noqa: F811
+    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
+    path = "/api/settings/email-alerts/preview"
+    with_prices = client.post(path, headers=headers, json={
+        "preferences": {"format": "plain", "include_prices": True}, "example": "weekly_review",
+    })
+    assert with_prices.status_code == 200, with_prices.text
+    assert "$126.50" in with_prices.json()["text"]
+    without = client.post(path, headers=headers, json={
+        "preferences": {"format": "plain", "include_prices": False}, "example": "weekly_review",
+    })
+    assert without.status_code == 200, without.text
+    assert "$126.50" not in without.json()["text"]
+
+
+def test_weekly_review_day_is_preserved_when_an_older_client_omits_it(client, signing_keys, monkeypatch):  # noqa: F811
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    SellerEmailPreference.__table__.create(engine)
+    path = "/api/settings/email-alerts"
+    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
+
+    def database():
+        with Session(engine) as db:
+            yield db
+
+    monkeypatch.setitem(client.app.dependency_overrides, get_seller_db, database)
+    try:
+        saved = {
+            "enabled": True, "kinds": {"weekly_review": "weekly"}, "weekly_review_day": 3,
+            "digest_hour": 9, "timezone": "UTC",
+        }
+        response = client.put(path, headers=headers, json=saved)
+        assert response.status_code == 200, response.text
+        assert response.json()["preferences"]["weekly_review_day"] == 3
+        # An older build omits the new field when editing another preference.
+        older = {key: value for key, value in saved.items() if key != "weekly_review_day"}
+        response = client.put(path, headers=headers, json={**older, "format": "plain"})
+        assert response.status_code == 200, response.text
+        assert response.json()["preferences"]["weekly_review_day"] == 3
+        with Session(engine) as db:
+            assert db.scalar(select(SellerEmailPreference.weekly_review_day)) == 3
+        invalid = client.put(path, headers=headers, json={**saved, "kinds": {"weekly_review": "daily"}})
+        assert invalid.status_code == 422
+    finally:
+        engine.dispose()
+
+
 def test_signed_browser_get_cannot_opt_out_but_one_click_posts_can(client, monkeypatch):  # noqa: F811
     owner = "11111111-1111-4111-8111-111111111111"
     monkeypatch.setenv("ANTEROOM_SELLER_EMAIL_UNSUBSCRIBE_SECRET", "example-secret-for-tests-only-123")
