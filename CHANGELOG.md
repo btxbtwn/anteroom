@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1535 — 2026-12-15
+
+- Update approvals now show common-field changes against every targeted marketplace's last-sent revision, with marketplace-specific before values when those revisions differ.
+
 ## 0.1.1534 — 2026-12-15
 
 - Update approvals now show every saved change since each marketplace was last sent, including earlier unsent edits and scheduled runs, before you confirm.
