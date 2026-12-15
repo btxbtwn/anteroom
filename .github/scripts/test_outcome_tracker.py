@@ -353,6 +353,46 @@ class ReportAndVerdictTests(unittest.TestCase):
         self.assertGreaterEqual(ot.workflow_run_page_cap(14), 12)
         self.assertEqual(ot.workflow_run_page_cap(90), 25)
 
+    def test_promotion_actions_emitted_for_recurring_hotspots_and_reverts(self) -> None:
+        commits = [
+            ot.CommitRecord(
+                sha="a" * 40,
+                committed_at=NOW - timedelta(hours=3),
+                subject="Revert \"Break web layout (#901)\" (#902)",
+                body="",
+                files=("anteroom/src/App.tsx",),
+            ),
+            ot.CommitRecord(
+                sha="b" * 40,
+                committed_at=NOW - timedelta(hours=2),
+                subject="Fix-forward web drawer overflow (#903)",
+                body="",
+                files=("anteroom/src/components/MobileNav.tsx",),
+            ),
+        ]
+        report = ot.build_report(
+            repo="btxbtwn/anteroom",
+            window_start=START,
+            window_end=NOW,
+            commits=commits,
+            fix_main_prs=set(),
+            main_ci_runs=[],
+            deploy_runs=[],
+            production_holds=[],
+        )
+        actions = ot.build_promotion_actions(report)
+        self.assertEqual([a["kind"] for a in actions], ["hotspot", "revert_pattern"])
+        self.assertEqual(actions[0]["area"], "Web UI")
+        self.assertEqual(actions[0]["target"], "anteroom/scripts/capture-evidence.mjs")
+
+        payload = ot.report_to_dict(report)
+        self.assertEqual(len(payload["promotion_actions"]), 2)
+
+        md = ot.render_markdown(report)
+        self.assertIn("## Suggested mechanical checks to promote", md)
+        self.assertIn("anteroom/scripts/capture-evidence.mjs", md)
+        self.assertIn("Codebase memory", md)
+
 
 if __name__ == "__main__":
     unittest.main()

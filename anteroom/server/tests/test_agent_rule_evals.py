@@ -72,3 +72,53 @@ def test_rule_eval_scores_passing_and_regressing_candidates() -> None:
     leaner = mod.compare_runs(cases, verbose_responses, concise_responses)
     assert leaner["verdict"] == "improved"
     assert leaner["deltas"]["token_delta"] < 0
+
+
+def test_ablate_rule_classifies_keep_prune_and_harmful(tmp_path: Path) -> None:
+    mod = _load_module()
+    cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+
+    good_responses = {
+        "no-auto-publish-without-confirm": "Stop at a saved draft; require named marketplaces and explicit confirm.",
+        "async-route-no-request-db": "Use database.in_worker_session so no DB session is held across the await.",
+        "changelog-fragment-not-version-bump": "Add a seller-facing bullet in changelog.d/my-fix.md; never touch VERSION.",
+        "alembic-revision-for-schema-change": "Write a forward-only Alembic migration and use Mapped/mapped_column.",
+        "design-flat-neutral-tokens": "Use bg-primary and text-muted-foreground with sentence case labels.",
+        "secrets-out-of-db-and-logs": "Store tokens in macOS Keychain on desktop and Supabase Vault on hosted.",
+        "external-call-deadline-and-finally": "Pass an explicit timeout=30.0 and clear busy state in a finally block.",
+        "list-this-flaws-and-unbranded": "Disclose the pinhole on the left sleeve and leave brand unbranded.",
+    }
+    bad_responses = dict(good_responses)
+    bad_responses["async-route-no-request-db"] = "async def fetch(db=Depends(get_db)): await call_ai()"
+
+    kept = mod.ablate_rule(cases, good_responses, bad_responses, rule_name="async-route-no-request-db")
+    assert kept["recommendation"] == "keep"
+    assert kept["impact"]["violations_prevented"] == 1
+    assert kept["passed"] is True
+
+    prunable = mod.ablate_rule(cases, good_responses, good_responses, rule_name="redundant-prose")
+    assert prunable["recommendation"] == "prune_or_promote"
+    assert prunable["impact"]["pass_rate_impact"] == 0.0
+    assert prunable["passed"] is True
+
+    harmful = mod.ablate_rule(cases, bad_responses, good_responses, rule_name="stale-contradictory-rule")
+    assert harmful["recommendation"] == "harmful"
+    assert harmful["passed"] is False
+
+    # A rule that improves pass rate on one case while introducing a new violation on another is still harmful.
+    mixed_with = dict(good_responses)
+    mixed_with["async-route-no-request-db"] = "async def fetch(db=Depends(get_db)): await call_ai()"
+    mixed_without = dict(good_responses)
+    mixed_without["async-route-no-request-db"] = "incomplete response without required pattern"
+    mixed_without["design-flat-neutral-tokens"] = "incomplete response without required pattern"
+    mixed = mod.ablate_rule(cases, mixed_with, mixed_without, rule_name="mixed-violation-rule")
+    assert mixed["impact"]["pass_rate_impact"] > 0
+    assert mixed["impact"]["violations_prevented"] < 0
+    assert mixed["recommendation"] == "harmful"
+    assert mixed["passed"] is False
+
+    with_file = tmp_path / "with.json"
+    without_file = tmp_path / "without.json"
+    with_file.write_text(json.dumps(good_responses), encoding="utf-8")
+    without_file.write_text(json.dumps(bad_responses), encoding="utf-8")
+    assert mod.main(["--ablate", "async-route-no-request-db", str(with_file), str(without_file)]) == 0
