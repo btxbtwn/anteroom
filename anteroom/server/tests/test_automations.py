@@ -161,6 +161,27 @@ def test_price_drop_uses_the_original_and_does_not_compound():
     assert held_floor == 75.0
 
 
+def test_price_drop_never_stalls_on_small_percent_or_deep_step():
+    # Small percent on a low-priced listing must still step by at least $0.01.
+    basis, dropped = drop_price(1.00, 1.00, mode="percent", value=0.4, floor=0.10, repeat="once")
+    assert (basis, dropped) == (1.0, 0.99)
+    # Sub-cent positive amount drops also clamp to at least $0.01 (never zero-step).
+    _basis, tiny_amt = drop_price(1.00, 1.00, mode="amount", value=0.004, floor=0.10, repeat="step")
+    assert tiny_amt == 0.99
+    # Recurring step drops must not stall after 1,000 rungs from original.
+    basis, deep_step = drop_price(200.00, 90.00, mode="amount", value=0.10, floor=10.00, repeat="step")
+    assert (basis, deep_step) == (200.0, 89.90)
+    # Already below original by a non-multiple of step lands on the next rung strictly below current.
+    _basis, mid_rung = drop_price(200.00, 89.95, mode="amount", value=0.10, floor=10.00, repeat="step")
+    assert mid_rung == 89.90
+    # Already at or below floor holds current without raising it.
+    _basis, below_floor = drop_price(200.00, 5.00, mode="amount", value=0.10, floor=10.00, repeat="step")
+    assert below_floor == 5.0
+    # When current > original, first rung (original - step) is still strictly below current.
+    _basis, above_orig = drop_price(100.00, 120.00, mode="amount", value=10.00, floor=15.00, repeat="step")
+    assert above_orig == 90.0
+
+
 def test_a_saved_task_is_still_there_in_a_new_session(db):
     created = automations.create_automation(db, _sixty_day(), now=NOW)
     assert created["status"] == "active"

@@ -60,11 +60,14 @@ def _step(original: Decimal, mode: str, value: float) -> Decimal:
     if mode == "percent":
         if value <= 0 or value >= 100:
             raise PriceError("A percent drop is between 0 and 100.")
-        return (original * Decimal(str(value)) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        step = (original * Decimal(str(value)) / Decimal("100")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        return max(step, Decimal("0.01"))
     if mode == "amount":
         if value <= 0:
             raise PriceError("A price drop needs an amount above zero.")
-        return money(value)
+        return max(money(value), Decimal("0.01"))
     raise PriceError("A price change is an amount or a percent.")
 
 
@@ -73,15 +76,11 @@ def _next_rung(original: Decimal, current: Decimal, step: Decimal, minimum: Deci
     floor = minimum if minimum is not None else Decimal("0.01")
     if floor < Decimal("0.01"):
         floor = Decimal("0.01")
-    for count in range(1, 1001):
-        target = (original - step * count).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if target < floor:
-            target = floor
-        if target < current:
-            return target
-        if target == floor:
-            return current if current <= floor else floor
-    return current
+    if current <= floor:
+        return current
+    count = max(1, int((original - current) // step) + 1)
+    target = (original - step * count).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return max(target, floor)
 
 
 def _floor(original: Decimal, floor: float | None, floor_percent: float | None) -> Decimal | None:

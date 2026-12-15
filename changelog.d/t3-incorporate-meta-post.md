@@ -1,0 +1,1 @@
+- Fixed recurring and small-percentage automated price drops stalling instead of stepping down toward the price floor.
