@@ -41,7 +41,7 @@ describe("automation rows", () => {
 
   it("distinguishes scheduled saves from marketplace actions that need approval", () => {
     const scheduled = AUTOMATION_KINDS.find((kind) => kind.kind === "scheduled")!;
-    expect(scheduled.description).toBe("Changes save on schedule; listing, relisting and delisting need approval.");
+    expect(scheduled.description).toBe("Changes save on schedule; updates, listing, relisting and delisting need approval.");
     expect(scheduled.description).not.toContain("each item waits for your approval");
   });
 

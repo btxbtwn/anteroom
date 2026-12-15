@@ -953,12 +953,15 @@ def _collect_attention_items(
     )
     for approval in pending_approvals:
         markets = ", ".join(_market_name(m) for m in (approval.marketplaces or []))
+        action = {"publish": "list", "delist": "delist", "relist": "relist", "update": "update"}.get(
+            str(approval.action or ""), str(approval.action or "change")
+        )
         items.append({
             "key": f"approval:{approval.id}",
             "kind": "pending_approval",
             "priority": "medium",
             "title": approval.title or "Automation change waiting for approval",
-            "detail": approval.review_basis or f"Waiting for approval{f' on {markets}' if markets else ''}.",
+            "detail": f"Waiting for approval to {action}{f' on {markets}' if markets else ''}.",
             "action_label": "Review approval",
             "target": {"view": "automations", "conversation_id": approval.conversation_id},
             "occurred_at": _iso(approval.created_at),

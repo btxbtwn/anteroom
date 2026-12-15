@@ -138,6 +138,23 @@ describe("AutomationsPage", () => {
     expect(web).not.toContain("Open Anteroom on your Mac");
   });
 
+  it("shows what an Update approval changes before the seller confirms it", () => {
+    data.approvals = [{
+      id: "u1", automation_id: "a1", run_id: "r1", conversation_id: "c1", title: "Blue tee",
+      action: "update", marketplaces: ["ebay"], state: "waiting", targets: {},
+      changes: {
+        price: { before: 40, after: 32 },
+        fields: [{ field: "title", before: "Blue tee", after: "Blue cotton tee" }],
+        marketplaces: [{ marketplace: "ebay", before: 43.59, after: 34.87 }],
+      },
+    } as unknown as AutomationApproval];
+    const html = render();
+    expect(html).toContain("Update · eBay · Awaiting approval");
+    expect(html).toContain("Price $40 → $32");
+    expect(html).toContain("Title: Blue tee → Blue cotton tee");
+    expect(html).toContain("Marketplace prices: eBay $43.59 → $34.87");
+  });
+
   it("on the web, shows eBay offers only while the offer timer runs", () => {
     const html = hosted(["inventory"]);
     expect(html).toContain("New automation");

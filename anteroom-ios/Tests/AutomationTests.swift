@@ -63,6 +63,18 @@ struct AutomationTests {
 
         // Rows say when an automation runs and what it picks, like the web list.
         let name = { (id: String) in ["ebay": "eBay", "poshmark": "Poshmark", "mercari": "Mercari"][id] ?? id }
+        let approval = try JSONDecoder().decode(AutomationApproval.self, from: Data(#"""
+        {"id":"a","conversation_id":"c","title":"Tee","action":"update","marketplaces":["ebay"],"state":"waiting for approval",
+         "changes":{"price":{"before":40,"after":32},"fields":[{"field":"title","before":"Old","after":"New"}],
+                     "marketplaces":[{"marketplace":"ebay","before":43.59,"after":34.87}]}}
+        """#.utf8))
+        precondition(approval.changes?.price?.after == 32)
+        precondition(AutomationFormat.approvalActionLabel("update") == "Update")
+        precondition(AutomationFormat.approvalChangeLines(approval.changes, name: name)
+                     == ["Price $40 → $32", "Title: Old → New", "Marketplace prices: eBay $43.59 → $34.87"])
+        precondition(AutomationFormat.approvalNote([AutomationAction(type: "price")], marketplaces: ["ebay"])
+                     == "Waits for your approval before updating live listings")
+        precondition(AutomationFormat.approvalNote([AutomationAction(type: "price")]) == nil)
         precondition(AutomationFormat.trigger(AutomationSchedule(kind: "daily", time: "09:00"), filters: AutomationFilters(minAgeDays: 60),
                                               marketplaces: ["ebay", "poshmark"], name: name)
                      == "Every day 9:00 AM · listed 60+ days on eBay, Poshmark")
@@ -80,7 +92,7 @@ struct AutomationTests {
         precondition(AutomationRowModel.type([AutomationAction(type: "price"), AutomationAction(type: "relist"), AutomationAction(type: "price")])
                      == "Price drop, Relist")
         precondition(AutomationRowModel.kinds.map(\.label) == ["Price drop, relist or regenerate", "eBay offers", "Poshmark sharing", "Offers to likers"])
-        precondition(AutomationRowModel.kinds.first?.description == "Changes save on schedule; listing, relisting and delisting need approval.")
+        precondition(AutomationRowModel.kinds.first?.description == "Changes save on schedule; updates, listing, relisting and delisting need approval.")
         let ebay = try JSONDecoder().decode(EbayOffersStatus.self, from: Data(#"""
         {"connected":true,"allListings":{"enabled":true,"discountPercent":15,"minimumPrice":"20"},"listings":[],"history":[],
          "checkIntervalMinutes":15,"lastCheck":null,"lastError":null}

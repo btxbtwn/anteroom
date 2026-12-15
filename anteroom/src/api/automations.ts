@@ -147,12 +147,18 @@ export interface AutomationApproval {
   conversation_id: string;
   title: string | null;
   revision_id: string | null;
-  action: "publish" | "delist" | "relist";
+  action: "publish" | "delist" | "relist" | "update";
   targets: Record<string, { listing_id: string | null; url: string | null; state: string | null; sold_here: boolean | null }>;
   review_token: string;
   marketplaces: string[];
   status: string;
   state: string;
+  /** What an Update changes, with each named marketplace's expected price. */
+  changes?: {
+    price: { before: number | null; after: number | null } | null;
+    fields: { field: string; before: string | null; after: string | null }[];
+    marketplaces: { marketplace: string; before: number | null; after: number | null }[];
+  } | null;
   result?: { ok?: boolean; state?: string | null; error?: string | null; down?: string[];
     detail?: Array<{ detail?: { warning?: string } }> };
 }

@@ -136,6 +136,29 @@ struct AutomationRun: Decodable, Identifiable, Sendable {
     }
 }
 
+struct ApprovalPriceChange: Decodable, Sendable {
+    let before: Double?
+    let after: Double?
+}
+
+struct ApprovalFieldChange: Decodable, Sendable {
+    let field: String
+    let before: String?
+    let after: String?
+}
+
+struct ApprovalMarketplacePrice: Decodable, Sendable {
+    let marketplace: String
+    let before: Double?
+    let after: Double?
+}
+
+struct AutomationApprovalChanges: Decodable, Sendable {
+    let price: ApprovalPriceChange?
+    let fields: [ApprovalFieldChange]?
+    let marketplaces: [ApprovalMarketplacePrice]?
+}
+
 struct AutomationApproval: Decodable, Identifiable, Sendable {
     let id: String
     let conversationID: String
@@ -143,9 +166,10 @@ struct AutomationApproval: Decodable, Identifiable, Sendable {
     let action: String
     let marketplaces: [String]
     let state: String
+    let changes: AutomationApprovalChanges?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, action, marketplaces, state
+        case id, title, action, marketplaces, state, changes
         case conversationID = "conversation_id"
     }
 }
@@ -368,11 +392,50 @@ enum AutomationFormat {
     }
 
     /// Said on a row whose actions change live listings, which never happens without the seller.
-    static func approvalNote(_ actions: [AutomationAction]) -> String? {
+    static func approvalNote(_ actions: [AutomationAction], marketplaces: [String] = []) -> String? {
         let types = Set(actions.map(\.type))
-        let words = [("relist", "relisting"), ("delist", "delisting")].filter { types.contains($0.0) }.map(\.1)
+        var words = [("relist", "relisting"), ("delist", "delisting")].filter { types.contains($0.0) }.map(\.1)
+        if !marketplaces.isEmpty, !types.contains("relist"), !types.contains("delist"),
+           types.contains("price") || types.contains("update_fields") {
+            words.append("updating live listings")
+        }
         guard !words.isEmpty else { return nil }
         return "Waits for your approval before \(words.joined(separator: " or "))"
+    }
+
+    static func approvalActionLabel(_ action: String) -> String {
+        switch action {
+        case "publish": "List"
+        case "delist": "Delist"
+        case "relist": "Relist"
+        case "update": "Update"
+        default: action
+        }
+    }
+
+    private static let approvalFieldLabels: [String: String] = [
+        "title": "Title", "description": "Description", "brand": "Brand", "condition": "Condition",
+        "size": "Size", "sku": "SKU", "department": "Department", "category_path": "Category",
+    ]
+
+    /// What an Update approval changes, matching the web's approvalChangeLines.
+    static func approvalChangeLines(_ changes: AutomationApprovalChanges?, name: (String) -> String) -> [String] {
+        guard let changes else { return [] }
+        var lines: [String] = []
+        if let price = changes.price, price.before != price.after {
+            lines.append("Price \(money(price.before)) → \(money(price.after))")
+        }
+        for change in changes.fields ?? [] {
+            let label = approvalFieldLabels[change.field] ?? change.field.replacingOccurrences(of: "_", with: " ")
+            lines.append("\(label): \(change.before ?? "not set") → \(change.after ?? "not set")")
+        }
+        let prices = (changes.marketplaces ?? []).filter { $0.before != $0.after }
+        if !prices.isEmpty {
+            let detail = prices.map { "\(name($0.marketplace)) \(money($0.before)) → \(money($0.after))" }
+                .joined(separator: " · ")
+            lines.append("Marketplace prices: \(detail)")
+        }
+        return lines
     }
 
     static func runTime(_ raw: String?, timezone: String) -> String {
@@ -401,7 +464,7 @@ enum AutomationFormat {
     /// What the seller reads before Run now: what it does, now instead of on schedule.
     static func runNowMessage(_ automation: Automation) -> String {
         let what = automation.actions.isEmpty ? "It has no actions yet." : "It will \(actions(automation.actions)) on the listings it matches."
-        return "\(what) This runs once now instead of waiting for its schedule. Listing, relisting or delisting still waits for your approval."
+        return "\(what) This runs once now instead of waiting for its schedule. Updates, listing, relisting or delisting still wait for your approval."
     }
 
     static func listedSource(_ source: String?) -> String {
@@ -911,7 +974,7 @@ struct AutomationRowModel: Equatable, Sendable {
 
     /// What New offers, in the web's order.
     static let kinds: [(kind: String, label: String, description: String)] = [
-        ("scheduled", "Price drop, relist or regenerate", "Changes save on schedule; listing, relisting and delisting need approval."),
+        ("scheduled", "Price drop, relist or regenerate", "Changes save on schedule; updates, listing, relisting and delisting need approval."),
         ("ebay_offers", "eBay offers", "Offers to buyers watching your eBay listings."),
         ("share", "Poshmark sharing", "Shares your Poshmark closet at the times you pick."),
         ("offer", "Offers to likers", "Offers to new likers on Poshmark, Mercari or Depop."),

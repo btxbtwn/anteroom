@@ -76,7 +76,7 @@ class RunBody(BaseModel):
 class ConfirmBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     confirm: bool = False
-    action: Literal["publish", "delist", "relist"]
+    action: Literal["publish", "delist", "relist", "update"]
     marketplaces: list[str] = Field(min_length=1, max_length=7)
     revision_id: str | None
     review_token: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -137,7 +137,8 @@ def _settle_approval(db: Session, approval_id: str, claimed: dict, item: dict, r
     row = db.get(AutomationApproval, approval_id)
     assert row is not None
     try:
-        automations.note_relist_result(db, claimed["automation_id"], claimed["run_id"], item, result)
+        if claimed["action"] != "update":
+            automations.note_relist_result(db, claimed["automation_id"], claimed["run_id"], item, result)
         view = automations.mark_approval(db, row, "approved" if result.get("ok") else "failed")
         automations.record_approval_result(db, row, result)
     except BaseException:

@@ -1,5 +1,6 @@
 import type {
   AutomationAction,
+  AutomationApproval,
   AutomationBody,
   AutomationDraft,
   AutomationFilters,
@@ -237,6 +238,44 @@ export function describeActions(actions: AutomationAction[]): string {
     const floor = action.floor != null ? `, floor $${action.floor}` : "";
     return `drop ${amount}${cadence}${floor}`;
   }).join(", ");
+}
+
+export function approvalActionLabel(action: string): string {
+  if (action === "publish") return "List";
+  if (action === "delist") return "Delist";
+  if (action === "relist") return "Relist";
+  if (action === "update") return "Update";
+  return action;
+}
+
+const APPROVAL_FIELD_LABELS: Record<string, string> = {
+  title: "Title",
+  description: "Description",
+  brand: "Brand",
+  condition: "Condition",
+  size: "Size",
+  sku: "SKU",
+  department: "Department",
+  category_path: "Category",
+};
+
+/** What an Update approval changes, one line per kind of change. */
+export function approvalChangeLines(changes: AutomationApproval["changes"] | null | undefined): string[] {
+  if (!changes) return [];
+  const lines: string[] = [];
+  if (changes.price && changes.price.before !== changes.price.after) {
+    lines.push(`Price ${money(changes.price.before)} → ${money(changes.price.after)}`);
+  }
+  for (const change of changes.fields ?? []) {
+    const label = APPROVAL_FIELD_LABELS[change.field] ?? change.field.replace(/_/g, " ");
+    lines.push(`${label}: ${change.before ?? "not set"} → ${change.after ?? "not set"}`);
+  }
+  const prices = (changes.marketplaces ?? []).filter((entry) => entry.before !== entry.after);
+  if (prices.length) {
+    lines.push(`Marketplace prices: ${prices.map((entry) =>
+      `${marketplaceName(entry.marketplace)} ${money(entry.before)} → ${money(entry.after)}`).join(" · ")}`);
+  }
+  return lines;
 }
 
 export function listedSourceLabel(source: string | null | undefined): string {

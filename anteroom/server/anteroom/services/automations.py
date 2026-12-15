@@ -526,10 +526,24 @@ def apply_local(db: Session, conv_id: str, actions: list[dict], *, dry_run: bool
             updated["price"] = target
             notes.append(f"price {current:g} -> {target:g} from original {original:g}")
     changed = updated != listing
-    if dry_run or not changed:
+    if not changed:
         return {"ok": True, "revision_id": revision.id if revision else None, "changed": changed, "notes": notes, "price": updated.get("price")}
+    if dry_run:
+        # Normalization may make the raw change a no-op. Run the real save in a
+        # savepoint and discard it, so a dry run reports what a real run would do.
+        nested = db.begin_nested()
+        try:
+            saved = listing_persistence.save_revision(
+                db, conv_id, updated, "automation", revision.id if revision else None, commit=False,
+            )
+            actually_changed = saved.id != (revision.id if revision else None)
+        finally:
+            nested.rollback()
+        return {"ok": True, "revision_id": revision.id if revision else None, "changed": actually_changed,
+                "notes": notes, "price": updated.get("price")}
     saved = listing_persistence.save_revision(db, conv_id, updated, "automation", revision.id if revision else None)
-    return {"ok": True, "revision_id": saved.id, "changed": True, "notes": notes, "price": updated.get("price")}
+    return {"ok": True, "revision_id": saved.id, "changed": saved.id != (revision.id if revision else None),
+            "notes": notes, "price": updated.get("price")}
 
 
 def log_item_job(db: Session, conv_id: str, revision_id: str | None, payload: dict, *, ok: bool, error: str | None) -> str:
@@ -683,6 +697,49 @@ def approval_snapshot(db: Session, conv_id: str, marketplaces: list[str], *, inc
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest(), targets
 
 
+def live_listing_entries(db: Session, conv_id: str) -> dict:
+    """Each marketplace listing Anteroom knows for this item."""
+    from anteroom.services.marketplace_delist import listings
+
+    return listings(db, conv_id)
+
+
+def should_offer_update_approval(*, local_actions: bool, hold: bool, local_ok: bool, changed: bool) -> bool:
+    """Whether a scheduled run can propose an Update approval at all."""
+    return local_actions and not hold and local_ok and changed
+
+
+def is_live_update_target(entry: object) -> bool:
+    """A live, unsold marketplace entry an Update can be sent to."""
+    return (
+        isinstance(entry, dict)
+        and entry.get("state") == "live"
+        and bool(entry.get("listing_id"))
+        and not entry.get("sold_here")
+    )
+
+
+def update_approval_marketplaces(
+    marketplaces: list[str],
+    live: dict,
+    *,
+    local_actions: bool,
+    hold: bool,
+    local_ok: bool,
+    changed: bool,
+) -> list[str]:
+    """Named live marketplaces an Update approval should cover, in seller order."""
+    if not should_offer_update_approval(local_actions=local_actions, hold=hold, local_ok=local_ok, changed=changed):
+        return []
+    result: list[str] = []
+    for name in marketplaces:
+        if name in result:
+            continue
+        if is_live_update_target(live.get(name)):
+            result.append(name)
+    return result
+
+
 def _current_revision(db: Session, conv_id: str) -> str | None:
     row = ListingRepo(db).get_current(conv_id)
     return row.current_revision_id if row else None
@@ -733,7 +790,12 @@ def list_pending_approvals(db: Session) -> list[dict]:
         .order_by(AutomationApproval.created_at.asc())
         .all()
     )
-    return [_approval_view(row) for row in rows]
+    rules = None
+    if any(row.action == "update" for row in rows):
+        from anteroom.services.pricing_rules import active_rules
+
+        rules = active_rules()
+    return [_approval_view(row, db=db, rules=rules) for row in rows]
 
 
 def get_approval(db: Session, approval_id: str) -> AutomationApproval:
@@ -750,7 +812,7 @@ def mark_approval(db: Session, row: AutomationApproval, status: str) -> dict:
     row.decided_at = _naive(utcnow())
     db.commit()
     db.refresh(row)
-    return _approval_view(row)
+    return _approval_view(row, db=db)
 
 
 def record_approval_result(db: Session, row: AutomationApproval, result: dict) -> None:
@@ -791,7 +853,54 @@ def _gap_view(row: AutomationRelistGap) -> dict:
     }
 
 
-def _approval_view(row: AutomationApproval) -> dict:
+_APPROVAL_FIELDS = ("title", "description", "brand", "condition", "size", "sku", "department", "category_path")
+_UNSET_RULES = object()
+
+
+def _brief_field(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text if len(text) <= 160 else text[:159] + "…"
+
+
+def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_RULES) -> dict | None:
+    """What the reviewed Update changes, with each named marketplace's expected price."""
+    if row.action != "update" or not row.revision_id:
+        return None
+    revision = ListingRepo(db).get_revision(row.revision_id)
+    if revision is None or not isinstance(revision.listing_json, dict) or not revision.parent_revision_id:
+        return None
+    parent = ListingRepo(db).get_revision(revision.parent_revision_id)
+    if parent is None or not isinstance(parent.listing_json, dict):
+        return None
+    before, after = parent.listing_json, revision.listing_json
+    before_price = _number(before.get("price"))
+    after_price = _number(after.get("price"))
+    price = {"before": before_price, "after": after_price} if before_price != after_price else None
+    fields = []
+    for field in _APPROVAL_FIELDS:
+        old, new = before.get(field), after.get(field)
+        if old != new:
+            fields.append({"field": field, "before": _brief_field(old), "after": _brief_field(new)})
+    if rules is _UNSET_RULES:
+        from anteroom.services.pricing_rules import active_rules
+
+        rules = active_rules()
+    from anteroom.services.seller_overrides import price_for
+
+    marketplaces = [
+        {
+            "marketplace": name,
+            "before": price_for(before, name, rules=rules),
+            "after": price_for(after, name, rules=rules),
+        }
+        for name in (row.marketplaces or [])
+    ]
+    return {"price": price, "fields": fields, "marketplaces": marketplaces}
+
+
+def _approval_view(row: AutomationApproval, *, db: Session | None = None, rules: Any = _UNSET_RULES) -> dict:
     return {
         "id": row.id,
         "automation_id": row.automation_id,
@@ -805,6 +914,7 @@ def _approval_view(row: AutomationApproval) -> dict:
         "marketplaces": row.marketplaces or [],
         "status": row.status,
         "state": WAITING_APPROVAL if row.status == "pending" else row.status,
+        "changes": _approval_changes(db, row, rules) if db is not None else None,
         "created_at": _iso(row.created_at),
         "decided_at": _iso(row.decided_at),
     }
