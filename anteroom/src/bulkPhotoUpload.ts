@@ -33,6 +33,11 @@ export interface BulkUploadItem extends PhotoFolderGroup {
   size?: string;
   garment?: Garment;
   measurements?: Record<string, string>;
+  /**
+   * Optional per-item label override. When defined (including ""), replaces
+   * `defaults.labels` for this draft. When undefined, inherits `defaults.labels`.
+   */
+  labels?: string;
 }
 
 interface BulkUploadApi {
@@ -53,7 +58,8 @@ export interface BulkListingUploadResult {
 /** Build the same Item Details note fields used by an individually edited draft. */
 export function bulkListingNotes(defaults: BulkUploadDefaults, item: Omit<BulkUploadItem, "files" | "folder"> = {}): string | undefined {
   const cog = defaults.cog.trim();
-  const vendooLabels = joinLabels(splitLabels(defaults.labels));
+  const rawLabels = item.labels !== undefined ? item.labels : defaults.labels;
+  const vendooLabels = joinLabels(splitLabels(rawLabels));
   const sku = item.sku?.trim();
   const size = item.size?.trim();
   const notes = {

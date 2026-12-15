@@ -71,6 +71,10 @@ type Row = SizeTagReviewFields & {
   photoSet: number;
   garment: Garment;
   measurements: Record<string, string>;
+  /** When defined (including ""), replaces global labels for this item. */
+  labelsOverride?: string;
+  /** Bumped when resetting to global labels so uncommitted input text clears cleanly. */
+  labelResetKey: number;
   /** Fields filled from the photos and not yet touched by the seller. */
   suggested: string[];
   /** What the last photo reading found, in plain words. */
@@ -89,6 +93,8 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
   const [defaults, setDefaults] = useState<BulkUploadDefaults>(EMPTY_DEFAULTS);
   const [labelDraft, setLabelDraft] = useState("");
   const labelDraftRef = useRef("");
+  const [rowLabelDrafts, setRowLabelDrafts] = useState<Record<number, string>>({});
+  const rowLabelDraftsRef = useRef<Map<number, string>>(new Map());
   const labelHistory = useLabelHistory(true);
   const [groups, setGroups] = useState(initialGroups);
   const [rows, setRows] = useState<Row[]>(() => initialGroups.map((group) => ({
@@ -99,6 +105,7 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
     photoSet: 0,
     garment: guessGarment(listingTitleForFolder(group.folder)),
     measurements: {},
+    labelResetKey: 0,
     suggested: [],
   })));
   const [reading, setReading] = useState<{ done: number; total: number } | null>(null);
@@ -188,6 +195,19 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
   const setRow = (index: number, patch: Partial<Row>) => setRows((current) => current.map((row, i) => (
     i === index ? { ...row, ...patch } : row
   )));
+
+  const resetRowLabels = (index: number) => {
+    rowLabelDraftsRef.current.delete(index);
+    setRowLabelDrafts((current) => {
+      if (!(index in current)) return current;
+      const next = { ...current };
+      delete next[index];
+      return next;
+    });
+    setRows((current) => current.map((row, i) => (
+      i === index ? { ...row, labelsOverride: undefined, labelResetKey: row.labelResetKey + 1 } : row
+    )));
+  };
 
   // Fills blank measurement fields from each item's yardstick photos; typed values stay.
   const readMeasurements = async () => {
@@ -317,16 +337,38 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
     let finalLabels = defaults.labels;
     for (const part of splitLabels(labelDraftRef.current)) finalLabels = addLabel(finalLabels, part);
     const nextDefaults = { ...defaults, labels: finalLabels };
-    labelHistory.rememberLabels(finalLabels);
-    onConfirm(nextDefaults, groups.map((group, index) => {
+    let remembered = finalLabels;
+    const items: BulkUploadItem[] = groups.map((group, index) => {
       const rotations = new Map<File, PhotoRotation>();
       for (const file of group.files) {
         const degrees = rotationForTurns(turns.get(file) || 0);
         if (degrees) rotations.set(file, degrees);
       }
-      const { sku, size, garment, measurements } = rows[index]!;
-      return { ...group, sku, size, garment, measurements, rotations };
-    }), generate && runtime.features.has("generation"));
+      const { sku, size, garment, measurements, labelsOverride } = rows[index]!;
+      const rowDraftParts = splitLabels(rowLabelDraftsRef.current.get(index) || "");
+      let itemLabels: string | undefined;
+      if (labelsOverride !== undefined) {
+        itemLabels = labelsOverride;
+        for (const part of rowDraftParts) itemLabels = addLabel(itemLabels, part);
+      } else if (rowDraftParts.length) {
+        itemLabels = finalLabels;
+        for (const part of rowDraftParts) itemLabels = addLabel(itemLabels, part);
+      }
+      if (itemLabels) {
+        for (const part of splitLabels(itemLabels)) remembered = addLabel(remembered, part);
+      }
+      return {
+        ...group,
+        sku,
+        size,
+        garment,
+        measurements,
+        rotations,
+        ...(itemLabels !== undefined ? { labels: itemLabels } : {}),
+      };
+    });
+    labelHistory.rememberLabels(remembered);
+    onConfirm(nextDefaults, items, generate && runtime.features.has("generation"));
   };
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => focusNextInputOnEnter(formRef.current, event);
@@ -360,8 +402,8 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
           <DialogHeader className="pe-12 max-sm:px-4 max-sm:pt-4 max-sm:pb-2">
             <DialogTitle>Set details for {count} listings</DialogTitle>
             <DialogDescription>
-              Cost of goods and labels go on every draft. Add each item's size, SKU and measurements
-              below; check anything read from photos before creating.
+              Cost of goods and labels go on every draft (override labels per item below). Check
+              anything read from photos before creating.
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-4 max-sm:px-4">
@@ -416,6 +458,14 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
               {groups.map((group, groupIndex) => {
                 const title = listingTitleForFolder(group.folder);
                 const row = rows[groupIndex]!;
+                const isLabelsOverridden = row.labelsOverride !== undefined;
+                const rowLabelsValue = isLabelsOverridden ? row.labelsOverride! : defaults.labels;
+                const rowDraft = rowLabelDrafts[groupIndex] || "";
+                let rowEffectiveLabels = rowLabelsValue;
+                for (const part of splitLabels(rowDraft)) rowEffectiveLabels = addLabel(rowEffectiveLabels, part);
+                const rowResolvedCost = isLabelsOverridden || rowDraft.trim()
+                  ? resolveItemLabelCost(splitLabels(rowEffectiveLabels), defaults.cog, labelHistory.labelPools)
+                  : null;
                 return (
                   <li
                     key={group.folder ?? groupIndex}
@@ -516,6 +566,57 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
                       })}
                       onInputKeyDown={onInputKeyDown}
                     />
+                    <div className="flex min-w-0 flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor={`bulk-upload-item-labels-${groupIndex}`}>Labels</label>
+                        {isLabelsOverridden ? (
+                          <Button
+                            type="button"
+                            variant="ghost-muted"
+                            size="compact"
+                            className="-my-1 font-normal"
+                            aria-label={`Use global labels for ${title}`}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => resetRowLabels(groupIndex)}
+                          >
+                            Use global
+                          </Button>
+                        ) : null}
+                      </div>
+                      <LabelsInput
+                        id={`bulk-upload-item-labels-${groupIndex}`}
+                        ariaLabel={`Labels for ${title}`}
+                        value={rowLabelsValue}
+                        resetKey={String(row.labelResetKey)}
+                        flushOnReset={false}
+                        onChange={(labels) => setRow(groupIndex, { labelsOverride: labels })}
+                        onDraftChange={(draft) => {
+                          if (draft) rowLabelDraftsRef.current.set(groupIndex, draft);
+                          else rowLabelDraftsRef.current.delete(groupIndex);
+                          setRowLabelDrafts((current) => (
+                            current[groupIndex] === draft ? current : { ...current, [groupIndex]: draft }
+                          ));
+                        }}
+                        placeholder={
+                          isLabelsOverridden
+                            ? (defaults.labels.trim() ? "No labels (overrides global)" : "Add labels")
+                            : "Uses global labels"
+                        }
+                        onEmptyEnter={onInputKeyDown}
+                        floating
+                        history={labelHistory}
+                      />
+                      {rowResolvedCost?.primaryPool && !rowResolvedCost.hasManualCost ? (
+                        <span className="font-normal text-2xs text-muted-foreground">
+                          Leave cost of goods blank to auto-calculate from {rowResolvedCost.primaryPool.label}'s inventory expense pool.
+                        </span>
+                      ) : null}
+                      {rowResolvedCost?.warnings.map((warning) => (
+                        <span key={warning} role="status" className="font-normal text-2xs text-warning-foreground">
+                          {warning}
+                        </span>
+                      ))}
+                    </div>
                     <ReviewRowNotes
                       sizeNoteId={`bulk-size-note-${groupIndex}`}
                       sizeNote={row.sizeNote}

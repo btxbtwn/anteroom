@@ -70,7 +70,7 @@ test("bulk listing shows full label history dropdown on click and omits retired 
 
     // Pick the expense-linked label and verify the auto-COG hint appears.
     await listbox.getByRole("option", { name: expenseLabel, exact: true }).click();
-    await expect(dialog.getByRole("button", { name: `Remove ${expenseLabel} from this item` })).toBeVisible();
+    await expect(labelsField.locator("..").getByRole("button", { name: `Remove ${expenseLabel} from this item` })).toBeVisible();
     await expect(dialog.getByText(new RegExp(`auto-calculate from ${expenseLabel}`))).toBeVisible();
 
     // Escape closes the dropdown first without closing the bulk listing dialog.
