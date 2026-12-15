@@ -1035,3 +1035,29 @@ def test_error_during_inflight_warning_digest_does_not_evict_leased_warnings_or_
     assert len(sent) == 1
 
 
+def test_error_recurring_after_24h_before_expire_sent_mails_immediately(store):
+    now, sent = [100.0], []
+    delivery = EmailDelivery(store, lambda *args: sent.append(args), daily_limit=10, clock=lambda: now[0])
+    first_error = report(logging.ERROR, line=1)
+    other_error = report(logging.ERROR, line=2)
+
+    delivery.add(first_error)
+    delivery.tick()
+    delivery.add(other_error)
+    delivery.tick()
+    assert len(sent) == 2
+
+    # Just before 24h, another error's repeat digest advances the shared hourly repeat gate.
+    now[0] = 100.0 + 86400 - 10
+    delivery.add(other_error)
+    delivery.tick()
+    assert len(sent) == 3
+
+    # Just after 24h, the first error recurs before any worker tick has run expire_sent.
+    # Its send history is already expired, so it must mail at once as a first alert.
+    now[0] = 100.0 + 86400 + 1
+    delivery.add(first_error)
+    delivery.tick()
+    assert len(sent) == 4
+
+

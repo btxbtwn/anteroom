@@ -1152,3 +1152,70 @@ def test_a_cleanup_report_after_the_sale_is_not_named_as_where_it_sold(env):
     rows = {row["id"]: row for row in env.client.get("/api/conversations").json()}
     assert rows["coat"]["status"] == "sold"
     assert rows["coat"]["sold_marketplaces"] == ["ebay"]
+
+
+@pytest.mark.parametrize("order_status", ["cancelled", "refunded"])
+def test_cancelled_or_refunded_sale_reopens_automatically_settled_item(env, order_status):
+    item(env.db, "coat", notes={"vendooStatus": "active"})
+    sale = line(env.db, "coat", "ebay", order="o1")
+    ConversationRepo(env.db).reconcile_job_statuses()
+    conv = env.db.get(Conversation, "coat")
+    assert conv.status == "sold"
+    assert conv.settled_at is not None
+    assert conv.settled_by_seller is False
+
+    sale.order_status = order_status
+    env.db.commit()
+    ConversationRepo(env.db).reconcile_job_statuses()
+    env.db.refresh(conv)
+    assert conv.status == "active"
+    assert conv.settled_at is None
+    assert conv.unsettled_at is None
+
+
+def test_cancelled_sale_keeps_seller_finished_item_settled(env):
+    item(env.db, "coat", notes={"vendooStatus": "active"})
+    sale = line(env.db, "coat", "ebay", order="o1")
+    ConversationRepo(env.db).reconcile_job_statuses()
+    ConversationRepo(env.db).settle("coat")
+
+    sale.order_status = "cancelled"
+    env.db.commit()
+    ConversationRepo(env.db).reconcile_job_statuses()
+    conv = env.db.get(Conversation, "coat")
+    assert conv.status == "active"
+    assert conv.settled_at is not None
+    assert conv.settled_by_seller is True
+
+
+def test_cancelled_sale_reconcile_preserves_concurrent_seller_finish(env):
+    import json
+
+    from sqlalchemy import update as sa_update
+    from anteroom.services.item_status import statuses
+
+    item(env.db, "coat", notes={"vendooStatus": "active"})
+    sale = line(env.db, "coat", "ebay", order="o1")
+    repo = ConversationRepo(env.db)
+    repo.reconcile_job_statuses()
+
+    sale.order_status = "cancelled"
+    env.db.commit()
+
+    # Load stale ORM snapshot (settled_by_seller=False), then simulate a concurrent
+    # seller Finish committed in the DB before reconcile_item_statuses runs.
+    conv = env.db.get(Conversation, "coat")
+    assert conv.settled_by_seller is False
+    notes = {conv.id: json.loads(conv.notes or "{}")}
+    own = statuses(env.db, list(notes.items()))
+    env.db.execute(
+        sa_update(Conversation)
+        .where(Conversation.id == "coat")
+        .values(settled_by_seller=True)
+    )
+
+    repo.reconcile_item_statuses([conv], notes, own)
+    env.db.refresh(conv)
+    assert conv.status == "active"
+    assert conv.settled_at is not None
+    assert conv.settled_by_seller is True

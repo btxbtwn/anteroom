@@ -155,7 +155,7 @@ async def send_offer(listing_id: str, price_cents: int, *, token: str) -> int:
             )
     except httpx.HTTPError as exc:
         raise SendUnknown("The send result is unknown. Check offers in Seller Hub before trying again.") from exc
-    if response.status_code >= 500 or 300 <= response.status_code < 400 or response.status_code == 408:
+    if response.status_code >= 500 or 300 <= response.status_code < 400 or response.status_code in (408, 409):
         raise SendUnknown("eBay did not confirm the send. Check offers in Seller Hub before trying again.")
     _check_response(response)
     try:

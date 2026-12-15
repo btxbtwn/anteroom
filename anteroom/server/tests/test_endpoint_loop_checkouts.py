@@ -62,7 +62,7 @@ async def _concurrently(app, path, count):
 def test_slow_waits_do_not_exhaust_a_small_pool(tmp_path, checkout_pause):
     # Give finite worker work scheduling room. Connection release is checked
     # directly below, rather than inferred from beating a 200 ms pool timeout.
-    engine = _one_connection_pool(tmp_path, pool_timeout=1)
+    engine = _one_connection_pool(tmp_path, pool_timeout=5)
     sessions = sessionmaker(bind=engine)
     if checkout_pause:
         # Reproduce a worker descheduled after it acquires the only slot.

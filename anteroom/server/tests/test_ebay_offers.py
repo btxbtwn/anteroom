@@ -299,7 +299,7 @@ def test_two_simultaneous_sends_have_one_durable_reservation(offers):
     assert len(offers.remote.sends) == 1
 
 
-@pytest.mark.parametrize("send_status,send_body", [(500, {}), (200, {}), (200, {"offers": []})])
+@pytest.mark.parametrize("send_status,send_body", [(500, {}), (409, {}), (200, {}), (200, {"offers": []})])
 def test_unknown_sends_pause_and_never_retry_even_after_a_day(offers, send_status, send_body):
     row = preview(offers)
     approve(offers, "enable", row["id"])
@@ -733,11 +733,13 @@ def test_all_listings_409_keeps_policy_enabled_and_holds_listing_cooldown(offers
     asyncio.run(ebay_offers.run_automation())
     assert offers.client.get("/api/ebay-offers").json()["allListings"]["enabled"]
     offers.db.expire_all()
-    attempt = offers.db.query(EbayOfferAttempt).filter_by(state="failed").one()
-    assert "did not confirm" in (attempt.note or "").lower()
+    attempt = offers.db.query(EbayOfferAttempt).filter_by(state="unknown").one()
+    assert "unknown" in (attempt.note or "").lower()
     rule = offers.db.query(EbayOfferRule).one()
     assert rule.last_attempt_at is not None
-    # A second sweep within 24 hours does not repeat the rejected listing.
+    # A second sweep, even after 24 hours, does not repeat the unconfirmed listing.
+    rule.last_attempt_at = ebay_offers.now() - timedelta(days=2)
+    offers.db.commit()
     asyncio.run(ebay_offers.run_automation())
     assert len(offers.remote.sends) == 1
 

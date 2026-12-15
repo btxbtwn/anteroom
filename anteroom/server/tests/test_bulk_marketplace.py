@@ -434,10 +434,17 @@ def test_list_starts_every_marketplace_at_once_and_takes_turns_on_each(db, monke
     from anteroom.services import automation_actions
 
     events = []
+    started = set()
+    both_started: asyncio.Event | None = None
 
     async def fake_list(conv_id, name, _body, *, promotion_mode="confirm"):
         events.append(("start", conv_id, name))
-        await asyncio.sleep(0.01)
+        if conv_id == a.id:
+            started.add(name)
+            assert both_started is not None
+            if started == {"ebay", "poshmark"}:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=5)
         events.append(("end", conv_id, name))
         return {"ok": True, "state": "published"}
 
@@ -449,6 +456,8 @@ def test_list_starts_every_marketplace_at_once_and_takes_turns_on_each(db, monke
         return ListingRepo(db).get_current(conv.id).current_revision_id
 
     async def both():
+        nonlocal both_started
+        both_started = asyncio.Event()
         return await asyncio.gather(automation_actions._list_remaining(a.id, ["ebay", "poshmark"], revision(a)),
                                     automation_actions._list_remaining(b.id, ["ebay"], revision(b)))
 
