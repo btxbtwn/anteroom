@@ -38,6 +38,8 @@ import { useWorkspaceRuntime } from "../app/runtime";
 import {
   AUTOMATION_MARKETPLACES,
   WEEKDAY_LABELS,
+  approvalActionLabel,
+  approvalChangeLines,
   bodyFromForm,
   emptyForm,
   formFromDraft,
@@ -212,7 +214,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
   const canApprove = features.has("marketplace_actions");
   const approve = async (row: AutomationApproval) => {
     const where = row.marketplaces.length ? row.marketplaces.map(marketplaceName).join(", ") : "the marketplaces this task names";
-    const label = row.action === "publish" ? "List" : row.action === "delist" ? "Delist" : "Relist";
+    const label = approvalActionLabel(row.action);
     const ok = await confirmDialog(`${label} “${row.title || "this listing"}” on ${where}? This approval makes one attempt per marketplace.`, { confirmLabel: label });
     if (!ok) return;
     setError("");
@@ -267,9 +269,12 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate text-foreground">{row.title || row.conversation_id}</span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {[row.action === "publish" ? "List" : row.action === "delist" ? "Delist" : "Relist",
+                    {[approvalActionLabel(row.action),
                       row.marketplaces.map(marketplaceName).join(", "), "Awaiting approval"].filter(Boolean).join(" · ")}
                   </span>
+                  {approvalChangeLines(row.changes).map((line, index) => (
+                    <span key={`${row.id}-change-${index}`} className="break-words text-xs text-muted-foreground">{line}</span>
+                  ))}
                 </span>
                 {Object.entries(row.targets || {}).map(([name, target]) => target.url ? (
                   <a key={name} href={target.url} target="_blank" rel="noreferrer" className="text-xs text-muted-foreground underline">
@@ -749,7 +754,7 @@ function AutomationEditor({ task, onSaved, onBack }: { task: Automation | null; 
         </CollapsiblePanel>
       </Collapsible>
 
-      <PageNote>Scheduled price changes and regeneration save in Anteroom automatically. Listing, relisting and delisting need your approval for each item and marketplace.</PageNote>
+      <PageNote>Scheduled changes save in Anteroom automatically. With marketplaces chosen, updates, listing, relisting and delisting wait for your approval for each item and marketplace. Without marketplaces, price and field changes stay local.</PageNote>
 
       {issues.length ? (
         <ul className="list-disc pl-5 text-sm text-muted-foreground">

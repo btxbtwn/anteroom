@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -72,7 +73,7 @@ def client(db):
         yield test_client
 
 
-def _item(db, *, title, price, department, category, marketplace, days, status="active", brand="Nike"):
+def _item(db, *, title, price, department, category, marketplace, days, status="active", brand="Nike", live_url=False):
     conv = Conversation(title=title, status=status)
     db.add(conv)
     db.commit()
@@ -83,10 +84,26 @@ def _item(db, *, title, price, department, category, marketplace, days, status="
     }, "test")
     db.add(MarketplaceListing(
         conversation_id=conv.id, marketplace=marketplace, state="published", listing_id=f"live-{conv.id}",
+        listing_url=_listing_url(marketplace, conv.id) if live_url else None,
         created_at=NOW - timedelta(days=days),
     ))
     db.commit()
     return conv
+
+
+def _listing_url(marketplace, conv_id):
+    digest = hashlib.sha256(f"{marketplace}:{conv_id}".encode()).hexdigest()
+    if marketplace == "ebay":
+        return f"https://www.ebay.com/itm/{int(digest[:12], 16):012d}"
+    if marketplace == "etsy":
+        return f"https://www.etsy.com/listing/{int(digest[:10], 16) + 1}"
+    if marketplace == "poshmark":
+        return f"https://poshmark.com/listing/{digest[:24]}"
+    if marketplace == "mercari":
+        return f"https://www.mercari.com/us/item/m{int(digest[:8], 16):08d}/"
+    if marketplace == "depop":
+        return f"https://www.depop.com/products/{digest[:12]}/"
+    raise ValueError(marketplace)
 
 
 def _sixty_day(activate=True):
@@ -531,9 +548,10 @@ def test_run_now_dry_run_logs_a_job_without_calling_the_marketplace(db, client):
     assert json.loads(json.dumps(history))["runs"][0]["dry_run"] is True
 
 
-def _second_market(db, conv, marketplace):
+def _second_market(db, conv, marketplace, *, live_url=False):
     db.add(MarketplaceListing(
         conversation_id=conv.id, marketplace=marketplace, state="published", listing_id=f"live-{marketplace}-{conv.id}",
+        listing_url=_listing_url(marketplace, conv.id) if live_url else None,
         created_at=NOW - timedelta(days=70),
     ))
     db.commit()
@@ -935,6 +953,226 @@ def test_local_regeneration_without_marketplaces_stops_at_a_saved_draft(db, clie
     assert response.status_code == 200 and response.json()["items"][0]["ok"]
     assert calls == [conv.id] and automations.list_pending_approvals(db) == []
     assert ListingRepo(db).get_revision(ListingRepo(db).get_current(conv.id).current_revision_id).listing_json["title"] == "New draft"
+
+
+def test_scheduled_price_drop_queues_an_update_approval_and_sends_only_after_confirmation(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    updates = []
+
+    async def fake_update(conv_id, name, body, **_kwargs):
+        updates.append((conv_id, name, body.revision_id, body.confirm))
+        return {"ok": True, "state": "published"}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", fake_update)
+    conv = _item(db, title="Nike Men's Tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    _second_market(db, conv, "poshmark", live_url=True)
+    created = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "marketplaces": ["ebay", "poshmark"],
+        "activate": True,
+    })
+    assert created.status_code == 200, created.text
+    response = client.post(f"/api/automations/{created.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["state"] == "waiting for approval"
+    assert updates == []
+    current = ListingRepo(db).get_current(conv.id)
+    revision = ListingRepo(db).get_revision(current.current_revision_id)
+    assert revision.listing_json["price"] == 90.0
+    waiting = client.get("/api/automations/approvals").json()
+    assert len(waiting) == 1
+    approval = waiting[0]
+    assert approval["action"] == "update"
+    assert approval["marketplaces"] == ["ebay", "poshmark"]
+    assert approval["revision_id"] == current.current_revision_id
+    assert approval["changes"]["price"] == {"before": 100.0, "after": 90.0}
+    assert approval["changes"]["fields"] == []
+    assert approval["changes"]["marketplaces"] == [
+        {"marketplace": "ebay", "before": 100.0, "after": 90.0},
+        {"marketplace": "poshmark", "before": 100.0, "after": 90.0},
+    ]
+    path = f"/api/automations/approvals/{approval['id']}/approve"
+    refused = client.post(path, json=_approval_body(approval, confirm=False))
+    assert refused.status_code == 400 and updates == []
+    assert client.get("/api/automations/approvals").json()[0]["status"] == "pending"
+    approved = client.post(path, json=_approval_body(approval))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert sorted(updates) == sorted([
+        (conv.id, "ebay", revision.id, True),
+        (conv.id, "poshmark", revision.id, True),
+    ])
+    assert client.get("/api/automations/approvals").json() == []
+    assert client.post(path, json=_approval_body(approval)).status_code == 409
+    assert len(updates) == 2
+
+
+def test_scheduled_field_change_queues_update_only_for_live_named_marketplaces(db, client, monkeypatch):
+    from anteroom.services import native_marketplaces
+
+    updates = []
+
+    async def fake_update(conv_id, name, body, **_kwargs):
+        updates.append((conv_id, name, body.revision_id, body.confirm))
+        return {"ok": True, "state": "published"}
+
+    monkeypatch.setattr(native_marketplaces, "update_live", fake_update)
+    conv = _item(db, title="Old coat", price=40, department="Men", category="Coats", marketplace="ebay", days=70, live_url=True)
+    created = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "update_fields", "fields": {"title": "New coat", "brand": "Patagonia"}}],
+        "marketplaces": ["ebay", "poshmark"],
+        "activate": True,
+    })
+    assert created.status_code == 200, created.text
+    response = client.post(f"/api/automations/{created.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["state"] == "waiting for approval"
+    waiting = client.get("/api/automations/approvals").json()
+    assert len(waiting) == 1
+    approval = waiting[0]
+    assert approval["action"] == "update" and approval["marketplaces"] == ["ebay"]
+    assert approval["changes"]["price"] is None
+    assert approval["changes"]["fields"] == [
+        {"field": "title", "before": "Old coat", "after": "New coat"},
+        {"field": "brand", "before": "Nike", "after": "Patagonia"},
+    ]
+    assert approval["changes"]["marketplaces"] == [{"marketplace": "ebay", "before": 40.0, "after": 40.0}]
+    approved = client.post(f"/api/automations/approvals/{approval['id']}/approve", json=_approval_body(approval))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["result"]["ok"] is True
+    assert updates == [(conv.id, "ebay", approval["revision_id"], True)]
+
+
+def test_scheduled_local_changes_stay_local_without_named_marketplaces_or_a_live_listing(db, client):
+    live = _item(db, title="Live tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70)
+    local_only = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [live.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "activate": True,
+    })
+    assert local_only.status_code == 200, local_only.text
+    response = client.post(f"/api/automations/{local_only.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0].get("state") is None
+    assert ListingRepo(db).get_revision(ListingRepo(db).get_current(live.id).current_revision_id).listing_json["price"] == 90.0
+    assert client.get("/api/automations/approvals").json() == []
+
+    draft = Conversation(title="Draft coat", status="draft")
+    db.add(draft)
+    db.commit()
+    db.refresh(draft)
+    listing_persistence.save_revision(db, draft.id, {
+        "title": "Draft coat", "price": 50, "department": "Men", "category_path": "Coats", "brand": "Nike",
+    }, "test")
+    named = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [draft.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert named.status_code == 200, named.text
+    response = client.post(f"/api/automations/{named.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0].get("state") is None
+    assert ListingRepo(db).get_revision(ListingRepo(db).get_current(draft.id).current_revision_id).listing_json["price"] == 45.0
+    assert client.get("/api/automations/approvals").json() == []
+
+
+def test_scheduled_price_with_no_change_does_not_queue_an_update_approval(db, client):
+    conv = _item(db, title="Floor tee", price=15, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    response = client.post(f"/api/automations/{task.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert ListingRepo(db).get_revision(ListingRepo(db).get_current(conv.id).current_revision_id).listing_json["price"] == 15.0
+    assert client.get("/api/automations/approvals").json() == []
+
+
+def test_dry_run_reports_an_update_approval_without_saving_or_queueing(db, client):
+    conv = _item(db, title="Dry tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    response = client.post(f"/api/automations/{task.json()['id']}/run", json={"dry_run": True})
+    assert response.status_code == 200, response.text
+    assert response.json()["dry_run"] is True
+    assert response.json()["items"][0]["state"] == "waiting for approval"
+    assert response.json()["items"][0]["next_price"] == 90.0
+    assert ListingRepo(db).get_revision(ListingRepo(db).get_current(conv.id).current_revision_id).listing_json["price"] == 100.0
+    assert client.get("/api/automations/approvals").json() == []
+    job = db.query(Job).one()
+    assert job.status == "dry_run"
+
+
+def test_update_approval_shows_marketplace_prices_after_pricing_rules(db, client, monkeypatch):
+    from anteroom.services import pricing_rules
+
+    rules = pricing_rules.normalize({"enabled": True, "anchor": "general"})
+    rules["rules"]["ebay"] = {"percent": 10, "fixed": 0, "rounding": "none"}
+    monkeypatch.setattr(pricing_rules, "active_rules", lambda *_args, **_kwargs: rules)
+    conv = _item(db, title="Rules tee", price=100, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "once"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    assert client.post(f"/api/automations/{task.json()['id']}/run", json={}).status_code == 200
+    approval = client.get("/api/automations/approvals").json()[0]
+    assert approval["changes"]["marketplaces"] == [{"marketplace": "ebay", "before": 110.0, "after": 99.0}]
+
+
+def test_scheduled_update_that_normalizes_to_the_saved_listing_queues_no_approval(db, client):
+    conv = _item(db, title="No-op tee", price=40, department="Men", category="T-Shirts", marketplace="ebay", days=70, live_url=True)
+    listing_persistence.save_revision(db, conv.id, {
+        "title": "No-op tee", "price": 40, "department": "Men", "category_path": "T-Shirts", "brand": "Nike",
+        "condition": "Pre-Owned - Good",
+    }, "user_form")
+    task = client.post("/api/automations", json={
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"conversation_ids": [conv.id]},
+        "actions": [{"type": "update_fields", "fields": {"condition": "Good"}}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    })
+    assert task.status_code == 200, task.text
+    response = client.post(f"/api/automations/{task.json()['id']}/run", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0].get("state") is None
+    assert client.get("/api/automations/approvals").json() == []
+
+    dry = client.post(f"/api/automations/{task.json()['id']}/run", json={"dry_run": True})
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["items"][0].get("state") is None
+    assert client.get("/api/automations/approvals").json() == []
 
 
 def test_shared_proposal_updates_every_run_history_once_and_is_not_replayed(db, client, monkeypatch):

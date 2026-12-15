@@ -149,7 +149,7 @@ class AutomationRelistGap(SellerOwned, Base):
 
 
 class AutomationApproval(SellerOwned, Base):
-    """A regenerated draft waiting for the seller to publish it."""
+    """An item, action and marketplace set waiting for the seller's approval."""
 
     __tablename__ = "automation_approvals"
     __table_args__ = (
@@ -327,4 +327,3 @@ class MarketplaceRelistSchedule(SellerOwned, Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="scheduled", server_default="scheduled")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
-

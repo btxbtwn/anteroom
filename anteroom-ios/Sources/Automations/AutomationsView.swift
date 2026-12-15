@@ -61,10 +61,13 @@ struct AutomationsView: View {
                                     NavigationLink(value: ConversationSummary(id: row.conversationID, title: row.title)) {
                                         Text(row.title ?? row.conversationID)
                                     }
-                                    Text(([row.action == "publish" ? "List" : row.action == "delist" ? "Delist" : "Relist",
+                                    Text(([AutomationFormat.approvalActionLabel(row.action),
                                            row.marketplaces.map(Marketplaces.name).joined(separator: ", "), "Awaiting approval"])
                                         .filter { !$0.isEmpty }.joined(separator: " · "))
                                         .font(.caption).foregroundStyle(.secondary)
+                                    ForEach(AutomationFormat.approvalChangeLines(row.changes, name: Marketplaces.name), id: \.self) { line in
+                                        Text(line).font(.caption).foregroundStyle(.secondary)
+                                    }
                                     if !canApprove {
                                         Text("Approving marketplace actions isn't available in your account yet. This item stays waiting.")
                                             .font(.caption).foregroundStyle(.secondary)
@@ -109,8 +112,8 @@ struct AutomationsView: View {
                         Text("Your automations")
                     } footer: {
                         Text(promotions.isEmpty
-                             ? "Nothing lists or delists until you approve each item."
-                             : "Nothing lists or delists until you approve each item. Sharing and offers to likers run in Chrome on your computer, in an open Anteroom tab with Bridge connected.")
+                             ? "Nothing updates, lists or delists until you approve each item."
+                             : "Nothing updates, lists or delists until you approve each item. Sharing and offers to likers run in Chrome on your computer, in an open Anteroom tab with Bridge connected.")
                     }
                     OfferActivitySection(api: api, refreshToken: offerRefreshToken)
                 }
@@ -200,7 +203,7 @@ struct AutomationsView: View {
                     if task.actions.contains(where: { $0.type == "price" }) {
                         Text(AutomationFormat.actions(task.actions)).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let note = AutomationFormat.approvalNote(task.actions) {
+                    if let note = AutomationFormat.approvalNote(task.actions, marketplaces: task.marketplaces) {
                         Label(note, systemImage: "hand.raised").font(.caption).foregroundStyle(WorkspaceStyle.warning)
                     }
                     if let runs = runs(task) {
@@ -569,7 +572,7 @@ private struct AutomationEditorView: View {
                     } header: {
                         Text("Describe it")
                     } footer: {
-                        Text("Scheduled price changes and regeneration save in Anteroom automatically. Listing, relisting and delisting need your approval for each item and marketplace.")
+                        Text("Scheduled changes save in Anteroom automatically. With marketplaces chosen, updates, listing, relisting and delisting wait for your approval for each item and marketplace. Without marketplaces, price and field changes stay local.")
                     }
                     if manual { manualSections }
                     if !issues.isEmpty {
@@ -665,7 +668,7 @@ private struct AutomationEditorView: View {
         } header: {
             Text("Marketplaces")
         } footer: {
-            Text("Delisting and relisting on these wait for your approval of each item.")
+            Text("Updates, delisting and relisting on these wait for your approval of each item.")
         }
     }
 

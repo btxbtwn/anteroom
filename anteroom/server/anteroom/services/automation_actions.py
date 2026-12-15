@@ -41,7 +41,7 @@ async def perform(item: dict, action: dict, marketplaces: list[str], revision_id
     from anteroom import sandbox
 
     kind = action["type"]
-    if kind in {"delist", "relist"}:
+    if kind in {"delist", "relist", "update"}:
         if sandbox.enabled():
             raise AutomationError(sandbox.LISTING_DETAIL, 403)
         if confirm is not True:
@@ -52,6 +52,9 @@ async def perform(item: dict, action: dict, marketplaces: list[str], revision_id
         return await _delist(item["conversation_id"], marketplaces)
     if kind == "relist":
         return await _relist(item["conversation_id"], marketplaces, revision_id, confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
+    if kind == "update":
+        return await update_revision(item["conversation_id"], marketplaces, revision_id,
+                                     confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
     if kind == "regenerate":
         return await _regenerate(item["conversation_id"])
     return {"ok": True, "skipped": kind}

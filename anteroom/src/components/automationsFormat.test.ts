@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { AutomationDraft } from "../api/automations";
 import {
-  bodyFromForm, describeActions, describeSchedule, describeTrigger, emptyForm, formFromDraft, formatRunTime,
+  approvalActionLabel, approvalChangeLines, bodyFromForm, describeActions, describeSchedule, describeTrigger, emptyForm,
+  formFromDraft, formatRunTime,
 } from "./automationsFormat";
 
 const draft: AutomationDraft = {
@@ -102,4 +103,34 @@ it.each(["amount", "percent"] as const)("explains an incomplete %s price action 
 
 it("explains a price action without a value property", () => {
   expect(describeActions([{ type: "price", mode: "percent" }])).toBe("price drop amount not set");
+});
+
+describe("approval formatting", () => {
+  it("labels every approval action", () => {
+    expect(approvalActionLabel("publish")).toBe("List");
+    expect(approvalActionLabel("delist")).toBe("Delist");
+    expect(approvalActionLabel("relist")).toBe("Relist");
+    expect(approvalActionLabel("update")).toBe("Update");
+  });
+
+  it("describes an update's price, fields and marketplace prices", () => {
+    expect(approvalChangeLines(null)).toEqual([]);
+    expect(approvalChangeLines({
+      price: { before: 100, after: 90 },
+      fields: [{ field: "title", before: "Old coat", after: "New coat" }],
+      marketplaces: [
+        { marketplace: "ebay", before: 110, after: 99 },
+        { marketplace: "poshmark", before: 100, after: 90 },
+      ],
+    })).toEqual([
+      "Price $100 → $90",
+      "Title: Old coat → New coat",
+      "Marketplace prices: eBay $110 → $99 · Poshmark $100 → $90",
+    ]);
+    expect(approvalChangeLines({
+      price: null,
+      fields: [{ field: "brand", before: null, after: "Patagonia" }],
+      marketplaces: [{ marketplace: "ebay", before: 40, after: 40 }],
+    })).toEqual(["Brand: not set → Patagonia"]);
+  });
 });

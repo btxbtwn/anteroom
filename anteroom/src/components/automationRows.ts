@@ -14,7 +14,7 @@ import { marketplaceName } from "./marketplaceNames";
 export type AutomationKind = "scheduled" | "ebay_offers" | "share" | "offer" | "bundle_offer" | "follow";
 
 export const AUTOMATION_KINDS: readonly { kind: AutomationKind; label: string; description: string }[] = [
-  { kind: "scheduled", label: "Price drop, relist or regenerate", description: "Changes save on schedule; listing, relisting and delisting need approval." },
+  { kind: "scheduled", label: "Price drop, relist or regenerate", description: "Changes save on schedule; updates, listing, relisting and delisting need approval." },
   { kind: "ebay_offers", label: "eBay offers", description: "Offers and waterfall sequences to buyers watching your eBay listings." },
   { kind: "share", label: "Poshmark sharing", description: "Self, Posh Party (9a/12p/4p/7p PT), or community shares with 24-hour intensity and up to 8,000/day." },
   { kind: "offer", label: "Offers to likers", description: "Send one offer or a series of offers to likers on Poshmark, Mercari or Depop." },

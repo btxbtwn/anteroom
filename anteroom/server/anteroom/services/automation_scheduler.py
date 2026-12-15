@@ -39,6 +39,7 @@ from anteroom.services.automations import (
     mark_waiting,
     record_application,
     select_items,
+    update_approval_marketplaces,
 )
 
 log = logging.getLogger("anteroom.automations")
@@ -368,6 +369,11 @@ def _settle_item(
     publish_actions = [action for action in actions if action["type"] in {"delist", "relist"}]
     markets = list(automation.marketplaces or [])
     hold = bool(publish_actions) or (regenerate is not None and bool(markets))
+    live_entries: dict = {}
+    if local_actions and not hold and markets:
+        from anteroom.services.automations import live_listing_entries
+
+        live_entries = live_listing_entries(db, item["conversation_id"])
     remote: list[dict] = []
     error = None
     state = None
@@ -384,8 +390,15 @@ def _settle_item(
             kinds.append("regenerate")
         kinds.extend(action["type"] for action in publish_actions)
         remote = [{"type": kind, "ok": True, "dry_run": True} for kind in kinds]
+        update_markets = update_approval_marketplaces(
+            markets, live_entries, local_actions=bool(local_actions), hold=hold,
+            local_ok=bool(local.get("ok")), changed=bool(local.get("changed")),
+        )
         if hold:
             state = WAITING_APPROVAL
+        elif update_markets:
+            state = WAITING_APPROVAL
+            remote.append({"type": "update", "ok": True, "dry_run": True, "marketplaces": update_markets})
         error = None if local.get("ok") else local.get("error")
         return _finish_item(db, run, automation, item, local, remote, error=error, state=state, down=down, now=now)
 
@@ -400,6 +413,10 @@ def _settle_item(
     if error is None and not local.get("revision_id"):
         local["revision_id"] = _revision_id(db, item["conversation_id"])
 
+    update_markets = [] if error is not None else update_approval_marketplaces(
+        markets, live_entries, local_actions=bool(local_actions), hold=hold,
+        local_ok=bool(local.get("ok")), changed=bool(local.get("changed")),
+    )
     if error is None and hold:
         if not markets:
             error = "Name the marketplaces. An automation does not publish a regenerated listing everywhere by default."
@@ -408,6 +425,13 @@ def _settle_item(
         else:
             approval = enqueue_approval(db, automation, run.id, item, local["revision_id"], markets,
                                         publish_actions[0]["type"] if publish_actions else "publish")
+            state = WAITING_APPROVAL
+            remote.append({"type": "approval", "ok": True, "approval_id": approval.id, "state": state})
+    elif error is None and update_markets:
+        if not local.get("revision_id"):
+            error = "Save a listing before proposing an update."
+        else:
+            approval = enqueue_approval(db, automation, run.id, item, local["revision_id"], update_markets, "update")
             state = WAITING_APPROVAL
             remote.append({"type": "approval", "ok": True, "approval_id": approval.id, "state": state})
 
@@ -521,4 +545,3 @@ async def _run_auto_relist(moment: datetime) -> int:
     except Exception:  # noqa: BLE001
         log.exception("auto-relist sweep failed")
         return 0
-

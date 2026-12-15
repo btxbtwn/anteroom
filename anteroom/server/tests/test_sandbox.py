@@ -330,7 +330,7 @@ def test_sandbox_allows_local_set_price_without_push(sandbox_db, monkeypatch):
     assert saved_rev is not None and saved_rev.listing_json["price"] == 32.0
 
 
-@pytest.mark.parametrize("action", ["publish", "delist", "relist"])
+@pytest.mark.parametrize("action", ["publish", "delist", "relist", "update"])
 def test_sandbox_refuses_automation_approval_without_claiming_or_calling_marketplace(sandbox_db, monkeypatch, action):
     from anteroom.models.automation import Automation, AutomationApproval
     from anteroom.services import automation_actions, automations, marketplace_delist, native_marketplaces
@@ -474,7 +474,7 @@ def test_sandbox_guards_live_listing_service_entry_points(sandbox_db, monkeypatc
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == sandbox.LISTING_DETAIL
 
-    for action_type in ("delist", "relist"):
+    for action_type in ("delist", "relist", "update"):
         with pytest.raises(AutomationError) as exc_info:
             asyncio.run(
                 automation_actions.perform(
