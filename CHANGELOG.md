@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1519 — 2026-12-15
+
+- Bulk photo uploads started while an empty draft is open now discard that blank draft once the new drafts are created.
+
 ## 0.1.1518 — 2026-12-15
 
 - Allow overriding global labels on individual items during bulk upload, with a one-click reset back to the global labels.

@@ -1,1 +1,0 @@
-- Bulk photo uploads started while an empty draft is open now discard that blank draft once the new drafts are created.
