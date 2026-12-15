@@ -769,7 +769,7 @@ LISTING_WRITE_TOOLS |= {"read_listing_details"}
 # Generate for named drafts (services/mcp_generation_tools.py).
 LISTING_WRITE_TOOLS |= {"generate_listings"}
 # Wholesale sourcing tools (services/mcp_sourcing_tools.py).
-READ_TOOLS |= {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot"}
+READ_TOOLS |= {"get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot", "get_sourcing_lot_photos"}
 # Automation read tools (services/mcp_automation_tools.py).
 READ_TOOLS |= {"get_draft_schedule", "get_automations"}
 # Reaches any token or app with some access to at least one area.
@@ -911,7 +911,7 @@ def test_mcp_token_created_with_chosen_permissions():
     assert _tool_names(client, bearer) == {
         "get_sales_analytics", "get_offer_activity", "run_etsy_audit",
         "search_orders", "get_profit_and_loss", "search_expenses", "get_inventory_summary", "export_inventory_csv",
-        "get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot", "send_feedback",
+        "get_sourcing_profile", "search_sourcing_lots", "get_sourcing_lot", "get_sourcing_lot_photos", "send_feedback",
     }
     listed = client.get("/api/settings/mcp-tokens").json()["tokens"][0]
     assert listed["permissions"] == {"listings": "none", "analytics": "read", "attention": "none", "marketplaces": "none"}

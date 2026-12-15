@@ -5,18 +5,28 @@ All tools here are read-only and never contact marketplaces:
   baseline from Anteroom's analytics rows, excluding ``$0`` personal-closet or
   friend sales that would otherwise inflate wholesale profit projections.
 - ``search_sourcing_lots`` and ``get_sourcing_lot`` read the shared, background-
-  synced supplier catalog (starting with PaperCrane Wholesale) and score each
-  lot against the seller's sourcing profile.
+  synced supplier catalog (PaperCrane Wholesale, Raghouse) and score each lot
+  against the seller's sourcing profile.
+- ``get_sourcing_lot_photos`` fetches a synced lot's stored photos (and
+  optionally sampled video keyframes) after the DB session closes and returns
+  them as resized MCP image content blocks.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from sqlalchemy.orm import Session
 
-from anteroom.services import sourcing
+from anteroom.services import sourcing, sourcing_media
 from anteroom.services.mcp_schema import prop, tool_def
 from anteroom.services.sourcing_catalog import KNOWN_SUPPLIERS
+
+log = logging.getLogger(__name__)
+
+_MEDIA_PLACEHOLDER = "_anteroom_sourcing_lot_media"
+VIDEO_CALL_DEADLINE_SECONDS = 45.0
 
 TOOLS: list[dict[str, Any]] = [
     tool_def(
@@ -43,7 +53,8 @@ TOOLS: list[dict[str, Any]] = [
         "Search active wholesale bundles (PaperCrane Wholesale, Raghouse) ranked by projected ROI "
         "against the seller's sourced-sales profile, with offer guidance. Filter by supplier, "
         "landed $/pc, total cost, grade, category, keyword, or new drops. Use get_sourcing_lot "
-        "to inspect photos and videos. Read-only.",
+        "for details and get_sourcing_lot_photos to visually audit condition and brand mix. "
+        "Read-only.",
         {
             "supplier": prop(
                 "string",
@@ -87,8 +98,8 @@ TOOLS: list[dict[str, Any]] = [
         "Get wholesale sourcing lot details",
         "Inspect one synced wholesale lot's full description, landed-cost breakdown, store-matched "
         "profit projection with offer guidance (buy outright vs. target offer and walk-away max), "
-        "and direct photo/video URLs so you can visually audit condition and brand mix before "
-        "recommending a purchase. Read-only.",
+        "and photo/video URLs. Call get_sourcing_lot_photos to visually audit condition and brand "
+        "mix directly as images. Read-only.",
         {
             "lot_id": prop(
                 "string",
@@ -101,6 +112,55 @@ TOOLS: list[dict[str, Any]] = [
                 minimum=7,
                 maximum=sourcing.MAX_PROFILE_DAYS,
                 default=sourcing.DEFAULT_PROFILE_DAYS,
+            ),
+        },
+        required=["lot_id"],
+    ),
+    tool_def(
+        "get_sourcing_lot_photos",
+        "View sourcing lot photos",
+        "Fetch a synced wholesale sourcing lot's photos—and optionally sampled video keyframes—as "
+        "resized images to visually audit condition, brands, and piece mix. Pass photo_indices or "
+        "max_photos to bound payload size, and include_video_frames=true to sample walkthrough "
+        "videos. Read-only.",
+        {
+            "lot_id": prop(
+                "string",
+                "Lot ID (e.g. 'papercrane:<uuid>' or 'raghouse:<id>') or supplier external ID from search_sourcing_lots.",
+                max_length=128,
+            ),
+            "photo_indices": prop(
+                "array",
+                "Optional 0-based indices into the lot's images list to fetch. Default: first max_photos images.",
+                items=prop("integer", minimum=0),
+                min_items=1,
+                max_items=sourcing_media.MAX_LOT_PHOTOS,
+            ),
+            "max_photos": prop(
+                "integer",
+                "Maximum lot photos to return (default 8, max 20; 0 allowed only with include_video_frames=true).",
+                minimum=0,
+                maximum=sourcing_media.MAX_LOT_PHOTOS,
+                default=sourcing_media.DEFAULT_MAX_PHOTOS,
+            ),
+            "max_side": prop(
+                "integer",
+                "Longest side of each returned image in pixels (default 1024, range 256-1600).",
+                minimum=sourcing_media.MIN_PHOTO_SIDE,
+                maximum=sourcing_media.MAX_PHOTO_SIDE,
+                default=sourcing_media.DEFAULT_PHOTO_SIDE,
+            ),
+            "include_video_frames": prop(
+                "boolean",
+                "If true and the lot has walkthrough videos, extract evenly spaced keyframes when ffmpeg is available.",
+                default=False,
+            ),
+            "video_frame_count": prop(
+                "integer",
+                "Maximum video keyframes to extract when include_video_frames is true (default 4, max 6).",
+                minimum=1,
+                maximum=sourcing_media.MAX_VIDEO_FRAME_COUNT,
+                default=sourcing_media.DEFAULT_VIDEO_FRAME_COUNT,
             ),
         },
         required=["lot_id"],
@@ -130,6 +190,15 @@ def _opt_int(args: dict[str, Any], key: str, *, minimum: int, maximum: int, defa
         raise ValueError(f"{key} must be an integer.")
     if raw < minimum or raw > maximum:
         raise ValueError(f"{key} must be between {minimum} and {maximum}.")
+    return raw
+
+
+def _opt_bool(args: dict[str, Any], key: str, *, default: bool = False) -> bool:
+    raw = args.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, bool):
+        raise ValueError(f"{key} must be true or false.")
     return raw
 
 
@@ -192,8 +261,137 @@ def _tool_get_sourcing_lot(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     return result
 
 
+def _tool_get_sourcing_lot_photos(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    lot_id = str(args.get("lot_id") or "").strip()
+    if not lot_id:
+        raise ValueError("lot_id is required.")
+    lot = sourcing.find_sourcing_lot(db, lot_id)
+    if lot is None:
+        raise ValueError(f"Sourcing lot not found: {lot_id}")
+
+    max_side = _opt_int(
+        args,
+        "max_side",
+        minimum=sourcing_media.MIN_PHOTO_SIDE,
+        maximum=sourcing_media.MAX_PHOTO_SIDE,
+        default=sourcing_media.DEFAULT_PHOTO_SIDE,
+    )
+    max_photos = _opt_int(
+        args,
+        "max_photos",
+        minimum=0,
+        maximum=sourcing_media.MAX_LOT_PHOTOS,
+        default=sourcing_media.DEFAULT_MAX_PHOTOS,
+    )
+    include_video_frames = _opt_bool(args, "include_video_frames", default=False)
+    video_frame_count = _opt_int(
+        args,
+        "video_frame_count",
+        minimum=1,
+        maximum=sourcing_media.MAX_VIDEO_FRAME_COUNT,
+        default=sourcing_media.DEFAULT_VIDEO_FRAME_COUNT,
+    )
+    assert max_side is not None and max_photos is not None and video_frame_count is not None
+
+    if max_photos == 0 and not include_video_frames:
+        raise ValueError("max_photos must be at least 1 unless include_video_frames is true.")
+
+    images = [str(u) for u in (lot.images_json or []) if isinstance(u, str) and u.strip()]
+    videos = [str(u) for u in (lot.videos_json or []) if isinstance(u, str) and u.strip()]
+
+    raw_indices = args.get("photo_indices")
+    if raw_indices is not None:
+        if (
+            not isinstance(raw_indices, list)
+            or not raw_indices
+            or len(raw_indices) > sourcing_media.MAX_LOT_PHOTOS
+            or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in raw_indices)
+        ):
+            raise ValueError(
+                f"photo_indices must be a list of 1 to {sourcing_media.MAX_LOT_PHOTOS} non-negative integers."
+            )
+        if not images:
+            raise ValueError(f"Sourcing lot {lot.id} has no stored photos.")
+        deduped = list(dict.fromkeys(raw_indices))
+        out_of_range = [i for i in deduped if i >= len(images)]
+        if out_of_range:
+            raise ValueError(
+                f"photo_indices out of range: {out_of_range} (lot has {len(images)} photos, valid indices 0..{len(images) - 1})."
+            )
+        selected_indices = deduped[:max_photos]
+        skipped_indices = deduped[max_photos:]
+    else:
+        selected_indices = list(range(min(len(images), max_photos)))
+        skipped_indices = list(range(len(selected_indices), len(images)))
+
+    spec: dict[str, Any] = {
+        "lot_id": lot.id,
+        "supplier": lot.supplier,
+        "external_id": lot.external_id,
+        "title": lot.title,
+        "url": lot.url,
+        "total_photos": len(images),
+        "total_videos": len(videos),
+        "selected_photos": [(idx, images[idx]) for idx in selected_indices],
+        "skipped_photo_indices": skipped_indices,
+        "video_urls": videos if include_video_frames else [],
+        "max_side": max_side,
+        "include_video_frames": include_video_frames,
+        "video_frame_count": video_frame_count,
+    }
+    return {"_after": [{_MEDIA_PLACEHOLDER: spec}]}
+
+
 HANDLERS = {
     "get_sourcing_profile": _tool_get_sourcing_profile,
     "search_sourcing_lots": _tool_search_sourcing_lots,
     "get_sourcing_lot": _tool_get_sourcing_lot,
+    "get_sourcing_lot_photos": _tool_get_sourcing_lot_photos,
 }
+
+
+# --- after the session closes -------------------------------------------------
+
+
+def call_timeout(payload: Any, default: float) -> float:
+    """Allow extra headroom when a sourcing photo call also extracts video keyframes."""
+    calls = payload if isinstance(payload, list) else [payload]
+    for call in calls:
+        params = call.get("params") if isinstance(call, dict) and call.get("method") == "tools/call" else None
+        if isinstance(params, dict) and params.get("name") == "get_sourcing_lot_photos":
+            args = params.get("arguments")
+            if isinstance(args, dict) and args.get("include_video_frames") is True:
+                return max(default, VIDEO_CALL_DEADLINE_SECONDS)
+    return default
+
+
+def pending_lot_media(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """``(tool_result, media_spec)`` pairs waiting to fetch external lot media after the DB session closes."""
+    pending: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for response in body if isinstance(body, list) else [body]:
+        result = response.get("result") if isinstance(response, dict) else None
+        if isinstance(result, dict):
+            for item in result.get("content", []):
+                if isinstance(item, dict) and _MEDIA_PLACEHOLDER in item:
+                    pending.append((result, item[_MEDIA_PLACEHOLDER]))
+    return pending
+
+
+async def finish_lot_media(
+    pending: list[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    deadline: float,
+) -> None:
+    """Fetch lot photos (and optional video frames) after the DB session closes and populate tool results."""
+
+    async def finish(result: dict[str, Any], spec: dict[str, Any]) -> None:
+        try:
+            content = await sourcing_media.load_lot_media(spec, deadline=deadline)
+            result["content"] = content
+            result["isError"] = False
+        except Exception:
+            log.exception("MCP get_sourcing_lot_photos failed for %s", spec.get("lot_id"))
+            result["content"] = [{"type": "text", "text": "Could not load photos for this sourcing lot."}]
+            result["isError"] = True
+
+    await asyncio.gather(*(finish(result, spec) for result, spec in pending))
