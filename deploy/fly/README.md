@@ -586,3 +586,19 @@ curl -sS -X PUT -H "Authorization: Bearer <operator-access-token>" \
   -d '{"plan_id":"pro","billing_interval":"monthly","note":"Beta subscriber"}' \
   "https://api.myanteroom.com/api/operator/plans/<seller-user-id>"
 ```
+
+## Public landing analytics & search verification
+
+Optional environment variables configure public-landing telemetry and HTML site-verification tags on `myanteroom.com`. All are off by default; when enabled, GA4 and Microsoft Clarity load **only** on the signed-out landing page (never inside signed-in seller workspaces, local dev, or sandboxes), and the hosted CSP widens only for the enabled provider(s):
+
+- `ANTEROOM_GA4_MEASUREMENT_ID`: Google Analytics 4 measurement ID (`G-...`).
+- `ANTEROOM_CLARITY_PROJECT_ID`: Microsoft Clarity project ID.
+- `ANTEROOM_GOOGLE_SITE_VERIFICATION`: Optional `<meta name="google-site-verification">` token (if not using DNS TXT).
+- `ANTEROOM_BING_SITE_VERIFICATION`: Optional `<meta name="msvalidate.01">` token (if not using DNS TXT or GSC import).
+- `ANTEROOM_OPENAI_SITE_VERIFICATION`: Optional `<meta name="openai-domain-verification">` token (if not using DNS TXT).
+
+```sh
+fly secrets set --config deploy/fly/fly.toml \
+  ANTEROOM_GA4_MEASUREMENT_ID="G-XXXXXXXXXX" \
+  ANTEROOM_CLARITY_PROJECT_ID="<clarity-project-id>"
+```

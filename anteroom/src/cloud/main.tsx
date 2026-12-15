@@ -24,6 +24,7 @@ import { isMacApp, markMacApp, useMacApp } from "../lib/macApp";
 import { SetPassword, SignIn } from "./SignIn";
 import { Landing } from "./Landing";
 import { SIGN_IN_PATH, showsLanding } from "./landingRoute";
+import { hasPublicAnalyticsLoaded } from "./publicAnalytics";
 import { linkOpenedElsewhere } from "./authMessages";
 import { followSellerChanges } from "./liveUpdates";
 import { StartupScreen } from "./StartupScreen";
@@ -85,6 +86,13 @@ function CloudApp() {
         void Promise.allSettled([cloudExtension({ id: previous, email: "" }).disconnect(), forgetDeviceImages(), forgetDeviceWorkspace()]).finally(() => {
           window.location.replace(new URL(connectorMode ? "/?connector&sign-in" : SIGN_IN_PATH, window.location.origin).href);
         });
+        return;
+      }
+      if (value && hasPublicAnalyticsLoaded()) {
+        // Cross-tab sign-in while on the public landing page: reload into a clean
+        // document so landing-only analytics (GA4 / Clarity) never run inside a
+        // signed-in seller workspace.
+        window.location.reload();
         return;
       }
       if (!value && !resolved) {

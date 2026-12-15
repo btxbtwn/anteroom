@@ -137,6 +137,51 @@ def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F
         assert f"connect-src 'self' {PROJECT_URL} {ws_origin};" in policy
         assert f"img-src 'self' data: blob: {PROJECT_URL};" in policy
         assert '*.supabase.co' not in policy
+        assert 'googletagmanager.com' not in policy
+        assert 'clarity.ms' not in policy
+
+
+def test_public_analytics_and_verification_meta_tags_and_csp(jwks, monkeypatch, tmp_path):  # noqa: F811
+    (tmp_path / 'assets').mkdir()
+    (tmp_path / 'cloud.html').write_text('<!doctype html><html><head><title>Anteroom</title></head><body></body></html>')
+    monkeypatch.setenv('ANTEROOM_GA4_MEASUREMENT_ID', 'G-TEST12345')
+    monkeypatch.setenv('ANTEROOM_CLARITY_PROJECT_ID', 'clarity99abc')
+    monkeypatch.setenv('ANTEROOM_GOOGLE_SITE_VERIFICATION', 'google-token_123')
+    monkeypatch.setenv('ANTEROOM_BING_SITE_VERIFICATION', 'BINGTOKEN456')
+    monkeypatch.setenv('ANTEROOM_OPENAI_SITE_VERIFICATION', 'openai-verify-789')
+    with TestClient(create_app(PROJECT_URL, web_dir=Path(tmp_path))) as client:
+        resp = client.get('/')
+        assert resp.status_code == 200
+        assert '<meta name="google-site-verification" content="google-token_123" />' in resp.text
+        assert '<meta name="msvalidate.01" content="BINGTOKEN456" />' in resp.text
+        assert '<meta name="openai-domain-verification" content="openai-verify-789" />' in resp.text
+        assert '<meta name="anteroom-ga4-id" content="G-TEST12345" />' in resp.text
+        assert '<meta name="anteroom-clarity-id" content="clarity99abc" />' in resp.text
+        assert resp.text.index('anteroom-clarity-id') < resp.text.index('</head>')
+        policy = resp.headers['content-security-policy']
+        assert 'https://www.googletagmanager.com' in policy
+        assert 'https://www.google-analytics.com' in policy
+        assert 'https://www.clarity.ms' in policy
+        assert 'https://scripts.clarity.ms' in policy
+        assert 'https://*.clarity.ms' in policy
+        assert 'https://c.bing.com' in policy
+
+
+def test_public_analytics_and_verification_reject_invalid_env_values(jwks, monkeypatch, tmp_path):  # noqa: F811
+    (tmp_path / 'assets').mkdir()
+    (tmp_path / 'cloud.html').write_text('<!doctype html><html><head><title>Anteroom</title></head><body></body></html>')
+    monkeypatch.setenv('ANTEROOM_GA4_MEASUREMENT_ID', '"><script>alert(1)</script>')
+    monkeypatch.setenv('ANTEROOM_CLARITY_PROJECT_ID', 'bad id')
+    monkeypatch.setenv('ANTEROOM_GOOGLE_SITE_VERIFICATION', '" onclick="alert(1)')
+    with TestClient(create_app(PROJECT_URL, web_dir=Path(tmp_path))) as client:
+        resp = client.get('/')
+        assert resp.status_code == 200
+        assert 'anteroom-ga4-id' not in resp.text
+        assert 'anteroom-clarity-id' not in resp.text
+        assert 'google-site-verification' not in resp.text
+        policy = resp.headers['content-security-policy']
+        assert 'googletagmanager.com' not in policy
+        assert 'clarity.ms' not in policy
 
 
 def test_missing_cloud_database_does_not_fall_back_to_local_data(jwks, signing_keys, monkeypatch, tmp_path):  # noqa: F811
