@@ -6,6 +6,16 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1530 — 2026-12-15
+
+- Default Mercari pricing rules now use Mercari's flat 10% fee with no fixed $0.50 charge, and the Mercari note says so.
+- A delist that finds the listing already sold on that marketplace records it as ended by that sale instead of a failed delist.
+- A Poshmark listing with only some units sold is not treated as ended or deleted; the delist reports a refusal for review while remaining units are still for sale.
+- Auto-Relist and bulk Relist leave a marketplace down (for review) instead of publishing a replacement when the old listing has already sold there.
+- Mercari listings paused as inactive can be delisted again, and a Mercari listing that is already gone reports as already deleted.
+- AI assistants see Anteroom as the starter of scheduled, auto-relist, and after-sale jobs instead of being told the seller started them.
+- Added a regression test proving a scheduled publish with no recorded confirmation never runs.
+
 ## 0.1.1529 — 2026-12-15
 
 - Hardened Anteroom's engineering guardrails with inline lint/type suppression ratchets, a one-command sandbox visual evidence capture CLI, a TLA+ formal model for post-sale auto-delist follow-ups, agent rule ablation support, and actionable outcome-loop check promotion recommendations.
