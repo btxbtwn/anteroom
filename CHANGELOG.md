@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1560 — 2026-12-16
+
+- Show an error under Price when you enter a negative price or a value outside the marketplace's price limits.
+
 ## 0.1.1559 — 2026-12-16
 
 - Keep duplicate-item suggestions reliable when a catalog has many similar pairs.
