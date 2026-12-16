@@ -64,6 +64,7 @@ def prepared_listing(
 ) -> dict:
     from anteroom.services.chrome_catalog import keep_direct_categories
     from anteroom.services.depop_category import align_depop_category
+    from anteroom.services.depop_form import normalize_listing_condition
     from anteroom.services.bottoms_sizes import apply_bottoms_sizes, has_structured_bottoms_size
     from anteroom.services.listing_generate import align_size_fields, sanitize_listing_sizes
     from anteroom.services.mercari_form import preserve_smart_pricing_toggle
@@ -76,6 +77,7 @@ def prepared_listing(
     reject_corrupt_listing(updated)
     keep_direct_categories(previous, updated)
     align_depop_category(updated, previous)
+    normalize_listing_condition(updated)
     preserve_smart_pricing_toggle(previous, updated)
     native_blocks = {market: copy.deepcopy(updated.get(f"{market}_specifics") or {})
                      for market in updated.get("_native_forms") or {}}

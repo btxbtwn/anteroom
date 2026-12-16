@@ -492,6 +492,14 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
         depop = dict(depop)
         depop_changed = False
         from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS
+        from anteroom.services.depop_form import normalize_condition
+
+        raw_condition = depop.get("condition")
+        if isinstance(raw_condition, str) and raw_condition.strip():
+            canonical_condition = normalize_condition(raw_condition)
+            if canonical_condition and canonical_condition != raw_condition:
+                depop["condition"] = canonical_condition
+                depop_changed = True
 
         raw = text_value(depop.get("parcelSize") or depop.get("parcel_size"))
         canonical = None if raw in KNOWN_PARCEL_IDS else (canonical_option(raw, VALID_DEPOP_PARCEL) if raw else None)

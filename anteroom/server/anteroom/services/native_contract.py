@@ -735,6 +735,13 @@ def constrain_generated(
                 if spelling is not None:
                     set_path(listing, path, spelling)
                     value = spelling
+                if market == "depop" and path == "depop_specifics.condition" and isinstance(value, str) and value.strip():
+                    from anteroom.services.depop_form import normalize_condition
+
+                    canonical = normalize_condition(value)
+                    if canonical and canonical != value:
+                        set_path(listing, path, canonical)
+                        value = canonical
                 if market == "etsy" and path == "etsy_specifics.tags" and isinstance(value, (list, str)):
                     # Drop only the tags Etsy would refuse, as List always has,
                     # instead of failing the whole list on one long tag.

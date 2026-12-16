@@ -53,6 +53,27 @@ def normalize_condition(value: Any) -> str:
     return _condition_from_text(value)
 
 
+def normalize_listing_condition(listing: dict) -> bool:
+    """Normalize ``depop_specifics.condition`` in-place to its canonical slug.
+
+    Preserves explicit empty clears (``""``) and leaves unrecognized values
+    alone so callers can surface validation errors.
+    """
+    if not isinstance(listing, dict):
+        return False
+    specifics = listing.get("depop_specifics")
+    if not isinstance(specifics, dict) or "condition" not in specifics:
+        return False
+    raw = specifics["condition"]
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    canonical = normalize_condition(raw)
+    if not canonical or canonical == raw:
+        return False
+    listing["depop_specifics"] = {**specifics, "condition": canonical}
+    return True
+
+
 def normalize_colour(value: Any) -> str:
     """Canonical Depop colour slug, or empty string when unrecognized."""
     return _colour_slug(value)
@@ -235,8 +256,11 @@ def form(listing: dict) -> dict:
             row = choice("depop_specifics." + key, label, fixed[fixed_keys[key]],
                          section="Enhance your listing" if enhance else "Info", **extra)
             row["option_values"] = dict(catalog()["fixed_option_values"][key])
-            if key == "condition" and "condition" not in specifics:
-                row["value"] = general_condition(listing)
+            if key == "condition":
+                if "condition" not in specifics:
+                    row["value"] = general_condition(listing)
+                elif isinstance(specifics["condition"], str) and specifics["condition"].strip():
+                    row["value"] = normalize_condition(specifics["condition"]) or specifics["condition"]
             elif key == "colour":
                 if "colour" not in specifics:
                     row["value"] = general_colours(listing)

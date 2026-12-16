@@ -254,3 +254,94 @@ class DepopFormTest(unittest.TestCase):
         chrome_cleared = _for_chrome(cleared, "depop")
         self.assertEqual(chrome_cleared["depop_specifics"]["condition"], "")
         self.assertEqual(chrome_cleared["depop_specifics"]["colour"], [])
+
+    def test_normalize_listing_dropdowns_canonicalizes_depop_condition_and_keeps_clear(self):
+        from anteroom.services.validation import normalize_listing_dropdowns
+
+        cases = (
+            ("Brand new", "brand_new"),
+            ("Like new", "used_like_new"),
+            ("Used - Excellent", "used_excellent"),
+            ("Used - Good", "used_good"),
+            ("Used - Fair", "used_fair"),
+            ("Pre-Owned - Fair", "used_fair"),
+        )
+        for label, expected in cases:
+            with self.subTest(label=label):
+                listing = {"depop_specifics": {"condition": label, "parcelSize": "Medium", "source": "Preloved",
+                                               "age": "Modern", "style": ["Casual", "Streetwear", "Vintage"],
+                                               "occasion": ["Casual", "Going out", "Everyday"]}}
+                changed = normalize_listing_dropdowns(listing)
+                self.assertTrue(changed)
+                self.assertEqual(listing["depop_specifics"]["condition"], expected)
+
+        # Explicit empty clear stays empty and is not overwritten.
+        cleared = {"condition": "Good", "depop_specifics": {"condition": ""}}
+        normalize_listing_dropdowns(cleared)
+        self.assertEqual(cleared["depop_specifics"]["condition"], "")
+
+        # Absent condition is not fabricated into depop_specifics.
+        absent = {"condition": "Good", "depop_specifics": {"parcelSize": "Small"}}
+        normalize_listing_dropdowns(absent)
+        self.assertNotIn("condition", absent["depop_specifics"])
+
+    def test_constrain_generated_canonicalizes_depop_condition_and_keeps_clear(self):
+        from anteroom.services import native_contract
+
+        seed = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "condition": "Good",
+        }
+        seed[native_contract.KEY] = native_contract.capture(
+            seed, {"depop": depop_form.form(seed)}, ["depop"],
+        )
+
+        for label, expected in (("Used - Good", "used_good"), ("Pre-Owned - Fair", "used_fair")):
+            with self.subTest(label=label):
+                generated = {
+                    "direct_category_ids": {"depop": "menswear_tshirts"},
+                    "condition": "Good",
+                    "depop_specifics": {"condition": label, "parcelSize": "Small"},
+                }
+                native_contract.constrain_generated(generated, seed)
+                self.assertEqual(generated["depop_specifics"]["condition"], expected)
+
+        cleared = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "condition": "Good",
+            "depop_specifics": {"condition": "", "parcelSize": "Small"},
+        }
+        native_contract.constrain_generated(cleared, seed)
+        self.assertEqual(cleared["depop_specifics"]["condition"], "")
+
+    def test_prepared_listing_canonicalizes_depop_condition_with_native_forms(self):
+        from anteroom.services import native_contract
+        from anteroom.services.listing_editor import prepared_listing
+
+        previous = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "condition": "Good",
+            "depop_specifics": {"parcelSize": "Small"},
+        }
+        previous[native_contract.KEY] = native_contract.capture(
+            previous, {"depop": depop_form.form(previous)}, ["depop"],
+        )
+
+        submitted = copy.deepcopy(previous)
+        submitted["depop_specifics"]["condition"] = "Used - Good"
+        result = prepared_listing(previous, submitted)
+        self.assertEqual(result["depop_specifics"]["condition"], "used_good")
+        self.assertIn("depop_specifics.condition", result.get("seller_fields") or [])
+
+        cleared = copy.deepcopy(previous)
+        cleared["depop_specifics"]["condition"] = ""
+        cleared_result = prepared_listing(previous, cleared)
+        self.assertEqual(cleared_result["depop_specifics"]["condition"], "")
+
+    def test_form_normalizes_legacy_depop_condition_display_label(self):
+        listing = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "depop_specifics": {"condition": "Used - Good"},
+        }
+        fields = {row["path"]: row for row in depop_form.form(listing)["fields"]}
+        self.assertEqual(fields["depop_specifics.condition"]["value"], "used_good")
