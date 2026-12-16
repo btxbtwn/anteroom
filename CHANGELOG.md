@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1549 — 2026-12-16
+
+- A bulk edit on a copied or hosted draft now lists and saves only the fields you changed.
+
 ## 0.1.1548 — 2026-12-16
 
 - Improved Today snooze button accessible name and replaced native browser validation bubbles on the Today goal form with inline validation errors.
