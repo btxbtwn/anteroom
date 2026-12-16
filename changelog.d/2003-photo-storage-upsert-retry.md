@@ -1,1 +1,0 @@
-- Keep photo uploads and AI Studio Apply from reporting photo storage as temporarily unavailable when a dropped connection is retried after the photo was already saved.
