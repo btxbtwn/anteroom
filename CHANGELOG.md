@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1584 — 2026-12-16
+
+- Updating a live Mercari listing now sends the selling fee Mercari asks for, so saved edits reach Mercari again.
+
 ## 0.1.1583 — 2026-12-16
 
 - Depop's review panel now shows both Package size and Garment size blockers, with a fix button for each correct field, and clears each warning as soon as a saved edit fixes it.

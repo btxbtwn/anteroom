@@ -1,1 +1,0 @@
-- Updating a live Mercari listing now sends the selling fee Mercari asks for, so saved edits reach Mercari again.
