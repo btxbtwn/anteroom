@@ -446,6 +446,77 @@ def test_create_draft_without_title_generates_titles_across_marketplaces_in_sand
     asyncio.run(scenario())
 
 
+def test_folder_placeholder_titles_are_not_locked_or_kept_by_generation(monkeypatch):
+    """Folder/bin placeholder titles never lock or reach marketplace titles (#2301, #2388)."""
+    import asyncio
+
+    import httpx
+
+    from anteroom import sandbox
+    from anteroom.providers.sandbox import LISTING as SANDBOX_LISTING
+    from anteroom.services import listing_generation, streaming
+    from anteroom.services.seller_overrides import marketplace_text
+
+    monkeypatch.setenv(sandbox.ENV_VAR, "1")
+    monkeypatch.setattr(listing_generation, "comps_search_available", lambda: False)
+    _stub_sandbox_categories(monkeypatch, str(SANDBOX_LISTING["category_path"]))
+
+    async def scenario():
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
+            ) as client:
+                created, error = await _async_call(client, "create_draft_listing", {
+                    "title": "A7-1", "labels": ["A7"], "sku": "SKU-ONE",
+                })
+                assert not error, created
+                first_id = created["conversation_id"]
+                assert created["listing"].get("title") == "A7-1"
+                assert "title" not in (created["listing"].get("seller_fields") or [])
+
+                bare, error = await _async_call(client, "create_draft_listing", {
+                    "labels": ["A7"], "sku": "SKU-TWO",
+                })
+                assert not error, bare
+                second_id = bare["conversation_id"]
+                # Even a placeholder locked by an edit is dropped before generation.
+                edited, error = await _async_call(client, "edit_listing", {
+                    "conversation_id": second_id, "fields": {"title": "A7-2"},
+                })
+                assert not error, edited
+                assert "title" in (edited["listing"].get("seller_fields") or [])
+                from anteroom.services.item_context import item_decisions_prompt
+
+                with SessionLocal() as db:
+                    assert "A7-1" not in item_decisions_prompt(db, first_id)
+                    assert "A7-2" not in item_decisions_prompt(db, second_id)
+
+                for conv_id in (first_id, second_id):
+                    added, error = await _async_call(client, "add_listing_photos", {
+                        "conversation_id": conv_id, "photos": [{"data": _jpeg()}],
+                    })
+                    assert not error, added
+
+                started, error = await _async_call(client, "generate_listings", {
+                    "conversation_ids": [first_id, second_id],
+                })
+                assert not error and started["started"] == [first_id, second_id]
+                expected_title = SANDBOX_LISTING["title"]
+                for conv_id, placeholder in ((first_id, "A7-1"), (second_id, "A7-2")):
+                    detail = await _wait_for_generation(client, conv_id)
+                    listing = detail["listing"]
+                    assert listing["title"] == expected_title
+                    assert "title" not in (listing.get("seller_fields") or [])
+                    for market in ("ebay", "poshmark", "mercari", "etsy"):
+                        market_title = marketplace_text(listing, market, "title")
+                        assert market_title == expected_title, (market, market_title)
+                        assert placeholder not in market_title
+        finally:
+            await streaming.reset_generations()
+
+    asyncio.run(scenario())
+
+
 def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_it(monkeypatch):
     """Unlocking a seller-locked title via edit_listing lets generate_listings overwrite it (#2388)."""
     import asyncio
@@ -510,7 +581,7 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4318",
             ) as client:
-                created, error = await _async_call(client, "create_draft_listing", {"title": "A10-1"})
+                created, error = await _async_call(client, "create_draft_listing", {"title": "Vintage Denim Jacket"})
                 assert not error, created
                 conv_id = created["conversation_id"]
                 assert "title" in (created["listing"].get("seller_fields") or [])
@@ -534,8 +605,8 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
                 first = await _wait_for_generation(client, conv_id)
                 [(previous_revision, written_revision)] = written_revisions
                 assert written_revision != previous_revision
-                # Locked placeholder title was preserved on the first generation.
-                assert first["listing"]["title"] == "A10-1"
+                # Seller-locked title was preserved on the first generation.
+                assert first["listing"]["title"] == "Vintage Denim Jacket"
                 assert "title" in (first["listing"].get("seller_fields") or [])
 
                 # Unlock the title lock and clear the placeholder.
@@ -551,7 +622,7 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
                 # Neither seller_fields nor recorded corrections should feed the placeholder back to the model.
                 with SessionLocal() as db:
                     prompt = item_decisions_prompt(db, conv_id)
-                assert "A10-1" not in prompt
+                assert "Vintage Denim Jacket" not in prompt
 
                 # Regenerate: generation now writes the real title everywhere.
                 started_again, error = await _async_call(client, "generate_listings", {
@@ -567,7 +638,7 @@ def test_unlocking_placeholder_title_via_edit_listing_lets_regeneration_replace_
                 for market in ("ebay", "poshmark", "mercari", "etsy"):
                     market_title = marketplace_text(listing, market, "title")
                     assert market_title == expected_title, (market, market_title)
-                    assert "A10-1" not in market_title
+                    assert "Vintage Denim Jacket" not in market_title
         finally:
             await streaming.reset_generations()
 

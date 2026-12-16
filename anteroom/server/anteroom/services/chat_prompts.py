@@ -57,12 +57,18 @@ def current_listing_prompt(db: Session, conv_id: str, *, include_native_forms: b
     revisions = ListingRepo(db).get_revisions(conv_id)
     if not revisions or not isinstance(revisions[0].listing_json, dict):
         return ""
-    from anteroom.services.generation_schema import PLACEHOLDER_TITLE
+    from anteroom.services.generation_schema import is_placeholder_title
 
     listing = {key: value for key, value in revisions[0].listing_json.items() if key != "_native_forms"}
     # The starting title is not the seller's: shown as a saved title, the model keeps it.
-    if str(listing.get("title") or "").strip() == PLACEHOLDER_TITLE:
+    if is_placeholder_title(listing.get("title")):
         del listing["title"]
+    for market in ("ebay", "poshmark", "mercari", "depop", "etsy"):
+        block = listing.get(f"{market}_specifics")
+        if isinstance(block, dict) and is_placeholder_title(block.get("title")):
+            block = dict(block)
+            block.pop("title", None)
+            listing[f"{market}_specifics"] = block
     contracts = revisions[0].listing_json.get("_native_forms")
     from anteroom.services.native_contract import prompt
 
