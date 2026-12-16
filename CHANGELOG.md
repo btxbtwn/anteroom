@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1548 — 2026-12-16
+
+- Improved Today snooze button accessible name and replaced native browser validation bubbles on the Today goal form with inline validation errors.
+- Fixed PhotoTray to keep the lightbox on the current photo if deletion fails, disable duplicate delete clicks with `role="alert"` errors, and show already-uploaded photos immediately after a connection drop.
+- Cleared stale Chrome sign-in error text in Connections once the marketplace session confirms signed in.
+
 ## 0.1.1547 — 2026-12-16
 
 - Keep operator error alerts delivering after the error-email storage transition window.
