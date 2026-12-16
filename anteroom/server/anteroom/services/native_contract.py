@@ -369,6 +369,9 @@ def prompt(contracts: dict) -> str:
         "specifics and leave the draft incomplete. Use photos and seller evidence for product facts; "
         "a dropdown option is not evidence. Omit unsupported facts, including optional ones. "
         "Do not estimate material, fit or measurements to satisfy a required field. "
+        "Never write seller-only or assistant notes into buyer-visible fields (title, "
+        "description, or Poshmark Other Info/sellerNotes); leave sellerNotes empty unless "
+        "the seller supplied buyer-safe info. "
         "Title and description still follow the canonical listing rules.\n"
         + json.dumps(contracts, ensure_ascii=False)
     )
@@ -661,6 +664,7 @@ def constrain_generated(
     use_saved_defaults: bool = False,
 ) -> dict:
     """Discard model-invented paths and invalid answers; preserve server-owned contracts."""
+    from anteroom.services.buyer_text import clean_generated_buyer_text
     from anteroom.services.ebay_fields import flatten_ebay_specifics
     from anteroom.services.garment_fields import apply_category_field_guard
     from anteroom.services.user_settings import apply_etsy_listing_field_defaults, clear_mercari_answers_with_defaults
@@ -678,6 +682,7 @@ def constrain_generated(
         if use_saved_defaults:
             clear_mercari_answers_with_defaults(listing, seed)
         apply_category_field_guard(listing, locked=locked_paths(seed))
+        clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
         return listing
     from anteroom.services import choice_lists
 
@@ -781,7 +786,9 @@ def constrain_generated(
         # answers after constraints have had a chance to restore them.
         clear_mercari_answers_with_defaults(listing, seed)
     apply_category_field_guard(listing, locked=locked_paths(seed))
+    clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
     return listing
+
 
 
 def gaps(listing: dict, market: str) -> list[dict]:
