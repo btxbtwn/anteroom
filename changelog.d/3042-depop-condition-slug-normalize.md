@@ -1,0 +1,1 @@
+- Fixed Depop condition values on generated and saved drafts so display labels like "Used - Good" are saved as Depop's canonical condition slugs while preserving explicit blank clears.
