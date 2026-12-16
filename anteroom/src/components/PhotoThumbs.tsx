@@ -213,6 +213,7 @@ export function PhotoLightbox({
   onMove,
   onRemove,
   removeLabel = "Delete",
+  removing = false,
   onClose,
 }: {
   urls: string[];
@@ -238,6 +239,7 @@ export function PhotoLightbox({
   /** Touch screens hide the tiles' remove buttons, so the viewer offers it instead. */
   onRemove?: () => void;
   removeLabel?: string;
+  removing?: boolean;
   onClose: () => void;
 }) {
   const step = (delta: number) => onStep((index + delta + urls.length) % urls.length);
@@ -359,7 +361,7 @@ export function PhotoLightbox({
                 </>
               ) : null}
               {onRemove ? (
-                <Button variant="destructive-outline" size="sm" className="hidden pointer-coarse:inline-flex" onClick={onRemove}>
+                <Button variant="destructive-outline" size="sm" className="hidden pointer-coarse:inline-flex" disabled={removing} onClick={onRemove}>
                   <Trash2Icon />
                   {removeLabel}
                 </Button>

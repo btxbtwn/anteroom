@@ -252,10 +252,8 @@ export function RowList({ className, children }: { className?: string; children:
 }
 
 /** Inline error under a form or action. */
-export function FormError({ children }: { children: ReactNode }) {
+export function FormError({ className, ...props }: ComponentProps<"p">) {
   return (
-    <p className="text-xs text-destructive-foreground" role="alert">
-      {children}
-    </p>
+    <p role="alert" {...props} className={cn("text-xs text-destructive-foreground", className)} />
   );
 }

@@ -371,6 +371,7 @@ function ChromeSessionRow({
   marketplace,
   chromeReady,
   session,
+  sessionUpdatedAt,
   checking,
   unavailable,
   salesSwitch,
@@ -383,6 +384,7 @@ function ChromeSessionRow({
   marketplace: ExtensionSessionMarket;
   chromeReady: boolean;
   session?: ExtensionSession;
+  sessionUpdatedAt?: number;
   checking?: boolean;
   unavailable?: string | null;
   salesSwitch?: SalesSwitch;
@@ -399,7 +401,10 @@ function ChromeSessionRow({
     ? "Keep your sign-in in your browser. Leave Chrome open for listing actions and sales checks."
     : CHROME_SESSION_DETAILS[marketplace];
   const label = hosted || (session?.state !== "signed_in" && session?.state !== "expired") ? "Sign in" : "Sign in again";
-  const [failedReconnect, setFailedReconnect] = useState(false);
+  const [failedAttempt, setFailedAttempt] = useState<{
+    session: ExtensionSession | undefined;
+    updatedAt: number | undefined;
+  } | null>(null);
   const connect = useMutation({
     mutationFn: async () => {
       const result = await api.marketplaceSessions.connect(marketplace);
@@ -407,18 +412,25 @@ function ChromeSessionRow({
       return result;
     },
     onSuccess: (result) => {
-      if (result.signed_in) setFailedReconnect(false);
+      if (result.signed_in) setFailedAttempt(null);
       void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
     },
     onError: () => {
-      setFailedReconnect(true);
+      setFailedAttempt({ session, updatedAt: sessionUpdatedAt });
     },
   });
   const waiting = Boolean(connect.data && !connect.data.signed_in);
+  const confirmedSinceFailure = Boolean(failedAttempt) && session?.state === "signed_in" && (
+    failedAttempt!.session?.state !== "signed_in"
+    || (sessionUpdatedAt !== undefined && failedAttempt!.updatedAt !== undefined && sessionUpdatedAt > failedAttempt!.updatedAt)
+    || session !== failedAttempt!.session
+  );
+  const activeConnectError = connect.error && !confirmedSinceFailure ? connect.error : null;
+  const activeFailedAttempt = Boolean(failedAttempt) && !confirmedSinceFailure;
   useEffect(() => {
-    if (!waiting) return;
-    if (session?.state === "signed_in") {
-      connect.reset();
+    if (!waiting && !connect.error && !activeFailedAttempt) return;
+    if (session?.state === "signed_in" && (waiting || confirmedSinceFailure)) {
+      if (connect.data || connect.error) connect.reset();
       return;
     }
     const recheck = () => {
@@ -426,8 +438,8 @@ function ChromeSessionRow({
     };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
-  }, [waiting, session?.state, connect, queryClient]);
-  const state = connect.error || (failedReconnect && connect.isPending)
+  }, [waiting, connect.error, connect.data, activeFailedAttempt, confirmedSinceFailure, session?.state, connect, queryClient]);
+  const state = activeConnectError || (activeFailedAttempt && connect.isPending)
     ? { tone: "warning" as const, label: "Sign-in not confirmed" }
     : connect.isPending || waiting
       ? { tone: "muted" as const, label: "Waiting for sign-in in Chrome" }
@@ -457,8 +469,8 @@ function ChromeSessionRow({
       ) : null}
     </span>
   );
-  const chromeFeedback = connect.error
-    ? <SettingsNote tone="error">{connect.error.message}</SettingsNote>
+  const chromeFeedback = activeConnectError
+    ? <SettingsNote tone="error">{activeConnectError.message}</SettingsNote>
     : waiting
       ? <SettingsNote role="status">Finish signing in in Chrome, then return here or choose Check sign-in.</SettingsNote>
       : null;
@@ -697,6 +709,7 @@ function HostedChromeSessions({ salesSwitch, checks, onOpenImport }: {
         return (
           <ChromeSessionRow key={marketplace} marketplace={marketplace} chromeReady={chromeReady}
             session={chromeSession?.mode === "cloud" ? undefined : chromeSession}
+            sessionUpdatedAt={chrome.dataUpdatedAt}
             checking={chrome.isPending} unavailable={chrome.error?.message}
             salesSwitch={salesSwitch?.(marketplace, EXTENSION_SESSION_NAMES[marketplace])} checkError={checks?.[marketplace]} hosted
             cloudConnected={cloudSession?.cloud_connected} onOpenImport={onOpenImport}
@@ -996,6 +1009,7 @@ function MarketplaceSection({ onOpenImport }: { onOpenImport?: OpenImport }) {
           marketplace={marketplace}
           chromeReady={chromeReady}
           session={chromeSessions.data?.sessions[marketplace]}
+          sessionUpdatedAt={chromeSessions.dataUpdatedAt}
           checking={chromeReady && chromeSessions.isPending}
           unavailable={chromeSessions.error?.message}
           salesSwitch={salesSwitch(marketplace, EXTENSION_SESSION_NAMES[marketplace])}

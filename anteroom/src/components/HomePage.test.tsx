@@ -963,7 +963,7 @@ describe("HomePage", () => {
     await settle();
 
     // Snooze the remaining alert while the preferences save is still in flight.
-    const snoozeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="Snooze ${stillItem.title} for 7 days"]`)!;
+    const snoozeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="Snooze 7 days: ${stillItem.title}"]`)!;
     await act(async () => { snoozeBtn.click(); });
     await settle();
     expect(container.textContent).not.toContain(stillItem.title);
@@ -986,6 +986,62 @@ describe("HomePage", () => {
 
     expect(container.textContent).not.toContain(stillItem.title);
     expect(api.home.summary).toHaveBeenCalledTimes(2);
+  });
+
+  it("includes the visible 'Snooze 7 days' label in each snooze button's accessible name", async () => {
+    await renderHome();
+    const snoozeButtons = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (btn) => btn.textContent?.trim() === "Snooze 7 days",
+    );
+    expect(snoozeButtons.length).toBe(sampleHome.needs_attention.length);
+    for (let i = 0; i < snoozeButtons.length; i++) {
+      const label = snoozeButtons[i]!.getAttribute("aria-label") ?? "";
+      expect(label).toContain("Snooze 7 days");
+      expect(label).toContain(sampleHome.needs_attention[i]!.title);
+    }
+  });
+
+  it("validates the goal form inline without browser error bubbles and exposes aria-expanded on Add goal", async () => {
+    await renderHome();
+    const addGoalBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.includes("Add goal"),
+    )!;
+    expect(addGoalBtn.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => { addGoalBtn.click(); });
+    expect(addGoalBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const form = container.querySelector("form")!;
+    expect(form.noValidate).toBe(true);
+
+    const saveBtn = [...form.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent?.includes("Save goal"),
+    )!;
+    expect(saveBtn.disabled).toBe(false);
+
+    // Submitting with empty target shows FormError linked via aria-invalid and aria-describedby.
+    await act(async () => { saveBtn.click(); });
+    const targetInput = form.querySelector<HTMLInputElement>('[aria-label="Goal target"]')!;
+    expect(targetInput.getAttribute("aria-invalid")).toBe("true");
+    const errorId = targetInput.getAttribute("aria-describedby");
+    expect(errorId).toBeTruthy();
+    const errorEl = form.querySelector(`#${errorId}`);
+    expect(errorEl?.getAttribute("role")).toBe("alert");
+    expect(errorEl?.textContent).toContain("Enter a target greater than zero.");
+    expect(api.home.upsertGoal).not.toHaveBeenCalled();
+
+    // Entering a negative target and submitting also shows inline FormError.
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(targetInput, "-5");
+      targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(targetInput.getAttribute("aria-invalid")).toBeNull();
+    await act(async () => { saveBtn.click(); });
+    expect(targetInput.getAttribute("aria-invalid")).toBe("true");
+    expect(form.querySelector(`#${targetInput.getAttribute("aria-describedby")}`)?.textContent)
+      .toContain("Enter a target greater than zero.");
+    expect(api.home.upsertGoal).not.toHaveBeenCalled();
   });
 
 });

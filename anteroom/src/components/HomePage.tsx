@@ -214,6 +214,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
   const [goalMetric, setGoalMetric] = useState<GoalMetric>("profit");
   const [goalTarget, setGoalTarget] = useState("");
   const [goalLabel, setGoalLabel] = useState("");
+  const [goalTargetError, setGoalTargetError] = useState<string | null>(null);
   const [goalFormError, setGoalFormError] = useState<string | null>(null);
 
   const syncGoalsHome = async (next: HomeSummaryResponse | null | undefined) => {
@@ -275,6 +276,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
       setEditingGoalId(null);
       setGoalTarget("");
       setGoalLabel("");
+      setGoalTargetError(null);
       setGoalFormError(null);
     },
     onError: (err, { formVersion }) => {
@@ -394,6 +396,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     setGoalMetric("profit");
     setGoalTarget("");
     setGoalLabel("");
+    setGoalTargetError(null);
     setGoalFormError(null);
     setGoalFormOpen(true);
   };
@@ -405,6 +408,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     setGoalMetric(goal.metric);
     setGoalTarget(String(goal.target));
     setGoalLabel(goal.custom_label ?? "");
+    setGoalTargetError(null);
     setGoalFormError(null);
     setGoalFormOpen(true);
   };
@@ -413,21 +417,26 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     goalFormVersion.current++;
     setGoalFormOpen(false);
     setEditingGoalId(null);
+    setGoalTargetError(null);
     setGoalFormError(null);
   };
 
   const handleGoalSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (saveGoal.isPending) return;
-    const target = Number(goalTarget);
-    if (!Number.isFinite(target) || target <= 0) {
-      setGoalFormError("Enter a target greater than zero.");
+    const trimmedTarget = goalTarget.trim();
+    const target = Number(trimmedTarget);
+    if (!trimmedTarget || !Number.isFinite(target) || target <= 0) {
+      setGoalTargetError("Enter a target greater than zero.");
+      setGoalFormError(null);
       return;
     }
     if (goalMetric === "sell_through_rate" && target > 100) {
-      setGoalFormError("Sell-through rate target cannot exceed 100%.");
+      setGoalTargetError("Sell-through rate target cannot exceed 100%.");
+      setGoalFormError(null);
       return;
     }
+    setGoalTargetError(null);
     setGoalFormError(null);
     saveGoal.mutate({
       id: editingGoalId,
@@ -678,7 +687,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
                         variant="ghost"
                         size="xs"
                         onClick={() => dismissItem.mutate(item)}
-                        aria-label={`Snooze ${item.title} for 7 days`}
+                        aria-label={`Snooze 7 days: ${item.title}`}
                         title="Hide for 7 days"
                       >
                         <AlarmClockIcon />
@@ -818,7 +827,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
         title="Goals"
         description="Track weekly, monthly, quarterly, or yearly profit, sales, listing volume, or sell-through rate."
         actions={
-          <Button type="button" variant="outline" size="sm" onClick={openNewGoalForm}>
+          <Button type="button" variant="outline" size="sm" aria-expanded={goalFormOpen} onClick={openNewGoalForm}>
             <PlusIcon />
             Add goal
           </Button>
@@ -826,7 +835,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
       >
         {goalFormOpen ? (
           <Panel divided={false} className="p-4">
-            <form onSubmit={handleGoalSubmit} className="flex flex-col gap-3">
+            <form onSubmit={handleGoalSubmit} noValidate className="flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-medium text-foreground">
                   {editingGoalId ? "Edit goal" : "New goal"}
@@ -851,7 +860,13 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
                   </Select>
                 </FormField>
                 <FormField label="Metric">
-                  <Select value={goalMetric} onValueChange={(v) => setGoalMetric((v as GoalMetric) ?? "profit")}>
+                  <Select
+                    value={goalMetric}
+                    onValueChange={(v) => {
+                      setGoalMetric((v as GoalMetric) ?? "profit");
+                      setGoalTargetError(null);
+                    }}
+                  >
                     <SelectTrigger size="sm" aria-label="Goal metric">
                       <SelectValue>{metricOption.label}</SelectValue>
                     </SelectTrigger>
@@ -871,11 +886,17 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
                     min="0.01"
                     max={goalMetric === "sell_through_rate" ? "100" : undefined}
                     value={goalTarget}
-                    onChange={(event) => setGoalTarget(event.target.value)}
+                    onChange={(event) => {
+                      setGoalTarget(event.target.value);
+                      if (goalTargetError) setGoalTargetError(null);
+                    }}
                     placeholder={metricOption.placeholder}
                     aria-label="Goal target"
+                    aria-invalid={goalTargetError ? true : undefined}
+                    aria-describedby={goalTargetError ? "goal-target-error" : undefined}
                     required
                   />
+                  {goalTargetError ? <FormError id="goal-target-error">{goalTargetError}</FormError> : null}
                 </FormField>
                 <FormField label="Label (optional)">
                   <Input
@@ -893,7 +914,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
                 <Button type="button" variant="ghost" size="sm" onClick={cancelGoalForm}>
                   Cancel
                 </Button>
-                <Button type="submit" size="sm" disabled={saveGoal.isPending || !goalTarget.trim()}>
+                <Button type="submit" size="sm" disabled={saveGoal.isPending}>
                   {saveGoal.isPending ? <Spinner /> : <TargetIcon />}
                   {editingGoalId ? "Save changes" : "Save goal"}
                 </Button>

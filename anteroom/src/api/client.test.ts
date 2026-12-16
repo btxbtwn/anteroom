@@ -47,6 +47,43 @@ it("keeps hosted upload file identities by returned photo ID despite failures an
   }
 });
 
+it("keeps already-saved hosted photos and names failed ones in plain words after a mid-upload network error", async () => {
+  const uninstall = installHostedApiSession({
+    seller: "fixture-alice", origin: "https://anteroom.test", accessToken: async () => "fixture-token", unauthorized: () => {},
+  });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "p1" }), { status: 201 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "p2" }), { status: 201 }))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "p4" }), { status: 201 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify([
+      { id: "p1", original_filename: "photo.jpg" },
+      { id: "p2", original_filename: "photo.jpg" },
+      { id: "p4", original_filename: "photo.jpg" },
+    ])));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const files = ["one.jpg", "two.jpg", "three.jpg", "four.jpg"].map(
+      (name) => new File(["fixture"], name, { type: "image/jpeg" }),
+    );
+    const result = await api.conversations.uploadPhotos("coat", files);
+    expect(result.ok).toBe(false);
+    expect(result.count).toBe(3);
+    expect(result.photos.map((p) => [p.id, p.original_filename])).toEqual([
+      ["p1", "one.jpg"],
+      ["p2", "two.jpg"],
+      ["p4", "four.jpg"],
+    ]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors![0]).toContain("three.jpg");
+    expect(result.errors![0]).not.toMatch(/Failed to fetch|Load failed/i);
+    expect(fetch).toHaveBeenCalledTimes(5);
+  } finally {
+    uninstall();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps acknowledged hosted writes off the composer retry path after a later request throws", async () => {
   const uninstall = installHostedApiSession({
     seller: "fixture-alice", origin: "https://anteroom.test", accessToken: async () => "fixture-token", unauthorized: () => {},

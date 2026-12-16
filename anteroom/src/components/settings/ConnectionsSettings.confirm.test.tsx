@@ -184,4 +184,42 @@ describe("Connections settings confirmations", () => {
     expect(container.querySelector("details#advanced")?.hasAttribute("open")).toBe(true);
     vi.unstubAllGlobals();
   }, 30_000);
+
+  it("clears 'Sign-in not confirmed' once a later Chrome session check confirms signed_in", async () => {
+    let sessions: Record<string, { state: "signed_out" | "signed_in"; expires_at: number | null; label: string | null; expiring: boolean }> = {
+      poshmark: { state: "signed_out", expires_at: null, label: null, expiring: false },
+      mercari: { state: "signed_out", expires_at: null, label: null, expiring: false },
+      depop: { state: "signed_out", expires_at: null, label: null, expiring: false },
+    };
+    vi.mocked(api.extension.status).mockResolvedValue({ connected: true, version: "1.0.0" } as never);
+    vi.mocked(api.marketplaceSessions.status).mockImplementation(async () => ({ sessions, chrome_connected: true }) as never);
+    vi.mocked(api.marketplaceSessions.connect).mockResolvedValueOnce({
+      ok: false,
+      error: "Depop did not answer the sign-in check.",
+    } as never);
+
+    await render(false);
+    const depopRow = () => container.querySelector("#chrome-depop")!;
+    const signInBtn = Array.from(depopRow().querySelectorAll("button")).find(
+      (el) => el.textContent?.trim() === "Sign in",
+    )!;
+    await click(signInBtn);
+
+    expect(depopRow().textContent).toContain("Sign-in not confirmed");
+    expect(depopRow().textContent).toContain("Depop did not answer the sign-in check.");
+
+    // Later 60s poll confirms the seller signed in to Depop in Chrome.
+    sessions = {
+      ...sessions,
+      depop: { state: "signed_in", expires_at: null, label: "@alice", expiring: false },
+    };
+    await act(async () => {
+      await queries.refetchQueries({ queryKey: ["marketplace-sessions"] });
+    });
+    await settle();
+
+    expect(depopRow().textContent).toContain("Signed in as @alice");
+    expect(depopRow().textContent).not.toContain("Sign-in not confirmed");
+    expect(depopRow().textContent).not.toContain("Depop did not answer the sign-in check.");
+  });
 });

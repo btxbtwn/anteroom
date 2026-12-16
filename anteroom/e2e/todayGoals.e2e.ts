@@ -64,7 +64,7 @@ test("failed attention actions show an error and restore the alert", async ({ pa
   await expect(page.getByText("Could not resolve alert", { exact: true })).toBeVisible();
   await expect(resolve).toBeVisible();
 
-  const snooze = page.getByRole("button", { name: "Snooze Sold coat for 7 days" });
+  const snooze = page.getByRole("button", { name: "Snooze 7 days: Sold coat" });
   await snooze.click();
   await expect(page.getByText("Could not snooze alert", { exact: true })).toBeVisible();
   await expect(snooze).toBeVisible();
