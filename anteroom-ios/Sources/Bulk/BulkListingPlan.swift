@@ -251,6 +251,7 @@ struct BulkListingPlan: Equatable {
             var filled: [String] = []
             var accepted = false
             var byHand: [String] = []
+            var checks: [String] = []
             for field in garment.fields {
                 let typed = (item.measurements[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let read = reading.measurements[field.key]
@@ -261,12 +262,27 @@ struct BulkListingPlan: Equatable {
                         filled.append(field.key)
                     }
                 } else if typed.isEmpty {
-                    byHand.append(field.label)
+                    if read?.status == "check_by_hand", let value = read?.value,
+                       let reason = read?.reason, !reason.isEmpty {
+                        checks.append("\(field.label) — read \(Self.inches(value)) in: \(reason)")
+                    } else {
+                        byHand.append(field.label)
+                    }
                 }
             }
             item.suggested.formUnion(filled)
-            let nothingNew = accepted ? "Nothing new could be read from the photos." : "The yardstick could not be read."
-            var parts = [filled.isEmpty ? nothingNew : "Filled from the photos. Check them."]
+            let firstLine: String
+            if !filled.isEmpty {
+                firstLine = "Filled from the photos. Check them."
+            } else if !checks.isEmpty {
+                firstLine = "Nothing was filled from the photos."
+            } else if !accepted {
+                firstLine = "The yardstick could not be read."
+            } else {
+                firstLine = "Nothing new could be read from the photos."
+            }
+            var parts = [firstLine]
+            if !checks.isEmpty { parts.append("Check by hand: \(checks.joined(separator: "; ")).") }
             if !byHand.isEmpty { parts.append("Measure by hand: \(byHand.joined(separator: ", ")).") }
             item.readNote = parts.joined(separator: " ")
         }

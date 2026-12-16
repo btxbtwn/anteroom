@@ -364,6 +364,29 @@ def test_read_measurements_without_save_only_reports(model, monkeypatch):
     assert "measurements" not in _notes(conv_id)
 
 
+def test_read_measurements_reports_a_check_by_hand_value_without_saving_it(model, monkeypatch):
+    client = TestClient(app)
+    conv_id = _draft(client, title="MKM Designs size 8 midi slip dress")
+    _set_notes(conv_id, {"size": "8"})
+    model(FakeProvider([]))
+    reason = "below the usual 14–25 in for a women's size 8 top"
+    _measured(monkeypatch, {
+        "pitToPit": {
+            "status": "check_by_hand", "value": 12.5, "reads": [12.5, 12.625], "reason": reason,
+        },
+    })
+
+    read, error = _call(client, "read_listing_details", {"conversation_id": conv_id, "kind": "measurements"})
+    assert not error, read
+    assert read["saved"] == {} and read["read"] == {}
+    assert read["readings"]["pitToPit"] == {"status": "check_by_hand", "value": 12.5, "reason": reason}
+    assert read["measure_by_hand"] == ["Pit to Pit", "Length", "Sleeve"]
+    assert "Nothing was saved: a measurement is out of the usual range." in read["note"]
+    assert f"Check by hand: Pit to Pit — read 12.5 in: {reason}." in read["note"]
+    assert "Measure by hand: Length, Sleeve." in read["note"]
+    assert "measurements" not in _notes(conv_id)
+
+
 def test_both_readings_in_one_batch_keep_each_others_fields(model, monkeypatch):
     client = TestClient(app)
     conv_id = _draft(client)

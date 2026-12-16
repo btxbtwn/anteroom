@@ -26,6 +26,7 @@ export function applyReading(
   const measurements = { ...typed };
   const suggested: string[] = [];
   const byHand: string[] = [];
+  const checks: string[] = [];
   for (const field of garmentFields(garment)) {
     const reading = result.measurements[field.key];
     if (reading?.status === "accepted" && reading.value != null) {
@@ -34,16 +35,22 @@ export function applyReading(
         suggested.push(field.key);
       }
     } else if (!(typed[field.key] || "").trim()) {
-      byHand.push(field.label);
+      if (reading?.status === "check_by_hand" && reading.value != null && reading.reason) {
+        checks.push(`${field.label} — read ${reading.value} in: ${reading.reason}`);
+      } else {
+        byHand.push(field.label);
+      }
     }
   }
   // Notes never name the provider or model: sellers paste them, and a model name
   // does not belong in a listing. The server logs which one read.
   const parts: string[] = [];
   if (suggested.length) parts.push("Filled from the photos. Check them.");
+  else if (checks.length) parts.push("Nothing was filled from the photos.");
   else if (!Object.values(result.measurements).some((read) => read.status === "accepted")) {
     parts.push("The yardstick could not be read.");
   } else parts.push("Nothing new could be read from the photos.");
+  if (checks.length) parts.push(`Check by hand: ${checks.join("; ")}.`);
   if (byHand.length) parts.push(`Measure by hand: ${byHand.join(", ")}.`);
   return { measurements, suggested, note: parts.join(" ") };
 }
@@ -70,7 +77,7 @@ export async function readEach<T>(
 export function readingSuggestion(garment: Garment, outcome: ReadingOutcome): string {
   const labels = new Map(garmentFields(garment).map((field) => [field.key, field.label]));
   const read = outcome.suggested.map((key) => `${labels.get(key)} ${outcome.measurements[key]} in`);
-  const byHand = outcome.note.match(/Measure by hand: .*$/)?.[0];
+  const byHand = outcome.note.match(/(?:Check by hand|Measure by hand): .*$/)?.[0];
   if (!read.length) return outcome.note;
   return [`From the photos: ${read.join(", ")}.`, byHand].filter(Boolean).join(" ");
 }

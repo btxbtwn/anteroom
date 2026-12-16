@@ -120,6 +120,24 @@ final class BulkListingPlanTests: XCTestCase {
         XCTAssertEqual(plan.items[0].readNote, "No yardstick photo found.")
     }
 
+    func testCheckByHandReadingIsNotFilledAndShowsReadValueAndReason() throws {
+        var plan = BulkListingPlan()
+        plan.add([a])
+        let item = try XCTUnwrap(plan.makeItem(from: [a]))
+        let reason = "below the usual 14–24 in for a women's M top"
+        let reading = MeasurementReading(photosRead: 1, measurements: [
+            "pitToPit": .init(status: "check_by_hand", value: 12.5, reason: reason),
+            "length": .init(status: "cannot_read", value: nil),
+        ])
+        plan.apply(reading, garment: .top, to: item.id)
+        XCTAssertTrue(plan.items[0].measurements.isEmpty)
+        XCTAssertTrue(plan.items[0].suggested.isEmpty)
+        XCTAssertEqual(
+            plan.items[0].readNote,
+            "Nothing was filled from the photos. Check by hand: Pit to Pit — read 12.5 in: \(reason). Measure by hand: Length, Sleeve."
+        )
+    }
+
     // The web's bulkListingNotes: shared cost and labels, the item's SKU,
     // and its garment and measurements only when some were typed.
     func testNotesMatchTheItemDetailsContract() throws {

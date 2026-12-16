@@ -676,10 +676,18 @@ export const api = {
   },
   measurements: {
     /** Suggest measurements from an item's yardstick photos. Nothing is saved. */
-    read: (files: File[], garment: string, signal?: AbortSignal): Promise<MeasurementReadResult> => {
+    read: (
+      files: File[],
+      garment: string,
+      signal?: AbortSignal,
+      context?: { size?: string; title?: string; category?: string },
+    ): Promise<MeasurementReadResult> => {
       const form = new FormData();
       files.forEach((file) => form.append("files", file));
       form.append("garment", garment);
+      for (const [key, value] of Object.entries(context ?? {})) {
+        if (value?.trim()) form.append(key, value.trim());
+      }
       return readPhotos<MeasurementReadResult>("/measurements/read", form, "Read measurements", signal);
     },
     /** The same, from a saved listing's photos. */

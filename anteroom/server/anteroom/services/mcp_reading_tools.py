@@ -452,12 +452,20 @@ def _fold_measurements(
     readings = reading.get("measurements") or {}
     fills: dict[str, str] = {}
     by_hand: list[str] = []
+    checked: list[str] = []
+    checked_labels: set[str] = set()
     for key, label in _FIELDS[garment]:
         read = readings.get(key) or {}
         if typed.get(key):
             continue
         if read.get("status") == "accepted" and read.get("value") is not None:
             fills[key] = f"{read['value']:g}" if isinstance(read["value"], float) else str(read["value"])
+        elif read.get("status") == "check_by_hand" and read.get("value") is not None and read.get("reason"):
+            value = read["value"]
+            shown = f"{value:g}" if isinstance(value, float) else str(value)
+            checked.append(f"{label} — read {shown} in: {read['reason']}")
+            checked_labels.add(label)
+            by_hand.append(label)
         else:
             by_hand.append(label)
     saved: dict[str, str] = {}
@@ -475,17 +483,25 @@ def _fold_measurements(
         note = "Saved to Item Details from the photos."
     elif fills:
         note = "Read from the photos. Not saved (save was false)."
-    elif not any(read.get("status") == "accepted" for read in readings.values()):
-        note = "The yardstick could not be read. Nothing was saved."
-    else:
+    elif any(read.get("status") == "accepted" for read in readings.values()):
         note = "Nothing new could be read from the photos: Item Details already has these measurements."
-    if by_hand and reading.get("photos_read"):
-        note += f" Measure by hand: {', '.join(by_hand)}."
+    elif checked:
+        note = "Nothing was saved: a measurement is out of the usual range."
+    else:
+        note = "The yardstick could not be read. Nothing was saved."
+    if checked and reading.get("photos_read"):
+        note += f" Check by hand: {'; '.join(checked)}."
+    plain_by_hand = [label for label in by_hand if label not in checked_labels]
+    if plain_by_hand and reading.get("photos_read"):
+        note += f" Measure by hand: {', '.join(plain_by_hand)}."
     return {
         "conversation_id": conv_id,
         "garment": garment,
         "photos_read": reading.get("photos_read", 0),
-        "readings": {key: {k: v for k, v in read.items() if k in ("status", "value")} for key, read in readings.items()},
+        "readings": {
+            key: {k: v for k, v in read.items() if k in ("status", "value", "reason")}
+            for key, read in readings.items()
+        },
         "read": fills,
         "saved": saved,
         "item_details_measurements": {**typed, **saved},
@@ -549,7 +565,9 @@ async def read_before_generating(
 
     The same readers and the same saves as ``read_size_tag`` and ``read_measurements``
     with save on: only blank Item Details fields are filled, and a conflicting or
-    unreadable tag writes nothing. Each requested read ends in an outcome (read,
+    unreadable tag writes nothing. When both are requested the tag is read and
+    saved first, so the measurement check sees the tagged size Item Details now
+    hold. Each requested read ends in an outcome (read,
     not_found, ambiguous or failed) and never stops the others or the generation
     after it, except a Stop or a lost hosted task lease, which end the draft's work.
     """
@@ -613,7 +631,10 @@ async def read_before_generating(
                 outcomes[kind] = {"outcome": "failed", "note": "The listing's photos could not be fetched. Nothing was saved."}
             return outcomes
         try:
-            await asyncio.gather(*(one(kind, paths) for kind in to_read))
+            # The measurement check reads the size saved in Item Details, so the
+            # tag read must commit before measurements start.
+            for kind in to_read:
+                await one(kind, paths)
         except asyncio.CancelledError:
             stop.set()
             raise
