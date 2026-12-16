@@ -673,6 +673,25 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         photo_store().delete("test.jpg")
         reply = self.client.post(f"{self.base}/mercari/draft", json={"revision_id": self.rev.id})
         self.assertEqual(reply.status_code, 409, reply.text)
+        self.assertIn("could not be read", reply.json()["detail"].lower())
+        self.assertEqual(self.launched, [])
+        self.assertEqual(JobRepo(self.db).list_by_conversation(self.conv.id), [])
+
+    def test_a_photo_storage_outage_prevents_dispatch_with_a_storage_message(self):
+        from fastapi import HTTPException
+
+        from anteroom.services import approved_photos
+        from anteroom.services.photo_store import photo_store
+
+        def unavailable(_key):
+            raise HTTPException(503, "Photo storage is temporarily unavailable")
+
+        with patch.object(photo_store(), "read", unavailable), \
+                patch.object(approved_photos, "COPY_RETRY_DELAYS", (0, 0)):
+            reply = self.client.post(f"{self.base}/mercari/draft", json={"revision_id": self.rev.id})
+        self.assertEqual(reply.status_code, 409, reply.text)
+        self.assertIn("photo storage", reply.json()["detail"].lower())
+        self.assertNotIn("review them", reply.json()["detail"].lower())
         self.assertEqual(self.launched, [])
         self.assertEqual(JobRepo(self.db).list_by_conversation(self.conv.id), [])
 
