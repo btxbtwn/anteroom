@@ -1,0 +1,1 @@
+- Dress-shirt and numeric sizes keep their title size once, eBay Chest Size stores the full chest measurement instead of a flat pit-to-pit value, blank marketplace sizes block sending, and men's neck sizes match their letter equivalents across marketplaces.
