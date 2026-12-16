@@ -120,6 +120,39 @@ class MercariFormTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows['mercari_specifics.brand']['value'], '')
         self.assertIs(rows['mercari_specifics.noBrand']['value'], False)
 
+    def test_brand_matching_strips_common_trailing_suffixes_without_overriding_exact_matches(self):
+        for raw, expected in (
+            ('American Eagle Outfitters', ('American Eagle', False)),
+            ('Magellan Sportswear', ('Magellan', False)),
+            ('American Eagle Outfitters, Inc.', ('American Eagle', False)),
+            ('Patagonia, Inc.', ('Patagonia', False)),
+            ('Carhartt Garment Co.', ('Carhartt', False)),
+            ('Nike Apparel', ('Nike', False)),
+            ('Pendleton Clothing Company', ('Pendleton', False)),
+            ('Wrangler USA', ('Wrangler', False)),
+            # Exact catalog matches keep precedence over shorter base brands.
+            ('Columbia Sportswear', ('Columbia Sportswear', False)),
+            ('Urban Outfitters', ('Urban Outfitters', False)),
+            ('Hollister Co.', ('Hollister Co.', False)),
+            ('Columbia Sportswear USA', ('Columbia Sportswear', False)),
+            # Unknown or generic-only brands still fall back to No Brand.
+            ('Fictional Outfitters', ('', True)),
+            ('Unknown Sportswear', ('', True)),
+            ('Apparel Inc.', ('', True)),
+            ('Co. USA', ('', True)),
+            ('No Brand Apparel', ('', True)),
+        ):
+            with self.subTest(brand=raw):
+                self.assertEqual(mercari_form.resolve_brand({'brand': raw}), expected)
+        self.assertEqual(
+            mercari_form.resolve_brand({'brand': 'American Eagle Outfitters', 'mercari_specifics': {'noBrand': True}}),
+            ('', True),
+        )
+        self.assertEqual(
+            mercari_form.resolve_brand({'brand': 'Fictional Outfitters', 'mercari_specifics': {'noBrand': False}}),
+            ('', False),
+        )
+
     def test_unlisted_brand_and_no_brand_checkbox_have_no_gaps_and_stay_fresh(self):
         from anteroom.services import native_contract
 

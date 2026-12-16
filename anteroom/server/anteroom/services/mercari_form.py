@@ -16,6 +16,31 @@ _NO_BRAND_TOKENS = frozenset({
     "", "unbranded", "no brand", "not sure", "no brand not sure",
     "none", "n a", "na", "unknown",
 })
+_BRAND_TRAILING_SUFFIXES = (
+    "garment company",
+    "garment co.",
+    "garment co",
+    "clothing company",
+    "clothing co.",
+    "clothing co",
+    "apparel company",
+    "apparel co.",
+    "apparel co",
+    "outfitters",
+    "sportswear",
+    "apparel",
+    "clothing",
+    "company",
+    "co.",
+    "co",
+    "inc.",
+    "inc",
+    "usa",
+)
+_BRAND_TRAILING_SUFFIX_RE = re.compile(
+    r"(?:,\s*|\s+)(?:" + "|".join(re.escape(suffix) for suffix in _BRAND_TRAILING_SUFFIXES) + r")$"
+)
+_GENERIC_BRAND_BASES = frozenset(_BRAND_TRAILING_SUFFIXES) | _NO_BRAND_TOKENS
 _QUOTE_TTL_S = 15 * 60
 _QUOTE_MAX_ENTRIES = 512
 _QuoteKey = tuple[int, int, tuple[float, float, float]]
@@ -30,6 +55,29 @@ def is_no_brand(value: object) -> bool:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip() in _NO_BRAND_TOKENS
 
 
+def _match_brand(raw: str) -> str | None:
+    brands = _brands_by_fold()
+    folded = raw.casefold()
+    known = brands.get(folded)
+    if known is not None:
+        return known
+    if " by " in folded:
+        known = brands.get(re.sub(r"\s+by\s+", " ", folded).strip())
+        if known is not None:
+            return known
+    candidate = folded
+    while True:
+        stripped = _BRAND_TRAILING_SUFFIX_RE.sub("", candidate).strip()
+        if stripped == candidate or not stripped:
+            return None
+        candidate = stripped
+        if is_no_brand(candidate) or candidate in _GENERIC_BRAND_BASES:
+            return None
+        known = brands.get(candidate)
+        if known is not None:
+            return known
+
+
 def resolve_brand(listing: dict) -> tuple[str, bool]:
     """Resolve Mercari's brand picker value and ``noBrand`` checkbox state.
 
@@ -42,9 +90,7 @@ def resolve_brand(listing: dict) -> tuple[str, bool]:
     raw = marketplace_text(listing, "mercari", "brand")
     if is_no_brand(raw):
         return "", specifics.get("noBrand") is not False
-    known = _brands_by_fold().get(raw.casefold())
-    if known is None and " by " in raw.casefold():
-        known = _brands_by_fold().get(re.sub(r"\s+by\s+", " ", raw.casefold()).strip())
+    known = _match_brand(raw)
     if known is not None:
         return known, False
     return "", specifics.get("noBrand") is not False
