@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1580 — 2026-12-16
+
+- Generated listings now default Mercari shipping to buyer pays, keep the Mercari shipping label consistent with the selected label and package weight, and set Poshmark Smart Sell and Mercari Smart Pricing from consistent seller defaults instead of varying between generated items.
+
 ## 0.1.1579 — 2026-12-16
 
 - Show each marketplace's quantity in the inventory table when it differs from the item's quantity.

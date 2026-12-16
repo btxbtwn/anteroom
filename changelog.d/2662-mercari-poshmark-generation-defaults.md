@@ -1,1 +1,0 @@
-- Generated listings now default Mercari shipping to buyer pays, keep the Mercari shipping label consistent with the selected label and package weight, and set Poshmark Smart Sell and Mercari Smart Pricing from consistent seller defaults instead of varying between generated items.
