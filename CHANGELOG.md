@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1566 — 2026-12-16
+
+- Fixed Depop condition values on generated and saved drafts so display labels like "Used - Good" are saved as Depop's canonical condition slugs while preserving explicit blank clears.
+
 ## 0.1.1565 — 2026-12-16
 
 - Read measurements now flags a value far outside the usual range for the garment and its tagged size (for example, a pit-to-pit under about 14" on a women's size 8 or M) as "Check by hand" with the read value and the reason, instead of filling it in silently.
