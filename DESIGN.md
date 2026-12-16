@@ -354,10 +354,10 @@ shrinks. The rest of this list needs a person's eye.
 - Material Design 3, [Progress indicators](https://m3.material.io/components/progress-indicators/guidelines)
   and [Snackbar](https://m3.material.io/components/snackbar/guidelines)
 - Baymard Institute, [UX research articles](https://baymard.com/blog) and
-  [Drop-down menu flickering](https://baymard.com/blog/dropdown-menu-flickering-issue)
+  [Drop-down menu flickering](https://baymard.com/research-articles/dropdown-menu-flickering-issue)
   (300–500 ms hover delay)
 - Apple, [Human Interface Guidelines: Feedback](https://developer.apple.com/design/human-interface-guidelines/feedback)
-- Shopify Polaris, [Toast](https://polaris.shopify.com/components/feedback-indicators/toast)
+- Shopify Polaris, [Toast](https://shopify.dev/docs/api/app-home/latest/apis/user-interface-and-interactions/toast-api)
 - W3C, [WCAG 2.2](https://www.w3.org/TR/WCAG22/) (2.5.8 Target Size, 4.1.3 Status Messages)
 - Vercel, [AI SDK `smoothStream`](https://ai-sdk.dev/docs/reference/ai-sdk-core/smooth-stream)
   (releases a stream word by word at a set delay) and
