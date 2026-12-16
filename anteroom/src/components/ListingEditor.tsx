@@ -13,6 +13,7 @@ import { registerUnsavedWork } from "../lib/unsavedWork";
 import { autoRefreshStaleForms, DIRECT_FORM_MARKETS, nativeFormOptions, prefetchListingForm, staleFormMarketplaces } from "../api/listingForms";
 import { PhotoTray } from "./PhotoTray";
 import { useListingSessionActive } from "./listingSession";
+import { useListingRevisionSync } from "./listingRevisionSync";
 import { NativeInventoryEditor } from "./NativeInventoryEditor";
 import { EbayVariationsEditor, normalizeVariations, variationTotal } from "./EbayVariationsEditor";
 import { MarketplaceMedia } from "./MarketplaceMedia";
@@ -270,6 +271,13 @@ export function ListingEditor({
     queryFn: ({ signal }) => api.conversations.activity(convId, { signal }),
     refetchInterval: (query) => (sessionActive ? activityPollMs(Boolean(query.state.data?.busy)) : false),
   });
+  useListingRevisionSync(
+    queryClient,
+    convId,
+    data !== undefined,
+    data?.current_revision_id ?? null,
+    activity?.listing_revision_id,
+  );
   const generating = chatBusy || Boolean(activity?.busy);
   // A List running on one marketplace locks only that marketplace's row, not the others.
   const writing = chatBusy || Boolean(activity?.writing);
@@ -1188,6 +1196,7 @@ export function StructuredEditor({
       const multi = tab !== "poshmark" || (multiField?.optionValues?.[multiShown] ?? multiShown) === "true";
       const sizeSystem = formFieldText(getListingEditorValue(listing, "poshmark_specifics.sizeSystem")) || "us";
       return <NativeInventoryEditor
+        convId={convId}
         value={rows}
         groups={f.inventoryGroups || []} disabled={locked} multi={multi} sizeSystem={sizeSystem}
         onSizeSystem={(system, next) => {

@@ -8,6 +8,7 @@ import { StudioImage } from "./StudioImage";
 import { SearchableMultiSelect, SearchableSelect } from "./ListingFormControls";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { useFormDraftGuard } from "./formDraftGuard";
 
 /** eBay allows five aspects to vary and twelve photos for each value of the photo aspect. */
 export const MAX_VARIATION_ASPECTS = 5;
@@ -49,6 +50,49 @@ export function withAspects(value: EbayVariations, aspects: string[]): EbayVaria
   return { aspects, rows, photos: same ? value.photos : {}, ...(photosBy ? { photosBy } : {}) };
 }
 
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Keep the seller's local variation edits while adopting refreshed saved values for everything else. */
+function mergeVariations(base: EbayVariations, local: EbayVariations, incoming: EbayVariations): EbayVariations {
+  const aspects = sameJson(local.aspects, base.aspects) ? incoming.aspects : local.aspects;
+  const photosBy = sameJson(local.photosBy, base.photosBy) ? incoming.photosBy : local.photosBy;
+  const photos = sameJson(local.photos, base.photos) ? incoming.photos : local.photos;
+  const rows: EbayVariationRow[] = [];
+  const count = Math.max(local.rows.length, incoming.rows.length);
+  for (let index = 0; index < count; index += 1) {
+    const before = base.rows[index];
+    const mine = local.rows[index];
+    const fresh = incoming.rows[index];
+    if (!mine) {
+      if (fresh) rows.push(fresh);
+      continue;
+    }
+    if (!before || !fresh) {
+      rows.push(mine);
+      continue;
+    }
+    const values: Record<string, string> = {};
+    const keys = new Set([
+      ...Object.keys(before.values || {}),
+      ...Object.keys(mine.values || {}),
+      ...Object.keys(fresh.values || {}),
+    ]);
+    for (const key of keys) {
+      const previous = before.values?.[key] ?? "";
+      const edited = mine.values?.[key] ?? "";
+      values[key] = edited !== previous ? edited : (fresh.values?.[key] ?? "");
+    }
+    const row: EbayVariationRow = { ...fresh, values };
+    if (mine.quantity !== before.quantity) row.quantity = mine.quantity;
+    if (mine.sku !== before.sku) row.sku = mine.sku;
+    if (mine.price !== before.price) row.price = mine.price;
+    rows.push(row);
+  }
+  return { aspects, rows, photos, ...(photosBy ? { photosBy } : {}) };
+}
+
 export function EbayVariationsEditor({ convId, listing, value, aspects, disabled, onChange }: {
   convId: string;
   listing: ListingData;
@@ -58,16 +102,30 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
   onChange: (value: EbayVariations) => void;
 }) {
   const [draft, setDraft] = React.useState(value);
-  const [source, setSource] = React.useState(value);
-  if (source !== value) { setSource(value); setDraft(value); }
+  const [base, setBase] = React.useState(value);
+  const signature = JSON.stringify(value);
+  const [source, setSource] = React.useState(signature);
+  const [dirty, setDirty] = React.useState(false);
+  useFormDraftGuard(convId, dirty);
+  if (source !== signature) {
+    const merged = dirty ? mergeVariations(base, draft, value) : value;
+    setSource(signature);
+    setBase(value);
+    setDraft(merged);
+    if (dirty) setDirty(JSON.stringify(merged) !== signature);
+  }
   // A variation's photos come from the ones the eBay form sends.
   const { data: item = [] } = useQuery({ queryKey: ["photos", convId], queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }) });
   const { data: own = [] } = useQuery({ queryKey: ["photos", convId, "ebay"], queryFn: ({ signal }) => api.conversations.photos(convId, "ebay", { signal }) });
   const photos = formPhotos(listing, item, own, "ebay").picked;
-  const commit = (next: EbayVariations) => { setDraft(next); onChange(next); };
+  const commit = (next: EbayVariations) => { setDraft(next); setDirty(false); onChange(next); };
   const updateRow = (index: number, patch: Partial<EbayVariationRow>, save = false) => {
     const next = { ...draft, rows: draft.rows.map((row, at) => at === index ? { ...row, ...patch } : row) };
-    if (save) commit(next); else setDraft(next);
+    if (save) commit(next);
+    else {
+      setDraft(next);
+      setDirty(JSON.stringify(next) !== JSON.stringify(base));
+    }
   };
   const byName = new Map(aspects.map(aspect => [aspect.name, aspect]));
   const photosBy = draft.photosBy || draft.aspects[0] || "";
@@ -99,18 +157,18 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
                       onChange={text => updateRow(index, { values: { ...row.values, [name]: text } }, true)} />
                   : <Input nativeInput id={id} aria-label={`${name} ${index + 1}`} value={current} maxLength={50} disabled={disabled}
                       onChange={event => updateRow(index, { values: { ...row.values, [name]: event.target.value } })}
-                      onBlur={() => onChange(draft)} />}
+                      onBlur={() => commit(draft)} />}
               </div>;
             })}
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-quantity`}>Quantity</label>
               <Input nativeInput id={`${prefix}-quantity`} aria-label={`Variation quantity ${index + 1}`} type="number" min={0} max={10000} step={1}
-                value={row.quantity} disabled={disabled} onChange={event => updateRow(index, { quantity: event.target.value })} onBlur={() => onChange(draft)} /></div>
+                value={row.quantity} disabled={disabled} onChange={event => updateRow(index, { quantity: event.target.value })} onBlur={() => commit(draft)} /></div>
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-price`}>Price (optional)</label>
               <Input nativeInput id={`${prefix}-price`} aria-label={`Variation price ${index + 1}`} type="number" min={0} step="0.01" placeholder="Listing price"
-                value={row.price ?? ""} disabled={disabled} onChange={event => updateRow(index, { price: event.target.value })} onBlur={() => onChange(draft)} /></div>
+                value={row.price ?? ""} disabled={disabled} onChange={event => updateRow(index, { price: event.target.value })} onBlur={() => commit(draft)} /></div>
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-sku`}>SKU (optional)</label>
               <Input nativeInput id={`${prefix}-sku`} aria-label={`Variation SKU ${index + 1}`} maxLength={50} placeholder="Made from the item SKU"
-                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={() => onChange(draft)} /></div>
+                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={() => commit(draft)} /></div>
           </div>
           <Button type="button" variant="ghost" size="sm" disabled={disabled} aria-label={`Remove variation ${index + 1}`}
             onClick={() => commit({ ...draft, rows: draft.rows.filter((_, at) => at !== index) })}>Remove</Button>

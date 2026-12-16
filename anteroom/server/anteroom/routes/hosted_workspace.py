@@ -548,7 +548,8 @@ def activity_response(db, identity, count, last):
     items = [step_label(str(row.current_step or '')) or row.current_step or row.status for row in jobs]
     writing = bool(tasks) or any(not is_direct_action(str(row.current_step or '')) for row in jobs)
     return {'busy': bool(jobs or tasks), 'writing': writing, 'items': items + labels,
-            'message_count': count, 'last_message_id': last, 'agents': []}
+            'message_count': count, 'last_message_id': last, 'agents': [],
+            'listing_revision_id': hosted_drafts.current_fields_revision_id(db, identity)}
 
 
 class UiInput(BaseModel):

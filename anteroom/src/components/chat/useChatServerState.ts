@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { activityPollMs, BUSY_POLL_MS, LIVE_POLL_MS, pollMs } from "../../api/polling";
 import { useListingSessionActive } from "../listingSession";
+import { useListingRevisionSync } from "../listingRevisionSync";
 import { getLive, refreshListingQueries } from "./liveChatStore";
 
 /** The server's view of the listing, polled faster while anything is running. */
@@ -62,6 +63,14 @@ export function useChatServerState(convId: string, localBusy: boolean) {
     if (wasServerBusyRef.current && !serverBusy) void refreshListingQueries(queryClient, convId);
     wasServerBusyRef.current = serverBusy;
   }, [serverBusy, convId, queryClient]);
+  // A background save can finish before the next activity check ever sees busy.
+  useListingRevisionSync(
+    queryClient,
+    convId,
+    listing !== undefined,
+    listing?.current_revision_id ?? null,
+    activity?.listing_revision_id,
+  );
 
   const activeProbe = (jobs || []).find(
     (j) =>

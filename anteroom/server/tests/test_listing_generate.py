@@ -2337,6 +2337,80 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
                    if "Generate a complete listing" in str(messages[-1].get("content") or "")]
         self.assertEqual(len(initial), 1)
 
+    async def test_background_final_save_reaches_activity_and_a_stale_edit_is_refused(self):
+        """The generation finish can save between activity checks; the page still sees its revision."""
+        gate = asyncio.Event()
+        written: list[str] = []
+
+        async def fill_native_fields(conv_id, provider, *, evidence, expected_photo_fingerprint):
+            await gate.wait()
+
+            def save(db):
+                repo = ListingRepo(db)
+                current = repo.get_current(conv_id)
+                assert current is not None and current.current_revision_id
+                revision = repo.get_revision(current.current_revision_id)
+                assert revision is not None
+                listing = {**revision.listing_json, "title": "Final background title"}
+                saved = listing_persistence.save_revision(
+                    db, conv_id, listing, "native_fields",
+                    expected_revision_id=current.current_revision_id,
+                )
+                return saved.id
+
+            written.append(await listing_generation.in_worker_session(save))
+            return None
+
+        finishing = []
+
+        def spawn_finish(coro):
+            task = streaming.spawn(coro)
+            finishing.append(task)
+            return task
+
+        transport = ASGITransport(app=app)
+        with (
+            patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish),
+            patch("anteroom.services.native_field_fill.fill_native_fields", new=fill_native_fields),
+            patch("anteroom.services.marketplaces.get_selected_marketplaces", return_value=[]),
+        ):
+            async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
+                async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
+                    self.assertEqual(resp.status_code, 200)
+                    "".join([chunk async for chunk in resp.aiter_text()])
+                # The stream ended while the final background save waits.
+                during = (await client.get(f"/api/conversations/{self.conv_id}/activity")).json()
+                self.assertTrue(during["busy"])
+                stream_revision_id = during["listing_revision_id"]
+                self.assertTrue(stream_revision_id)
+                listing_before = (await client.get(f"/api/conversations/{self.conv_id}/listing")).json()
+                self.assertEqual(listing_before["current_revision_id"], stream_revision_id)
+                # The background save finishes before the next activity check.
+                gate.set()
+                self.assertEqual(len(finishing), 1)
+                await asyncio.wait_for(asyncio.gather(*finishing), timeout=30)
+                after = (await client.get(f"/api/conversations/{self.conv_id}/activity")).json()
+                self.assertFalse(after["busy"])
+                final_revision_id = after["listing_revision_id"]
+                self.assertEqual(final_revision_id, written[0])
+                self.assertNotEqual(final_revision_id, stream_revision_id)
+                # A save carrying the revision the stream ended on is a real conflict.
+                stale = await client.put(
+                    f"/api/conversations/{self.conv_id}/listing",
+                    json={"listing": {**listing_before["listing"], "title": "Seller edit"},
+                          "expected_revision_id": stream_revision_id},
+                )
+                self.assertEqual(stale.status_code, 409)
+                latest = (await client.get(f"/api/conversations/{self.conv_id}/listing")).json()
+                self.assertEqual(latest["current_revision_id"], final_revision_id)
+                saved = await client.put(
+                    f"/api/conversations/{self.conv_id}/listing",
+                    json={"listing": {**latest["listing"], "title": "Seller edit"},
+                          "expected_revision_id": final_revision_id},
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["listing"]["title"], "Seller edit")
+
     async def test_discarded_run_stops_writing_into_the_wiped_chat(self):
         """Regenerate wipes the chat; the old run must not post cards into it."""
         gate = asyncio.Event()
