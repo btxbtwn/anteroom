@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from anteroom.database import Base
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_sale_check import MarketplaceSaleCheck
 from anteroom.services import order_history, user_settings
 from anteroom.services.order_history import (
     MAX_ORDERS,
@@ -128,6 +129,33 @@ def test_history_freezes_vendoo_sale_before_clearing_listing_reports(history_db,
         assert sale.source == "vendoo"
         assert sale.financials["item_revenue"] == "20"
         assert sale.financials["fees"] == "2"
+
+
+def test_successful_history_read_records_last_sale_check_and_failure_keeps_it(history_db, monkeypatch):
+    old = datetime(2026, 11, 1, 12, 0)
+    with history_db() as db:
+        db.add(MarketplaceSaleCheck(marketplace="depop", last_success_at=old, updated_at=old))
+        db.commit()
+    monkeypatch.setattr("anteroom.services.browser_bridge.request", AsyncMock(return_value={
+        "ok": True, "orders": [],
+    }))
+    assert asyncio.run(order_history.sync("depop", session_factory=history_db))["ok"] is True
+    with history_db() as db:
+        row = db.query(MarketplaceSaleCheck).filter_by(marketplace="depop").one()
+        assert row.last_success_at > old
+        recorded = row.last_success_at
+    monkeypatch.setattr("anteroom.services.browser_bridge.request", AsyncMock(return_value={
+        "ok": False, "error": "network",
+    }))
+    assert asyncio.run(order_history.sync("depop", session_factory=history_db))["ok"] is False
+    with history_db() as db:
+        assert db.query(MarketplaceSaleCheck).filter_by(marketplace="depop").one().last_success_at == recorded
+    monkeypatch.setattr("anteroom.services.browser_bridge.request", AsyncMock(return_value={
+        "ok": True, "orders": [], "unreadable": 1,
+    }))
+    assert asyncio.run(order_history.sync("depop", session_factory=history_db))["ok"] is True
+    with history_db() as db:
+        assert db.query(MarketplaceSaleCheck).filter_by(marketplace="depop").one().last_success_at == recorded
 
 
 def test_new_order_replaces_only_one_manual_sale_and_keeps_its_date(history_db):

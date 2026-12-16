@@ -19,6 +19,7 @@ export type AttentionKind = AttentionItem["kind"];
 export const ATTENTION_KINDS: readonly AttentionKind[] = [
   "still_listed",
   "expired_session",
+  "sale_check_stale",
   "failed_job",
   "unsent_edits",
   "pending_approval",

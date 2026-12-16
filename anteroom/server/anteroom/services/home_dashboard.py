@@ -32,10 +32,16 @@ from anteroom.models.listing import Listing
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.models.marketplace_listing import LIVE_STATES, NON_FAILURE_WARNING_CODES, MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_sale_check import MarketplaceSaleCheck
 from anteroom.models.sale_return import SaleReturn
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.models.user_preference import UserPreference
 from anteroom.services.cloud_sessions import SUPPORTED_CLOUD_MARKETPLACES
+from anteroom.services.sale_check_freshness import (
+    SALE_CHECK_MARKETS,
+    SALE_CHECK_STALE_AFTER,
+    SALES_HISTORY_CAPABILITY,
+)
 
 DISMISS_TTL_DAYS = 7
 _RELIST_ALERT_LOOKBACK_DAYS = 30
@@ -45,6 +51,7 @@ _DUPLICATE_KIND = "duplicate_listing"
 ATTENTION_KINDS = (
     "still_listed",
     "expired_session",
+    "sale_check_stale",
     "failed_job",
     "unsent_edits",
     "pending_approval",
@@ -760,6 +767,200 @@ def _connection_items(db: Session, now_utc: datetime, *, strict: bool) -> list[d
     return items
 
 
+def _relative_span(elapsed: timedelta) -> str:
+    minutes = int(max(0.0, elapsed.total_seconds())) // 60
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    days = hours // 24
+    return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+def _sale_check_connection_up(db: Session, marketplace: str) -> bool:
+    """Whether this marketplace has an active cloud session or Chrome can read its orders."""
+    from anteroom.services import cloud_sessions
+
+    try:
+        if cloud_sessions.has_active_session(marketplace, db=db):
+            return True
+    except Exception:
+        pass
+    try:
+        from anteroom.services.extension_connection import current_extension
+
+        extension = current_extension()
+        capabilities = getattr(extension, "capabilities", frozenset())
+        return bool(getattr(extension, "connected", False) and SALES_HISTORY_CAPABILITY in capabilities)
+    except Exception:
+        return False
+
+
+def _note_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _utc(value)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def _imported_listed_at(notes: dict[str, Any], marketplace: str) -> datetime | None:
+    dates = notes.get("vendooDates")
+    if not isinstance(dates, dict):
+        return None
+    listed_by = dates.get("listedByMarketplace")
+    if isinstance(listed_by, dict):
+        stamp = _note_time(listed_by.get(marketplace))
+        if stamp is not None:
+            return stamp
+    return _note_time(dates.get("listed"))
+
+
+def _collect_sale_check_attention(
+    db: Session,
+    *,
+    now_utc: datetime,
+    conversation_notes: dict[str, dict[str, Any]],
+    conversation_created_at: dict[str, datetime | None],
+) -> list[dict[str, Any]]:
+    """Warn when a marketplace with live listings has had no successful sale check recently."""
+    from anteroom.services import item_status
+    from anteroom.services.marketplace_delist import removed_marketplaces, reported_sales
+    from anteroom.services.user_settings import get_sale_detection
+
+    direct_rows = (
+        db.query(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+            MarketplaceListing.listing_url,
+            MarketplaceListing.listed_at,
+            MarketplaceListing.created_at,
+        )
+        .filter(MarketplaceListing.marketplace.in_(SALE_CHECK_MARKETS))
+        .order_by(MarketplaceListing.state.in_(LIVE_STATES), MarketplaceListing.updated_at)
+        .all()
+    )
+    direct_by_conv: dict[str, dict[str, dict[str, Any]]] = {}
+    for conv_id, raw_market, state, listing_url, listed_at, created_at in direct_rows:
+        market = str(raw_market or "").lower()
+        if market not in SALE_CHECK_MARKETS:
+            continue
+        direct_by_conv.setdefault(str(conv_id), {})[market] = {
+            "state": state,
+            "listing_url": listing_url,
+            "listed_at": listed_at,
+            "created_at": created_at,
+        }
+
+    live_conv_ids: dict[str, set[str]] = {}
+    earliest_by_market: dict[str, datetime] = {}
+    candidate_ids = set(conversation_notes) | set(direct_by_conv)
+    statuses = item_status.statuses(
+        db, [(conv_id, conversation_notes.get(conv_id) or {}) for conv_id in candidate_ids],
+    )
+
+    def add_live(market: str, conv_id: str, stamp: datetime | None) -> None:
+        if market not in SALE_CHECK_MARKETS:
+            return
+        live_conv_ids.setdefault(market, set()).add(conv_id)
+        if stamp is None:
+            return
+        previous = earliest_by_market.get(market)
+        if previous is None or stamp < previous:
+            earliest_by_market[market] = stamp
+
+    for conv_id in candidate_ids:
+        notes = conversation_notes.get(conv_id) or {}
+        mine = direct_by_conv.get(conv_id, {})
+        item = statuses.get(conv_id)
+        marks_raw = notes.get("marketplaceMarks")
+        marks = marks_raw if isinstance(marks_raw, dict) else {}
+        sold = {market for market, record in mine.items() if record.get("state") == "sold"}
+        sold.update(str(market).lower() for market in reported_sales(notes))
+        sold.update(
+            str(market).lower() for market, mark in marks.items()
+            if isinstance(mark, dict) and mark.get("state") == "sold"
+        )
+        if item is not None:
+            sold.update(str(market).lower() for market in item.sold_on)
+        urls = {
+            market: str(record["listing_url"])
+            for market, record in mine.items() if record.get("listing_url")
+        }
+        removed = {str(market).lower() for market in removed_marketplaces(notes, urls)}
+        imported_raw = notes.get("vendooMarketplaces")
+        imported = (
+            {str(market).lower() for market in imported_raw if isinstance(market, str)}
+            if isinstance(imported_raw, list) else set()
+        )
+        listed_marks = {
+            str(market).lower() for market, mark in marks.items()
+            if isinstance(mark, dict) and mark.get("state") == "listed"
+        }
+        direct_live = {market for market, record in mine.items() if record.get("state") in LIVE_STATES}
+        if (item is not None and item.status == "sold" and not item.sold_on
+                and str(notes.get("vendooStatus") or "") == "sold"):
+            sold.update(direct_live | imported | listed_marks)
+        live_markets = (direct_live | ((imported | listed_marks) - removed)) - removed - sold
+        for market in live_markets:
+            if market not in SALE_CHECK_MARKETS:
+                continue
+            record = mine.get(market)
+            stamp = (
+                _utc(record.get("listed_at") or record.get("created_at"))
+                if record is not None and record.get("state") in LIVE_STATES else None
+            )
+            stamp = stamp or _imported_listed_at(notes, market) or _utc(conversation_created_at.get(conv_id))
+            add_live(market, conv_id, stamp or now_utc)
+    if not live_conv_ids:
+        return []
+    checks = {
+        str(row.marketplace).lower(): _utc(row.last_success_at)
+        for row in db.query(MarketplaceSaleCheck)
+        .filter(MarketplaceSaleCheck.marketplace.in_(SALE_CHECK_MARKETS))
+        .all()
+    }
+    detection = get_sale_detection()
+    items: list[dict[str, Any]] = []
+    for market in SALE_CHECK_MARKETS:
+        count = len(live_conv_ids.get(market, ()))
+        if not count or not detection.get(market, True):
+            continue
+        last_success = checks.get(market)
+        since = last_success or earliest_by_market.get(market)
+        if since is None or now_utc - since <= SALE_CHECK_STALE_AFTER:
+            continue
+        label = _market_name(market)
+        noun = "item" if count == 1 else "items"
+        connected = _sale_check_connection_up(db, market)
+        if connected:
+            reconnect = f"Reconnect {label} in Settings → Connections; checks are failing."
+        else:
+            reconnect = f"Reconnect {label} in Settings → Connections and keep Chrome open."
+        detail = f"{count} live {label} {noun} at risk. {reconnect}"
+        if last_success is None:
+            detail += " No successful check on record."
+        items.append({
+            "key": f"sale-check:{market}",
+            "kind": "sale_check_stale",
+            "priority": "high",
+            "title": f"{label} sales not checked since {_relative_span(now_utc - since)}",
+            "detail": detail[:240],
+            "action_label": "Open Connections",
+            "target": {"view": "settings", "settings_section": "connections"},
+            "occurred_at": _iso(since),
+            "fingerprint": _fingerprint(market, _iso(last_success), count),
+        })
+    return items
+
+
 def _relist_gap_items(db: Session) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
     items: list[dict[str, Any]] = []
     covered_pairs: set[tuple[str, str]] = set()
@@ -807,7 +1008,13 @@ def _collect_attention_items(
     items.extend(_connection_items(db, now_utc, strict=False))
 
     if preloaded_similar_convs is not None:
-        conversations = db.query(Conversation.id, Conversation.title, Conversation.updated_at, Conversation.status).all()
+        conversations = db.query(
+            Conversation.id,
+            Conversation.title,
+            Conversation.updated_at,
+            Conversation.status,
+            Conversation.created_at,
+        ).all()
         similar_convs = preloaded_similar_convs
     else:
         conversations = db.query(
@@ -815,10 +1022,28 @@ def _collect_attention_items(
             Conversation.title,
             Conversation.updated_at,
             Conversation.status,
-            note_fields(Conversation.notes, db.get_bind(), ("sku", "mergedInto")),
+            Conversation.created_at,
+            note_fields(Conversation.notes, db.get_bind()),
         ).all()
-        similar_convs = [(row[0], row[1], row[3], row[4]) for row in conversations]
+        similar_convs = [(row[0], row[1], row[3], row[5]) for row in conversations]
     conv_by_id = {conv.id: conv for conv in conversations}
+    from anteroom.services.vendoo_import import parse_notes
+
+    sale_check_notes = {
+        conv_id: notes_raw if isinstance(notes_raw, dict) else parse_notes(notes_raw)
+        for conv_id, _title, _status, notes_raw in similar_convs
+    }
+    sale_check_created = {conv.id: conv.created_at for conv in conversations}
+    try:
+        with db.begin_nested():
+            items.extend(_collect_sale_check_attention(
+                db,
+                now_utc=now_utc,
+                conversation_notes=sale_check_notes,
+                conversation_created_at=sale_check_created,
+            ))
+    except Exception:
+        pass
 
     # 3. Failed marketplace publishes and failed jobs. Surface every failed or
     # unconfirmed marketplace listing first so one failure never hides another

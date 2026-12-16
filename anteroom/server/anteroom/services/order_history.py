@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from sqlalchemy.orm import Session
 
 from anteroom.models.marketplace_sale import ORDER_STATUSES, MarketplaceSale
+from anteroom.services.sale_check_freshness import record_success
 
 log = logging.getLogger("anteroom.order_history")
 
@@ -514,6 +515,9 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
                 if not more and not unreadable:
                     result["cleared"] = clear_listing_reports(db, marketplace)
             result["matched"] = reconcile_unmatched(db, marketplace=marketplace)
+            if not unreadable:
+                record_success(db, marketplace, observed)
+            db.commit()
             return result
 
     result = await asyncio.to_thread(store)

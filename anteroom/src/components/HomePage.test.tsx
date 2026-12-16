@@ -278,6 +278,29 @@ describe("HomePage", () => {
     expect(api.home.restoreAttention).toHaveBeenCalledWith("unsent_edits:conv_2", expect.any(String));
   });
 
+  it("shows a stale sales check alert with the live count and reconnect guidance", async () => {
+    api.home.summary.mockResolvedValueOnce({
+      ...sampleHome,
+      needs_attention: [{
+        key: "sale-check:mercari",
+        kind: "sale_check_stale",
+        priority: "high",
+        title: "Mercari sales not checked since 2 hours ago",
+        detail: "2 live Mercari items at risk. Reconnect Mercari in Settings → Connections and keep Chrome open.",
+        action_label: "Open Connections",
+        target: { view: "settings", settings_section: "connections" },
+        occurred_at: "2026-11-22T07:00:00Z",
+      }],
+      counts: { active: 1, dismissed: 0, resolved: 0, by_kind: { sale_check_stale: 1 } },
+    });
+    await renderHome();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Sales check");
+    expect(text).toContain("Mercari sales not checked since 2 hours ago");
+    expect(text).toContain("2 live Mercari items at risk");
+    expect(text).toContain("Reconnect Mercari in Settings → Connections");
+  });
+
   it("resolves an alert into the Resolved tab and restores a pair marked not duplicates", async () => {
     await renderHome();
     const coat = "Vintage Wool Coat sold on eBay — still live on Poshmark";
@@ -901,7 +924,7 @@ describe("HomePage", () => {
 
     expect(api.home.setAttentionPreferences).toHaveBeenCalledWith(["unsent_edits"]);
     expect(container.textContent).not.toContain("Cashmere Sweater has unsent edits");
-    expect(container.textContent).toContain("Categories (7/8)");
+    expect(container.textContent).toContain("Categories (8/9)");
     expect(container.textContent).toContain("1 category is hidden.");
 
     const showAllBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Show all");
