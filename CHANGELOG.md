@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1550 — 2026-12-16
+
+- Pause post-sale delist retries while a marketplace connection is signed out, and resume them after reconnecting.
+
 ## 0.1.1549 — 2026-12-16
 
 - A bulk edit on a copied or hosted draft now lists and saves only the fields you changed.

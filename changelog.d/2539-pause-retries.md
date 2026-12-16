@@ -1,1 +1,0 @@
-- Pause post-sale delist retries while a marketplace connection is signed out, and resume them after reconnecting.
