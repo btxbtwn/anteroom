@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1587 — 2026-12-16
+
+- Put a draft on hold with a short reason like "Needs model photo" from Schedule… in the editor, on the web and iPhone. A held draft shows "On hold" in your inventory, can't be marked Ready to list or scheduled until you clear the hold, and putting a scheduled draft on hold unschedules it. You no longer need to edit the title to keep it from going out.
+- Connected AI agents see when a draft is on hold, can put a draft on hold or clear it, and can't publish or schedule a held draft.
+
 ## 0.1.1586 — 2026-12-16
 
 - Dress-shirt and numeric sizes keep their title size once, eBay Chest Size stores the full chest measurement instead of a flat pit-to-pit value, blank marketplace sizes block sending, and men's neck sizes match their letter equivalents across marketplaces.
