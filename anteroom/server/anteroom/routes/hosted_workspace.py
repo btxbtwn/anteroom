@@ -66,7 +66,8 @@ def iso(value):
 
 
 def conversation_response(row, listing=None, direct=None, *, notes=None, include_notes=True, missing_sale_data=None, sold=None,
-                          price_drift=None, price_floor_hits=None, scheduled_publish_at=None, is_etsy_eligible=None):
+                          price_drift=None, price_floor_hits=None, scheduled_publish_at=None, is_etsy_eligible=None,
+                          draft_hold_reason=None):
     """One inventory row. ``notes`` are the parsed notes when the caller deferred loading them.
 
     ``sold`` is the item's status from its sales: the Sold tab sorts by its
@@ -79,6 +80,7 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
         notes = parse_notes(row.notes)
     result = {'id': row.id, 'title': row.title, 'status': row.status,
             'scheduled_publish_at': scheduled_publish_iso(scheduled_publish_at),
+            'draft_hold_reason': draft_hold_reason,
             'stock_location_id': row.stock_location_id, 'settled_at': iso(row.settled_at), 'unsettled_at': iso(row.unsettled_at),
             'created_at': iso(row.created_at) or '', 'updated_at': iso(row.updated_at) or '',
             'sku': (listing or {}).get('sku'), 'price': (listing or {}).get('price'),
@@ -218,13 +220,14 @@ def inventory_response(db):
         current = {}
         revisions: dict[str, str] = {}
         scheduled: dict[str, datetime] = {}
+        held: dict[str, str] = {}
         etsy_ok: dict[str, bool] = {}
         fields = ListingRevision.inventory_fields
         # Only the small stored fields a row shows, never listing_json.
-        for identity, revision_id, joined, sku, price, quantity, eligible, publish_at in db.execute(select(
+        for identity, revision_id, joined, sku, price, quantity, eligible, publish_at, hold in db.execute(select(
                 Listing.conversation_id, Listing.current_revision_id, ListingRevision.id,
                 fields['sku'], fields['price'], fields['quantity'], ListingRevision.etsy_eligible,
-                scheduled_publish_at_column).outerjoin(
+                scheduled_publish_at_column, Listing.draft_hold_reason).outerjoin(
                 ListingRevision, (ListingRevision.id == Listing.current_revision_id)
                 & (ListingRevision.conversation_id == Listing.conversation_id)
                 & (ListingRevision.user_id == Listing.user_id))):
@@ -232,6 +235,8 @@ def inventory_response(db):
                 revisions[identity] = revision_id
             if publish_at is not None:
                 scheduled[identity] = publish_at
+            if hold:
+                held[identity] = hold
             if joined is not None:
                 current[identity] = {'sku': sku,
                                      'price': float(price) if price is not None else None,
@@ -275,7 +280,8 @@ def inventory_response(db):
                                                 sold_marketplaces=sold.sold_on if sold else (),
                                             ),
                                             scheduled_publish_at=scheduled.get(row.id),
-                                            is_etsy_eligible=etsy_ok.get(row.id, True))
+                                            is_etsy_eligible=etsy_ok.get(row.id, True),
+                                            draft_hold_reason=held.get(row.id))
             summary['unsent_edits'] = row.id in unsent
             if row.id in bundle_info:
                 summary.update(bundle_info[row.id])
@@ -323,7 +329,8 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
                                     price_floor_hits=floor_hits.hits(
                                         identity, direct, sold_marketplaces=sold.sold_on if sold else (),
                                     ),
-                                    scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity))
+                                    scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity),
+                                    draft_hold_reason=ConversationRepo(db).draft_hold_reason(identity))
     if info := bundles.bundle_summaries(db, {identity}).get(identity):
         payload.update(info)
     return payload
@@ -386,12 +393,14 @@ def listing_screen(identity: str, db=Depends(get_seller_db, scope="function")):
     # The contract parts read exactly as their own routes answer them, so a
     # client can seed those reads from this one.
     publish_at = ConversationRepo(db).scheduled_publish_at(identity)
+    hold = ConversationRepo(db).draft_hold_reason(identity)
     payload = {
         'conversation': contract.Conversation.model_validate(
             conversation_response(
                 row,
                 listing=listing_doc['listing'] if listing_doc['current_revision_id'] else None,
                 scheduled_publish_at=publish_at,
+                draft_hold_reason=hold,
             )).model_dump(mode='json'),
         'listing': contract.ListingDocument.model_validate(listing_doc).model_dump(mode='json'),
         'photos': [contract.ListingPhoto.model_validate(photo).model_dump(mode='json') for photo in general_photos],

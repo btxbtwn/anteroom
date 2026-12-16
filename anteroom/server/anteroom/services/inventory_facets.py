@@ -13,7 +13,7 @@ def scheduled_publish_iso(when: datetime | None) -> str | None:
 
 
 def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: datetime | None,
-           quantity: Any = None) -> dict[str, Any]:
+           quantity: Any = None, draft_hold_reason: str | None = None) -> dict[str, Any]:
     from anteroom.services.etsy_fields import etsy_eligible
 
     text = str(sku or "").strip()
@@ -36,6 +36,7 @@ def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: dat
         "quantity": quantity if isinstance(quantity, int) and not isinstance(quantity, bool) else None,
         "etsy_eligible": etsy_eligible(listing),
         "scheduled_publish_at": scheduled_publish_iso(scheduled_publish_at),
+        "draft_hold_reason": draft_hold_reason or None,
     }
 
 
@@ -47,4 +48,5 @@ def listing_facet(db: Session, conv_id: str) -> dict[str, Any]:
     row = ConversationRepo(db).listing_facet_row(conv_id)
     return _facet(*row) if row else {
         "sku": None, "price": None, "quantity": None, "etsy_eligible": True, "scheduled_publish_at": None,
+        "draft_hold_reason": None,
     }

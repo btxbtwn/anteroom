@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from anteroom.database import get_db
 from anteroom.routes.api_contract import (
     SCHEDULE_REFUSED,
+    DraftHoldInput,
     DraftSchedule,
     DraftScheduleInput,
     ReadyToListInput,
@@ -407,6 +408,17 @@ def set_draft_ready_to_list(conv_id: str, body: ReadyToListInput, db: Session = 
 
     try:
         return draft_scheduling.set_ready_to_list(db, conv_id, body.ready_to_list)
+    except draft_scheduling.SchedulePublishError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put("/api/conversations/{conv_id}/schedule/hold", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
+def set_draft_hold(conv_id: str, body: DraftHoldInput, db: Session = Depends(get_db, scope="function")):
+    """Put a draft on hold with a short reason (it can't be marked ready or scheduled), or clear it with null."""
+    from anteroom.services import draft_scheduling
+
+    try:
+        return draft_scheduling.set_draft_hold(db, conv_id, body.reason)
     except draft_scheduling.SchedulePublishError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
 

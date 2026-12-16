@@ -40,7 +40,7 @@ import { ActiveFilterChips } from "./ListingFilters";
 import { MarketplaceLogo } from "./MarketplaceLogo";
 import { marketplaceName } from "./marketplaceNames";
 import { InventoryLoadError, MarketplaceSheetView } from "./MarketplaceSheetView";
-import { DraftScheduleTag, ListingThumb } from "./sidebar/ListingBits";
+import { DraftHoldTag, DraftScheduleTag, ListingThumb } from "./sidebar/ListingBits";
 import { displayCoverUrl } from "./sidebar/coverSrc";
 import type { Listing } from "./sidebar/listingShelves";
 import { Badge } from "./ui/badge";
@@ -464,9 +464,10 @@ const OverviewPhoneRow = memo(function OverviewPhoneRow({
         </button>
         <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)} className="shrink-0 self-center" />
       </div>
-      {warnings || listing.scheduled_publish_at ? (
+      {warnings || listing.scheduled_publish_at || listing.draft_hold_reason ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-[3.25rem]">
           <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
+          {listing.draft_hold_reason ? <DraftHoldTag reason={listing.draft_hold_reason} /> : null}
           {listing.scheduled_publish_at ? <DraftScheduleTag publishAt={listing.scheduled_publish_at} /> : null}
         </div>
       ) : null}
@@ -541,6 +542,11 @@ const OverviewDesktopRow = memo(function OverviewDesktopRow({
         {warnings ? (
           <div className="col-span-2 ps-16 pe-2 pb-1.5">
             <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />
+          </div>
+        ) : null}
+        {listing.draft_hold_reason ? (
+          <div className="col-span-2 ps-4 pe-2 pb-2">
+            <DraftHoldTag reason={listing.draft_hold_reason} />
           </div>
         ) : null}
         {listing.scheduled_publish_at ? (

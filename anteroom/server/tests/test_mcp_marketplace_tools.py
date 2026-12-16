@@ -906,3 +906,37 @@ def test_hosted_account_settings_reports_relay_bridge_version(cloud, signing_key
     assert bridge["expected_version"] == "0.2.123"
     assert bridge["update_needed"] is True
     assert "chrome://extensions" in bridge["note"]
+
+
+def test_an_agent_sees_the_hold_and_cannot_list_or_schedule_a_held_draft(monkeypatch, services):
+    """#2509: a draft the seller parked ("Needs model photo") is surfaced to agents and refused for publishing."""
+    client = TestClient(app)
+    conv_id, revision_id = _listing()
+    _, bearer = _token(client, "Claude", listings="write", marketplaces="publish")
+
+    held, is_error = _call(client, "manage_labels_and_notes",
+                           {"conversation_id": conv_id, "draft_hold_reason": "Needs model photo"}, bearer)
+    assert not is_error, held
+    assert held["draft_hold_reason"] == "Needs model photo"
+
+    read, is_error = _call(client, "get_listing", {"conversation_id": conv_id}, bearer)
+    assert not is_error and read["draft_hold_reason"] == "Needs model photo"
+    found, is_error = _call(client, "search_inventory", {"query": "Wool coat"}, bearer)
+    assert not is_error and found["items"][0]["draft_hold_reason"] == "Needs model photo"
+    status, is_error = _call(client, "get_action_status", {"conversation_id": conv_id}, bearer)
+    assert not is_error and status["schedule"]["draft_hold_reason"] == "Needs model photo"
+
+    base = {"conversation_id": conv_id, "marketplaces": ["ebay"], "expected_revision_id": revision_id, "confirm": True}
+    when = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    for args in (base, {**base, "publish_at": when}):
+        refused, is_error = _call(client, "publish_listing", args, bearer)
+        assert is_error
+        assert "on hold: Needs model photo" in refused["error"]
+        assert "Nothing was published or scheduled." in refused["error"]
+    assert services["list_now"].calls == []
+
+    cleared, is_error = _call(client, "manage_labels_and_notes",
+                              {"conversation_id": conv_id, "draft_hold_reason": ""}, bearer)
+    assert not is_error and cleared["draft_hold_reason"] is None
+    with SessionLocal() as db:
+        assert db.get(Listing, conv_id).draft_hold_reason is None

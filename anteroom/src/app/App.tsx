@@ -14,7 +14,7 @@ import { ListingSidebar } from "../components/ListingSidebar";
 import { ListingItemPager } from "../components/ListingItemPager";
 import { AssistantThreadPanel } from "../components/sidebar/AssistantThreadPanel";
 import { BulkRunBanner } from "../components/sidebar/BulkSelection";
-import { DraftScheduleTag } from "../components/sidebar/ListingBits";
+import { DraftHoldTag, DraftScheduleTag } from "../components/sidebar/ListingBits";
 import { NavRail } from "../components/sidebar/NavRail";
 import { ArrowLeftIcon, HistoryIcon, PlusIcon, SearchIcon, SquarePenIcon } from "lucide-react";
 import {
@@ -879,9 +879,11 @@ export function App() {
     </div>
   ) : null;
 
-  const listingSchedule = activeView === "listings" && !mobileListOpen && selectedListing?.scheduled_publish_at ? (
-    <div role="status" aria-label="Draft schedule" className="shrink-0 border-b border-border px-3 py-2">
-      <DraftScheduleTag publishAt={selectedListing.scheduled_publish_at} />
+  const listingSchedule = activeView === "listings" && !mobileListOpen && selectedListing
+    && (selectedListing.scheduled_publish_at || selectedListing.draft_hold_reason) ? (
+    <div role="status" aria-label="Draft schedule" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2">
+      {selectedListing.draft_hold_reason ? <DraftHoldTag reason={selectedListing.draft_hold_reason} /> : null}
+      {selectedListing.scheduled_publish_at ? <DraftScheduleTag publishAt={selectedListing.scheduled_publish_at} /> : null}
     </div>
   ) : null;
 

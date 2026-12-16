@@ -160,6 +160,25 @@ describe("InventoryTablePage", () => {
     expect(html).not.toContain('aria-label="Loading listings"');
   });
 
+  it.each([false, true])("marks a draft the seller put on hold, with its reason (phone=%s)", async (phone) => {
+    const restoreMedia = mockPhoneMedia(phone);
+    const held = { ...sampleListing, id: "conv-held", status: "draft", draft_hold_reason: "Needs model photo" };
+    const view = await mountPage({ conversations: [held, { ...sampleListing, status: "draft" }], onOpenListing: () => {} });
+    try {
+      const drafts = [...view.container.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Draft"));
+      await act(async () => {
+        drafts?.click();
+      });
+      const rows = [...view.container.querySelectorAll('[role="listitem"], [role="row"]')];
+      const heldRow = rows.find((row) => row.textContent?.includes("Needs model photo"));
+      expect(heldRow?.textContent).toContain("On hold");
+      expect(rows.filter((row) => row.textContent?.includes("On hold"))).toHaveLength(1);
+    } finally {
+      await view.unmount();
+      restoreMedia();
+    }
+  });
+
   it("renders Overview and marketplace sheet tabs", () => {
     const html = table([sampleListing]);
     expect(html).toContain('aria-label="Inventory views"');

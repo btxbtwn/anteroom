@@ -8,7 +8,7 @@ import { LayoutTemplateIcon, CopyIcon, EllipsisIcon, PencilIcon, StarIcon, StarO
 import { FavoriteStar, useSetFavorite } from "../favorites";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "../../lib/utils";
-import { DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
+import { DraftHoldTag, DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
 import { displayCoverUrl } from "./coverSrc";
 import { statusIsListed } from "../fillLog/marketplaces";
 import { failedMarketplaces } from "../inventoryFilters";
@@ -289,6 +289,11 @@ export const ListingRow = memo(function ListingRow({
             {settledAt ? <span className="text-xs font-medium text-sidebar-muted-foreground">{settledAt}</span> : null}
             {price ? <span className="ml-auto shrink-0 pl-1 text-xs font-medium tabular-nums text-sidebar-foreground/80">{price}</span> : null}
           </div>
+          {listing.draft_hold_reason ? (
+            <div className="mt-1">
+              <DraftHoldTag reason={listing.draft_hold_reason} />
+            </div>
+          ) : null}
           {listing.scheduled_publish_at ? (
             <div className="mt-1">
               <DraftScheduleTag publishAt={listing.scheduled_publish_at} />

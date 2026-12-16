@@ -81,7 +81,8 @@ TOOLS: list[dict[str, Any]] = [
         "Publish a saved listing to named marketplaces now, at publish_at, or on the daily cadence "
         "queue (schedule_mode='cadence'). Requires confirm=true and Marketplaces Publish permission. "
         "Check get_action_status for live results; editing a scheduled draft unschedules it. For "
-        "eBay promotions, confirm and pass confirmed_ebay_ad_rate.",
+        "eBay promotions, confirm and pass confirmed_ebay_ad_rate. A draft on hold "
+        "(draft_hold_reason) is refused until cleared.",
         {
             "conversation_id": CONV_ID_SCHEMA,
             "marketplaces": _MARKETPLACES_SCHEMA,
@@ -128,7 +129,8 @@ TOOLS: list[dict[str, Any]] = [
         "Get marketplace action status",
         "What each marketplace action on a listing is doing: running, published, draft saved, delisted, "
         "failed with the marketplace's reason, or unconfirmed with what the seller should check. Also its "
-        "scheduled publish and recent jobs, with the agent that started each. Read-only.",
+        "scheduled publish, whether the draft is on hold (schedule.draft_hold_reason), and recent jobs, "
+        "with the agent that started each. Read-only.",
         {"conversation_id": CONV_ID_SCHEMA},
         required=["conversation_id"],
         annotations=READ_ANNOTATIONS,
@@ -303,6 +305,7 @@ def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None, ag
     conv = _conversation(db, conv_id)
     revision_id = _require_revision(db, conv_id, args)
     rate = _ebay_confirmation(db, names, revision_id, args)
+    _refuse_held(db, conv_id, "Nothing was published or scheduled.")
     publish_at = args.get("publish_at")
     raw_mode = args.get("schedule_mode")
     schedule_mode = str(raw_mode).strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else None
@@ -356,6 +359,16 @@ def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None, ag
         "schedule": view,
         **({"confirmed_ebay_ad_rate": rate} if rate is not None else {}),
     }
+
+
+def _refuse_held(db: Session, conv_id: str, outcome: str) -> None:
+    """An agent never lists a draft the seller put on hold, now or on a schedule."""
+    from anteroom.services import draft_scheduling
+
+    try:
+        draft_scheduling.refuse_held(ListingRepo(db).get_current(conv_id))
+    except draft_scheduling.SchedulePublishError as exc:
+        raise MarketplaceToolError(f"{exc.detail} {outcome}") from exc
 
 
 def _send_unsent_edits(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:

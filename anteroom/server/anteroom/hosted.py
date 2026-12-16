@@ -881,10 +881,11 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     # Ready to list and scheduled publishing for one draft. The automation
     # scheduler publishes it only to the marketplaces the seller confirmed.
     from anteroom.routes.listings import (
-        get_draft_schedule, schedule_draft_publish, set_draft_ready_to_list, unschedule_draft_publish,
+        get_draft_schedule, schedule_draft_publish, set_draft_hold, set_draft_ready_to_list, unschedule_draft_publish,
     )
     from anteroom.routes.api_contract import SCHEDULE_REFUSED, DraftSchedule
     for method, path, handler in (('GET', '', get_draft_schedule), ('PUT', '/ready', set_draft_ready_to_list),
+                                  ('PUT', '/hold', set_draft_hold),
                                   ('POST', '', schedule_draft_publish), ('DELETE', '', unschedule_draft_publish)):
         app.add_api_route('/api/conversations/{conv_id}/schedule' + path, handler, methods=[method],
                           response_model=DraftSchedule, responses=SCHEDULE_REFUSED)

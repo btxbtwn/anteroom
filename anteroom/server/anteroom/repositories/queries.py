@@ -95,6 +95,7 @@ def _facet_columns() -> tuple:
         json_value(doc, "ebay_specifics"),
         scheduled_publish_at_column,
         ListingRevision.inventory_quantity,
+        Listing.draft_hold_reason,
     )
 
 
@@ -160,6 +161,9 @@ class ConversationRepo:
 
     def scheduled_publish_at(self, conv_id: str) -> datetime | None:
         return self.db.scalar(select(scheduled_publish_at_column).where(Listing.conversation_id == conv_id))
+
+    def draft_hold_reason(self, conv_id: str) -> str | None:
+        return self.db.scalar(select(Listing.draft_hold_reason).where(Listing.conversation_id == conv_id))
 
 
     def cover_photos(self, conv_ids: list[str] | None = None) -> dict[str, tuple[str, str | None]]:
