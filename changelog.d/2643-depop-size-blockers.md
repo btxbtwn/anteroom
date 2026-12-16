@@ -1,2 +1,0 @@
-- Depop's review panel now shows both Package size and Garment size blockers, with a fix button for each correct field, and clears each warning as soon as a saved edit fixes it.
-- Depop package size errors now show choice labels and weight limits instead of raw codes such as `under_1lb`; an old size with no matching choice asks the seller to select a valid one.
