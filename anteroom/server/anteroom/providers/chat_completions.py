@@ -582,6 +582,12 @@ def _with_anthropic_system_cache(messages: list[dict]) -> list[dict]:
     return out
 
 
+# Minimum median throughput (tokens/sec) preferred when sorting OpenRouter
+# providers by price: deprioritizes slow hosts while avoiding premium fast/priority
+# endpoints and keeping OpenRouter's automatic sticky routing active.
+OPENROUTER_MIN_THROUGHPUT_P50 = 40
+
+
 class OpenRouterProvider(ChatCompletionsProvider):
     """OpenRouter runs model-directed web searches through its server tool."""
 
@@ -594,12 +600,15 @@ class OpenRouterProvider(ChatCompletionsProvider):
         cache_system: bool = True,
         **extra,
     ) -> dict:
-        # One model is served by several hosts, and default routing spreads
-        # requests across them at random. A slow host turned a 1,600-token
-        # field reply into an 81-second wait, so try the fastest host for the
-        # same model first. Fallback to the other hosts stays on.
+        # One model is served by several hosts. Sorting purely by throughput can
+        # route to 2x-25x pricier priority/ultrafast hosts; sorting by price with
+        # a median throughput floor picks the cheapest fast host while keeping
+        # automatic sticky routing and fallbacks enabled.
         # https://openrouter.ai/docs/guides/routing/provider-selection
-        provider: dict = {"sort": "throughput"}
+        provider: dict = {
+            "sort": "price",
+            "preferred_min_throughput": {"p50": OPENROUTER_MIN_THROUGHPUT_P50},
+        }
         if "response_format" in extra:
             # Hosts that ignore a strict schema would return free text; send
             # the request only to hosts that honour every parameter.

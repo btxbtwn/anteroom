@@ -279,7 +279,8 @@ def test_photo_analysis_parses_evidence(fake_http, tmp_path):
     assert result == {"evidence": expected}
     body = json.loads(calls[0].content)
     assert body["model"] == "vision-m"
-    assert "Tag says 32x30" in body["messages"][0]["content"]
+    assert "Tag says 32x30" not in body["messages"][0]["content"]
+    assert {"type": "text", "text": "User notes: Tag says 32x30"} in body["messages"][1]["content"]
 
 
 @pytest.mark.parametrize("nested", [True, False])
@@ -630,9 +631,9 @@ def test_responses_search_requests_are_included_in_call_metrics(fake_http):
     assert calls[0]["output_tokens"] == 3
 
 
-def test_openrouter_routes_every_request_to_its_fastest_host(fake_http):
-    # OpenRouter serves one model from several hosts; unsorted, a slow host
-    # can take minutes over a reply a fast one returns in seconds.
+def test_openrouter_routes_every_request_to_cheapest_fast_host(fake_http):
+    # OpenRouter serves one model from several hosts; sorting by price with a
+    # median throughput floor avoids slow hosts without paying for premium fast tiers.
     calls = fake_http(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
     provider = OpenRouterProvider(KEY_PROVIDERS["openrouter"], "sk-or", "vision-m", "listing-m", "high")
     run(collect(provider.quick_chat([{"role": "user", "content": "hi"}])))
@@ -640,7 +641,8 @@ def test_openrouter_routes_every_request_to_its_fastest_host(fake_http):
     run(collect(provider.structured_chat([{"role": "user", "content": "hi"}], {"type": "object"})))
     for call in calls:
         body = json.loads(call.content)
-        assert body["provider"]["sort"] == "throughput"
+        assert body["provider"]["sort"] == "price"
+        assert body["provider"]["preferred_min_throughput"] == {"p50": 40}
         assert body["model"] in {"vision-m", "listing-m"}
 
 
@@ -758,8 +760,27 @@ def test_openrouter_sends_strict_schemas_only_to_hosts_that_honour_them(fake_htt
     provider = OpenRouterProvider(KEY_PROVIDERS["openrouter"], "sk-or", "openrouter/auto", "openrouter/auto")
     run(collect(provider.structured_chat([{"role": "user", "content": "JSON"}], {"type": "object"})))
     run(collect(provider.quick_chat([{"role": "user", "content": "hi"}])))
-    assert json.loads(calls[0].content)["provider"] == {"sort": "throughput", "require_parameters": True}
-    assert json.loads(calls[1].content)["provider"] == {"sort": "throughput"}
+    assert json.loads(calls[0].content)["provider"] == {
+        "sort": "price",
+        "preferred_min_throughput": {"p50": 40},
+        "require_parameters": True,
+    }
+    assert json.loads(calls[1].content)["provider"] == {
+        "sort": "price",
+        "preferred_min_throughput": {"p50": 40},
+    }
+
+
+def test_photo_analysis_messages_keeps_system_prompt_static_when_notes_change():
+    from anteroom.providers.base import photo_analysis_messages
+
+    first = photo_analysis_messages(["data:image/jpeg;base64,AAA"], notes="Small pinhole on hem", listing_rules="Always check tags.")
+    second = photo_analysis_messages(["data:image/jpeg;base64,BBB"], notes="NWT size medium", listing_rules="Always check tags.")
+    assert first[0] == second[0]
+    assert "Always check tags." in first[0]["content"]
+    assert "Small pinhole" not in first[0]["content"]
+    assert {"type": "text", "text": "User notes: Small pinhole on hem"} in first[1]["content"]
+    assert {"type": "text", "text": "User notes: NWT size medium"} in second[1]["content"]
 
 
 def test_openrouter_anthropic_caches_first_system_message_only(fake_http):
