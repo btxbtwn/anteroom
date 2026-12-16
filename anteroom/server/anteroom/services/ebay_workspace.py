@@ -108,7 +108,9 @@ def traffic_bindings(db: Session) -> dict[str, str | None]:
         add(binding.conversation_id, binding.listing_url)
         for identifier in (binding.listing_id, binding.ebay_listing_id):
             if identifier:
-                add(binding.conversation_id, f"https://www.ebay.com/itm/{identifier}")
+                from anteroom.services import ebay_hosts
+
+                add(binding.conversation_id, ebay_hosts.item_url(identifier))
     return {identifier: conversations[next(iter(matches))].title if len(matches) == 1 else f"Listing {identifier}"
             for identifier, matches in sorted(owners.items())}
 
@@ -175,7 +177,9 @@ def _finance_page(db: Session, body: dict, orders: list, reports: list, offset: 
                     issues.add("eBay returned conflicting order lines.")
                 continue
             seen_lines[line_id] = identity
-            identifier = listing_id_from_url("ebay", f"https://www.ebay.com/itm/{item.get('legacyItemId', '')}")
+            from anteroom.services import ebay_hosts
+
+            identifier = listing_id_from_url("ebay", ebay_hosts.item_url(str(item.get("legacyItemId", ""))))
             if not identifier:
                 costs.append(None)
                 issues.add("eBay did not provide a valid listing ID for every item.")

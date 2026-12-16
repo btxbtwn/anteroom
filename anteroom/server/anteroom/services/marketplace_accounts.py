@@ -314,7 +314,9 @@ async def start_sign_in(marketplace: str, features: list[str] | None = None, cli
         return conn.account_id if conn is not None else None
 
     expected_account_id = await in_worker_session(_expected_account)
-    if expected_account_id:
+    from anteroom.services import ebay_hosts
+
+    if expected_account_id and not (marketplace == "ebay" and ebay_hosts.is_sandbox()):
         params["expectedAccountId"] = expected_account_id
     resp = await relay_request("POST", f"/studio/oauth/{marketplace}/start", params=params)
     if resp.status_code == 503:

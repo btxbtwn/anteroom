@@ -10,12 +10,17 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from anteroom.services import ebay_hosts
 from anteroom.services.ebay_client import TRADING_XML_DECLARATION, _failure_for
 from anteroom.services.marketplace_accounts import SignInRequired, access_token
 from anteroom.services.listing_result import retry_after_seconds
 from anteroom.services.marketplace_errors import marketplace_call
 
-API_URL = "https://api.ebay.com"
+API_URL = ebay_hosts.HOSTS["production"]["api"]
+
+
+def _api_url() -> str:
+    return API_URL if API_URL != ebay_hosts.HOSTS["production"]["api"] else ebay_hosts.api_url()
 # A rate-limited read waits out eBay's Retry-After this many times, when eBay
 # asks for at most MAX_WAIT_S; otherwise the seller sees the limit.
 RATE_LIMIT_RETRIES = 2
@@ -82,7 +87,7 @@ async def eligible_items() -> set[str]:
         for offset in range(0, 100000, 200):
             response = await _read(
                 client,
-                f"{API_URL}/sell/negotiation/v1/find_eligible_items",
+                f"{_api_url()}/sell/negotiation/v1/find_eligible_items",
                 headers={"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"},
                 params={"limit": 200, "offset": offset},
             )
@@ -105,7 +110,7 @@ async def listing_price(listing_id: str) -> int:
     token = await access_token("ebay")
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.post(
-            f"{API_URL}/ws/api.dll",
+            f"{_api_url()}/ws/api.dll",
             headers={
                 "X-EBAY-API-IAF-TOKEN": token,
                 "X-EBAY-API-CALL-NAME": "GetItem",
@@ -144,7 +149,7 @@ async def send_offer(listing_id: str, price_cents: int, *, token: str) -> int:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(
-                f"{API_URL}/sell/negotiation/v1/send_offer_to_interested_buyers",
+                f"{_api_url()}/sell/negotiation/v1/send_offer_to_interested_buyers",
                 headers={"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"},
                 json={
                     "allowCounterOffer": False,

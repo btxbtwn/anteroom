@@ -53,9 +53,12 @@ async def lifespan(app: FastAPI):
     from anteroom.services.error_log import install as install_error_log
 
     install_error_log()
-    from anteroom.services import tailscale_serve
+    from anteroom.services import ebay_hosts, tailscale_serve
 
+    # Validate ANTEROOM_EBAY_ENV unconditionally at startup (fail closed on unknown values).
+    ebay_hosts.ebay_env()
     if not offline:
+        await ebay_hosts.verify_relay_environment()
         await asyncio.to_thread(tailscale_serve.status)
     init_db()
     try:

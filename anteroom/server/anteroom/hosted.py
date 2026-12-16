@@ -523,8 +523,14 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         from sqlalchemy.orm import configure_mappers
         load_models()
         configure_mappers()
-        # Fail startup if the operator has not selected a project. No service
-        # role key, shared signing secret or database password is needed here.
+        # Fail startup if the operator has not selected a project or configured an invalid eBay environment.
+        from anteroom.services import ebay_hosts
+
+        ebay_hosts.ebay_env()
+        if ebay_hosts.is_sandbox() or (
+            os.environ.get("ANTEROOM_SANDBOX") != "1" and not os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            await ebay_hosts.verify_relay_environment()
         app.state.session_verifier = session_verifier or SessionVerifier(
             supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", ""),
         )
