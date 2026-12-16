@@ -76,6 +76,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("delete", "/api/home/goals/{goal_id}"),
     ("get", "/api/conversations/{conv_id}/schedule"),
     ("put", "/api/conversations/{conv_id}/schedule/ready"),
+    ("put", "/api/conversations/{conv_id}/schedule/hold"),
     ("post", "/api/conversations/{conv_id}/schedule"),
     ("delete", "/api/conversations/{conv_id}/schedule"),
     ("get", "/api/home/attention"),
@@ -342,7 +343,7 @@ GOAL_NOT_FOUND: Responses = {404: {"model": ErrorDetail, "description": "The goa
 SCHEDULE_REFUSED: Responses = {
     400: {"model": ErrorDetail, "description": "The schedule was refused, such as a past time, no confirmation or a draft that isn't ready."},
     404: {"model": ErrorDetail, "description": "The draft does not exist for this seller."},
-    409: {"model": ErrorDetail, "description": "The draft is publishing now."},
+    409: {"model": ErrorDetail, "description": "The draft is publishing now, or it is on hold."},
 }
 CONFLICT: Responses = {409: {"model": ErrorDetail, "description": "The listing changed elsewhere or is busy."}}
 REFUSED: Responses = {400: {"model": ErrorDetail, "description": "The change was refused, such as an empty title or a busy listing."}}
@@ -453,6 +454,8 @@ class ConversationSummary(ContractModel):
     status: str
     scheduled_publish_at: str | None = None
     """When a pending publish is scheduled, in UTC."""
+    draft_hold_reason: str | None = None
+    """Why the seller parked this draft (e.g. "Needs model photo"); null when it isn't on hold."""
     stock_location_id: str | None = None
     """Where the item is stocked, which decides its ship-from."""
     settled_at: str | None = None
@@ -1004,6 +1007,14 @@ class DraftSchedule(ContractModel):
     """Whether the publish time is pinned ("specific") or managed by the daily cadence ("cadence")."""
     scheduled_queue_position: int | None = None
     """Order in the publishing cadence queue when scheduled_mode is "cadence"."""
+    draft_hold_reason: str | None = None
+    """Why the draft is on hold (e.g. "Needs model photo"). While set, it can't be marked Ready to list or scheduled."""
+
+
+class DraftHoldInput(ContractModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+    reason: str | None = Field(default=None, max_length=120)
+    """A short reason to put the draft on hold; null or blank clears the hold. Holding unschedules the draft."""
 
 
 class ReadyToListInput(ContractModel):

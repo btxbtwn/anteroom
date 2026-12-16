@@ -1,0 +1,2 @@
+- Put a draft on hold with a short reason like "Needs model photo" from Schedule… in the editor, on the web and iPhone. A held draft shows "On hold" in your inventory, can't be marked Ready to list or scheduled until you clear the hold, and putting a scheduled draft on hold unschedules it. You no longer need to edit the title to keep it from going out.
+- Connected AI agents see when a draft is on hold, can put a draft on hold or clear it, and can't publish or schedule a held draft.

@@ -61,6 +61,7 @@ beforeEach(() => {
       scheduled_error: "Mercari didn't list: Session expired.",
       scheduled_mode: "cadence",
       scheduled_queue_position: 1,
+      draft_hold_reason: null,
     },
     {
       conversation_id: "conv-queued-2",
@@ -74,6 +75,7 @@ beforeEach(() => {
       scheduled_error: null,
       scheduled_mode: "cadence",
       scheduled_queue_position: 2,
+      draft_hold_reason: null,
     },
   ];
   state.logs = [

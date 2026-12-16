@@ -63,6 +63,7 @@ LIVE_PUBLISH_STATES = frozenset({"published", "pending_review"})
 UNRESOLVED_FAILURE_STATUSES = frozenset({"failed", "needs_review"})
 SCHEDULE_MODES = frozenset({"specific", "cadence"})
 DEFAULT_CADENCE_DAILY_LIMIT = 5
+MAX_HOLD_REASON = 120
 _active_claim: ContextVar[dict[str, Any] | None] = ContextVar("scheduled_publish_claim", default=None)
 
 
@@ -736,6 +737,7 @@ def _validate_ready(
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
     if listing is None or not listing.current_revision_id:
         raise SchedulePublishError("Save a complete draft before marking it Ready to list.")
+    refuse_held(listing)
     revision = db.get(ListingRevision, listing.current_revision_id)
     if revision is None or not isinstance(revision.listing_json, dict):
         raise SchedulePublishError("Save a complete draft before marking it Ready to list.")
@@ -746,6 +748,16 @@ def _validate_ready(
     listing.validation_status = "valid"
     listing.validation_errors = validation.errors + validation.warnings
     return listing, revision
+
+
+def held_message(reason: str) -> str:
+    return f"This draft is on hold: {reason}. Clear the hold before marking it Ready to list or scheduling it."
+
+
+def refuse_held(listing: Listing | None) -> None:
+    """Refuse a draft the seller (or an agent) put on hold, naming why."""
+    if listing is not None and listing.draft_hold_reason:
+        raise SchedulePublishError(held_message(listing.draft_hold_reason), 409)
 
 
 def schedule_view(listing: Listing | None, conv: Conversation | None = None) -> dict[str, Any]:
@@ -762,6 +774,7 @@ def schedule_view(listing: Listing | None, conv: Conversation | None = None) -> 
             "scheduled_error": None,
             "scheduled_mode": None,
             "scheduled_queue_position": None,
+            "draft_hold_reason": None,
         }
     mode = listing.scheduled_mode
     if mode is None and listing.scheduled_status == "scheduled" and listing.scheduled_publish_at is not None:
@@ -778,6 +791,7 @@ def schedule_view(listing: Listing | None, conv: Conversation | None = None) -> 
         "scheduled_error": listing.scheduled_error,
         "scheduled_mode": mode,
         "scheduled_queue_position": listing.scheduled_queue_position if mode == "cadence" else None,
+        "draft_hold_reason": listing.draft_hold_reason,
     }
 
 
@@ -821,6 +835,40 @@ def set_ready_to_list(db: Session, conv_id: str, ready: bool) -> dict[str, Any]:
         listing.ready_to_list = False
     db.commit()
     db.refresh(listing)
+    return schedule_view(listing, conv)
+
+
+def set_draft_hold(db: Session, conv_id: str, reason: str | None, *, commit: bool = True) -> dict[str, Any]:
+    """Put a draft on hold with a short reason, or clear the hold with ``None`` or blank text.
+
+    A held draft cannot be marked Ready to list or scheduled. Holding a scheduled
+    draft unschedules it first and turns Ready to list off, so a draft parked for
+    missing photos never publishes on its old schedule.
+    """
+    note = " ".join(str(reason or "").split())
+    if len(note) > MAX_HOLD_REASON:
+        raise SchedulePublishError(f"Keep the hold reason to {MAX_HOLD_REASON} characters.")
+    conv = db.get(Conversation, conv_id)
+    if conv is None:
+        raise SchedulePublishError("Listing not found.", 404)
+    listing = db.query(Listing).filter(Listing.conversation_id == conv_id).with_for_update().first()
+    if listing is None or (note and not listing.current_revision_id):
+        if not note:
+            return schedule_view(None, conv)
+        raise SchedulePublishError("Save the draft before putting it on hold.", 409)
+    if note:
+        if listing.scheduled_status == "publishing":
+            raise SchedulePublishError("This draft is publishing now and cannot be put on hold.", 409)
+        if _clear_schedule(db, listing, reason=f"Unscheduled because the draft was put on hold: {note}."):
+            db.flush()
+            reflow_cadence(db, commit=False)
+        listing.ready_to_list = False
+    listing.draft_hold_reason = note or None
+    if commit:
+        db.commit()
+        db.refresh(listing)
+    else:
+        db.flush()
     return schedule_view(listing, conv)
 
 
@@ -1523,6 +1571,10 @@ def _claim_due_drafts(
                     if not from_failed:
                         _clear_schedule(db, row, reason="Scheduled publish cancelled because this item already sold.")
                     continue
+                if row.draft_hold_reason:
+                    _clear_schedule(db, row, reason=f"Scheduled publish refused: {held_message(row.draft_hold_reason)}")
+                    row.ready_to_list = False
+                    continue
                 if row.current_revision_id != row.scheduled_revision_id:
                     if not from_failed:
                         _clear_schedule(db, row, reason="Draft changed after scheduling; review and reschedule before publishing.")
@@ -1618,6 +1670,7 @@ def _claim_due_drafts(
                         Listing.scheduled_confirmed_at == row.scheduled_confirmed_at,
                         Listing.scheduled_publish_at == row.scheduled_publish_at,
                         Listing.ready_to_list.is_(True),
+                        Listing.draft_hold_reason.is_(None),
                     )
                     .values(scheduled_status="publishing", scheduled_error=None, updated_at=moment)
                 )

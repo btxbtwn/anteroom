@@ -57,6 +57,9 @@ class Listing(SellerOwned, Base):
     # "specific" (pinned time) or "cadence" (managed by the seller's daily publishing cadence).
     scheduled_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     scheduled_queue_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Why the seller (or an agent) parked this draft, e.g. "Needs model photo". While set, the draft
+    # cannot be marked Ready to list or scheduled; setting it unschedules the draft.
+    draft_hold_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=True)
 
     conversation: Mapped[Conversation] = relationship("Conversation", back_populates="listing", primaryjoin="and_(Conversation.id == foreign(Listing.conversation_id), Conversation.user_id == Listing.user_id)")

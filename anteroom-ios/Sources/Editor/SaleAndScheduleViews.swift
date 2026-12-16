@@ -91,7 +91,8 @@ struct MarkSoldSheet: View {
 /// Ready to list and scheduled publishing for one draft (the web's
 /// DraftScheduleControl.tsx). Scheduling names its marketplaces and asks the
 /// seller to confirm them and the time; the server records that confirmation
-/// and the revision. Saving any edit unschedules the draft.
+/// and the revision. Saving any edit unschedules the draft. A draft that still
+/// needs work can be put on hold instead, which keeps it out of scheduling.
 struct DraftScheduleSection: View {
     let api: AnteroomAPI
     let listingID: String
@@ -107,6 +108,7 @@ struct DraftScheduleSection: View {
     @State private var loadError: String?
     @State private var chosen: Set<String> = ["poshmark"]
     @State private var publishAt = DraftScheduling.defaultTime()
+    @State private var holdReason = ""
     @State private var busy = false
     @State private var problem: String?
     @State private var confirming: SellerConfirmationRequest?
@@ -114,10 +116,32 @@ struct DraftScheduleSection: View {
     var body: some View {
         Section {
             if let schedule {
+                if let held = schedule.draftHoldReason, !held.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("On hold").font(.subheadline.weight(.medium)).foregroundStyle(WorkspaceStyle.warning)
+                        Text(held).font(.footnote).foregroundStyle(WorkspaceStyle.mutedText)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Button("Clear hold") {
+                        Task { await change { try await api.setDraftHold(listingID, reason: nil) } }
+                    }
+                    .disabled(busy)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("schedule-clear-hold")
+                } else {
+                    HStack {
+                        TextField("Hold this draft, e.g. Needs model photo", text: $holdReason)
+                            .accessibilityIdentifier("schedule-hold-reason")
+                        Button("Hold") { hold() }
+                            .disabled(busy || holdReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("schedule-hold")
+                    }
+                }
                 Toggle("Ready to list", isOn: Binding(get: { schedule.readyToList }, set: { ready in
                     Task { await change { try await api.setReadyToList(listingID, ready) } }
                 }))
-                .disabled(busy)
+                .disabled(busy || !(schedule.draftHoldReason ?? "").isEmpty)
                 .accessibilityIdentifier("schedule-ready")
                 if let at = ServerDate.parse(schedule.scheduledPublishAt) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -185,6 +209,15 @@ struct DraftScheduleSection: View {
             loadError = nil
         } catch {
             if !error.isCancellation { loadError = error.localizedDescription }
+        }
+    }
+
+    private func hold() {
+        let reason = String(holdReason.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        guard !reason.isEmpty else { return }
+        Task {
+            await change { try await api.setDraftHold(listingID, reason: reason) }
+            if problem == nil { holdReason = "" }
         }
     }
 

@@ -288,6 +288,8 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     var status: String
     /// When a pending publish is scheduled, in UTC.
     var scheduledPublishAt: String?
+    /// Why the seller parked this draft (e.g. "Needs model photo"); null when it isn't on hold.
+    var draftHoldReason: String?
     /// Where the item is stocked, which decides its ship-from.
     var stockLocationID: String?
     var settledAt: String?
@@ -361,6 +363,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, status, sku, price, quantity, favorite, notes
         case scheduledPublishAt = "scheduled_publish_at"
+        case draftHoldReason = "draft_hold_reason"
         case stockLocationID = "stock_location_id"
         case settledAt = "settled_at"
         case unsettledAt = "unsettled_at"
@@ -404,6 +407,7 @@ extension Conversation {
         title = try values.decodeIfPresent(String.self, forKey: .title)
         status = try values.decode(String.self, forKey: .status)
         scheduledPublishAt = try values.decodeIfPresent(String.self, forKey: .scheduledPublishAt)
+        draftHoldReason = try values.decodeIfPresent(String.self, forKey: .draftHoldReason)
         stockLocationID = try values.decodeIfPresent(String.self, forKey: .stockLocationID)
         settledAt = try values.decodeIfPresent(String.self, forKey: .settledAt)
         unsettledAt = try values.decodeIfPresent(String.self, forKey: .unsettledAt)
@@ -472,6 +476,8 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     var status: String
     /// When a pending publish is scheduled, in UTC.
     var scheduledPublishAt: String?
+    /// Why the seller parked this draft (e.g. "Needs model photo"); null when it isn't on hold.
+    var draftHoldReason: String?
     /// Where the item is stocked, which decides its ship-from.
     var stockLocationID: String?
     var settledAt: String?
@@ -544,6 +550,7 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, status, sku, price, quantity, favorite
         case scheduledPublishAt = "scheduled_publish_at"
+        case draftHoldReason = "draft_hold_reason"
         case stockLocationID = "stock_location_id"
         case settledAt = "settled_at"
         case unsettledAt = "unsettled_at"
@@ -587,6 +594,7 @@ extension ConversationSummary {
         title = try values.decodeIfPresent(String.self, forKey: .title)
         status = try values.decode(String.self, forKey: .status)
         scheduledPublishAt = try values.decodeIfPresent(String.self, forKey: .scheduledPublishAt)
+        draftHoldReason = try values.decodeIfPresent(String.self, forKey: .draftHoldReason)
         stockLocationID = try values.decodeIfPresent(String.self, forKey: .stockLocationID)
         settledAt = try values.decodeIfPresent(String.self, forKey: .settledAt)
         unsettledAt = try values.decodeIfPresent(String.self, forKey: .unsettledAt)
@@ -726,6 +734,11 @@ extension DirectRecord {
     }
 }
 
+struct DraftHoldInput: Codable, Hashable, Sendable {
+    /// A short reason to put the draft on hold; null or blank clears the hold. Holding unschedules the draft.
+    var reason: String?
+}
+
 /// A draft's Ready to list switch and its scheduled publish (Scheduled Draft Publishing).
 ///
 /// The scheduler publishes only the revision the seller confirmed, only to the
@@ -747,6 +760,8 @@ struct DraftSchedule: Codable, Hashable, Sendable {
     var scheduledMode: String?
     /// Order in the publishing cadence queue when scheduled_mode is "cadence".
     var scheduledQueuePosition: Int?
+    /// Why the draft is on hold (e.g. "Needs model photo"). While set, it can't be marked Ready to list or scheduled.
+    var draftHoldReason: String?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -760,6 +775,7 @@ struct DraftSchedule: Codable, Hashable, Sendable {
         case scheduledError = "scheduled_error"
         case scheduledMode = "scheduled_mode"
         case scheduledQueuePosition = "scheduled_queue_position"
+        case draftHoldReason = "draft_hold_reason"
     }
 }
 
@@ -777,6 +793,7 @@ extension DraftSchedule {
         scheduledError = try values.decodeIfPresent(String.self, forKey: .scheduledError)
         scheduledMode = try values.decodeIfPresent(String.self, forKey: .scheduledMode)
         scheduledQueuePosition = try values.decodeIfPresent(Int.self, forKey: .scheduledQueuePosition)
+        draftHoldReason = try values.decodeIfPresent(String.self, forKey: .draftHoldReason)
     }
 }
 

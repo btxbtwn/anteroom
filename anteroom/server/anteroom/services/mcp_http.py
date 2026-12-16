@@ -213,7 +213,8 @@ def tool_definitions() -> list[dict[str, Any]]:
             "Search inventory",
             "Search and filter the seller's Anteroom inventory by keyword "
             "(title, SKU, brand, labels, private notes), status, marketplace, "
-            "unsent edits, schedule state, or favorites.",
+            "unsent edits, schedule state, or favorites. Each item's draft_hold_reason "
+            "is set while the seller has the draft on hold; skip those when scheduling or publishing.",
             {
                 "query": prop("string", "Optional text search across title, SKU, brand, labels, and notes."),
                 "status": prop("string", "Filter by inventory status.", enum=["draft", "active", "sold"]),
@@ -230,7 +231,8 @@ def tool_definitions() -> list[dict[str, Any]]:
             "Get listing details",
             "Inspect full Anteroom listing details, fields, marketplace specifics, "
             "validation errors/warnings, Etsy eligibility, live/sold marketplace "
-            "status, private notes, labels, and photo metadata/URLs.",
+            "status, private notes, labels, photo metadata/URLs, and draft_hold_reason "
+            "(set while the draft is on hold: it can't be marked ready, scheduled or published).",
             {"conversation_id": _CONV_ID_SCHEMA},
             required=["conversation_id"],
         ),
@@ -395,8 +397,8 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "manage_labels_and_notes",
             "Manage labels and notes",
-            "Add, remove, or replace listing labels and update private seller notes "
-            "in Anteroom without contacting marketplaces.",
+            "Add, remove, or replace listing labels, update private seller notes, "
+            "or put a draft on hold, in Anteroom without contacting marketplaces.",
             {
                 "conversation_id": str_prop,
                 "set_labels": labels_prop,
@@ -404,6 +406,13 @@ def tool_definitions() -> list[dict[str, Any]]:
                 "remove_labels": labels_prop,
                 "private_notes": prop("string", "Replace private seller notes.", max_length=10000),
                 "append_note": prop("string", "Append a new line to private seller notes.", max_length=5000),
+                "draft_hold_reason": prop(
+                    "string",
+                    "Put the draft on hold with this short reason (e.g. 'Needs model photo') so it can't be "
+                    "marked Ready to list, scheduled or published until the hold is cleared; holding a "
+                    "scheduled draft unschedules it. Pass an empty string to clear the hold.",
+                    max_length=120,
+                ),
             },
             required=["conversation_id"],
             annotations=_WRITE_ANNOTATIONS,
@@ -747,6 +756,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     # uses (condition and revision-only labels), avoiding ~35 KB full listing_json blobs.
     revisions_by_conv: dict[str, str] = {}
     fields_by_conv: dict[str, dict[str, Any]] = {}
+    holds_by_conv: dict[str, str] = {}
     readiness_by_conv: dict[str, tuple[bool, str | None, Any, str | None, int | None]] = {}
     listing_query = (
         select(
@@ -760,6 +770,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             ListingRevision.inventory_fields,
             json_value(ListingRevision.listing_json, "condition"),
             json_value(ListingRevision.listing_json, "labels"),
+            Listing.draft_hold_reason,
         )
         .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
     )
@@ -781,9 +792,12 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
         inv_fields,
         condition,
         doc_labels,
+        hold,
     ) in listing_rows:
         if rev_id:
             revisions_by_conv[conv_id] = rev_id
+        if hold:
+            holds_by_conv[conv_id] = hold
         if isinstance(val_errors, list):
             err_count: int | None = sum(
                 1 for item in val_errors if not isinstance(item, dict) or item.get("severity") != "warning"
@@ -891,6 +905,7 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
             "live_marketplaces": live_markets,
             "sold_marketplaces": sold_markets,
             "unsent_edits": has_unsent,
+            "draft_hold_reason": holds_by_conv.get(conv.id),
             "ready_to_list": ready_to_list,
             "scheduled_status": sched_status,
             "scheduled_publish_at": sched_at.isoformat() if sched_at else None,
@@ -976,6 +991,7 @@ def _tool_get_listing(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str
         "labels": labels,
         "cost_of_goods": cost_of_goods,
         "private_notes": str(notes.get("sellerNotes") or ""),
+        "draft_hold_reason": current.draft_hold_reason if current else None,
         "listing": editable,
         "validation": {
             "valid": validation.valid,
@@ -1536,8 +1552,12 @@ def _tool_manage_labels_and_notes(db: Session, args: dict[str, Any], **_kw: Any)
             new_note = f"{new_note}\n{addition}".strip() if new_note else addition
             note_changed = True
 
-    if not labels_changed and not note_changed:
-        raise McpToolError("Provide at least one label or private_notes change.")
+    hold_changed = "draft_hold_reason" in args and args["draft_hold_reason"] is not None
+    if hold_changed and not isinstance(args["draft_hold_reason"], str):
+        raise McpToolError("draft_hold_reason must be a string.")
+
+    if not labels_changed and not note_changed and not hold_changed:
+        raise McpToolError("Provide at least one label, private_notes or draft_hold_reason change.")
 
     note_updates: dict[str, Any] = {}
     if labels_changed:
@@ -1551,7 +1571,16 @@ def _tool_manage_labels_and_notes(db: Session, args: dict[str, Any], **_kw: Any)
             conv_id, doc, db, source="mcp", expected_revision_id=revision.id, commit=False,
         )
 
-    conv.notes = merge_notes(conv.notes, note_updates)
+    hold = current.draft_hold_reason if current else None
+    if hold_changed:
+        try:
+            hold = draft_scheduling.set_draft_hold(db, conv_id, args["draft_hold_reason"], commit=False)["draft_hold_reason"]
+        except draft_scheduling.SchedulePublishError as exc:
+            db.rollback()
+            raise McpToolError(exc.detail) from exc
+
+    if note_updates:
+        conv.notes = merge_notes(conv.notes, note_updates)
     db.commit()
 
     return {
@@ -1559,6 +1588,7 @@ def _tool_manage_labels_and_notes(db: Session, args: dict[str, Any], **_kw: Any)
         "conversation_id": conv_id,
         "labels": updated_labels,
         "private_notes": new_note,
+        "draft_hold_reason": hold,
         "pushed_to_marketplaces": False,
     }
 

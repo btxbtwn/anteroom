@@ -145,6 +145,8 @@ export interface Conversation {
   status: string;
   /** When a pending publish is scheduled, in UTC. */
   scheduled_publish_at?: string | null;
+  /** Why the seller parked this draft (e.g. "Needs model photo"); null when it isn't on hold. */
+  draft_hold_reason?: string | null;
   /** Where the item is stocked, which decides its ship-from. */
   stock_location_id?: string | null;
   settled_at?: string | null;
@@ -244,6 +246,8 @@ export interface ConversationSummary {
   status: string;
   /** When a pending publish is scheduled, in UTC. */
   scheduled_publish_at?: string | null;
+  /** Why the seller parked this draft (e.g. "Needs model photo"); null when it isn't on hold. */
+  draft_hold_reason?: string | null;
   /** Where the item is stocked, which decides its ship-from. */
   stock_location_id?: string | null;
   settled_at?: string | null;
@@ -388,6 +392,11 @@ export interface DirectRecord {
   inactive?: boolean;
 }
 
+export interface DraftHoldInput {
+  /** A short reason to put the draft on hold; null or blank clears the hold. Holding unschedules the draft. */
+  reason?: string | null;
+}
+
 /**
  * A draft's Ready to list switch and its scheduled publish (Scheduled Draft Publishing).
  *
@@ -411,6 +420,8 @@ export interface DraftSchedule {
   scheduled_mode?: "specific" | "cadence" | null;
   /** Order in the publishing cadence queue when scheduled_mode is "cadence". */
   scheduled_queue_position?: number | null;
+  /** Why the draft is on hold (e.g. "Needs model photo"). While set, it can't be marked Ready to list or scheduled. */
+  draft_hold_reason?: string | null;
 }
 
 export interface DraftScheduleInput {

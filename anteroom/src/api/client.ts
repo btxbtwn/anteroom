@@ -1,7 +1,7 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type { FormRefreshInput, FormRefreshResult, ListRequest } from "./contract.gen";
-import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
+import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftHoldInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
@@ -878,6 +878,9 @@ export const api = {
     get: (convId: string) => request<DraftScheduleState>(`/conversations/${seg(convId)}/schedule`),
     setReady: (convId: string, readyToList: boolean) =>
       putJson<DraftScheduleState>(`/conversations/${seg(convId)}/schedule/ready`, { ready_to_list: readyToList } satisfies ReadyToListInput),
+    /** Put the draft on hold with a short reason, or clear the hold with null. Holding unschedules it. */
+    setHold: (convId: string, reason: string | null) =>
+      putJson<DraftScheduleState>(`/conversations/${seg(convId)}/schedule/hold`, { reason } satisfies DraftHoldInput),
     schedule: (
       convId: string,
       options:

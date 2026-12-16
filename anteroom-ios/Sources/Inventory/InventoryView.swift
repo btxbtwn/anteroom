@@ -1124,6 +1124,9 @@ struct ListingRowContent<Thumbnail: View>: View {
                     }
                 }
                 .font(.subheadline)
+                if let reason = listing.draftHoldReason, !reason.isEmpty {
+                    DraftHoldLabel(reason: reason)
+                }
                 if let publishAt = ServerDate.parse(listing.scheduledPublishAt) {
                     ScheduledDraftLabel(publishAt: publishAt)
                 }

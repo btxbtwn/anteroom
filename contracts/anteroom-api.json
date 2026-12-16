@@ -780,6 +780,18 @@
             "title": "Direct Records",
             "type": "object"
           },
+          "draft_hold_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the seller parked this draft (e.g. \"Needs model photo\"); null when it isn't on hold.",
+            "title": "Draft Hold Reason"
+          },
           "etsy_eligible": {
             "default": true,
             "description": "False for modern resale: Etsy removes those.",
@@ -1253,6 +1265,18 @@
             "description": "Every direct listing record by marketplace, for the inventory table.",
             "title": "Direct Records",
             "type": "object"
+          },
+          "draft_hold_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the seller parked this draft (e.g. \"Needs model photo\"); null when it isn't on hold.",
+            "title": "Draft Hold Reason"
           },
           "etsy_eligible": {
             "default": true,
@@ -1858,6 +1882,26 @@
         "title": "DirectRecord",
         "type": "object"
       },
+      "DraftHoldInput": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A short reason to put the draft on hold; null or blank clears the hold. Holding unschedules the draft.",
+            "title": "Reason"
+          }
+        },
+        "title": "DraftHoldInput",
+        "type": "object"
+      },
       "DraftSchedule": {
         "description": "A draft's Ready to list switch and its scheduled publish (Scheduled Draft Publishing).\n\nThe scheduler publishes only the revision the seller confirmed, only to the\nmarketplaces named here; saving any edit unschedules it.",
         "properties": {
@@ -1871,6 +1915,18 @@
               }
             ],
             "title": "Conversation Id"
+          },
+          "draft_hold_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the draft is on hold (e.g. \"Needs model photo\"). While set, it can't be marked Ready to list or scheduled.",
+            "title": "Draft Hold Reason"
           },
           "ready_to_list": {
             "title": "Ready To List",
@@ -7207,7 +7263,7 @@
                 }
               }
             },
-            "description": "The draft is publishing now."
+            "description": "The draft is publishing now, or it is on hold."
           },
           "422": {
             "content": {
@@ -7274,7 +7330,7 @@
                 }
               }
             },
-            "description": "The draft is publishing now."
+            "description": "The draft is publishing now, or it is on hold."
           },
           "422": {
             "content": {
@@ -7351,7 +7407,7 @@
                 }
               }
             },
-            "description": "The draft is publishing now."
+            "description": "The draft is publishing now, or it is on hold."
           },
           "422": {
             "content": {
@@ -7365,6 +7421,85 @@
           }
         },
         "summary": "Schedule Draft Publish"
+      }
+    },
+    "/api/conversations/{conv_id}/schedule/hold": {
+      "put": {
+        "description": "Put a draft on hold with a short reason (it can't be marked ready or scheduled), or clear it with null.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conv_id",
+            "required": true,
+            "schema": {
+              "title": "Conv Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftHoldInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftSchedule"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The schedule was refused, such as a past time, no confirmation or a draft that isn't ready."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The draft does not exist for this seller."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The draft is publishing now, or it is on hold."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Draft Hold"
       }
     },
     "/api/conversations/{conv_id}/schedule/ready": {
@@ -7430,7 +7565,7 @@
                 }
               }
             },
-            "description": "The draft is publishing now."
+            "description": "The draft is publishing now, or it is on hold."
           },
           "422": {
             "content": {

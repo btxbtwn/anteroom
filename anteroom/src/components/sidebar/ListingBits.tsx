@@ -119,6 +119,16 @@ export function ListingTag({ tone, title, children }: { tone: "info" | "warning"
 const publishDate = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
 const publishTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
+/** A draft the seller parked: it can't be marked ready or scheduled until the hold is cleared. */
+export function DraftHoldTag({ reason }: { reason: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-x-2">
+      <ListingTag tone="warning" title={reason}>On hold</ListingTag>
+      <span className="truncate text-xs leading-tight text-muted-foreground">{reason}</span>
+    </span>
+  );
+}
+
 export function DraftScheduleTag({ publishAt }: { publishAt: string }) {
   const when = new Date(publishAt);
   if (!Number.isFinite(when.getTime())) return null;

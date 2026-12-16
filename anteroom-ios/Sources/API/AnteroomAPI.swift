@@ -311,6 +311,12 @@ final class AnteroomAPI: Sendable {
         try await decode(request("PUT", "api/conversations/\(id)/schedule/ready", json: ReadyToListInput(readyToList: ready)))
     }
 
+    /// Puts the draft on hold with a short reason, or clears the hold with nil.
+    /// A held draft can't be marked ready or scheduled; holding unschedules it.
+    func setDraftHold(_ id: String, reason: String?) async throws -> DraftSchedule {
+        try await decode(request("PUT", "api/conversations/\(id)/schedule/hold", json: DraftHoldInput(reason: reason)))
+    }
+
     /// Schedules the saved draft to publish at `at` on the marketplaces the
     /// seller named and confirmed; the server records that confirmation.
     func scheduleDraft(_ id: String, at: Date, marketplaces: [String], confirmation: SellerConfirmation) async throws -> DraftSchedule {

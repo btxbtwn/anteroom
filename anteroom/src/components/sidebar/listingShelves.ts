@@ -6,6 +6,8 @@ export type Listing = {
   title?: string | null;
   status?: string | null;
   scheduled_publish_at?: string | null;
+  /** Why the seller parked this draft ("Needs model photo"); it stays out of scheduling until cleared. */
+  draft_hold_reason?: string | null;
   settled_at?: string | null;
   unsettled_at?: string | null;
   created_at?: string;

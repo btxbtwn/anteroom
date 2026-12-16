@@ -6,10 +6,14 @@
  * Sellers can either pin a draft to a specific date and time or add it to
  * their automatic daily publishing cadence. Editing a scheduled draft
  * automatically unschedules it so stale revisions are never published.
+ *
+ * A draft that still needs work ("Needs model photo") can be put on hold
+ * instead of breaking its title: it can't be marked ready or scheduled until
+ * the hold is cleared, and holding a scheduled draft unschedules it.
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClockIcon } from "lucide-react";
+import { CalendarClockIcon, PauseIcon } from "lucide-react";
 
 import { api } from "../api/client";
 import { refreshInventory } from "../api/inventoryRefresh";
@@ -57,7 +61,7 @@ export function useDraftScheduleEntry(convId: string, draft: boolean, ebayAdRate
   const state = useDraftSchedule(convId).data;
   const scheduledAt = state?.scheduled_publish_at ?? null;
   const available = typeof state?.ready_to_list === "boolean" && (draft || Boolean(scheduledAt));
-  const label = scheduledAt ? `Scheduled · ${shortWhen(scheduledAt)}` : "Schedule…";
+  const label = state?.draft_hold_reason ? "On hold" : scheduledAt ? `Scheduled · ${shortWhen(scheduledAt)}` : "Schedule…";
   const dialog = (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogPopup className="sm:max-w-md">
@@ -82,6 +86,7 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
   const [modeOverride, setModeOverride] = useState<DraftScheduleMode | null>(null);
   const [whenInput, setWhenInput] = useState(defaultFuture);
   const [markets, setMarkets] = useState<string[]>(["poshmark"]);
+  const [holdReason, setHoldReason] = useState("");
   const [error, setError] = useState("");
 
   const cadence = cadenceQuery.data && typeof cadenceQuery.data.daily_limit === "number" ? cadenceQuery.data : undefined;
@@ -122,6 +127,12 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
     onError: (err: Error) => setError(err.message),
   });
 
+  const hold = useMutation({
+    mutationFn: (reason: string | null) => api.draftSchedule.setHold(convId, reason),
+    onSuccess: () => { setError(""); setHoldReason(""); refresh(); },
+    onError: (err: Error) => setError(err.message),
+  });
+
   const unschedule = useMutation({
     mutationFn: () => api.draftSchedule.unschedule(convId),
     onSuccess: () => { setError(""); refresh(); },
@@ -129,7 +140,7 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
   });
 
   const state = scheduleQuery.data;
-  const busy = setReady.isPending || schedule.isPending || unschedule.isPending;
+  const busy = setReady.isPending || schedule.isPending || unschedule.isPending || hold.isPending;
 
   const handleSchedule = async () => {
     if (!markets.length) {
@@ -165,18 +176,67 @@ function DraftScheduleControl({ convId, ebayAdRate }: { convId: string; ebayAdRa
   };
 
   if (scheduleQuery.isLoading || !state || typeof state.ready_to_list !== "boolean") return null;
+  const heldFor = state.draft_hold_reason ?? null;
 
   return (
     <div className="space-y-3 text-sm">
-      <label className="flex items-center justify-between gap-3">
+      {heldFor ? (
+        <div role="status" className="flex items-center justify-between gap-3">
+          <span className="min-w-0">
+            <span className="block font-medium text-warning-foreground">On hold</span>
+            <span className="block break-words text-muted-foreground text-xs">{heldFor}</span>
+          </span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => hold.mutate(null)}>
+            {hold.isPending ? <Spinner size="sm" /> : null}
+            Clear hold
+          </Button>
+        </div>
+      ) : (
+        <form
+          className="space-y-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const reason = holdReason.trim();
+            if (!reason) {
+              setError("Say what this draft still needs, like Needs model photo.");
+              return;
+            }
+            hold.mutate(reason);
+          }}
+        >
+          <label htmlFor={`draft-hold-${convId}`} className="block font-medium text-muted-foreground text-xs">
+            Hold this draft
+          </label>
+          <div className="flex items-center gap-2">
+            <Input
+              id={`draft-hold-${convId}`}
+              className="min-w-0 flex-1"
+              placeholder="Needs model photo"
+              maxLength={120}
+              value={holdReason}
+              disabled={busy}
+              onChange={(event) => setHoldReason(event.target.value)}
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={busy}>
+              {hold.isPending ? <Spinner size="sm" /> : <PauseIcon className="size-3.5" />}
+              Hold
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-xs">Keeps it out of scheduling until you clear it.</p>
+        </form>
+      )}
+
+      <label className="flex items-center justify-between gap-3 border-t pt-3">
         <span className="min-w-0">
           <span className="block font-medium text-foreground">Ready to list</span>
-          <span className="block text-muted-foreground text-xs">Turn on once you've reviewed the draft.</span>
+          <span className="block text-muted-foreground text-xs">
+            {heldFor ? "Clear the hold to mark it ready." : "Turn on once you've reviewed the draft."}
+          </span>
         </span>
         <Switch
           size="sm"
           checked={state.ready_to_list}
-          disabled={busy}
+          disabled={busy || Boolean(heldFor)}
           aria-label="Mark draft ready to list"
           onCheckedChange={(checked) => setReady.mutate(checked)}
         />

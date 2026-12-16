@@ -55,7 +55,7 @@ function render(drafts: NativeDrafts, listings: MarketplaceListings = {}, { erro
   preflightMissing = false, preflightPlaceholder = false, preflightError = false, preflightFetching = undefined as boolean | undefined,
   nativeFields = [] as { key: string; path: string; label: string; value: string; required: boolean; options: string[] }[],
   listing = {} as ListingData, agentLocks = [] as string[], revisionId = "current" as string | null,
-  schedule = undefined as { ready_to_list: boolean; scheduled_publish_at: string | null } | undefined,
+  schedule = undefined as { ready_to_list: boolean; scheduled_publish_at: string | null; draft_hold_reason?: string | null } | undefined,
   historyEvents = [] as MarketplaceHistoryEvent[] } = {}) {
   useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) =>
     queryKey[0] === "native-marketplaces" ? { data: drafts, error, isError: Boolean(error), isPending: false }
@@ -615,6 +615,8 @@ describe("marketplaces section", () => {
       .toContain("Scheduled · ");
     // It never sits above the form any more.
     expect(render({}, {}, { schedule: draft })).not.toContain("Ready to list &amp; schedule publish");
+    // A draft on hold says so where scheduling starts.
+    expect(toolbar(render({}, {}, { schedule: { ...draft, draft_hold_reason: "Needs model photo" } }))).toContain("On hold");
   });
 
   it("groups each marketplace's bookkeeping under Tracking, after its marketplace actions", () => {
