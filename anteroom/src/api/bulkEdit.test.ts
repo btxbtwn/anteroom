@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bulkEditsFromInputs, bulkReviewTokens, type BulkReviewRow } from "./bulkEdit";
+import { bulkEditsFromInputs, bulkPriceChangeFromInputs, bulkReviewTokens, marketplaceFieldValue, type BulkReviewRow } from "./bulkEdit";
 
 describe("bulk edit review", () => {
   it("distinguishes unchecked fields, explicit clears and confirmed zero costs", () => {
@@ -41,5 +41,35 @@ describe("bulk shipping presets and pricing rules", () => {
       .toEqual({ values: {}, labels_mode: "keep", labels: [], shipping_preset: "p1" });
     expect(bulkEditsFromInputs({}, "keep", "", { tagsMode: "keep", tagsText: "", category: {}, pricingRules: true }).pricing_rules).toBe(true);
     expect(() => bulkEditsFromInputs({}, "keep", "", { tagsMode: "keep", tagsText: "", category: {} })).toThrow(/shipping or pricing/);
+  });
+});
+
+describe("bulk price changes and remaining fields", () => {
+  it("builds fixed, percentage and dollar price changes with a direction", () => {
+    expect(bulkPriceChangeFromInputs("set", "decrease", "60")).toEqual({ mode: "set", value: 60 });
+    expect(bulkPriceChangeFromInputs("percent", "decrease", "15")).toEqual({ mode: "percent", value: -15 });
+    expect(bulkPriceChangeFromInputs("percent", "increase", "5")).toEqual({ mode: "percent", value: 5 });
+    expect(bulkPriceChangeFromInputs("amount", "decrease", "5")).toEqual({ mode: "amount", value: -5 });
+    const invalid: [Parameters<typeof bulkPriceChangeFromInputs>[0], "decrease" | "increase", string][] = [
+      ["set", "decrease", "0"], ["percent", "decrease", "100"], ["amount", "decrease", "1.5"], ["percent", "increase", "0"],
+    ];
+    for (const args of invalid) expect(() => bulkPriceChangeFromInputs(...args)).toThrow();
+  });
+  it("sends the remaining general fields and marketplace-specific fields", () => {
+    const edits = bulkEditsFromInputs({ department: "Women", weight_lb: "2", weight_oz: "", package_dimensions_in: "13x10x3", zipCode: "94107" },
+      "keep", "", { tagsMode: "keep", tagsText: "", category: {}, fields: { "ebay_specifics.color": "Blue", "depop_specifics.style": ["Streetwear"] } });
+    expect(edits.values).toEqual({ department: "Women", weight_lb: 2, weight_oz: null, package_dimensions_in: "13x10x3", zipCode: "94107" });
+    expect(edits.fields).toEqual({ "ebay_specifics.color": "Blue", "depop_specifics.style": ["Streetwear"] });
+    expect(bulkEditsFromInputs({}, "keep", "", { tagsMode: "keep", tagsText: "", category: {}, priceChange: { mode: "percent", value: -10 } }).price_change)
+      .toEqual({ mode: "percent", value: -10 });
+    expect(() => bulkEditsFromInputs({ package_dimensions_in: "13 by 10" }, "keep", "")).toThrow(/Package dimensions|package dimensions/);
+  });
+  it("parses marketplace field values for the editor paths", () => {
+    expect(marketplaceFieldValue("ebay", "color", "Blue")).toBe("Blue");
+    expect(marketplaceFieldValue("ebay", "color", "__clear__")).toBeNull();
+    expect(marketplaceFieldValue("depop", "style", "Streetwear, Y2K")).toEqual(["Streetwear", "Y2K"]);
+    expect(marketplaceFieldValue("ebay", "price", "45")).toBe(45);
+    expect(marketplaceFieldValue("ebay", "bestOffer.enabled", "true")).toBe(true);
+    expect(() => marketplaceFieldValue("ebay", "price", "0")).toThrow();
   });
 });

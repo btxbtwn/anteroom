@@ -27,6 +27,7 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { PhotoDropOverlay } from "../components/PhotoDropOverlay";
 import { canAddPhotos, DRAFT_ONLY_PHOTOS } from "../components/photoAdding";
 import { BulkUploadDialog } from "../components/BulkUploadDialog";
+import { BulkMarketplaceRuns } from "../components/BulkMarketplaceRuns";
 import type { Listing } from "../components/sidebar/listingShelves";
 import { useBulkRegenerate } from "../components/useBulkRegenerate";
 import { PanelResizeHandle, usePanelCollapsed, usePanelWidth, type PanelWidthLimits } from "../components/PanelResizeHandle";
@@ -1293,6 +1294,7 @@ export function App() {
             onDone={(id) => setBulkPhotoBatches((batches) => batches.filter((batch) => batch.id !== id))} />
         </Suspense>
       )}
+      <BulkMarketplaceRuns />
       {deletingListing ? (
         <DeleteListingDialog
           conversationId={deletingListing.id}

@@ -260,6 +260,57 @@ def test_a_failed_marketplace_is_reported_and_not_retried(db, client, monkeypatc
     assert sorted(seen) == ["ebay", "poshmark"]
 
 
+def test_failed_relist_reports_the_marketplace_taken_down_and_not_relisted(db, client, monkeypatch):
+    conv = _item(db, "Relist coat", live_on_ebay=True)
+    called = {}
+
+    async def fake_delist(conv_id, marketplaces, confirm):
+        called.setdefault("delist", []).append((conv_id, tuple(marketplaces), confirm))
+        def save(session):
+            for name in marketplaces:
+                MarketplaceListingRepo(session).save(conv_id, name, {
+                    "state": "not_saved", "listing_id": None, "listing_url": None,
+                })
+        await in_worker_session(save)
+        return {name: {"state": "deleted"} for name in marketplaces}
+
+    async def fake_list(conv_id, name, body, **_kwargs):
+        called.setdefault("list", []).append((conv_id, name, body.confirm))
+        return {"ok": False, "state": "not_saved", "error": "eBay refused to relist."}
+
+    monkeypatch.setattr("anteroom.services.marketplace_delist.delist", fake_delist)
+    monkeypatch.setattr("anteroom.services.native_marketplaces.list_now", fake_list)
+    row = _preview(client, [conv.id], "relist", ["ebay"])[0]
+    result = _perform(client, _body(row))
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["ok"] is False and body["down"] == ["ebay"]
+    assert body["results"] == [{
+        "marketplace": "ebay", "ok": False, "state": "down",
+        "error": "Taken down and not relisted on eBay: eBay refused to relist.",
+    }]
+    assert "eBay refused to relist." in body["error"]
+    assert called["delist"] == [(conv.id, ("ebay",), True)]
+    assert called["list"] == [(conv.id, "ebay", True)]
+
+
+def test_successful_perform_reports_each_marketplace_outcome(db, client, calls):
+    conv = _item(db)
+    row = _preview(client, [conv.id], "list", ["ebay", "poshmark"])[0]
+    body = _perform(client, _body(row)).json()
+    assert body["ok"] is True
+    assert {entry["marketplace"]: entry["ok"] for entry in body["results"]} == {"ebay": True, "poshmark": True}
+
+
+def test_one_sellers_running_action_does_not_block_another_seller(db, client, calls, monkeypatch):
+    conv = _item(db)
+    row = _preview(client, [conv.id], "list", ["ebay"])[0]
+    monkeypatch.setattr(bulk_marketplace, "_owner", lambda: "seller-a")
+    monkeypatch.setattr(bulk_marketplace, "_running", {"seller-b:other-item"})
+    response = _perform(client, _body(row))
+    assert response.status_code == 200, response.text
+
+
 def test_busy_slot_refuses_without_sending(db, client, calls, monkeypatch):
     conv = _item(db, live_on_ebay=True)
     row = _preview(client, [conv.id], "delist", ["ebay"])[0]

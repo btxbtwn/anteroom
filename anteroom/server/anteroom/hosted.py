@@ -859,6 +859,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.include_router(account_import_router)
     from anteroom.routes.hosted_bulk_delete import router as bulk_delete_router
     app.include_router(bulk_delete_router)
+    from anteroom.routes.hosted_bulk_marketplace import router as bulk_marketplace_router
+    app.include_router(bulk_marketplace_router)
     from anteroom.routes.hosted_account import router as account_router
     app.include_router(account_router)
     from anteroom.routes.operator_usage import router as operator_usage_router

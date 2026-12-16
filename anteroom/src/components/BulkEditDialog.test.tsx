@@ -13,7 +13,7 @@ const fixture = vi.hoisted(() => ({ state: 0, review: { edits: {}, rows: [{
   ],
 }] } }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(),
-  useState: (initial: unknown) => [fixture.state++ === 7 ? fixture.review : initial, vi.fn()],
+  useState: (initial: unknown) => [fixture.state++ === 11 ? fixture.review : initial, vi.fn()],
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: {} }), useQueryClient: () => ({}),

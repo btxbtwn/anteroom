@@ -570,7 +570,7 @@ export function categoryPathOptions(value: string, paths: readonly string[]): st
 
 /** A final category from one of Anteroom's synced category trees (the shared tree or Depop's). */
 export function TreeCategorySelect({ id, marketplace, name, value, onChange, disabled }: {
-  id: string; marketplace: "general" | "depop"; name: string; value: string; onChange: (id: string, path: string) => void; disabled?: boolean;
+  id: string; marketplace: "general" | "ebay" | "etsy" | "poshmark" | "mercari" | "depop"; name: string; value: string; onChange: (id: string, path: string) => void; disabled?: boolean;
 }) {
   const [query, setQuery] = React.useState("");
   const [search, setSearch] = React.useState("");

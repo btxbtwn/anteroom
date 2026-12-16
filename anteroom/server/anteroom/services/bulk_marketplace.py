@@ -40,6 +40,18 @@ SIDE_BY_SIDE_ACTIONS = frozenset({"list", "update"})
 _running: set[str] = set()
 
 
+def _owner() -> str:
+    from anteroom.services.service_context import current
+
+    context = current()
+    return context.seller_id if context is not None else "local"
+
+
+def _running_keys(owner: str) -> list[str]:
+    # Unprefixed entries are from tests or an older process; treat them as this owner's.
+    return [key for key in _running if ":" not in key or key.startswith(f"{owner}:")]
+
+
 class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     conversation_ids: list[str] = Field(min_length=1, max_length=MAX_ITEMS)
@@ -190,9 +202,13 @@ async def perform(body: PerformRequest) -> dict:
     if body.confirm is not True:
         raise HTTPException(400, "Review and confirm this marketplace action first.")
     side_by_side = body.action in SIDE_BY_SIDE_ACTIONS
-    if body.conversation_id in _running or "*" in _running or (_running and not side_by_side):
+    owner = _owner()
+    active = _running_keys(owner)
+    item_key = f"{owner}:{body.conversation_id}"
+    wildcard_key = f"{owner}:*"
+    if item_key in _running or wildcard_key in _running or (active and not side_by_side):
         raise HTTPException(409, "Another marketplace action is running. Wait for it to finish.")
-    key = body.conversation_id if side_by_side else "*"
+    key = item_key if side_by_side else wildcard_key
     _running.add(key)
     try:
         with freeze_active_rules(await asyncio.to_thread(active_rules)):
@@ -205,16 +221,40 @@ async def perform(body: PerformRequest) -> dict:
                 raise HTTPException(exc.status_code, exc.detail) from exc
     finally:
         _running.discard(key)
+    errors = result.get("errors") or {}
+    down = list(result.get("down") or [])
+    outcomes = []
+    for name in body.marketplaces:
+        if name in down:
+            detail = errors.get(name) or "the marketplace did not confirm it is listed again"
+            outcomes.append({"marketplace": name, "ok": False, "state": "down",
+                             "error": f"Taken down and not relisted on {_name(name)}: {detail}"})
+        elif name in errors:
+            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
+                             "error": str(errors[name])})
+        elif result.get("ok"):
+            outcomes.append({"marketplace": name, "ok": True, "state": result.get("state") or "done", "error": None})
+        else:
+            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
+                             "error": result.get("error") or f"{_name(name)} did not confirm this action."})
+    error = result.get("error")
+    if any(outcome["state"] == "down" for outcome in outcomes):
+        error = "; ".join(outcome["error"] for outcome in outcomes if outcome["state"] == "down")
     return {"conversation_id": body.conversation_id, "action": body.action, "marketplaces": list(body.marketplaces),
-            "ok": bool(result.get("ok")), "state": result.get("state"), "error": result.get("error"),
-            "errors": result.get("errors") or {}, "down": list(result.get("down") or [])}
+            "ok": bool(result.get("ok")), "state": result.get("state"), "error": error,
+            "errors": errors, "down": down, "results": outcomes}
 
 
 def _check_reviewed(db: Session, body: PerformRequest, side_by_side: bool) -> None:
     """The item still matches what the seller reviewed, and nothing blocks the action."""
     from anteroom.services.native_marketplaces import blocking_job
+    from anteroom.services.service_context import current
 
     with start_gate():
+        if current() is not None:
+            from anteroom.services.background_tasks import require_idle
+
+            require_idle(db, body.conversation_id)
         repo = JobRepo(db)
         if blocking_job(repo, None) if side_by_side else repo.get_active():
             raise HTTPException(409, "A marketplace job is running. Wait for it to finish.")

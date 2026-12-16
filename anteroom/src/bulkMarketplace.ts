@@ -1,5 +1,8 @@
-import type { BulkMarketplacePerform, BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
+import type { BulkMarketplaceOutcome, BulkMarketplacePerform, BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
 import type { MarketplaceTextResult, RuleMarketplace, TextMode } from "./api/listingRules";
+
+const MARKET_NAMES: Record<string, string> = { ebay: "eBay", etsy: "Etsy", poshmark: "Poshmark", mercari: "Mercari", depop: "Depop" };
+const marketName = (name: string) => MARKET_NAMES[name] || name;
 
 export interface MarketplaceTask {
   id: string;
@@ -7,6 +10,8 @@ export interface MarketplaceTask {
   request: BulkMarketplacePerform;
   state: "pending" | "done" | "failed" | "unconfirmed";
   error?: string;
+  /** Each named marketplace's own outcome, including one left down by a failed relist. */
+  outcomes?: BulkMarketplaceOutcome[];
 }
 
 /** The reviewed items the seller left checked, each with the exact reviewed request. */
@@ -24,9 +29,39 @@ export function reviewedTasks(rows: readonly BulkMarketplaceRow[], unchecked: Re
   });
 }
 
-function failureText(result: BulkMarketplaceResult): string {
-  const errors = Object.entries(result.errors || {}).map(([name, error]) => `${name}: ${error}`);
-  return errors.length ? errors.join("; ") : result.error || "The marketplace did not confirm this action.";
+export function marketplaceOutcomes(result: BulkMarketplaceResult, applied: readonly string[]): BulkMarketplaceOutcome[] {
+  if (result.results?.length) return result.results;
+  const down = new Set(result.down || []);
+  const errors = result.errors || {};
+  return applied.map((name) => {
+    if (down.has(name as never)) {
+      return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "down",
+        error: `Taken down and not relisted on ${marketName(name)}${errors[name as never] ? `: ${errors[name as never]}` : "."}` };
+    }
+    if (errors[name as never]) {
+      return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "failed", error: String(errors[name as never]) };
+    }
+    if (result.ok) return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: true, state: result.state || "done", error: null };
+    return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "failed",
+      error: result.error || "The marketplace did not confirm this action." };
+  });
+}
+
+export function outcomeText(outcome: BulkMarketplaceOutcome, action: BulkMarketplacePerform["action"]): string {
+  const name = marketName(outcome.marketplace);
+  if (outcome.ok) {
+    const done = action === "list" ? "Listed" : action === "delist" ? "Delisted" : action === "relist" ? "Relisted"
+      : action === "update" ? "Updated" : "Marked not listed";
+    return `${name}: ${done}`;
+  }
+  if (outcome.state === "down") return outcome.error || `${name}: Taken down and not relisted.`;
+  return `${name}: ${outcome.error || "Failed"}`;
+}
+
+function failureText(result: BulkMarketplaceResult, outcomes: readonly BulkMarketplaceOutcome[]): string {
+  const failed = outcomes.filter((outcome) => !outcome.ok);
+  const messages = failed.map((outcome) => outcomeText(outcome, result.action));
+  return messages.length ? messages.join("; ") : result.error || "The marketplace did not confirm this action.";
 }
 
 /** List and Update run this many items at once; the server takes turns on each marketplace. */
@@ -58,7 +93,9 @@ export async function runMarketplaceTasks(
       try {
         const reply = await perform(task.request);
         state = reply.ok ? "done" : "failed";
-        error = reply.ok ? undefined : failureText(reply);
+        const outcomes = marketplaceOutcomes(reply, task.request.marketplaces);
+        error = reply.ok ? undefined : failureText(reply, outcomes);
+        result = result.map((current) => (current.id === task.id ? { ...current, outcomes } : current));
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : "";
         // A refusal from Anteroom (changed item, busy slot) means nothing was sent.

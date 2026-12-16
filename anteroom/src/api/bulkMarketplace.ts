@@ -32,4 +32,11 @@ export interface BulkMarketplaceResult {
   error: string | null;
   errors: Partial<Record<DelistMarketplace, string>>;
   down: DelistMarketplace[];
+  results?: BulkMarketplaceOutcome[];
+}
+export interface BulkMarketplaceOutcome {
+  marketplace: DelistMarketplace;
+  ok: boolean;
+  state: string;
+  error: string | null;
 }

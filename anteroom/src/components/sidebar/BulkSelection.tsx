@@ -31,12 +31,13 @@ export function BulkActionBar({
   editPhotos?: (ids: string[]) => void;
 }) {
   const { features } = useWorkspaceRuntime();
-  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setCopyIds, setBundleIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
+  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setPriceIds, setShippingIds, setCopyIds, setBundleIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
   const count = selectedIds.size;
   const picked = () => eligibleIds.filter((id) => selectedIds.has(id));
   const none = count === 0;
   const allPicked = eligibleIds.length > 0 && eligibleIds.every((id) => selectedIds.has(id));
   const share = features.has("marketplace_actions");
+  const edit = features.has("bulk_edit");
   const regenerate = features.has("bulk_regenerate");
   const remove = features.has("bulk_delete");
   const studio = features.has("photo_studio") && editPhotos;
@@ -70,24 +71,27 @@ export function BulkActionBar({
       <div className="flex flex-wrap gap-1.5">
         {features.has("marketplace_actions") && (<Button type="button" variant="outline" size="xs" disabled={none || count > 100}
           title="Review List, Delist, Relist, Update or Mark as not listed on named marketplaces for up to 100 listings" onClick={() => setMarketIds(picked())}>Marketplaces</Button>)}
-        {features.has("bulk_edit") && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
+        {edit && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
           title="Review local field and label changes for up to 300 listings" onClick={() => setEditIds(picked())}>Edit fields</Button>)}
+        {edit && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
+          title="Set a fixed price or change each selected listing’s price by a percent or dollar amount" onClick={() => setPriceIds(picked())}>Change price</Button>)}
         {features.has("bulk_markdowns") && (<Button type="button" variant="outline" size="xs" disabled={none}
           title="Review a lower price for each selected listing. Saves in Anteroom only." onClick={() => setMarkdownIds(picked())}>Mark down</Button>)}
         {features.has("bulk_copy") && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
           title="Review separate draft copies of up to 300 selected items" onClick={() => setCopyIds(picked())}>Copy items</Button>)}
         {features.has("bulk_copy") && (<Button type="button" variant="outline" size="xs" disabled={count < 2 || count > 20}
           title="Combine 2 to 20 selected items into one local bundle draft" onClick={() => setBundleIds(picked())}>Bundle</Button>)}
-        {(share || regenerate || remove || studio) && (
+        {(share || regenerate || remove || studio || edit) && (
           <Menu>
             <MenuTrigger disabled={none} render={<Button type="button" variant="outline" size="xs" />}>
               More<ChevronDownIcon aria-hidden />
             </MenuTrigger>
             <MenuPopup align="start" side="top" width="content">
+              {edit && <MenuItem disabled={count > 300} onClick={() => setShippingIds(picked())}>Shipping preset…</MenuItem>}
               {studio && <MenuItem onClick={() => studio(picked())}>Edit photos…</MenuItem>}
-              {share && <MenuItem disabled={count > 100} onClick={() => setPromoteIds(picked())}>Share / offers</MenuItem>}
+              {share && <MenuItem disabled={count > 100} onClick={() => setPromoteIds(picked())}>Promotions &amp; offers…</MenuItem>}
               {regenerate && <MenuItem disabled={selection.regenerateIds.length === 0} onClick={() => { void regenerateSelected(); }}>Regenerate…</MenuItem>}
-              {remove && (share || regenerate || studio) && <MenuSeparator />}
+              {remove && (share || regenerate || studio || edit) && <MenuSeparator />}
               {remove && <MenuItem variant="destructive" disabled={count > 300} onClick={() => setDeleteIds(picked())}>Delete…</MenuItem>}
             </MenuPopup>
           </Menu>
@@ -102,6 +106,10 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
   const {
     editIds,
     setEditIds,
+    priceIds,
+    setPriceIds,
+    shippingIds,
+    setShippingIds,
     copyIds,
     setCopyIds,
     bundleIds,
@@ -129,6 +137,8 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
       {promoteIds ? <PromotionDialog conversationIds={promoteIds} onClose={() => { setPromoteIds(null); exitSelecting(); }} /> : null}
       {deleteIds ? <BulkDeleteDialog conversationIds={deleteIds} onClose={() => { setDeleteIds(null); exitSelecting(); }} /> : null}
       {editIds ? <BulkEditDialog conversationIds={editIds} onClose={() => { setEditIds(null); exitSelecting(); }} /> : null}
+      {priceIds ? <BulkEditDialog conversationIds={priceIds} initialMode="price" onClose={() => { setPriceIds(null); exitSelecting(); }} /> : null}
+      {shippingIds ? <BulkEditDialog conversationIds={shippingIds} initialMode="shipping" onClose={() => { setShippingIds(null); exitSelecting(); }} /> : null}
       {pricePrompt ? (
         <BulkRegeneratePriceDialog
           listings={pricePrompt}

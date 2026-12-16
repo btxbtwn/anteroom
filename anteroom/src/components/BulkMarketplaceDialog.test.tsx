@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { BulkMarketplaceDialog } from "./BulkMarketplaceDialog";
+import { WorkspaceRuntimeProvider } from "../app/runtime";
 
 const { useMutation, invalidateQueries } = vi.hoisted(() => ({ useMutation: vi.fn(), invalidateQueries: vi.fn() }));
 vi.mock("@tanstack/react-query", () => ({ useMutation, useQueryClient: () => ({ invalidateQueries }) }));
@@ -52,5 +53,19 @@ describe("bulk marketplace dialog", () => {
     await previewOptions.mutationFn(["a", "b"]);
     expect(preview).toHaveBeenCalledWith(["a", "b"], "list", ["depop"]);
     expect(perform).not.toHaveBeenCalled();
+  });
+
+  it("offers only marketplaces the workspace can act on", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceRuntimeProvider value={{ hosted: true, features: new Set(["marketplace_actions"]), views: new Set(["listings"]),
+        marketplaceForms: new Set(), actionMarketplaces: new Set(["ebay", "poshmark"]) }}>
+        <BulkMarketplaceDialog conversationIds={["a"]} onClose={vi.fn()} />
+      </WorkspaceRuntimeProvider>,
+    );
+    expect(html).toContain("eBay");
+    expect(html).toContain("Poshmark");
+    expect(html).not.toContain("Mercari");
+    expect(html.match(/role="checkbox"[^>]*aria-checked="(?:true|false)"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/role="checkbox"[^>]*aria-checked="true"/);
   });
 });
