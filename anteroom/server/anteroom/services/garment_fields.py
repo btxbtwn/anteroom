@@ -14,7 +14,7 @@ from typing import Any
 # never reads as a bottom, matching the category mappers. Color/material/cut
 # words (cargo, khaki, corduroy, capri) are not garment nouns on their own.
 _BOTTOMS_RE = re.compile(
-    r"\b(?:pants?|trousers?|jeans?|shorts|joggers?|sweat\s*pants?|track\s*pants?|"
+    r"\b(?:pants?|trousers?|jeans?|jeggings?|shorts|joggers?|sweat\s*pants?|track\s*pants?|"
     r"chinos?|slacks?|leggings?|skirts?|culottes?|skorts?|dungarees?|overalls|"
     r"bottoms)\b",
     re.I,
@@ -249,7 +249,8 @@ def _ebay_type_row(listing: dict) -> Any:
 def _allowed_ebay_type(row: dict, value: str) -> str | None:
     """The form's spelling of an allowed Type value, or None when it is not offered."""
     options = [str(item) for item in row.get("options") or [] if str(item or "").strip()]
-    option_values = row.get("option_values") if isinstance(row.get("option_values"), dict) else {}
+    raw_option_values = row.get("option_values")
+    option_values: dict[str, object] = raw_option_values if isinstance(raw_option_values, dict) else {}
     values = [str(item) for item in option_values.values() if str(item or "").strip()]
     labels = list(dict.fromkeys([*options, *[str(key) for key in option_values]]))
     if not labels and not values:
@@ -273,21 +274,44 @@ def _ebay_has_type_value(ebay: dict) -> bool:
     return False
 
 
-def drop_top_only_fields(listing: dict) -> bool:
+def _listing_locks(listing: dict) -> set[str]:
+    raw = listing.get("seller_fields") if isinstance(listing, dict) else None
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    return {str(path).strip() for path in raw if str(path or "").strip()}
+
+
+def _locked(locked: Any, listing: dict) -> set[str]:
+    given = {str(path).strip() for path in (locked or ()) if str(path or "").strip()}
+    return given | _listing_locks(listing)
+
+
+def _field_is_locked(locked: set[str], block_key: str, field: str) -> bool:
+    target = _fold(field)
+    for path in locked:
+        if not path.startswith(f"{block_key}."):
+            continue
+        if _fold(path.rsplit(".", 1)[-1]) == target:
+            return True
+    return False
+
+
+def drop_top_only_fields(listing: dict, *, locked: Any = None) -> bool:
     """Remove neckline/sleeve/collar values from a bottoms listing's marketplace blocks."""
+    locks = _locked(locked, listing)
     changed = False
     for key in ("ebay_specifics", "etsy_specifics"):
         block = listing.get(key)
         if not isinstance(block, dict):
             continue
         for field in list(block):
-            if is_top_only_field_key(field):
+            if is_top_only_field_key(field) and not _field_is_locked(locks, key, field):
                 block.pop(field, None)
                 changed = True
         nested = block.get("category_specifics")
         if isinstance(nested, dict):
             for field in list(nested):
-                if is_top_only_field_key(field):
+                if is_top_only_field_key(field) and not _field_is_locked(locks, key, field):
                     nested.pop(field, None)
                     changed = True
             if not nested:
@@ -296,13 +320,16 @@ def drop_top_only_fields(listing: dict) -> bool:
     return changed
 
 
-def apply_category_field_guard(listing: Any) -> bool:
+def apply_category_field_guard(listing: Any, *, locked: Any = None) -> bool:
     """Keep top-only fields off bottoms and fill eBay's required Type."""
     if not isinstance(listing, dict) or not is_bottoms_listing(listing):
         return False
-    changed = drop_top_only_fields(listing)
+    locks = _locked(locked, listing)
+    changed = drop_top_only_fields(listing, locked=locks)
     ebay = listing.get("ebay_specifics")
-    if isinstance(ebay, dict) and not _ebay_has_type_value(ebay):
+    if isinstance(ebay, dict) and not _ebay_has_type_value(ebay) and not _field_is_locked(
+        locks, "ebay_specifics", "type",
+    ):
         row = _ebay_type_row(listing)
         if row is not _UNSET:
             if not isinstance(row, dict):

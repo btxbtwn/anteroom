@@ -946,6 +946,7 @@ def validate_listing(
 ) -> ValidationResult:
     result = ValidationResult(valid=True)
     payload = data if isinstance(data, dict) else {}
+    flatten_ebay_specifics(payload)
     apply_category_field_guard(payload)
     bottoms = is_bottoms_listing(payload)
     raw_size_specifics = {

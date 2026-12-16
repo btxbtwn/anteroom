@@ -5,10 +5,8 @@ import json
 import re
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.database import Base, load_models
 from anteroom.repositories.queries import ConversationRepo
 from anteroom.services import listing_generate, native_contract
 from anteroom.services.ebay_fields import (
@@ -293,6 +291,34 @@ def test_constrain_generated_uses_category_type_when_form_allows_it():
     assert ebay_optional_raw(listing["ebay_specifics"], "type") == "Jeans"
 
 
+def test_constrain_generated_keeps_nested_ebay_type_offered_by_captured_form():
+    listing = {
+        "title": "Levi's 501 Straight Leg Jeans Blue",
+        "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
+        "ebay_specifics": {"category_specifics": {"Type": "Jeggings"}},
+    }
+    seed = {
+        "title": listing["title"],
+        "category_path": listing["category_path"],
+        "_native_forms": _ebay_type_contract(["Jeggings", "Pants"]),
+    }
+
+    native_contract.constrain_generated(listing, seed)
+
+    assert ebay_optional_raw(listing["ebay_specifics"], "type") == "Jeggings"
+
+
+def test_validate_with_native_form_flattens_nested_ebay_type():
+    listing = _pants_draft()
+    listing["ebay_specifics"] = {"category_specifics": {"Type": "Jeggings"}}
+    listing["_native_forms"] = _ebay_type_contract(["Jeggings", "Pants"])
+
+    validate_listing(listing, 1, require_photos=False, selected_marketplaces=["ebay"])
+
+    assert "category_specifics" not in listing["ebay_specifics"]
+    assert ebay_optional_raw(listing["ebay_specifics"], "type") == "Jeggings"
+
+
 def test_constrain_generated_does_not_write_a_type_the_form_rejects():
     listing = {
         "title": "Jules & Leopold PS Pull-On Pants Black",
@@ -308,6 +334,26 @@ def test_constrain_generated_does_not_write_a_type_the_form_rejects():
     native_contract.constrain_generated(listing, seed)
 
     assert ebay_optional_blank(ebay_optional_raw(listing["ebay_specifics"], "type"))
+
+
+def test_constrain_generated_preserves_seller_locked_top_field_on_pants():
+    listing = _pants_draft()
+    listing["ebay_specifics"]["neckline"] = "Crew Neck"
+    listing["seller_fields"] = ["ebay_specifics.neckline"]
+    seed = {
+        "title": listing["title"],
+        "category_path": listing["category_path"],
+        "ebay_specifics": {"neckline": "Crew Neck"},
+        "seller_fields": ["ebay_specifics.neckline"],
+    }
+
+    native_contract.constrain_generated(listing, seed)
+
+    ebay = listing["ebay_specifics"]
+    assert ebay["neckline"] == "Crew Neck"
+    assert "ebay_specifics.neckline" in listing["seller_fields"]
+    assert "sleeveLength" not in ebay
+    assert ebay["type"] == "Pants"
 
 
 def test_validate_pants_draft_has_no_top_field_warnings_and_type_is_filled():
@@ -347,15 +393,8 @@ def test_constrain_generated_without_native_forms_drops_pants_top_fields():
     assert _top_keys(listing["etsy_specifics"]) == set()
 
 
-def _memory_db():
-    load_models()
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine)
-    return engine, sessionmaker(bind=engine)()
-
-
-def test_persist_generated_pants_draft_drops_top_fields_and_fills_type():
-    engine, db = _memory_db()
+def test_persist_generated_pants_draft_drops_top_fields_and_fills_type(migrated_engine):
+    db = sessionmaker(bind=migrated_engine)()
     try:
         conv = ConversationRepo(db).create(title="Jules & Leopold Pants")
         generated = _pants_draft()
@@ -371,4 +410,31 @@ def test_persist_generated_pants_draft_drops_top_fields_and_fills_type():
         assert {key.casefold(): value for key, value in etsy["category_specifics"].items()} == {"closure": "Pull-on"}
     finally:
         db.close()
-        engine.dispose()
+
+
+def test_title_fallback_classifies_jeggings_as_bottoms():
+    listing = {
+        "title": "Women's Jeggings",
+        "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing",
+        "department": "Women",
+        "ebay_specifics": {
+            "type": "",
+            "department": "Women",
+            "neckline": "Crew Neck",
+            "sleeveLength": "Short Sleeve",
+        },
+        "etsy_specifics": {
+            "category_specifics": {
+                "Neckline": "Crew",
+                "Sleeve length": "Short sleeve",
+            },
+        },
+    }
+
+    assert is_bottoms_listing(listing) is True
+
+    normalize_listing_dropdowns(listing)
+
+    assert listing["ebay_specifics"]["type"] == "Jeans"
+    assert _top_keys(listing["ebay_specifics"]) == set()
+    assert _top_keys(listing["etsy_specifics"]) == set()
