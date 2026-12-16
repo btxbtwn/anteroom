@@ -2,6 +2,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from anteroom.services import approved_photos
 from anteroom.services.photo_store import LocalPhotoStore
@@ -37,6 +38,45 @@ def test_a_partial_copy_failure_cleans_up_without_dispatchable_media(store):
     store.put("front.jpg", b"Front")
     with pytest.raises(FileNotFoundError):
         approved_photos.capture([photo("front.jpg", b"Front"), photo("missing.jpg", b"Missing")])
+    assert [path.name for path in store.root.iterdir()] == ["front.jpg"]
+
+
+@pytest.mark.parametrize("operation", ["read", "put"])
+def test_transient_storage_failure_is_retried(store, monkeypatch, operation):
+    store.put("front.jpg", b"Front")
+    monkeypatch.setattr(approved_photos, "COPY_RETRY_DELAYS", (0, 0))
+    original = getattr(store, operation)
+    calls = 0
+
+    def flaky(*args):
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise HTTPException(503, "Photo storage is temporarily unavailable")
+        return original(*args)
+
+    monkeypatch.setattr(store, operation, flaky)
+    rows = approved_photos.capture([photo("front.jpg", b"Front")])
+    assert calls == 3
+    assert len(rows) == 1
+    assert store.read(rows[0]["stored_filename"]) == b"Front"
+
+
+def test_transient_storage_failure_gives_up_after_bounded_retries(store, monkeypatch):
+    store.put("front.jpg", b"Front")
+    monkeypatch.setattr(approved_photos, "COPY_RETRY_DELAYS", (0, 0))
+    calls = 0
+
+    def unavailable(_key):
+        nonlocal calls
+        calls += 1
+        raise HTTPException(503, "Photo storage is temporarily unavailable")
+
+    monkeypatch.setattr(store, "read", unavailable)
+    with pytest.raises(HTTPException) as error:
+        approved_photos.capture([photo("front.jpg", b"Front")])
+    assert error.value.status_code == 503
+    assert calls == 3
     assert [path.name for path in store.root.iterdir()] == ["front.jpg"]
 
 

@@ -1,0 +1,1 @@
+- Scheduled and direct marketplace listings now retry brief hosted photo-storage glitches when preserving approved photos, and say when photo storage is unavailable instead of telling you to review intact photos.

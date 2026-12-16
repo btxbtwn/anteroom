@@ -121,6 +121,7 @@ def test_ebay_relist_photo_503_keeps_original_live_and_restores_price(isolated_d
     fake_client = SimpleNamespace(seller=("acct-1", "store"))
     with (
         patch.object(approved_photos, "photo_store", return_value=store),
+        patch.object(approved_photos, "COPY_RETRY_DELAYS", (0, 0)),
         patch("anteroom.services.ebay_client.EbayClient.connect", AsyncMock(return_value=fake_client)),
         patch.object(native_marketplaces, "check_ebay_relist_readiness", AsyncMock(return_value=None)),
         patch("anteroom.services.marketplace_delist.delist", side_effect=fake_delist) as delist_mock,

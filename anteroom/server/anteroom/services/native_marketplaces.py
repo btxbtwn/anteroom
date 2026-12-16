@@ -566,7 +566,57 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
 
 
 PHOTO_PRESERVE_ERROR = "Could not preserve the approved photos. Review them and try again."
-EBAY_PHOTO_PREPARE_TIMEOUT_S = 90.0
+PHOTO_STORAGE_ERROR = "Approved photos could not be saved to photo storage right now. Try again in a moment."
+PHOTO_READ_ERROR = "An approved photo could not be read. Review the photos and try again."
+PHOTO_MISSING_ERROR = "An approved photo could not be found. Review the photos and try again."
+PHOTO_PRESERVE_TIMEOUT_S = 90.0
+EBAY_PHOTO_PREPARE_TIMEOUT_S = PHOTO_PRESERVE_TIMEOUT_S
+
+
+def _photo_preserve_error(exc: BaseException) -> str:
+    """Tell a storage outage apart from a photo that really needs the seller's review."""
+    if isinstance(exc, HTTPException):
+        if exc.status_code == 404:
+            return PHOTO_MISSING_ERROR
+        if exc.status_code == 429 or exc.status_code >= 500:
+            return PHOTO_STORAGE_ERROR
+        detail = exc.detail if isinstance(exc.detail, str) else ""
+        return detail.strip() or PHOTO_PRESERVE_ERROR
+    if isinstance(exc, TimeoutError):
+        return PHOTO_STORAGE_ERROR
+    if isinstance(exc, OSError):
+        return PHOTO_READ_ERROR
+    if isinstance(exc, ValueError) and str(exc).strip():
+        return str(exc)
+    return PHOTO_PRESERVE_ERROR
+
+
+async def _capture_approved_photos(photos: list, *, timeout: float) -> list[dict]:
+    """Copy approved photos off the event loop within a deadline; late copies are released."""
+    from anteroom.services import approved_photos
+
+    capture_task = asyncio.create_task(asyncio.to_thread(approved_photos.capture, photos))
+
+    def _cleanup_late(done_task: asyncio.Task) -> None:
+        if done_task.cancelled() or done_task.exception() is not None:
+            return
+        manifest_to_release = done_task.result()
+
+        async def _release_bg() -> None:
+            try:
+                await asyncio.to_thread(approved_photos.release, {approved_photos.KEY: manifest_to_release})
+            except Exception:  # noqa: BLE001 - best-effort cleanup after timeout/cancellation
+                log.warning("Could not release late prepared photos", exc_info=True)
+
+        cleanup_task = asyncio.ensure_future(_release_bg())
+        _preflight_tasks.add(cleanup_task)
+        cleanup_task.add_done_callback(_preflight_tasks.discard)
+
+    try:
+        return await asyncio.wait_for(asyncio.shield(capture_task), timeout=timeout)
+    except (TimeoutError, asyncio.CancelledError):
+        capture_task.add_done_callback(_cleanup_late)
+        raise
 
 
 @dataclass
@@ -628,7 +678,6 @@ async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> Prepared
     Runs outside any open DB connection and is bounded by ``EBAY_PHOTO_PREPARE_TIMEOUT_S``.
     """
     from types import SimpleNamespace
-    from anteroom.services import approved_photos
 
     def _load_photos(db: Session) -> list[SimpleNamespace]:
         _snapshot, rows = _preflight(db, conv_id, "ebay", ListRequest(revision_id=revision_id, confirm=True))
@@ -644,33 +693,12 @@ async def prepare_ebay_relist_photos(conv_id: str, revision_id: str) -> Prepared
 
     photos = await in_worker_session(_load_photos)
     seller = await _require_ebay()
-    capture_task = asyncio.create_task(asyncio.to_thread(approved_photos.capture, photos))
-
-    def _cleanup_late(done_task: asyncio.Task) -> None:
-        if done_task.cancelled() or done_task.exception() is not None:
-            return
-        manifest_to_release = done_task.result()
-
-        async def _release_bg() -> None:
-            try:
-                await asyncio.to_thread(approved_photos.release, {approved_photos.KEY: manifest_to_release})
-            except Exception:  # noqa: BLE001 - best-effort cleanup after timeout/cancellation
-                log.warning("Could not release late prepared eBay photos for %s", conv_id, exc_info=True)
-
-        cleanup_task = asyncio.ensure_future(_release_bg())
-        _preflight_tasks.add(cleanup_task)
-        cleanup_task.add_done_callback(_preflight_tasks.discard)
-
     try:
-        manifest = await asyncio.wait_for(asyncio.shield(capture_task), timeout=EBAY_PHOTO_PREPARE_TIMEOUT_S)
-    except TimeoutError as exc:
-        capture_task.add_done_callback(_cleanup_late)
-        raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
+        manifest = await _capture_approved_photos(photos, timeout=EBAY_PHOTO_PREPARE_TIMEOUT_S)
     except asyncio.CancelledError:
-        capture_task.add_done_callback(_cleanup_late)
         raise
-    except (OSError, ValueError, HTTPException) as exc:
-        raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
+    except (TimeoutError, OSError, ValueError, HTTPException) as exc:
+        raise NativeMarketplaceError(409, _photo_preserve_error(exc), reason="photos_unavailable") from exc
     return PreparedEbayPhotos(
         conv_id=conv_id,
         revision_id=revision_id,
@@ -754,9 +782,11 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         snapshot[approved_photos.KEY] = list(prepared_photos.manifest)
     else:
         try:
-            snapshot[approved_photos.KEY] = await asyncio.to_thread(approved_photos.capture, photos)
-        except (OSError, ValueError, HTTPException) as exc:
-            raise NativeMarketplaceError(409, PHOTO_PRESERVE_ERROR, reason="photos_unavailable") from exc
+            snapshot[approved_photos.KEY] = await _capture_approved_photos(photos, timeout=PHOTO_PRESERVE_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except (TimeoutError, OSError, ValueError, HTTPException) as exc:
+            raise NativeMarketplaceError(409, _photo_preserve_error(exc), reason="photos_unavailable") from exc
 
     async def open_and_launch() -> dict:
         from anteroom.services import draft_scheduling
