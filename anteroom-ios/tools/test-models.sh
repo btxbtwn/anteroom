@@ -56,7 +56,7 @@ xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift So
 "$RUNNER_TEMP/ebay-action-tests"
 
 echo "Test analytics contract and wording"
-xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Analytics/AnalyticsModels.swift Tests/AnalyticsTests.swift -o "$RUNNER_TEMP/analytics-tests"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Analytics/AnalyticsModels.swift Sources/Analytics/SalesLedgerModels.swift Tests/AnalyticsTests.swift -o "$RUNNER_TEMP/analytics-tests"
 "$RUNNER_TEMP/analytics-tests"
 
 echo "Test photo crop arithmetic"

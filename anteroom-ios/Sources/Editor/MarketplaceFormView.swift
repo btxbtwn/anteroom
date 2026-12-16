@@ -273,7 +273,7 @@ private struct NativeFieldControl: View {
     }
 
     private var title: String { field.required ? "\(field.label) *" : field.label }
-    private var current: JSONValue? { model.value(field) }
+    private var current: JSONValue? { model.value(field, marketplace: marketplace) }
 
     @ViewBuilder
     private var control: some View {
@@ -448,27 +448,27 @@ private struct NativeFieldControl: View {
 
     private var earnings: String {
         let priceField = form.fields.first { $0.key == "poshmark_specifics.poshmarkPrice" || $0.key == "price" }
-        let price = priceField.flatMap { model.value($0)?.number }
+        let price = priceField.flatMap { model.value($0, marketplace: marketplace)?.number }
         let shipping = form.fields.first { $0.key == "poshmark_specifics.shippingDiscountId" }
-        let discountID = shipping.map { $0.stored(for: model.value($0)?.text ?? "") } ?? ""
+        let discountID = shipping.map { $0.stored(for: model.value($0, marketplace: marketplace)?.text ?? "") } ?? ""
         return poshmarkEarnings(price: price, discount: shipping?.optionAmounts[discountID] ?? 0)
     }
 
     private func setText(_ text: String) {
-        model.setValue(.string(text), for: field)
+        model.setValue(.string(text), for: field, marketplace: marketplace)
     }
 
     /// Numbers save as numbers, as the desktop's editor coerces them.
     private func setNumber(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
-            model.setValue(.string(""), for: field)
+            model.setValue(.string(""), for: field, marketplace: marketplace)
         } else if let whole = Int(trimmed) {
-            model.setValue(.int(whole), for: field)
+            model.setValue(.int(whole), for: field, marketplace: marketplace)
         } else if let number = Double(trimmed) {
-            model.setValue(.double(number), for: field)
+            model.setValue(.double(number), for: field, marketplace: marketplace)
         } else {
-            model.setValue(.string(trimmed), for: field)
+            model.setValue(.string(trimmed), for: field, marketplace: marketplace)
         }
     }
 }
