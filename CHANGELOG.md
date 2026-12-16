@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1575 — 2026-12-16
+
+- Match Mercari brands carrying common trailing suffixes (such as Outfitters, Sportswear, Apparel, Clothing, Company, Co., and Inc.) to the corresponding Mercari catalog brand instead of defaulting to No Brand.
+
+## 0.1.1574 — 2026-12-16
+
+- Give every page one page heading (Today, Automations and listings no longer repeat their name under the top bar), use the standard page width on Today, and show Today's phone metric cards two per row.
+
 ## 0.1.1573 — 2026-12-16
 
 - Reload a marketplace's saved fields on iPhone when they're out of date, so List works again.

@@ -1,1 +1,0 @@
-- Match Mercari brands carrying common trailing suffixes (such as Outfitters, Sportswear, Apparel, Clothing, Company, Co., and Inc.) to the corresponding Mercari catalog brand instead of defaulting to No Brand.
