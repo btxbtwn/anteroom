@@ -68,7 +68,7 @@ def _claimed_task(db, task_id, token):
                 or (conversation.notes or '') != payload['notes']):
             raise RuntimeError('The draft changed before this task started. Review it and retry.')
     # Release the lease lock before waiting for a provider. Every save
-    # obtains it again through SellerDatabaseSession.before_flush.
+    # obtains it again at commit through SellerDatabaseSession.
     db.rollback()
     return conversation_id, kind, payload, handler, task
 

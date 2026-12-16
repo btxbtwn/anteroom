@@ -183,12 +183,9 @@ def revision_matches(
 
 
 def touch_revision(db: Session, conv_id: str, revision_id: str) -> bool:
-    # A bulk update does not invoke the flush hooks that normally fence the
-    # background worker's save and invalidate unpinned preflights after commit.
-    if (lease := db.info.get("background_lease")) is not None:
-        from anteroom.services.background_tasks import check_write_lease
-
-        check_write_lease(db, *lease)
+    # The seller session fences a worker's save with its commit-time lease
+    # check; locking the task here would invert the conversation -> task lock
+    # order that a concurrent cancel now takes.
     if not ListingRepo(db).touch_current_revision(conv_id, revision_id):
         return False
     db.info.setdefault("saved_listings", set()).add(conv_id)
