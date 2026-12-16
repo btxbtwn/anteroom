@@ -172,6 +172,57 @@ def test_the_toggles_are_independent(client, listing_model, generated, photo_mod
     assert _notes(other)["measurements"]["pants"] == {"waist": "16"}
 
 
+def test_measurements_wait_for_the_tag_size_so_an_implausible_read_is_flagged(
+    client, listing_model, generated, photo_model, monkeypatch,
+):
+    """A fresh listing has no Item Details size; the tag read must save it before the measurement check."""
+    from anteroom.services import mcp_reading_tools, size_tag_read
+
+    photo_model(FakeProvider([]))
+    measurement_saved = threading.Event()
+
+    async def read_tag(_provider, _paths):
+        # In the old concurrent path the measurement read finishes and saves first;
+        # in the fixed order this times out only because measurements have not started.
+        deadline = time.monotonic() + 0.25
+        while not measurement_saved.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+        return {"status": "accepted", "size": "8", "sizes": ["8"]}
+
+    async def read_once(_provider, _photos, _garment, _measures):
+        return {"pit_to_pit": 12.5}
+
+    original_fold = mcp_reading_tools._fold_measurements
+
+    def fold(db, conv, garment, reading, save):
+        result = original_fold(db, conv, garment, reading, save)
+        measurement_saved.set()
+        return result
+
+    monkeypatch.setattr(size_tag_read, "read_size_tag", read_tag)
+    monkeypatch.setattr(measure_read, "_search_photos", lambda _paths, _workdir: [{"number": 1}])
+    monkeypatch.setattr(measure_read, "_read_once", read_once)
+    monkeypatch.setattr(mcp_reading_tools, "_fold_measurements", fold)
+
+    conv_id = _draft(client)
+    result, error = _call(client, "generate_listings", {
+        "conversation_ids": [conv_id], "read_size_tag": True, "read_measurements": True,
+    })
+    assert not error and result["started"] == [conv_id]
+    state = _settled(client, conv_id, generated)
+
+    assert state["reads"]["size_tag"]["outcome"] == "read" and state["reads"]["size_tag"]["saved"] is True
+    measurements = state["reads"]["measurements"]
+    assert measurements["outcome"] == "ambiguous"
+    assert measurements["saved"] == {} and measurements["read"] == {}
+    assert measurements["readings"]["pitToPit"]["status"] == "check_by_hand"
+    assert measurements["readings"]["pitToPit"]["value"] == 12.5
+    assert "below the usual" in measurements["readings"]["pitToPit"]["reason"]
+    assert "Check by hand: Pit to Pit — read 12.5 in" in measurements["note"]
+    assert generated[conv_id]["size"] == "8"
+    assert "measurements" not in _notes(conv_id)
+
+
 def test_manual_fields_stay_and_a_conflicting_tag_writes_nothing(
     client, listing_model, generated, photo_model, yardstick,
 ):

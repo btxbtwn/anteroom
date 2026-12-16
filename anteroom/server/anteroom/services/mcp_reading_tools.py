@@ -565,7 +565,9 @@ async def read_before_generating(
 
     The same readers and the same saves as ``read_size_tag`` and ``read_measurements``
     with save on: only blank Item Details fields are filled, and a conflicting or
-    unreadable tag writes nothing. Each requested read ends in an outcome (read,
+    unreadable tag writes nothing. When both are requested the tag is read and
+    saved first, so the measurement check sees the tagged size Item Details now
+    hold. Each requested read ends in an outcome (read,
     not_found, ambiguous or failed) and never stops the others or the generation
     after it, except a Stop or a lost hosted task lease, which end the draft's work.
     """
@@ -629,7 +631,10 @@ async def read_before_generating(
                 outcomes[kind] = {"outcome": "failed", "note": "The listing's photos could not be fetched. Nothing was saved."}
             return outcomes
         try:
-            await asyncio.gather(*(one(kind, paths) for kind in to_read))
+            # The measurement check reads the size saved in Item Details, so the
+            # tag read must commit before measurements start.
+            for kind in to_read:
+                await one(kind, paths)
         except asyncio.CancelledError:
             stop.set()
             raise

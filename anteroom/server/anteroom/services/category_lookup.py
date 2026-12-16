@@ -11,8 +11,8 @@ _GARMENT_RE = re.compile(
 )
 _SWEAT_RE = re.compile(r"\bsweatshirts?\b|\bhoodies?\b|\bsweaters?\b", re.I)
 # Depop roots its tree at Menswear / Womenswear.
-_WOMEN_RE = re.compile(r"\bwomen(?:['’]s|swear)?\b", re.I)
-_MEN_RE = re.compile(r"\bmen(?:['’]s|swear)?\b", re.I)
+_WOMEN_RE = re.compile(r"\bwomen(?:['’]?s|swear)?\b", re.I)
+_MEN_RE = re.compile(r"\bmen(?:['’]?s|swear)?\b", re.I)
 # Girls'/boys' items were read as having no gender at all, which threw away
 # half the query on every kids' listing.
 _GIRLS_RE = re.compile(r"\bgirls?(?:['’]s)?\b", re.I)

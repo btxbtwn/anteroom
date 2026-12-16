@@ -179,6 +179,21 @@ class ReadMeasurementsRouteTest(unittest.TestCase):
         self.assertEqual(body["measurements"]["pitToPit"]["status"], "accepted")
         self.assertEqual(body["measurements"]["pitToPit"]["value"], 30.0)
 
+    def test_apostropheless_womens_and_mens_use_their_department_ranges(self):
+        from anteroom.services import measure_read
+
+        womens = measure_read.implausible_reason(
+            "top", "pit_to_pit", 25.5, size="M", title="Womens top",
+        )
+        self.assertIsNotNone(womens)
+        self.assertIn("above the usual 14–24 in for a women's M top", womens)
+
+        mens = measure_read.implausible_reason(
+            "top", "pit_to_pit", 15.0, size="M", title="Mens shirt",
+        )
+        self.assertIsNotNone(mens)
+        self.assertIn("below the usual 18–27 in for a men's M top", mens)
+
     def test_no_yardstick_photo_reads_nothing(self):
         provider = FakeProvider([])
         body = self.post(provider, [_plain_photo()]).json()
