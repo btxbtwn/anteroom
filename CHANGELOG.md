@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1553 — 2026-12-16
+
+- Stop showing already-live or sold listings in Scheduled Drafts, and clear **Ready to list** when a draft is published manually.
+- Keep a draft's publish schedule when saving without changing any fields.
+- Cancel a draft's publish schedule immediately on hosted Anteroom when adding, reordering, or deleting its photos.
+- Mark restored revisions as **restore** in hosted History instead of **user form**.
+- Return accurate Etsy eligibility for modern and vintage drafts in hosted inventory lists.
+
 ## 0.1.1552 — 2026-12-16
 
 - When a garment has no brand label but its care tag shows an RN number, listing generation now looks the number up and fills in the brand (for example, RN# 98516 is Coldwater Creek). Numbers shared by several brands or not on file stay Unbranded instead of guessing.

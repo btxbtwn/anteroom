@@ -1,5 +1,0 @@
-- Stop showing already-live or sold listings in Scheduled Drafts, and clear **Ready to list** when a draft is published manually.
-- Keep a draft's publish schedule when saving without changing any fields.
-- Cancel a draft's publish schedule immediately on hosted Anteroom when adding, reordering, or deleting its photos.
-- Mark restored revisions as **restore** in hosted History instead of **user form**.
-- Return accurate Etsy eligibility for modern and vintage drafts in hosted inventory lists.
