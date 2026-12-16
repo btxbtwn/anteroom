@@ -1,0 +1,2 @@
+- Tighten hosted database permissions so only the Anteroom API can read, change, or empty shop records.
+- Add the owner checklist step to reject known-leaked passwords for hosted sign-in.
