@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1557 — 2026-12-16
+
+- Men's dress shirts no longer show a false "sizes do not match" error when their neck size matches the marketplace's letter size.
+- Older listings with leftover marketplace fields no longer show those fields as blocking validation errors; they are reported as warnings instead.
+
 ## 0.1.1556 — 2026-12-16
 
 - Join the sale-returns and Etsy-eligibility migration heads so hosted deploy and upgrades can run again.
