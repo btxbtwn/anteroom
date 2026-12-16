@@ -228,6 +228,16 @@ EBAY_FABRIC_WEIGHT_RE = re.compile(
     re.I,
 )
 
+# eBay's Chest Size dropdown carries even inch sizes in this range. The
+# category's own choices (when cached) still win; this keeps the fallback
+# deterministic without storing a flat pit-to-pit measurement.
+EBAY_CHEST_SIZE_NUMBERS = tuple(range(30, 63, 2))
+_PIT_TO_PIT_RE = re.compile(
+    r"(?i)\b(?:pit[\s-]*to[\s-]*pit|chest(?:\s+width)?|bust)\b\s*[:=]?\s*"
+    r"(\d+(?:\.\d+)?|\d+\s+\d+/\d+|\d+/\d+)\s*"
+    r"(?:inches|inch|in\.?|\"|”|″)?"
+)
+
 # Lookup keys (field_lookup_key form) for apparel optionals that must not silent-skip.
 EBAY_OPTIONAL_MUST_FILL_LOOKUPS = frozenset({
     "accents",
@@ -539,6 +549,170 @@ def normalize_ebay_sizes(listing: dict) -> bool:
     return True
 
 
+def _measurement_number(value: Any) -> float | None:
+    from anteroom.services.general_measurements import normalize_measurement_number
+
+    text = normalize_measurement_number(value)
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _listing_pit_to_pit_inches(listing: dict) -> float | None:
+    """The seller's flat pit-to-pit measurement, from structured fields or the description."""
+    measurements = listing.get("measurements")
+    if isinstance(measurements, str):
+        match = _PIT_TO_PIT_RE.search(measurements)
+        if match:
+            number = _measurement_number(match.group(1))
+            if number is not None and number > 0:
+                return number
+    if isinstance(measurements, dict):
+        top = measurements.get("top")
+        containers = [top] if isinstance(top, dict) else []
+        containers.append(measurements)
+        for container in containers:
+            for key, value in container.items():
+                folded = re.sub(r"[^a-z0-9]", "", str(key or "").casefold())
+                if folded in {"pittopit", "chest"}:
+                    number = _measurement_number(value)
+                    if number is not None and number > 0:
+                        return number
+    for key in ("pitToPit", "pit_to_pit", "pitToPitInches"):
+        if key in listing:
+            number = _measurement_number(listing.get(key))
+            if number is not None and number > 0:
+                return number
+    description = str(listing.get("description") or "")
+    from anteroom.services.listing_carryover import description_block
+
+    block = description_block(description, "measurements?") or description
+    match = _PIT_TO_PIT_RE.search(block)
+    if not match:
+        return None
+    number = _measurement_number(match.group(1))
+    if number is not None and number > 0:
+        return number
+    return None
+
+
+def _ebay_category_id(listing: dict) -> str:
+    direct = listing.get("direct_category_ids")
+    if isinstance(direct, dict) and str(direct.get("ebay") or "").strip():
+        return str(direct.get("ebay") or "").strip()
+    ids = listing.get("marketplace_category_ids")
+    if isinstance(ids, dict) and str(ids.get("ebay") or "").strip():
+        return str(ids.get("ebay") or "").strip()
+    ebay = listing.get("ebay_specifics")
+    return str(ebay.get("categoryId") or "").strip() if isinstance(ebay, dict) else ""
+
+
+def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] | None:
+    """Chest Size choices and stored values from the captured form or category cache, when known."""
+    contract = (listing.get("_native_forms") or {}).get("ebay")
+    fields = contract.get("fields") if isinstance(contract, dict) else None
+    for row in fields if isinstance(fields, list) else []:
+        if not isinstance(row, dict):
+            continue
+        path = str(row.get("path") or row.get("key") or "")
+        label = str(row.get("label") or "")
+        if path.split("_specifics.", 1)[-1].replace(" ", "").casefold() != "chestsize" \
+                and label.replace(" ", "").casefold() != "chestsize":
+            continue
+        options = [str(item) for item in row.get("options") or [] if str(item).strip()]
+        stored = {str(key): str(value) for key, value in (row.get("option_values") or {}).items()}
+        if options or stored:
+            return options or list(stored), stored
+    category_id = _ebay_category_id(listing)
+    if not category_id:
+        return None
+    try:
+        from anteroom.services.category_fields import load_fields, load_rows
+
+        specs = load_fields("ebay", category_id)
+        if specs:
+            spec = next((item for item in specs.values()
+                         if (item.display or item.key).replace(" ", "").casefold() == "chestsize"), None)
+            if spec is not None and spec.options:
+                labels = [str(value) for value in spec.options.values() if str(value).strip()]
+                return labels, {}
+        rows = load_rows("ebay_aspects_v3", category_id)
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or row.get("id") or "")
+            if name.replace(" ", "").casefold() != "chestsize":
+                continue
+            labels = [str(value.get("label") or value.get("id"))
+                      for value in row.get("values") or []
+                      if isinstance(value, dict) and str(value.get("label") or value.get("id") or "").strip()]
+            if labels:
+                return labels, {}
+    except Exception:
+        return None
+    return None
+
+
+def _format_chest_size(target: float, original: Any) -> str:
+    number = str(int(target)) if float(target).is_integer() else f"{target:g}"
+    text = str(original or "").strip()
+    match = re.search(r"(?i)(\s*(?:inches|inch|in\.?|[\"”″]))\s*$", text)
+    return f"{number}{match.group(1)}" if match else number
+
+
+def normalize_ebay_chest_size(listing: dict) -> bool:
+    """Keep eBay's Chest Size a full chest circumference, never a flat pit-to-pit read.
+
+    A flat pit-to-pit measurement is doubled. The result is kept only when it is
+    one of eBay's Chest Size choices (or its standard even-inch range); otherwise
+    the field is omitted rather than storing a value eBay would refuse.
+    """
+    if not isinstance(listing, dict):
+        return False
+    ebay = listing.get("ebay_specifics")
+    if not isinstance(ebay, dict):
+        return False
+    keys = ebay_optional_keys(ebay, "chestSize")
+    if not keys:
+        return False
+    pit = _listing_pit_to_pit_inches(listing)
+    if pit is None:
+        return False
+    target = pit * 2
+    config = _ebay_chest_size_choices(listing)
+    if config is not None:
+        choices, stored = config
+        matched = next((choice for choice in choices
+                        if (number := _measurement_number(choice)) is not None and abs(number - target) < 1e-6), None)
+        if matched is None:
+            updated = dict(ebay)
+            for key in keys:
+                updated.pop(key, None)
+            listing["ebay_specifics"] = updated
+            return True
+        value = stored.get(matched, matched)
+    else:
+        if not float(target).is_integer() or int(target) not in EBAY_CHEST_SIZE_NUMBERS:
+            updated = dict(ebay)
+            for key in keys:
+                updated.pop(key, None)
+            listing["ebay_specifics"] = updated
+            return True
+        value = _format_chest_size(target, ebay.get(keys[0]))
+    current = ebay.get(keys[0])
+    if len(keys) == 1 and current == value:
+        return False
+    updated = dict(ebay)
+    for key in keys:
+        updated.pop(key, None)
+    updated[keys[0]] = value
+    listing["ebay_specifics"] = updated
+    return True
+
+
 def ebay_optional_blank(value: Any) -> bool:
     if value is None:
         return True
@@ -621,6 +795,8 @@ def ensure_ebay_category_optionals(listing: dict) -> bool:
     if not isinstance(listing, dict):
         return False
     changed = flatten_ebay_specifics(listing)
+    if normalize_ebay_chest_size(listing):
+        changed = True
     if apply_category_field_guard(listing):
         changed = True
     raw = listing.get("ebay_specifics")

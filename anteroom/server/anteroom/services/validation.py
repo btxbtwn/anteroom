@@ -31,6 +31,7 @@ from anteroom.services.ebay_fields import (
     flatten_ebay_specifics,
     infer_ebay_season,
     is_tagged_jeans_size,
+    normalize_ebay_chest_size,
     normalize_ebay_fabric_weight,
     normalize_ebay_season_value,
     promote_required_ebay_specifics,
@@ -310,7 +311,9 @@ def _canonicalize_record_keys(record: dict, *, allowed: frozenset[str] | None = 
 
     changed = False
     for key in list(record):
-        if key in KEY_CANONICAL_SKIP:
+        if key in KEY_CANONICAL_SKIP or _squash_key(key) == "chestsize":
+            # Chest Size keeps its eBay label spelling; normalization rewrites
+            # its value rather than moving it between key spellings.
             continue
         value = record[key]
         if isinstance(value, dict):
@@ -936,6 +939,110 @@ def _check_cross_marketplace_sizes(
         add_issue(result, "size", f"Sizes do not match across marketplaces: {summary}.")
 
 
+def _raw_field_value(block: dict, name: str) -> tuple[bool, object]:
+    """Whether ``block`` names ``name`` in any spelling, and the first value it holds."""
+    folded = name.replace(" ", "").casefold()
+    found = False
+    for key, value in block.items():
+        if str(key).replace(" ", "").casefold() == folded:
+            found = True
+            blank = value is None or value == [] or value == {} or (
+                isinstance(value, str) and not value.strip()
+            )
+            if not blank:
+                return True, value
+    return found, None
+
+
+def _check_required_marketplace_sizes(
+    result: ValidationResult,
+    payload: dict,
+    raw_specifics: dict[str, dict],
+    selected_set: set[str],
+) -> None:
+    """Block selected marketplaces whose own required size answer is empty.
+
+    Only marketplaces that were selected and whose specifics block exists are
+    checked here; captured native forms keep their more detailed row messages.
+    """
+    def add(field: str, message: str) -> None:
+        if not any(error["field"] == field for error in result.errors):
+            add_issue(result, field, message)
+
+    def form_checks_size(market: str, names: set[str]) -> bool:
+        contracts = payload.get("_native_forms")
+        if not isinstance(contracts, dict) or market not in contracts:
+            return True
+        contract = contracts.get(market)
+        if not isinstance(contract, dict) or contract.get("unavailable"):
+            return False
+        fields = contract.get("fields")
+        if not isinstance(fields, list):
+            return False
+        for row in fields:
+            if not isinstance(row, dict):
+                continue
+            path = str(row.get("path") or row.get("key") or "")
+            leaf = re.sub(r"[^a-z0-9]", "", path.rsplit(".", 1)[-1].casefold())
+            if leaf in names:
+                return True
+        return False
+
+    if "ebay" in selected_set:
+        raw_ebay = raw_specifics.get("ebay")
+        if isinstance(raw_ebay, dict) and form_checks_size("ebay", {"size"}):
+            nested = raw_ebay.get("category_specifics")
+            containers = [raw_ebay] + ([nested] if isinstance(nested, dict) else [])
+            has_key = False
+            has_value = False
+            for container in containers:
+                found, value = _raw_field_value(container, "Size")
+                has_key = has_key or found
+                has_value = has_value or found and value is not None
+            if not has_key or not has_value:
+                add("ebay_specifics.Size", "eBay Size is required.")
+    if "poshmark" in selected_set:
+        raw_poshmark = raw_specifics.get("poshmark")
+        if isinstance(raw_poshmark, dict) and form_checks_size("poshmark", {"inventoryrows"}):
+            from anteroom.services.native_contract import inventory_has_size
+
+            found, value = _raw_field_value(raw_poshmark, "inventoryRows")
+            if found:
+                if not inventory_has_size(value):
+                    add("poshmark_specifics.inventoryRows", "Poshmark size is required.")
+            else:
+                fallback_found, fallback_value = _raw_field_value(raw_poshmark, "nativeSizeId")
+                if not fallback_found or fallback_value is None:
+                    fallback_found, fallback_value = _raw_field_value(raw_poshmark, "size")
+                if not fallback_found or fallback_value is None:
+                    add("poshmark_specifics.inventoryRows", "Poshmark size is required.")
+    if "mercari" in selected_set:
+        raw_mercari = raw_specifics.get("mercari")
+        if isinstance(raw_mercari, dict) and form_checks_size("mercari", {"nativesizeid"}):
+            found, value = _raw_field_value(raw_mercari, "nativeSizeId")
+            if found:
+                if value is None:
+                    add("mercari_specifics.nativeSizeId", "Mercari size is required.")
+            else:
+                size_found, size_value = _raw_field_value(raw_mercari, "size")
+                if size_found:
+                    if size_value is None:
+                        add("mercari_specifics.nativeSizeId", "Mercari size is required.")
+                elif not str(payload.get("size") or "").strip():
+                    add("mercari_specifics.nativeSizeId", "Mercari size is required.")
+    if "depop" in selected_set:
+        raw_depop = raw_specifics.get("depop")
+        if isinstance(raw_depop, dict) and form_checks_size("depop", {"size", "nativesizeid"}):
+            found, value = _raw_field_value(raw_depop, "size")
+            if found and value is None:
+                add("depop_specifics.size", "Depop size is required.")
+            elif not found and not (
+                str(payload.get("size") or "").strip()
+                and not (payload.get("_native_forms") or {}).get("depop")
+            ):
+                add("depop_specifics.size", "Depop size is required.")
+
+
 def validate_listing(
     data: dict,
     required_photo_count: int | None = None,
@@ -962,6 +1069,7 @@ def validate_listing(
     from anteroom.services.mercari_shipping_label import reconcile_shipping_label
 
     reconcile_shipping_label(payload)
+    normalize_ebay_chest_size(payload)
     selected = list(selected_marketplaces) if selected_marketplaces is not None else get_selected_marketplaces()
     selected_set = {item.lower() for item in selected}
     digital_listing = is_etsy_digital_listing(payload)
@@ -1315,6 +1423,7 @@ def validate_listing(
             if not any(existing["field"] == item["field"] for existing in bucket):
                 # General's checks cover every marketplace at once; say which form refused.
                 add_issue(result, item["field"], f"{name}: {item['message']}", warning=not blocking)
+    _check_required_marketplace_sizes(result, payload, raw_size_specifics, selected_set)
     from anteroom.services.buyer_text import buyer_text_fields, internal_note_text
 
     for field, text in buyer_text_fields(payload):

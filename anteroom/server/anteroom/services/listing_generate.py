@@ -898,6 +898,44 @@ def _sequence_at(tokens: list[str], wanted: list[str]) -> int | None:
     return next((i for i in range(len(folded) - len(target) + 1) if folded[i:i + len(target)] == target), None)
 
 
+def _size_repetition_end(tokens: list[str], start: int, size_tokens: list[str]) -> int:
+    """End of repeated or partially duplicated copies of ``size_tokens`` starting at ``start``.
+
+    A two-word size such as ``16 1/2-34`` replaced one token at a time can leave a
+    repeated tail (``16 1/2-34 1/2-34``); collapse complete copies and trailing
+    suffix overlaps together so re-running title normalization is idempotent.
+    """
+    wanted = [part.casefold() for part in size_tokens]
+    if not wanted:
+        return start
+    folded = [token.strip(",").casefold() for token in tokens]
+    pos = start
+    while pos + len(wanted) <= len(tokens) and folded[pos:pos + len(wanted)] == wanted:
+        pos += len(wanted)
+    if pos == start:
+        return start
+    while pos < len(tokens):
+        for width in range(len(wanted) - 1, 0, -1):
+            if pos + width <= len(tokens) and folded[pos:pos + width] == wanted[len(wanted) - width:]:
+                pos += width
+                break
+        else:
+            break
+    return pos
+
+
+def _size_suffix_overlap(tokens: list[str], start: int, size_tokens: list[str]) -> int:
+    """How many leading tokens at ``start`` are a suffix of a multi-word size."""
+    wanted = [part.casefold() for part in size_tokens]
+    if len(wanted) < 2:
+        return 0
+    folded = [token.strip(",").casefold() for token in tokens]
+    for width in range(len(wanted) - 1, 0, -1):
+        if start + width <= len(tokens) and folded[start:start + width] == wanted[len(wanted) - width:]:
+            return width
+    return 0
+
+
 def sync_title_size(listing: dict, *, previous_size: str | None = None, use_size_slot: bool = False) -> bool:
     """Make the title carry the size — Brand Size Vibe Item Color Fit — unless it already names it."""
     from anteroom.models.sizes import letter_size, title_names_size
@@ -921,12 +959,9 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None, use_size
         else:
             slot = 0
     size_tokens = size.split()
-    normalized_size = [part.lower() for part in size_tokens]
-    end = slot
     # Match complete sizes (including IT 42 / One Size), and collapse repetitions
     # left by earlier saves. Re-running this on a correct title changes nothing.
-    while [token.strip(",").lower() for token in tokens[end:end + len(size_tokens)]] == normalized_size:
-        end += len(size_tokens)
+    end = _size_repetition_end(tokens, slot, size_tokens)
     if end > slot:
         tokens[slot:end] = size_tokens
     elif not use_size_slot and title_names_size(title, size):
@@ -940,6 +975,9 @@ def sync_title_size(listing: dict, *, previous_size: str | None = None, use_size
             tokens[slot:slot] = size_tokens
         else:
             tokens[slot + at:slot + at + len(previous.split())] = size_tokens
+    elif overlap := _size_suffix_overlap(tokens, slot, size_tokens):
+        # A partial earlier replacement left only the tail of the size ("1/2-34").
+        tokens[slot:slot + overlap] = size_tokens
     elif slot < len(tokens) and (
         _TITLE_SIZE_TOKEN_RE.match(tokens[slot].strip(",")) or (use_size_slot and letter_size(tokens[slot].strip(",")))
     ):
@@ -1137,11 +1175,20 @@ def _replace_title_size(listing: dict, old: str, new: str) -> None:
     tokens = title.split()
     brand = [part.casefold() for part in str(listing.get("brand") or "").split()]
     slot = len(brand) if [token.casefold() for token in tokens[: len(brand)]] == brand else 0
+    new_folded = [token.casefold() for token in new_tokens]
+    if [token.strip(",").casefold() for token in tokens[slot: slot + len(new_tokens)]] == new_folded:
+        end = _size_repetition_end(tokens, slot, new_tokens)
+        collapsed = tokens[:slot] + new_tokens + tokens[end:]
+        if collapsed != tokens and len(" ".join(collapsed)) <= max(80, len(title)):
+            listing["title"] = " ".join(collapsed)
+        return
     if [token.strip(",").casefold() for token in tokens[slot: slot + len(old_tokens)]] != [t.casefold() for t in old_tokens]:
         return
     swapped = tokens[:slot] + new_tokens + tokens[slot + len(old_tokens):]
-    if len(" ".join(swapped)) <= max(80, len(title)):
-        listing["title"] = " ".join(swapped)
+    end = _size_repetition_end(swapped, slot, new_tokens)
+    collapsed = swapped[:slot] + new_tokens + swapped[end:]
+    if len(" ".join(collapsed)) <= max(80, len(title)):
+        listing["title"] = " ".join(collapsed)
     else:
         listing["title"] = " ".join(tokens[:slot] + tokens[slot + len(old_tokens):])
 
@@ -1315,6 +1362,28 @@ def dedupe_title_words(title: str, brand: str = "") -> str:
         if norm and norm == prev_norm:
             continue
         kept.append(token)
+    # Collapse a repeated adjacent multi-word size ("16 1/2-34 16 1/2-34")
+    # that single-token deduplication cannot see.
+    def _norm(word: str) -> str:
+        return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", word.casefold())
+
+    def _size_like(words: list[str]) -> bool:
+        joined = " ".join(_norm(word) for word in words)
+        return any(char.isdigit() for char in joined) or joined in {"one size", "one-size", "os", "one size fits all"}
+
+    index = protected
+    while index < len(kept) - 1:
+        collapsed = False
+        max_width = min(4, (len(kept) - index) // 2)
+        for width in range(max_width, 1, -1):
+            first = kept[index:index + width]
+            second = kept[index + width:index + 2 * width]
+            if [_norm(word) for word in first] == [_norm(word) for word in second] and _size_like(first):
+                del kept[index + width:index + 2 * width]
+                collapsed = True
+                break
+        if not collapsed:
+            index += 1
     # Drop trailing repeated style/keyword words (e.g. "... Western ... Western").
     while len(kept) > protected + 1:
         last_norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", kept[-1].casefold())
@@ -2213,6 +2282,11 @@ def persist_generated_listing(
     from anteroom.services.generation_defaults import apply_generation_defaults
 
     apply_generation_defaults(listing, shipping_preset=shipping_preset)
+    from anteroom.services.ebay_fields import normalize_ebay_chest_size
+
+    # The seller's measurements reach the description after readiness fixes and
+    # native blocks are restored late, so correct Chest Size against the final copy.
+    normalize_ebay_chest_size(listing)
     from anteroom.services.sku_guard import keep_trusted_skus
 
     listing = keep_trusted_skus(listing, trusted_skus)
