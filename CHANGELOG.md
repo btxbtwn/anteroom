@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1593 — 2026-12-16
+
+- Searching inventory from an agent now filters and paginates in the database, so large shops only load the page they return.
+
 ## 0.1.1592 — 2026-12-16
 
 - Bulk edit now covers every field in the listing editor: department, package weight and dimensions, inventory location, each marketplace’s category, and marketplace item specifics, with per-listing explanations when a field or value does not apply.

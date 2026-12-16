@@ -1,1 +1,0 @@
-- Searching inventory from an agent now filters and paginates in the database, so large shops only load the page they return.
