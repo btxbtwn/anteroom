@@ -178,6 +178,15 @@ def agent_label(db: Session, *, token_id: str | None, oauth_client_id: str | Non
     return f"mcp:{name}"[:120] if name else None
 
 
+def agent_ref(*, token_id: str | None, oauth_client_id: str | None) -> str | None:
+    """The exact token or app behind ``agent_label``, so a schedule can re-check its permission."""
+    if oauth_client_id is not None:
+        return f"oauth:{oauth_client_id}"[:180]
+    if token_id is not None:
+        return f"token:{token_id}"[:180]
+    return None
+
+
 def agent_name(requested_by: str | None) -> str | None:
     """The agent's name in a ``requested_by`` value, for the seller to read."""
     if not requested_by or not requested_by.startswith("mcp:"):
@@ -279,7 +288,7 @@ def _ebay_confirmation(db: Session, names: list[str], revision_id: str, args: di
 
 # --- handlers -------------------------------------------------------------------
 
-def _save_marketplace_draft(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+def _save_marketplace_draft(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     names = _marketplaces(args)
     _conversation(db, conv_id)
@@ -287,7 +296,7 @@ def _save_marketplace_draft(db: Session, args: dict[str, Any], *, agent: str | N
     return _pending("save_draft", conv_id, names, agent, revision_id)
 
 
-def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     names = _marketplaces(args)
     _require_confirm(args, "publish this listing")
@@ -331,7 +340,8 @@ def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None) ->
     try:
         view = draft_scheduling.schedule_draft(
             db, conv_id, publish_at=when, marketplaces=names, confirm=True, requested_by=agent,
-            confirmed_ebay_ad_rate=rate, mode=schedule_mode or "specific", timezone=tz_arg,
+            requested_agent_ref=agent_ref, confirmed_ebay_ad_rate=rate,
+            mode=schedule_mode or "specific", timezone=tz_arg,
         )
     except draft_scheduling.SchedulePublishError as exc:
         raise MarketplaceToolError(f"{exc.detail} Nothing was scheduled.") from exc
@@ -348,7 +358,7 @@ def _publish_listing(db: Session, args: dict[str, Any], *, agent: str | None) ->
     }
 
 
-def _send_unsent_edits(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+def _send_unsent_edits(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     names = _marketplaces(args)
     _require_confirm(args, "update the live listings")
@@ -360,7 +370,7 @@ def _send_unsent_edits(db: Session, args: dict[str, Any], *, agent: str | None) 
     return pending
 
 
-def _delist_listing(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+def _delist_listing(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     names = _marketplaces(args)
     _require_confirm(args, "delist this item")
@@ -369,7 +379,7 @@ def _delist_listing(db: Session, args: dict[str, Any], *, agent: str | None) -> 
     return _pending("delist", conv_id, names, agent)
 
 
-def _get_action_status(db: Session, args: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
+def _get_action_status(db: Session, args: dict[str, Any], *, agent: str | None = None, agent_ref: str | None = None) -> dict[str, Any]:
     from anteroom.services import marketplace_delist
     from anteroom.services import native_marketplaces as native
 
@@ -410,7 +420,7 @@ def _schedule(db: Session, conv) -> dict[str, Any]:
     return {**view, "scheduled_by": agent_name(scheduled_by) or ("seller" if view["scheduled_status"] else None)}
 
 
-def _check_marketplace_status(db: Session, args: dict[str, Any], *, agent: str | None) -> dict[str, Any]:
+def _check_marketplace_status(db: Session, args: dict[str, Any], *, agent: str | None, agent_ref: str | None = None) -> dict[str, Any]:
     conv_id = _require_str(args, "conversation_id")
     raw = args.get("marketplace")
     marketplace = raw.strip().lower() if isinstance(raw, str) else ""

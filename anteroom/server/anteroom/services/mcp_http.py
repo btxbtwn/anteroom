@@ -453,6 +453,7 @@ def handle_rpc_payload(
     deferred_deletes: list[str] | None = None,
     expired: Callable[[], bool] | None = None,
     agent: str | None = None,
+    agent_ref: str | None = None,
     hosted: bool = False,
 ) -> tuple[Any | None, int, dict[str, str]]:
     """Process a JSON-RPC 2.0 request object or batch.
@@ -494,6 +495,7 @@ def handle_rpc_payload(
                 permissions=permissions,
                 deferred_deletes=deferred_deletes,
                 agent=agent,
+                agent_ref=agent_ref,
                 hosted=hosted,
             )
             if negotiated:
@@ -517,6 +519,7 @@ def handle_rpc_payload(
         permissions=permissions,
         deferred_deletes=deferred_deletes,
         agent=agent,
+        agent_ref=agent_ref,
         hosted=hosted,
     )
     if negotiated:
@@ -535,6 +538,7 @@ def _handle_single(
     permissions: dict[str, str] | None,
     deferred_deletes: list[str] | None = None,
     agent: str | None = None,
+    agent_ref: str | None = None,
     hosted: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -616,6 +620,7 @@ def _handle_single(
                 bearer_token=bearer_token,
                 deferred_deletes=deferred_deletes,
                 agent=agent,
+                agent_ref=agent_ref,
             )
         except KeyError:
             db.rollback()
@@ -670,10 +675,11 @@ def _dispatch_tool(
     bearer_token: str | None,
     deferred_deletes: list[str] | None = None,
     agent: str | None = None,
+    agent_ref: str | None = None,
 ) -> dict[str, Any]:
     marketplace_handler = mcp_marketplace_tools.HANDLERS.get(name)
     if marketplace_handler is not None:
-        return marketplace_handler(db, args, agent=agent)
+        return marketplace_handler(db, args, agent=agent, agent_ref=agent_ref)
     feedback_handler = mcp_feedback_tools.HANDLERS.get(name)
     if feedback_handler is not None:
         return feedback_handler(db, args, agent=agent)

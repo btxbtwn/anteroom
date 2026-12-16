@@ -1,0 +1,1 @@
+- Stop an AI agent's scheduled publish when its Marketplaces access is removed before the scheduled time.

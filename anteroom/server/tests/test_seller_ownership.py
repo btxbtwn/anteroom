@@ -103,6 +103,8 @@ LISTING_SCHEDULE_DEFAULTS = {
     "scheduled_ebay_ad_rate": None,
     "scheduled_mode": None,
     "scheduled_queue_position": None,
+    # Revision a9c4e7f1b2d6: the scheduling MCP agent identity, blank on older drafts.
+    "scheduled_agent_ref": None,
 }
 
 

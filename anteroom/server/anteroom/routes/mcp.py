@@ -128,6 +128,7 @@ def _run_mcp_call(
     else:
         permissions = mcp_tokens.permissions_for(db, token_id) if token_id is not None else None
     agent = mcp_marketplace_tools.agent_label(db, token_id=token_id, oauth_client_id=oauth_client_id)
+    agent_ref = mcp_marketplace_tools.agent_ref(token_id=token_id, oauth_client_id=oauth_client_id)
     return mcp_http.handle_rpc_payload(
         db,
         payload,
@@ -138,6 +139,7 @@ def _run_mcp_call(
         deferred_deletes=deferred_deletes,
         expired=expired,
         agent=agent,
+        agent_ref=agent_ref,
         hosted=is_hosted,
     )
 
