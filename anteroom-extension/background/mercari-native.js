@@ -1260,12 +1260,13 @@ function mercariEditInput(form, changed) {
 // about to update. Text fields stay out of the quote.
 function mercariLiveFeeInput(itemId, input) {
   const { name, description, salesFee, ...sellItem } = input;
+  const soyo = input.isShippingSoyo === true || !input.shippingClassIds?.length || input.shippingClassIds[0] === 0;
   return {
     input: {
       itemId,
       sellItem: {
         ...sellItem,
-        shippingDeliveryType: input.shippingClassIds?.[0] === 0 ? 'SOYO' : 'MERCARI',
+        shippingDeliveryType: soyo ? 'SOYO' : 'MERCARI',
       },
     },
   };

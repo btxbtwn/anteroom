@@ -115,6 +115,24 @@ test('a missing Mercari sales fee quote stops the update before editListing and 
   assert.ok(!ops().includes('editListing'));
 });
 
+test('a Mercari update with empty shipping classes quotes the fee as ship-on-your-own', async () => {
+  const { c, requests, ops } = mercari({
+    item: { ...mercariItem(), name: 'Old jacket', shippingPayer: { id: 2 }, shippingClasses: [] },
+  });
+  const result = plain(await c.runMercariNative(mercariUpdate({
+    listing: { ...mercariListing, title: 'New jacket', form: { specifics: { shipping: { payerId: 2 } } } },
+  })));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(ops(), ['sellFetchItemsDetails', 'smartSalesFeeQuery', 'editListing', 'sellFetchItemsDetails']);
+  const quote = requests.find(body => body.operationName === 'smartSalesFeeQuery').variables.input;
+  assert.equal(quote.sellItem.isShippingSoyo, true);
+  assert.equal('shippingClassIds' in quote.sellItem, false);
+  assert.equal(quote.sellItem.shippingDeliveryType, 'SOYO');
+  const edit = requests.find(body => body.operationName === 'editListing').variables.input;
+  assert.equal(edit.isShippingSoyo, true);
+  assert.equal('shippingClassIds' in edit, false);
+});
+
 test('a Mercari listing that already matches is not written', async () => {
   const { c, ops } = mercari({ item: { ...mercariItem(), price: 2500 } });
   const result = plain(await c.runMercariNative(mercariUpdate()));
