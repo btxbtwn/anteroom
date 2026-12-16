@@ -434,6 +434,9 @@ final class AutomationOffersSandboxTests: XCTestCase {
         launchSandbox(app)
         openMorePage("Automations", app: app)
         let period = app.buttons["offer-activity-period"]
+        // The seeded automations fill the screen, so offer activity is below
+        // the lazy list's materialized rows until we scroll to it.
+        reveal(period, app: app)
         XCTAssertTrue(period.waitForExistence(timeout: 20))
         period.tap()
         app.buttons["Custom dates"].tap()
@@ -725,7 +728,9 @@ final class PolishScreenshotTests: XCTestCase {
             _ = app.staticTexts["Your automations"].waitForExistence(timeout: 30)
             keep(app, "\(theme): Automations")
             openMorePage("Settings", app: app)
-            XCTAssertTrue(app.staticTexts["About"].waitForExistence(timeout: 10) || app.buttons["What's new"].exists)
+            // About is below the first screen now that Notifications is in
+            // Settings, so check the on-screen Appearance row instead.
+            XCTAssertTrue(app.buttons["appearance-picker"].waitForExistence(timeout: 15))
             keep(app, "\(theme): Settings")
         }
         choose("System", app)
