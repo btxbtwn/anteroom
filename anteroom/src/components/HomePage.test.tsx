@@ -246,6 +246,16 @@ describe("HomePage", () => {
     expect(onNavigateAttention).toHaveBeenCalledWith({ view: "listings", conversation_id: "conv_1" });
   });
 
+  it("explains Goals once when none are set", async () => {
+    api.home.summary.mockResolvedValue({ ...sampleHome, goals: [] });
+    await renderHome();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Track weekly, monthly, quarterly, or yearly profit, sales, listing volume, or sell-through rate.");
+    expect(text).toContain("No goals set yet. Use Add goal to set a target.");
+    expect(text).not.toContain("Add a weekly, monthly, quarterly, or yearly target to track pacing here.");
+    expect(text.match(/weekly, monthly, quarterly/g)).toHaveLength(1);
+  });
+
   it("supports dismissing active items and restoring from the Snoozed tab", async () => {
     await renderHome();
 

@@ -156,11 +156,15 @@ interface EditorField {
 const INVENTORY_FIELDS = ["sku", "cost", "quantity"];
 const isInventoryField = (field: EditorField) => INVENTORY_FIELDS.includes(field.key);
 
-function reloadFailureMessage(market: string, error: unknown): string {
+function withReloadRetry(message: string): string {
+  return /press reload fields/i.test(message) ? message : `${message} Press Reload fields to try again.`;
+}
+
+export function reloadFailureMessage(market: string, error: unknown): string {
   const detail = error instanceof Error ? error.message.trim() : "";
   const name = marketplaceName(market);
   return detail
-    ? `${name} fields could not be reloaded: ${detail} Press Reload fields to try again.`
+    ? `${name} fields could not be reloaded: ${withReloadRetry(detail)}`
     : `${name} fields could not be reloaded. Press Reload fields to try again.`;
 }
 
@@ -952,7 +956,7 @@ export function StructuredEditor({
           const message = "Fields were saved, but the refreshed form could not be loaded.";
           setReloadErrors((current) => new Map(current).set(
             `${convId}:${result.revision_id}:${market}`,
-            { kind: "read", message: [message, detail, "Press Reload fields to try again."].filter(Boolean).join(" ") }));
+            { kind: "read", message: withReloadRetry([message, detail].filter(Boolean).join(" ")) }));
           toastManager.add({ type: "error", title: message, description: detail });
         }
       }

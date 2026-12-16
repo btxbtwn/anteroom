@@ -186,7 +186,7 @@ export function SearchableSelect({
   choicesVerified = true,
   onSearch,
   optionGroups,
-  placeholder = "Search",
+  placeholder = "Choose…",
   clearable = true,
 }: {
   id: string;

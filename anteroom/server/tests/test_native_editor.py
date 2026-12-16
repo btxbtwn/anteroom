@@ -51,7 +51,7 @@ class NativeEditorTest(unittest.TestCase):
                     self.assertLogs(native_editor.__name__, level="ERROR") as logs:
                 answer = client.get(f"{self.url}/ebay/form?revision_id={self.rev.id}")
             self.assertEqual(answer.status_code, 502)
-            self.assertEqual(answer.json(), {"detail": "eBay’s category fields could not be loaded. Check its connection and refresh choices."})
+            self.assertEqual(answer.json(), {"detail": "eBay’s category fields could not be loaded. Press Reload fields to try again."})
             self.assertEqual(len(logs.records), 1)
             record = logs.records[0]
             self.assertIn("category_id=15687", record.getMessage())
