@@ -74,6 +74,16 @@ def _pairs(db, *items) -> dict[frozenset[str], dict]:
     }
 
 
+def test_pair_limit_reads_max_pairs_at_call_time(db, monkeypatch):
+    # The autouse fixture lifts MAX_PAIRS for this file; the default limit must follow it.
+    for _ in range(3):
+        _item(db, "Alpha one")
+    monkeypatch.setattr(similar_items, "MAX_PAIRS", 1)
+    result = similar_items.find_similar(db, compute_fingerprints=False)
+    assert result["total"] >= 3
+    assert len(result["pairs"]) == 1
+
+
 def test_photos_skus_and_titles_suggest_pairs_but_a_different_size_does_not(db):
     nike = _item(db, "Nike Air Max 90 Sneakers White Mens", brand="Nike", size="10")
     reworded = _item(db, "White Nike Air Max 90 sneakers mens", brand="nike", size="10")
