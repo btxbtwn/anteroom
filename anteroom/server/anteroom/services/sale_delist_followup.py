@@ -406,7 +406,7 @@ async def run(*, session_factory=None, chrome_reconnected: bool = False) -> None
         due = await asyncio.to_thread(sweep)
         markets = {name for _, _, targets in due for name in targets}
         server_side, chrome_only = await asyncio.to_thread(
-            _follow_transports, markets, session_factory,
+            _follow_transports, markets, session_factory, chrome_reconnected=chrome_reconnected,
         ) if markets else (set(), set())
         reachable = server_side | chrome_only
         for conv_id, sale_id, targets in due:
@@ -436,7 +436,9 @@ async def run(*, session_factory=None, chrome_reconnected: bool = False) -> None
         await run(session_factory=session_factory, chrome_reconnected=True)
 
 
-def _follow_transports(markets: set[str], session_factory) -> tuple[set[str], set[str]]:
+def _follow_transports(
+    markets: set[str], session_factory, *, chrome_reconnected: bool = False,
+) -> tuple[set[str], set[str]]:
     """Read connection state once per sweep, with no marketplace or Chrome request."""
     from anteroom.services import cloud_sessions, keychain
     from anteroom.services.extension_connection import current_extension
@@ -455,7 +457,7 @@ def _follow_transports(markets: set[str], session_factory) -> tuple[set[str], se
         with session_factory() as db:
             server_side.update(name for name in browser_markets if cloud_sessions.has_active_session(name, db))
     chrome_only = browser_markets - server_side
-    if chrome_only and not current_extension().connected:
+    if chrome_only and not chrome_reconnected and not current_extension().connected:
         chrome_only.clear()
     return server_side, chrome_only
 
