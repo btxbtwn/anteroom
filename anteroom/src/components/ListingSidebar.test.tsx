@@ -4,11 +4,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceRuntimeProvider, desktopRuntime } from "../app/runtime";
 import { ListingSidebar } from "./ListingSidebar";
-import { DEFAULT_LISTING_FILTERS } from "./inventoryFilters";
-import { setSidebarFilters, syncFollowedListing } from "./sidebar/sidebarFilters";
+import { getSidebarFilters, resetSidebarFiltersForTest, reloadSidebarFiltersForTest, syncFollowedListing } from "./sidebar/sidebarFilters";
 import type { ListingFilters } from "./ListingFilters";
 import type { VirtualListingList } from "./sidebar/VirtualListingList";
-import { getListingSearch, setListingSearch } from "./sidebar/listingSearch";
+import { getListingSearch, reloadListingSearchForTest, setListingSearch } from "./sidebar/listingSearch";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const queriedKeys: unknown[][] = [];
 vi.mock("@tanstack/react-query", () => ({
@@ -22,7 +21,7 @@ vi.mock("./sidebar/VirtualListingList", () => ({ VirtualListingList: ({ rows, ch
 vi.mock("./ListingFilters", () => ({ ListingFilters: (p: ComponentProps<typeof ListingFilters>) => <div>
   {(["draft", "active", "sold"] as const).map(status => <button key={status} onClick={() => p.onChange({ ...p.filters, status })}>{status}:{p.counts?.[status] || 0}</button>)}
   <button type="button" onClick={() => p.onChange({ ...p.filters, favorites: true, notListedMarketplaces: ["mercari"] })}>apply-filters</button>
-  <output>{p.filters.status} labels:{p.labelCounts?.test || 0}</output>
+  <output data-status={p.filters.status} data-favorites={String(p.filters.favorites)} data-sort={p.filters.sort}>{p.filters.status} labels:{p.labelCounts?.test || 0}</output>
 </div> }));
 const noop = () => {};
 const container = document.createElement("div");
@@ -31,7 +30,7 @@ let root = createRoot(container);
 afterEach(async () => {
   queriedKeys.length = 0;
   setListingSearch("");
-  setSidebarFilters(DEFAULT_LISTING_FILTERS);
+  resetSidebarFiltersForTest();
   syncFollowedListing(null, undefined);
   await act(() => root.unmount());
   root = createRoot(container);
@@ -170,4 +169,38 @@ it("shows the plain empty tab message without Clear filters when no filters or s
   await pick("sold");
   expect(container.textContent).toContain("No sold listings");
   expect([...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear filters")).toBeUndefined();
+});
+it("keeps the tab, filters, sort and search when hidden, shown, and after a reload", async () => {
+  await render({ conversations: [draft], selectedConvId: null });
+  await pick("sold");
+  const applyButton = [...container.querySelectorAll("button")].find((b) => b.textContent === "apply-filters")!;
+  await act(async () => applyButton.click());
+  await act(async () => setListingSearch("Patagonia"));
+
+  const output = () => container.querySelector("output")!;
+  const search = () => container.querySelector('input[type="search"]') as HTMLInputElement;
+  expect(output().dataset.status).toBe("sold");
+  expect(output().dataset.favorites).toBe("true");
+  expect(search().value).toBe("Patagonia");
+
+  await render({ conversations: [draft], selectedConvId: null, hidden: true });
+  expect(container.querySelector("aside#listings-sidebar")?.hasAttribute("hidden")).toBe(true);
+  expect(output().dataset.status).toBe("sold");
+  expect(output().dataset.favorites).toBe("true");
+  expect(search().value).toBe("Patagonia");
+
+  await render({ conversations: [draft], selectedConvId: null, hidden: false });
+  expect(output().dataset.status).toBe("sold");
+  expect(output().dataset.favorites).toBe("true");
+  expect(search().value).toBe("Patagonia");
+
+  // A reload reloads the saved sidebar filters and search from session storage.
+  await act(async () => {
+    reloadSidebarFiltersForTest();
+    reloadListingSearchForTest();
+  });
+  expect(output().dataset.status).toBe("sold");
+  expect(output().dataset.favorites).toBe("true");
+  expect(search().value).toBe("Patagonia");
+  expect(getSidebarFilters().filters.notListedMarketplaces).toEqual(["mercari"]);
 });

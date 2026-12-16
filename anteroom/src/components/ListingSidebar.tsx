@@ -422,7 +422,10 @@ export function ListingSidebar({
             onChange={handleFiltersChange}
           />
 
-          <VirtualListingList rows={shownListings} selectedId={openListingId} renderRow={(listing) => (
+          <VirtualListingList rows={shownListings} selectedId={openListingId}
+            active={sidebarVisible && !settingsMode}
+            ready={conversations !== undefined}
+            renderRow={(listing) => (
               <ListingRow
                 key={listing.id}
                 listing={listing}
