@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1581 — 2026-12-16
+
+- Draft generation saves no longer hold the draft task's row lock while they finish their non-lease work, so lease renewals and concurrent saves don't wait on each other during bulk generation.
+
 ## 0.1.1580 — 2026-12-16
 
 - Generated listings now default Mercari shipping to buyer pays, keep the Mercari shipping label consistent with the selected label and package weight, and set Poshmark Smart Sell and Mercari Smart Pricing from consistent seller defaults instead of varying between generated items.
