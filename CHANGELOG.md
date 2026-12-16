@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1590 — 2026-12-16
+
+- Warn on Today when a marketplace with live listings has not had a successful sale check recently, showing how many live items are at risk and how to reconnect.
+
 ## 0.1.1589 — 2026-12-16
 
 - Marketplace descriptions the seller has not edited now follow the General description when saving, updating, or generating, while an edited marketplace description stays and shows a Copy General description action when it differs.
