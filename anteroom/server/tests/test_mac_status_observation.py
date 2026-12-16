@@ -19,7 +19,7 @@ def test_account_destination_preserves_configured_environment_without_import(mon
 
 def test_status_of_absent_mac_does_not_create_relay(monkeypatch):
     owner = 'status-observation-only'
-    monkeypatch.setattr(routes, 'current', lambda: SimpleNamespace(seller_id=owner))
+    monkeypatch.setattr(routes, 'current', lambda: SimpleNamespace(seller_id=owner, acting_user_id=owner))
     monkeypatch.setattr(routes, '_pinned', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(device_routes, 'remote_fresh', lambda *_args: False)
     monkeypatch.setattr(mac_inference, '_relays', {})
@@ -34,7 +34,7 @@ def test_status_preserves_existing_heartbeat_models_and_pending_work(monkeypatch
     connection.poll('worker', models, timeout=0)
     before = (connection.worker, connection.seen, dict(connection.models))
     monkeypatch.setattr(mac_inference, '_relays', {owner: connection})
-    monkeypatch.setattr(routes, 'current', lambda: SimpleNamespace(seller_id=owner))
+    monkeypatch.setattr(routes, 'current', lambda: SimpleNamespace(seller_id=owner, acting_user_id=owner))
     monkeypatch.setattr(routes, '_pinned', lambda *_args, **_kwargs: None)
     assert asyncio.run(routes.status()) == {'connected': True, 'providers': models}
     assert (connection.worker, connection.seen, connection.models) == before

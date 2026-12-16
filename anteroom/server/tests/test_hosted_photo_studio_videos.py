@@ -250,7 +250,7 @@ def test_video_cancellation_waits_for_file_ownership(monkeypatch, stage):
         pass
 
     monkeypatch.setattr(route, "in_seller_session", session)
-    monkeypatch.setattr(service_context, "current", lambda: SimpleNamespace(seller_id=USER_ID))
+    monkeypatch.setattr(service_context, "current", lambda: SimpleNamespace(seller_id=USER_ID, acting_user_id=USER_ID))
     monkeypatch.setattr(hosted_videos, "upload", store)
     monkeypatch.setattr(hosted_videos, "delete", stored.discard)
     monkeypatch.setattr(route, "release_upload_slot", noop)
@@ -307,7 +307,7 @@ def test_hosted_video_rejects_unsupported_mime_before_storage_upload_and_streams
     monkeypatch.setattr(hosted_videos, 'read', lambda _k: (_ for _ in ()).throw(AssertionError('must stream, not read()')))
     import hashlib
     video_desc = {**video, 'stored_filename': key, 'checksum': hashlib.sha256(CLIP).hexdigest()}
-    ctx = SimpleNamespace(seller_id=USER_ID, photos=SimpleNamespace(storage_token=lambda: 'tok'))
+    ctx = SimpleNamespace(seller_id=USER_ID, acting_user_id=USER_ID, photos=SimpleNamespace(storage_token=lambda: 'tok'))
     monkeypatch.setattr(service_context, 'current', lambda: ctx)
     with listing_videos.open_verified_video(video_desc) as local_path:
         assert local_path.read_bytes() == CLIP

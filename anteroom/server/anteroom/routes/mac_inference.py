@@ -25,7 +25,7 @@ def relay():
     context = current()
     if context is None:
         raise HTTPException(404, 'Not found')
-    return relay_for(context.seller_id)
+    return relay_for(context.acting_user_id)
 
 
 def _pinned(device: str, *, claim_route: bool):
@@ -33,7 +33,7 @@ def _pinned(device: str, *, claim_route: bool):
     if context is None:
         return None
     try:
-        route = claim(context.seller_id, device) if claim_route else lookup(context.seller_id, device)
+        route = claim(context.acting_user_id, device) if claim_route else lookup(context.acting_user_id, device)
     except SQLAlchemyError:
         return None
     instance = replay_instance(route)
@@ -112,7 +112,7 @@ async def status():
     context = current()
     if context is None:
         raise HTTPException(404, 'Not found')
-    connection = existing_relay(context.seller_id)
+    connection = existing_relay(context.acting_user_id)
     if connection is None:
         return {'connected': False, 'providers': {}}
     return {'connected': connection.connected, 'providers': connection.models if connection._local() else {}}

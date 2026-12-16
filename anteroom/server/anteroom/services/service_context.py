@@ -38,8 +38,13 @@ class ServiceContext:
     catalog: Any = None
     provider_factory: Callable[[str], Any] | None = None
     seller_email: str | None = None
+    actor_id: str | None = None
     task_outcome: dict[str, str] = field(default_factory=dict, compare=False)
     spawned_tasks: set[Any] = field(default_factory=set, compare=False)
+
+    @property
+    def acting_user_id(self) -> str:
+        return self.actor_id or self.seller_id
 
 
 _current: ContextVar[ServiceContext | None] = ContextVar('studio_service_context', default=None)

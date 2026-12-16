@@ -336,7 +336,7 @@ def require_chrome(marketplace: str | None = None, *, db: Session | None = None)
     if context is not None:
         if marketplace and cloud_sessions.has_active_write_session(marketplace, db):
             return
-        if refusal := relay_for(context.seller_id).refusal(MARKETPLACE_PROMOTIONS):
+        if refusal := relay_for(context.acting_user_id).refusal(MARKETPLACE_PROMOTIONS):
             raise PromotionError(409, refusal, "chrome")
         return
     if not current_extension().connected:

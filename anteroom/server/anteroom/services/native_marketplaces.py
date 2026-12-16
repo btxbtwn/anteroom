@@ -1282,7 +1282,7 @@ async def check_depop_relist_size_and_shipping(conv_id: str, revision_id: str, p
     payload = {"marketplace": "depop", "listing": listing, "refresh": True, "check_relist_shipping": True}
     try:
         if (context := service_context.current()) is not None:
-            result = await hosted_browser_relay.relay_for(context.seller_id).read("marketplace.form", payload, 25)
+            result = await hosted_browser_relay.relay_for(context.acting_user_id).read("marketplace.form", payload, 25)
         else:
             result = await browser_bridge.request(SimpleNamespace(id=None), "marketplace.form", payload, timeout=25)
     except (browser_bridge.BrowserBridgeError, hosted_browser_relay.ChromeReadError) as exc:

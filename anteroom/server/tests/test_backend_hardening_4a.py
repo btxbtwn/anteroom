@@ -109,7 +109,7 @@ def test_measurements_hold_upload_slot_rejects_concurrent_seller_upload(monkeypa
     app = FastAPI()
     app.include_router(measurements.hosted_router)
     app.state.upload_slots = slots
-    ctx = SimpleNamespace(seller_id="seller-1")
+    ctx = SimpleNamespace(seller_id="seller-1", acting_user_id="seller-1")
 
     async def exercise():
         from starlette.requests import Request
@@ -148,7 +148,7 @@ def test_measurements_releases_upload_slot_before_llm(monkeypatch):
     monkeypatch.setattr("anteroom.services.size_tag_read.read_size_tag", slow_read_size_tag)
 
     async def exercise():
-        ctx = SimpleNamespace(seller_id="seller-llm")
+        ctx = SimpleNamespace(seller_id="seller-llm", acting_user_id="seller-llm")
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             with use(ctx):  # type: ignore[arg-type]
@@ -197,7 +197,7 @@ def test_assistant_messages_releases_upload_slot_before_sse_streaming(monkeypatc
     monkeypatch.setattr(assistant_route, "_queue_question", fake_queue_question)
 
     async def exercise():
-        ctx = SimpleNamespace(seller_id="seller-sse")
+        ctx = SimpleNamespace(seller_id="seller-sse", acting_user_id="seller-sse")
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             with use(ctx):  # type: ignore[arg-type]
@@ -395,7 +395,7 @@ def test_hosted_account_import_allows_four_concurrent_same_seller_photo_uploads(
     monkeypatch.setattr(hosted_photos, "storage_call", slow_storage_call)
 
     async def exercise():
-        ctx = SimpleNamespace(seller_id="seller-migrate")
+        ctx = SimpleNamespace(seller_id="seller-migrate", acting_user_id="seller-migrate")
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             with use(ctx):  # type: ignore[arg-type]
@@ -422,7 +422,7 @@ def test_hosted_account_import_photo_slots_do_not_starve_other_sellers(monkeypat
     async def attach_seller(request: Request, call_next):
         seller_id = request.headers["x-seller"]
         request.state.seller = SimpleNamespace(user_id=seller_id)
-        with use(SimpleNamespace(seller_id=seller_id)):  # type: ignore[arg-type]
+        with use(SimpleNamespace(seller_id=seller_id, acting_user_id=seller_id)):  # type: ignore[arg-type]
             return await call_next(request)
 
     app.include_router(hosted_account_import.router)

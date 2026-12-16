@@ -297,7 +297,7 @@ def test_hosted_relay_to_old_bridge_rereads_doubled_order_once_until_a_fixed_bri
                         "order_final": True, "source": "marketplace"},
         ))
         db.commit()
-    monkeypatch.setattr("anteroom.services.service_context.current", lambda: type("Ctx", (), {"seller_id": "seller"})())
+    monkeypatch.setattr("anteroom.services.service_context.current", lambda: type("Ctx", (), {"seller_id": "seller", "acting_user_id": "seller"})())
     monkeypatch.setattr("anteroom.services.seller_region.seller_region", lambda: type("Region", (), {"country": "US"})())
     monkeypatch.setattr("anteroom.services.vendoo_sales_archive.ensure_archived", lambda _db: None)
     relay = type("Relay", (), {})()

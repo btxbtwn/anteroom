@@ -18,7 +18,7 @@ def setup_sync(monkeypatch):
     monkeypatch.setattr("anteroom.services.keychain.get_marketplace_accounts",
                         lambda: {"ebay": {"accountId": "seller", "connectedAt": 123}})
     factory = MagicMock()
-    monkeypatch.setattr(sync, "current", lambda: SimpleNamespace(seller_id="alice", session_factory=factory))
+    monkeypatch.setattr(sync, "current", lambda: SimpleNamespace(seller_id="alice", acting_user_id="alice", session_factory=factory))
     recover = AsyncMock(return_value={"nextPage": None})
     monkeypatch.setattr(sync.order_recovery, "recover", recover)
     monkeypatch.setattr(sync.order_amounts, "backfill", AsyncMock(return_value=0))
@@ -117,7 +117,7 @@ def test_disabled_detection_makes_no_remote_read(setup_sync, monkeypatch):
 def test_sellers_have_independent_catch_up_limits(setup_sync, monkeypatch):
     recover, factory, _clock = setup_sync
     asyncio.run(sync.refresh())
-    monkeypatch.setattr(sync, "current", lambda: SimpleNamespace(seller_id="bob", session_factory=factory))
+    monkeypatch.setattr(sync, "current", lambda: SimpleNamespace(seller_id="bob", acting_user_id="bob", session_factory=factory))
     asyncio.run(sync.refresh())
     assert recover.await_count == 2
 

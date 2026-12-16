@@ -32,7 +32,7 @@ def _relay():
     context = current()
     if context is None:
         raise HTTPException(404, 'Not found')
-    return relay_for(context.seller_id)
+    return relay_for(context.acting_user_id)
 
 
 def _pinned(*, claim_route: bool):
@@ -40,7 +40,7 @@ def _pinned(*, claim_route: bool):
     if context is None:
         return None
     try:
-        route = claim(context.seller_id, 'chrome') if claim_route else lookup(context.seller_id, 'chrome')
+        route = claim(context.acting_user_id, 'chrome') if claim_route else lookup(context.acting_user_id, 'chrome')
     except SQLAlchemyError:
         return None
     instance = replay_instance(route)

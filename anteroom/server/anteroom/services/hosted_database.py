@@ -62,10 +62,21 @@ def _register_context_session(context_id: int, session: SellerDatabaseSession) -
 
 
 class SellerDatabaseSession(Session):
-    def __init__(self, *, user_id: str, bind, request_dependency: bool = False, **kwargs):
+    def __init__(
+        self,
+        *,
+        user_id: str,
+        bind,
+        actor_id: str | None = None,
+        request_dependency: bool = False,
+        **kwargs,
+    ):
         self._seller_id = str(UUID(user_id))
         if self._seller_id == LOCAL_USER_ID:
             raise ValueError("Hosted sessions require an account owner")
+        self._actor_id = str(UUID(actor_id)) if actor_id is not None else self._seller_id
+        if self._actor_id == LOCAL_USER_ID:
+            raise ValueError("Hosted sessions require a verified actor")
         if bind.dialect.name != "postgresql":
             raise ValueError("Hosted seller isolation requires PostgreSQL")
         # Reading an attribute expired by a commit silently checks a pooled
@@ -96,6 +107,10 @@ class SellerDatabaseSession(Session):
     @property
     def user_id(self) -> str:
         return self._seller_id
+
+    @property
+    def actor_id(self) -> str:
+        return self._actor_id
 
     def __enter__(self):
         # Generator-yielded FastAPI dependencies enter on one AnyIO worker
@@ -175,6 +190,7 @@ def seller_session(request: Request, *, request_dependency: bool = False) -> Ite
     try:
         with SellerDatabaseSession(
             user_id=identity.user_id,
+            actor_id=getattr(identity, "actor_id", None) or identity.user_id,
             bind=engine,
             request_dependency=request_dependency,
         ) as db:
@@ -208,10 +224,10 @@ async def in_seller_session(request: Request, work, /, *args):
 def _scope_transaction(session, transaction, connection):
     if transaction.nested:
         return
-    scope_seller_transaction(connection, session.user_id)
+    scope_seller_transaction(connection, session.user_id, session.actor_id)
 
 
-def scope_seller_transaction(connection, seller_id: str) -> None:
+def scope_seller_transaction(connection, seller_id: str, actor_id: str | None = None) -> None:
     # Use the transaction's connection, not Session.execute (which would
     # recurse). Both settings disappear on commit/rollback before pool reuse.
     # One statement, as PostgREST scopes a request: Postgres is a network hop
@@ -221,11 +237,12 @@ def scope_seller_transaction(connection, seller_id: str) -> None:
     # until the process stops. Seller statements take well under a second (an
     # inventory list, the largest read, about 2 s in production); the longest
     # legitimate pause inside a transaction is one Storage call, capped at 20 s.
+    acting_id = actor_id or seller_id
     connection.execute(
         text("SELECT set_config('role', 'anteroom_seller', true), set_config('request.jwt.claims', :claims, true),"
              " set_config('statement_timeout', :statement_timeout, true),"
              " set_config('idle_in_transaction_session_timeout', :idle_timeout, true)"),
-        {"claims": json.dumps({"sub": seller_id}), "statement_timeout": STATEMENT_TIMEOUT,
+        {"claims": json.dumps({"sub": seller_id, "actor": acting_id}), "statement_timeout": STATEMENT_TIMEOUT,
          "idle_timeout": IDLE_IN_TRANSACTION_TIMEOUT},
     )
     # The role and the row security it relies on are checked once per pooled

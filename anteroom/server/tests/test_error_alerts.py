@@ -114,7 +114,7 @@ def test_browser_reports_carry_page_and_release():
 
 
 def test_background_reports_include_the_seller_context():
-    with patch("anteroom.services.service_context.current", return_value=SimpleNamespace(seller_id="seller-background")):
+    with patch("anteroom.services.service_context.current", return_value=SimpleNamespace(seller_id="seller-background", acting_user_id="seller-background")):
         report = build_report(record_with_exception())
     assert report["request"]["seller_id"] == "seller-background"
 

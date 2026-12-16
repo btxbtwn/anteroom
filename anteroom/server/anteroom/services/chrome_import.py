@@ -84,7 +84,7 @@ async def _ask(marketplace: str, message_type: str, payload: dict) -> dict:
                 timeout=120,
             )
         elif context is not None:
-            reply = await relay_for(context.seller_id).read(message_type, payload, timeout=120)
+            reply = await relay_for(context.acting_user_id).read(message_type, payload, timeout=120)
         else:
             reply = await browser_bridge.request(SimpleNamespace(id=None), message_type, payload, timeout=120)
     except (cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError) as exc:
