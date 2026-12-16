@@ -273,25 +273,26 @@ class NativeContractTest(unittest.TestCase):
     def test_marketplace_overrides_do_not_make_the_saved_form_stale(self):
         from anteroom.services.seller_overrides import apply_marketplace_overrides
 
-        listing = seed()
+        listing = ebay_tshirt()
         listing.update(brand="General brand", condition="Pre-Owned - Good")
-        listing["mercari_specifics"].update(brand="Anne Klein", condition="3")
-        fields = listing[contract.KEY]["mercari"]["fields"]
-        captured = contract.inputs(listing, "mercari", fields)
+        listing["ebay_specifics"].update(brand="Chase Authentics", condition="3000")
+        fields = listing[contract.KEY]["ebay"]["fields"]
+        captured = contract.inputs(listing, "ebay", fields)
         prepared = copy.deepcopy(listing)
-        apply_marketplace_overrides(prepared, "mercari")
-        self.assertEqual(prepared["brand"], "Anne Klein")
-        self.assertEqual(captured, contract.inputs(prepared, "mercari", fields))
-        listing["mercari_specifics"]["condition"] = "4"
-        self.assertNotEqual(captured, contract.inputs(listing, "mercari", fields))
+        apply_marketplace_overrides(prepared, "ebay")
+        self.assertEqual(prepared["brand"], "Chase Authentics")
+        self.assertEqual(captured, contract.inputs(prepared, "ebay", fields))
+        listing["ebay_specifics"]["condition"] = "4000"
+        self.assertNotEqual(captured, contract.inputs(listing, "ebay", fields))
 
     def test_general_condition_normalization_does_not_make_the_saved_form_stale(self):
-        listing = seed()
+        listing = ebay_tshirt()
+        listing["ebay_specifics"].pop("condition", None)
         listing["condition"] = "Good"
-        fields = listing[contract.KEY]["mercari"]["fields"]
-        captured = contract.inputs(listing, "mercari", fields)
+        fields = listing[contract.KEY]["ebay"]["fields"]
+        captured = contract.inputs(listing, "ebay", fields)
         listing["condition"] = "Pre-Owned - Good"
-        self.assertEqual(captured, contract.inputs(listing, "mercari", fields))
+        self.assertEqual(captured, contract.inputs(listing, "ebay", fields))
 
     def test_preparing_the_shared_category_does_not_make_the_saved_form_stale(self):
         from anteroom.services.registry import map_vendoo_category_path
@@ -362,6 +363,129 @@ class NativeContractTest(unittest.TestCase):
         listing["ebay_specifics"]["condition"] = "4000"
         self.assertIn("changed", contract.gaps(listing, "ebay")[0]["message"])
         self.assertIsNone(contract.editor_form(listing, "ebay"))
+
+    def test_editing_condition_on_depop_poshmark_mercari_does_not_require_form_reload(self):
+        cases = [
+            (
+                "depop",
+                "menswear/tops/tshirts",
+                "used_good",
+                "used_fair",
+                [
+                    {"path": "depop_specifics.condition", "label": "Condition", "required": True,
+                     "selection_only": True, "options": ["Used - Good", "Used - Fair"],
+                     "option_values": {"Used - Good": "used_good", "Used - Fair": "used_fair"}},
+                ],
+                "menswear/tops/hoodies",
+            ),
+            (
+                "poshmark",
+                "000e8975d97b4e80ef00a955/00168975d97b4e80ef00a955",
+                "not_nwt",
+                "nwt",
+                [
+                    {"path": "poshmark_specifics.condition", "label": "Condition", "required": True,
+                     "selection_only": True, "options": ["Pre-owned", "New With Tags"],
+                     "option_values": {"Pre-owned": "not_nwt", "New With Tags": "nwt"}},
+                ],
+                "000e8975d97b4e80ef00a955/00248975d97b4e80ef00a955",
+            ),
+            (
+                "mercari",
+                "303",
+                "3",
+                "4",
+                [
+                    {"path": "mercari_specifics.condition", "label": "Condition", "required": True,
+                     "selection_only": True, "options": ["Good", "Fair"],
+                     "option_values": {"Good": "3", "Fair": "4"}},
+                    {"path": "mercari_specifics.package", "label": "Package", "input_type": "note"},
+                ],
+                "304",
+            ),
+        ]
+        for market, category_id, initial_cond, edited_cond, fields, other_category_id in cases:
+            with self.subTest(market=market):
+                listing = {
+                    "title": "Vintage Tee",
+                    "condition": "Pre-Owned - Good",
+                    "category_path": "Men > Shirts > T-Shirts",
+                    "direct_category_ids": {market: category_id},
+                    f"{market}_specifics": {"condition": initial_cond},
+                }
+                if market == "mercari":
+                    listing["weight_oz"] = 8
+                    listing["mercari_specifics"]["package"] = {"pounds": 0, "ounces": 8, "fitsShoebox": "yes"}
+                form = {"category_id": category_id, "page_labels": True, "fields": fields}
+                listing[contract.KEY] = contract.capture(listing, {market: form}, [market])
+
+                edited = copy.deepcopy(listing)
+                edited["condition"] = "Pre-Owned - Fair"
+                edited[f"{market}_specifics"]["condition"] = edited_cond
+
+                self.assertTrue(contract.inputs_match(edited, market, fields, listing[contract.KEY][market]["inputs"]))
+                self.assertEqual(
+                    contract.changed_inputs(edited, market, fields, listing[contract.KEY][market]["inputs"]),
+                    set(),
+                )
+                self.assertEqual(contract.gaps(edited, market), [])
+                self.assertIsNotNone(contract.editor_form(edited, market))
+
+                # Legacy contracts saved before #3041 recorded "condition" in inputs.
+                legacy_inputs = {**listing[contract.KEY][market]["inputs"], "condition": initial_cond}
+                self.assertTrue(contract.inputs_match(edited, market, fields, legacy_inputs))
+                self.assertEqual(contract.changed_inputs(edited, market, fields, legacy_inputs), set())
+
+                # Changing category must still require reloading the form.
+                category_changed = copy.deepcopy(edited)
+                category_changed["direct_category_ids"][market] = other_category_id
+                self.assertFalse(
+                    contract.inputs_match(category_changed, market, fields, listing[contract.KEY][market]["inputs"])
+                )
+                self.assertIn("Reload its fields before listing", contract.gaps(category_changed, market)[0]["message"])
+
+                if market == "mercari":
+                    heavier = copy.deepcopy(edited)
+                    heavier["weight_lb"] = 2
+                    self.assertFalse(
+                        contract.inputs_match(heavier, market, fields, listing[contract.KEY][market]["inputs"])
+                    )
+                    self.assertIn("Reload its fields before listing", contract.gaps(heavier, market)[0]["message"])
+
+                    different_pkg = copy.deepcopy(edited)
+                    different_pkg["mercari_specifics"]["package"]["fitsShoebox"] = "no"
+                    self.assertFalse(
+                        contract.inputs_match(different_pkg, market, fields, listing[contract.KEY][market]["inputs"])
+                    )
+                    self.assertIn("Reload its fields before listing", contract.gaps(different_pkg, market)[0]["message"])
+
+    def test_depop_condition_label_to_slug_normalization_does_not_require_form_reload(self):
+        fields = [
+            {"path": "depop_specifics.condition", "label": "Condition", "required": True,
+             "selection_only": True, "options": ["Used - Good", "Used - Fair"],
+             "option_values": {"Used - Good": "used_good", "Used - Fair": "used_fair"}},
+        ]
+        listing = {
+            "title": "Vintage Tee",
+            "condition": "Pre-Owned - Good",
+            "category_path": "Men > Shirts > T-Shirts",
+            "direct_category_ids": {"depop": "menswear/tops/tshirts"},
+            "depop_specifics": {"condition": "Used - Good"},
+        }
+        form = {"category_id": "menswear/tops/tshirts", "page_labels": True, "fields": fields}
+        listing[contract.KEY] = contract.capture(listing, {"depop": form}, ["depop"])
+        # Simulate a legacy saved contract that stored the human label in inputs.
+        listing[contract.KEY]["depop"]["inputs"]["condition"] = "Used - Good"
+
+        normalized = copy.deepcopy(listing)
+        normalized["depop_specifics"]["condition"] = "used_good"
+        self.assertTrue(contract.inputs_match(normalized, "depop", fields, listing[contract.KEY]["depop"]["inputs"]))
+        self.assertEqual(
+            contract.changed_inputs(normalized, "depop", fields, listing[contract.KEY]["depop"]["inputs"]),
+            set(),
+        )
+        self.assertEqual(contract.gaps(normalized, "depop"), [])
+        self.assertIsNotNone(contract.editor_form(normalized, "depop"))
 
     def test_preparing_the_shared_category_does_not_clear_its_answers(self):
         from anteroom.services.registry import map_vendoo_category_path

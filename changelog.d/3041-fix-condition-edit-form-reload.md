@@ -1,0 +1,1 @@
+- Editing a listing's condition (or normalizing Depop condition labels) no longer forces a marketplace field reload on Depop, Poshmark, or Mercari.

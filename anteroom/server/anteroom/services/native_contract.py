@@ -88,7 +88,7 @@ def _category_path(path, listing: dict):
 
 def _input_paths(market: str, fields: list[dict]) -> set[str]:
     """Paths whose value can change the fields or options the native builder returns."""
-    paths = {"category_path", "condition"}
+    paths = {"category_path"}
     paths.update(path_of(row) for row in fields if row.get("clears"))
     parents = {rule.get("parentName") for row in fields for rules in (row.get("value_constraints") or {}).values()
                for rule in rules}
@@ -100,7 +100,7 @@ def _input_paths(market: str, fields: list[dict]) -> set[str]:
         paths.update(("mercari_specifics.package", "mercari_specifics.shippingMethod", "weight_lb", "weight_oz",
                       "package_dimensions_in", "mercari_specifics.smartPricing.enabled"))
     if market == "ebay":
-        paths.update(("ebay_specifics.listingFormat", "ebay_specifics.sizeType", "sizeType"))
+        paths.update(("condition", "ebay_specifics.listingFormat", "ebay_specifics.sizeType", "sizeType"))
     if market == "poshmark":
         paths.update(("poshmark_specifics.sizeSetId", "poshmark_specifics.multiItem", "poshmark_specifics.sizeSystem"))
         paths.update(("poshmark_specifics.smartSell.enabled", "poshmark_specifics.availability"))
@@ -136,12 +136,12 @@ def inputs(listing: dict, market: str, fields: list[dict]) -> dict:
     # the same effective choices when capturing the unprepared listing revision.
     if "brand" in result:
         result["brand"] = marketplace_text(listing, market, "brand")
-    from anteroom.models.schema import ListingSchema
+    if "condition" in result:
+        from anteroom.models.schema import ListingSchema
+        from anteroom.services.seller_overrides import followed_entry
 
-    from anteroom.services.seller_overrides import followed_entry
-
-    condition = followed_entry(listing, market, "condition")
-    result["condition"] = condition[1] if condition is not None else ListingSchema.validate_condition(listing.get("condition"))
+        condition = followed_entry(listing, market, "condition")
+        result["condition"] = condition[1] if condition is not None else ListingSchema.validate_condition(listing.get("condition"))
     if market == "mercari":
         # Preflight and List answer an unanswered shoebox question from the
         # seller's default (attach_form). Capture reads the saved listing
@@ -258,8 +258,10 @@ def inputs_match(listing: dict, market: str, fields: list[dict], stored) -> bool
     saved = _stored_inputs(listing, stored)
     if saved is None:
         return False
-    if "brand" not in _input_paths(market, fields):
-        saved.pop("brand", None)
+    active_paths = _input_paths(market, fields)
+    for key in ("brand", "condition"):
+        if key not in active_paths:
+            saved.pop(key, None)
     saved = _condition_inputs(saved, market, fields)
     return any(_same_answers(_condition_inputs(candidate, market, fields), saved)
                for candidate in (inputs(listing, market, fields), _raw_inputs(listing, market, fields)))
@@ -269,8 +271,10 @@ def changed_inputs(listing: dict, market: str, fields: list[dict], stored) -> se
     """Controlling choices that differ from the saved contract's, in current terms."""
     current = _condition_inputs(inputs(listing, market, fields), market, fields)
     saved_raw = _stored_inputs(listing, stored) or {}
-    if "brand" not in _input_paths(market, fields):
-        saved_raw.pop("brand", None)
+    active_paths = _input_paths(market, fields)
+    for key in ("brand", "condition"):
+        if key not in active_paths:
+            saved_raw.pop(key, None)
     saved = _condition_inputs(saved_raw, market, fields)
     if _same_answers(current, saved) or _same_answers(_condition_inputs(_raw_inputs(listing, market, fields), market, fields), saved):
         return set()
