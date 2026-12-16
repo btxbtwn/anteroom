@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1576 — 2026-12-16
+
+- Editing a listing's condition (or normalizing Depop condition labels) no longer forces a marketplace field reload on Depop, Poshmark, or Mercari.
+
 ## 0.1.1575 — 2026-12-16
 
 - Match Mercari brands carrying common trailing suffixes (such as Outfitters, Sportswear, Apparel, Clothing, Company, Co., and Inc.) to the corresponding Mercari catalog brand instead of defaulting to No Brand.
