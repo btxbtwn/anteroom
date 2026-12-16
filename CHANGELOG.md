@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1567 — 2026-12-16
+
+- Keep shirt-only fields like neckline and sleeve off pants and other bottoms drafts, and fill eBay's Type for them automatically.
+
 ## 0.1.1566 — 2026-12-16
 
 - Fixed Depop condition values on generated and saved drafts so display labels like "Used - Good" are saved as Depop's canonical condition slugs while preserving explicit blank clears.

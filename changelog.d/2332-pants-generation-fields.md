@@ -1,1 +1,0 @@
-- Keep shirt-only fields like neckline and sleeve off pants and other bottoms drafts, and fill eBay's Type for them automatically.
