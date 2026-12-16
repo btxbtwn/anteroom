@@ -40,6 +40,8 @@ export function useListingSelection({
   const [copyIds, setCopyIds] = useState<string[] | null>(null);
   const [bundleIds, setBundleIds] = useState<string[] | null>(null);
   const [editIds, setEditIds] = useState<string[] | null>(null);
+  const [priceIds, setPriceIds] = useState<string[] | null>(null);
+  const [shippingIds, setShippingIds] = useState<string[] | null>(null);
   const [marketIds, setMarketIds] = useState<string[] | null>(null);
   const [promoteIds, setPromoteIds] = useState<string[] | null>(null);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
@@ -68,12 +70,12 @@ export function useListingSelection({
   useEffect(() => {
     if (!selecting || !active) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || isConfirmDialogOpen() || pricePrompt || reviewPrompt || markdownIds || editIds || copyIds || bundleIds || marketIds || promoteIds || deleteIds) return;
+      if (event.key !== "Escape" || isConfirmDialogOpen() || pricePrompt || reviewPrompt || markdownIds || editIds || priceIds || shippingIds || copyIds || bundleIds || marketIds || promoteIds || deleteIds) return;
       exitSelecting();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selecting, active, pricePrompt, reviewPrompt, markdownIds, editIds, copyIds, bundleIds, marketIds, promoteIds, deleteIds, exitSelecting]);
+  }, [selecting, active, pricePrompt, reviewPrompt, markdownIds, editIds, priceIds, shippingIds, copyIds, bundleIds, marketIds, promoteIds, deleteIds, exitSelecting]);
 
   const toggleSelect = useCallback((id: string, shift: boolean, orderedIds: readonly string[]) => {
     selectionVersion.current += 1;
@@ -159,6 +161,10 @@ export function useListingSelection({
     setMarkdownIds,
     editIds,
     setEditIds,
+    priceIds,
+    setPriceIds,
+    shippingIds,
+    setShippingIds,
     copyIds,
     setCopyIds,
     bundleIds,

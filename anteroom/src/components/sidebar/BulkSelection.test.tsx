@@ -30,7 +30,7 @@ it("offers only the supported reviewed bulk actions on the web", () => {
 
 it("keeps the common desktop bulk actions in the bar and the rest under More", () => {
   const html = bar(false);
-  for (const label of ["Copy items", "Mark down", "Edit fields", "Marketplaces", ">More<"]) expect(html).toContain(label);
+  for (const label of ["Copy items", "Mark down", "Edit fields", "Change price", "Marketplaces", ">More<"]) expect(html).toContain(label);
   // Share / offers, Regenerate and Delete open from More, so the bar fits the sidebar.
   for (const label of ["Share / offers", "Regenerate", "Delete"]) expect(html).not.toContain(label);
 });
@@ -48,7 +48,7 @@ it("disables every bulk action until a listing is selected, and says how many ar
   const empty = bar(false, false, []);
   expect(empty).toContain("0 selected");
   const buttons = actionButtons(empty);
-  expect(buttons.map((button) => button.label)).toEqual(["Marketplaces", "Edit fields", "Mark down", "Copy items", "Bundle", "More"]);
+  expect(buttons.map((button) => button.label)).toEqual(["Marketplaces", "Edit fields", "Change price", "Mark down", "Copy items", "Bundle", "More"]);
   expect(buttons.every((button) => button.disabled)).toBe(true);
   const one = bar(false, false, ["coat"]);
   expect(one).toContain("1 selected");

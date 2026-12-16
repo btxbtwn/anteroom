@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
-import { ITEMS_AT_ONCE, prepareMarketplaceText, reviewedTasks, runMarketplaceTasks } from "./bulkMarketplace";
+import { ITEMS_AT_ONCE, marketplaceOutcomes, prepareMarketplaceText, reviewedTasks, runMarketplaceTasks } from "./bulkMarketplace";
 
 const row = (id: string, patch: Partial<BulkMarketplaceRow> = {}): BulkMarketplaceRow => ({
   conversation_id: id, title: `Item ${id}`, action: "relist", revision_id: `rev-${id}`, marketplaces: ["ebay"],
@@ -30,7 +30,7 @@ describe("bulk marketplace review", () => {
       (_tasks, active) => { if (active.has("b")) stop = true; });
     expect(order).toEqual(["a", "b"]);
     expect(result.map((task) => task.state)).toEqual(["failed", "done", "pending"]);
-    expect(result[0].error).toBe("ebay: eBay refused");
+    expect(result[0].error).toBe("eBay: eBay refused");
   });
 
   it("lists a few items at once", async () => {
@@ -86,5 +86,64 @@ describe("bulk crosslist text modes", () => {
     expect(results.find((result) => result.id === "c")).toMatchObject({ ok: false, error: "MiMo stopped responding" });
     expect(results.filter((result) => result.ok && result.changed === 1)).toHaveLength(4);
     expect(seen[seen.length - 1]).toBe(5);
+  });
+});
+
+describe("bulk marketplace per-marketplace outcomes", () => {
+  it("says when a relist took a listing down and could not put it back up", async () => {
+    const result: BulkMarketplaceResult = {
+      conversation_id: "a", action: "relist", marketplaces: ["ebay", "poshmark"], ok: false, state: "down",
+      error: "down", errors: { ebay: "eBay refused to relist." }, down: ["ebay"],
+    };
+    const outcomes = marketplaceOutcomes(result, ["ebay", "poshmark"]);
+    expect(outcomes).toEqual([
+      { marketplace: "ebay", ok: false, state: "down", error: "Taken down and not relisted on eBay: eBay refused to relist." },
+      { marketplace: "poshmark", ok: true, state: "done", error: null },
+    ]);
+    const perform = vi.fn(async () => result);
+    const tasks = await runMarketplaceTasks(reviewedTasks([row("a", { action: "relist", marketplaces: ["ebay", "poshmark"] })], new Set()),
+      perform, () => false, () => {});
+    expect(tasks[0].state).toBe("failed");
+    expect(tasks[0].error).toContain("Taken down and not relisted on eBay");
+    expect(tasks[0].outcomes?.[0]).toMatchObject({ marketplace: "ebay", state: "down" });
+  });
+  it("uses explicit per-marketplace results from the server", () => {
+    const outcomes = marketplaceOutcomes({
+      conversation_id: "a", action: "update", marketplaces: ["ebay", "poshmark"], ok: false, state: null,
+      error: "failed", errors: {}, down: [],
+      results: [
+        { marketplace: "ebay", ok: true, state: "published", error: null },
+        { marketplace: "poshmark", ok: false, state: "failed", error: "Poshmark refused" },
+      ],
+    }, ["ebay", "poshmark"]);
+    expect(outcomes.map((outcome) => [outcome.marketplace, outcome.ok, outcome.error])).toEqual([
+      ["ebay", true, null], ["poshmark", false, "Poshmark refused"],
+    ]);
+  });
+  it("keeps the successful marketplace ok when fallback inference sees a partial list failure", () => {
+    const outcomes = marketplaceOutcomes({
+      conversation_id: "a", action: "list", marketplaces: ["ebay", "poshmark"], ok: false, state: null,
+      error: "poshmark: Poshmark refused", errors: { poshmark: "Poshmark refused" }, down: [],
+      detail: [{ marketplace: "ebay", ok: true, detail: { state: "published" } }],
+    }, ["ebay", "poshmark"]);
+    expect(outcomes).toEqual([
+      { marketplace: "ebay", ok: true, state: "done", error: null },
+      { marketplace: "poshmark", ok: false, state: "failed", error: "Poshmark refused" },
+    ]);
+  });
+  it("reads delist detail states and fails only the unconfirmed marketplace", () => {
+    const outcomes = marketplaceOutcomes({
+      conversation_id: "a", action: "delist", marketplaces: ["ebay", "poshmark"], ok: false, state: null,
+      error: "poshmark: refused", errors: { poshmark: "refused" }, down: [],
+      detail: { ebay: { state: "deleted" }, poshmark: { state: "failed", error: "refused" } },
+    }, ["ebay", "poshmark"]);
+    expect(outcomes.map((outcome) => [outcome.marketplace, outcome.ok])).toEqual([["ebay", true], ["poshmark", false]]);
+  });
+  it("marks every marketplace failed when a generic error confirms none", () => {
+    const outcomes = marketplaceOutcomes({
+      conversation_id: "a", action: "list", marketplaces: ["ebay", "poshmark"], ok: false, state: null,
+      error: "This item is already sold and cannot be published.", errors: {}, down: [], detail: [],
+    }, ["ebay", "poshmark"]);
+    expect(outcomes.every((outcome) => !outcome.ok && outcome.error === "This item is already sold and cannot be published.")).toBe(true);
   });
 });

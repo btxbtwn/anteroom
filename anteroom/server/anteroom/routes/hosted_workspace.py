@@ -135,6 +135,7 @@ def runtime(request: Request, db=Depends(get_seller_db, scope="function")):
             + (['managed_ai'] if managed_ai_enabled() else [])
             + (['managed_photoroom'] if managed_photoroom_enabled() else [])
             + (['marketplace_sessions'] if scheduled else [])
+            + (['marketplace_actions'] if scheduled else [])
             + (['generation', 'chat_attachments', 'bulk_regenerate'] if generation else [])
             + (['catalog_categories'] if categories_ready(db) else [])
             + (['ebay_offers'] if scheduled else []),

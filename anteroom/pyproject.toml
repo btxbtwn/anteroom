@@ -263,6 +263,7 @@ source_modules = [
   "anteroom.routes.hosted_browser_relay",
   "anteroom.routes.hosted_bulk_delete",
   "anteroom.routes.hosted_bulk_edit",
+  "anteroom.routes.hosted_bulk_marketplace",
   "anteroom.routes.hosted_direct_listing",
   "anteroom.routes.hosted_drafts",
   "anteroom.routes.hosted_listing_quality",

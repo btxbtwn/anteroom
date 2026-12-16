@@ -1,10 +1,12 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { ConversationSummary } from "../api/types";
 import type { BulkMarketplaceAction, BulkMarketplacePreview } from "../api/bulkMarketplace";
 import type { DelistMarketplace } from "../api/marketplaceListings";
-import { prepareMarketplaceText, reviewedTasks, runMarketplaceTasks, type MarketplaceTask, type TextPrepResult } from "../bulkMarketplace";
+import { outcomeText, prepareMarketplaceText, reviewedTasks, type TextPrepResult } from "../bulkMarketplace";
+import { startBulkMarketplaceRun, stopBulkMarketplaceRun, useBulkMarketplaceRuns } from "../bulkMarketplaceRuns";
+import { useWorkspaceRuntime } from "../app/runtime";
 import { TEXT_MODES, type TextMode } from "../api/listingRules";
 import { marketplaceName } from "./marketplaceNames";
 import { PriceDialog } from "./PriceDropParts";
@@ -42,16 +44,16 @@ export function BulkMarketplaceDialog({
   initialMarketplaces?: readonly DelistMarketplace[];
 }) {
   const client = useQueryClient();
+  const runtime = useWorkspaceRuntime();
+  const available = BULK_MARKETPLACES.filter((name) => runtime.actionMarketplaces.has(name));
+  const runs = useBulkMarketplaceRuns();
   const [action, setAction] = useState<BulkMarketplaceAction>(initialAction);
   const [chosen, setChosen] = useState<DelistMarketplace[]>(() =>
-    BULK_MARKETPLACES.filter((value) => initialMarketplaces.includes(value)));
+    available.filter((value) => initialMarketplaces.includes(value)));
   const [review, setReview] = useState<BulkMarketplacePreview | null>(null);
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [confirmed, setConfirmed] = useState(false);
-  const [tasks, setTasks] = useState<MarketplaceTask[] | null>(null);
-  const [activeIds, setActiveIds] = useState<ReadonlySet<string>>(new Set());
-  const [stopRequested, setStopRequested] = useState(false);
-  const stop = useRef(false);
+  const [runId, setRunId] = useState<number | null>(null);
   const [textMode, setTextMode] = useState<TextMode>("keep");
   const [textResults, setTextResults] = useState<TextPrepResult[] | null>(null);
   const [textProgress, setTextProgress] = useState<number | null>(null);
@@ -73,34 +75,24 @@ export function BulkMarketplaceDialog({
       return api.bulkMarketplace.preview(ids, action, chosen);
     },
     retry: false,
-    onSuccess: (result) => { setReview(result); setUnchecked(new Set()); setConfirmed(false); setTasks(null); },
+    onSuccess: (result) => { setReview(result); setUnchecked(new Set()); setConfirmed(false); setRunId(null); },
   });
-  const run = useMutation({
-    mutationFn: (approved: MarketplaceTask[]) => runMarketplaceTasks(approved, api.bulkMarketplace.perform, () => stop.current,
-      (progress, active) => { setTasks(progress); setActiveIds(active); }),
-    retry: false,
-    onSettled: (_result, _error, approved) => {
-      setActiveIds(new Set());
-      for (const key of ["conversations", "analytics", "automation-approvals", "listing-sheet", "home"]) void client.invalidateQueries({ queryKey: [key] });
-      for (const task of approved) {
-        for (const key of ["marketplace-listings", "native-marketplaces", "listing", "conversation", "price-drop-preview"]) {
-          void client.invalidateQueries({ queryKey: [key, task.id] });
-        }
-      }
-    },
-  });
+  const run = runId !== null ? runs.find((entry) => entry.id === runId) : undefined;
+  const tasks = run?.tasks ?? null;
+  const activeIds = run?.activeIds ?? new Set<string>();
   const approved = review ? reviewedTasks(review.rows, unchecked) : [];
-  const busy = preview.isPending || run.isPending;
+  const runPending = Boolean(run?.running);
+  const busy = preview.isPending || runPending;
   const verb = ACTIONS.find((entry) => entry.value === (review?.action || action))!;
   const remaining = tasks?.filter((task) => task.state !== "done") || [];
   const start = () => {
-    stop.current = false;
-    setStopRequested(false);
-    setTasks(approved);
-    run.mutate(approved);
+    setRunId(startBulkMarketplaceRun(approved, api.bulkMarketplace.perform, client));
   };
   const footer = tasks ? <>
-    {run.isPending ? <Button variant="outline" disabled={stopRequested} onClick={() => { stop.current = true; setStopRequested(true); }}>{stopRequested ? "Stopping after the items running now…" : "Stop after the items running now"}</Button> : <>
+    {runPending ? <>
+      <Button variant="outline" disabled={Boolean(run?.stopRequested)} onClick={() => { if (runId !== null) stopBulkMarketplaceRun(runId); }}>{run?.stopRequested ? "Stopping after the items running now…" : "Stop after the items running now"}</Button>
+      <Button variant="outline" onClick={onClose}>Close</Button>
+    </> : <>
       {remaining.length ? <Button variant="outline" disabled={busy} onClick={() => preview.mutate(remaining.map((task) => task.id))}>Review remaining</Button> : null}
       <Button disabled={busy} onClick={onClose}>Done</Button>
     </>}
@@ -117,9 +109,9 @@ export function BulkMarketplaceDialog({
     </Button>
   </>;
   return <PriceDialog title={tasks ? `${verb.label} results` : review ? `Review ${verb.label.toLowerCase()}` : `Marketplace actions for ${conversationIds.length} ${conversationIds.length === 1 ? "item" : "items"}`}
-    className="max-w-3xl" busy={busy} onClose={onClose} footer={footer}
-    description="Nothing is sent until you review each item and confirm. List and Update can run together; other actions run one item at a time. Stop lets running items finish and leaves the rest untouched; failures require a new review.">
-    {preview.error || run.error ? <PageError message={preview.error?.message || run.error?.message || "Could not review these items"} /> : null}
+    className="max-w-3xl" busy={preview.isPending} dismissible={runPending || Boolean(tasks)} onClose={onClose} footer={footer}
+    description="Nothing is sent until you review each item and confirm. List and Update can run together; other actions run one item at a time. Close keeps a batch running in the background; Stop lets running items finish and leaves the rest untouched; failures require a new review.">
+    {preview.error ? <PageError message={preview.error?.message || "Could not review these items"} /> : null}
     {textResults ? <TextSummary results={textResults} titles={new Map([
       ...(client.getQueryData<ConversationSummary[]>(["conversations"]) ?? []).map((row) => [row.id, row.title || "Untitled item"] as const),
       ...(review?.rows ?? []).map((row) => [row.conversation_id, row.title || "Untitled item"] as const),
@@ -131,8 +123,10 @@ export function BulkMarketplaceDialog({
         <p className="text-xs">{activeIds.has(task.id) ? `${ACTIVE[task.request.action]} on ${names(task.request.marketplaces)}…`
           : task.state === "done" ? `${DONE[task.request.action]} on ${names(task.request.marketplaces)}`
           : task.state === "pending" ? "Not started" : task.error}</p>
+        {(task.outcomes || []).map((outcome) => <p key={outcome.marketplace}
+          className={outcome.ok ? "text-muted-foreground text-xs" : "text-destructive-foreground text-xs"}>{outcomeText(outcome, task.request.action)}</p>)}
       </div>)}
-      {remaining.length && !run.isPending ? <PageNote>Review remaining checks what each marketplace has now. Nothing is sent again until you confirm a new review.</PageNote> : null}
+      {remaining.length && !runPending ? <PageNote>Review remaining checks what each marketplace has now. Nothing is sent again until you confirm a new review.</PageNote> : null}
     </div> : review ? <div className="space-y-3">
       <PageNote>{verb.note}</PageNote>
       <ul className="space-y-2">{review.rows.map((row) => <li key={row.conversation_id} className="min-w-0 space-y-1 rounded-lg border p-3">
@@ -164,13 +158,15 @@ export function BulkMarketplaceDialog({
         </RadioGroup>
       </fieldset>
       <fieldset className="space-y-2"><legend className="mb-1 font-medium">Marketplaces</legend>
-        <div className="grid gap-2 sm:grid-cols-3">{BULK_MARKETPLACES.map((name) => <label key={name} className="flex items-center gap-2">
+        <div className="grid gap-2 sm:grid-cols-3">{available.map((name) => <label key={name} className="flex items-center gap-2">
           <Checkbox checked={chosen.includes(name)} disabled={busy}
-            onCheckedChange={(checked) => setChosen((previous) => checked ? BULK_MARKETPLACES.filter((value) => value === name || previous.includes(value)) : previous.filter((value) => value !== name))} />
+            onCheckedChange={(checked) => setChosen((previous) => checked ? available.filter((value) => value === name || previous.includes(value)) : previous.filter((value) => value !== name))} />
           {marketplaceName(name)}
         </label>)}</div>
         <PageNote>
-          {initialMarketplaces.length > 0
+          {available.length === 0
+            ? "No connected marketplace supports these actions here."
+            : initialMarketplaces.length > 0
             ? "Pre-selected from this tab. You can change the selection here; nothing is sent until you review each item and confirm."
             : "Choose each marketplace by name. None is chosen for you."}
         </PageNote>

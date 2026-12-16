@@ -22,6 +22,7 @@ export function PriceDialog({
   title,
   description,
   busy = false,
+  dismissible = false,
   onClose,
   footer,
   className,
@@ -30,14 +31,16 @@ export function PriceDialog({
   title: ReactNode;
   description: ReactNode;
   busy?: boolean;
+  /** The work keeps going if the dialog closes, so closing stays available while busy. */
+  dismissible?: boolean;
   onClose: () => void;
   footer: ReactNode;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogPopup className={cn("max-w-xl", className)} showCloseButton={!busy}>
+    <Dialog open onOpenChange={(open) => { if (!open && (!busy || dismissible)) onClose(); }}>
+      <DialogPopup className={cn("max-w-xl", className)} showCloseButton={!busy || dismissible}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

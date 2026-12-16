@@ -238,3 +238,240 @@ def test_unknown_or_parent_categories_are_refused_before_review(inventory, categ
     response = inventory.client.post("/api/listings/bulk-edit/preview", json={"conversation_ids": ["coat"], "edits": {"category": category}})
     assert response.status_code == 400 and "category" in response.json()["detail"]
     assert inventory.db.query(ListingRevision).count() == before
+
+
+def test_remaining_general_fields_set_and_clear_like_the_editor(inventory):
+    edits = {"values": {"department": "Women", "weight_lb": 2, "weight_oz": 4,
+                        "package_dimensions_in": "13x10x3", "zipCode": "94107"}}
+    rows = preview(inventory, edits)
+    assert {"department", "weight_lb", "weight_oz", "package_dimensions_in", "zipCode"} <= {
+        change["field"] for change in rows[0]["changes"]
+    }
+    assert len(apply(inventory, edits, rows).json()["applied"]) == 2
+    saved = current(inventory).listing_json
+    assert saved["department"] == "Women" and saved["weight_lb"] == 2 and saved["weight_oz"] == 4
+    assert saved["package_dimensions_in"] == "13x10x3" and saved["zipCode"] == "94107"
+    cleared = {"values": {"department": "", "weight_lb": None, "weight_oz": None,
+                          "package_dimensions_in": "", "zipCode": ""}}
+    assert apply(inventory, cleared, preview(inventory, cleared)).json()["applied"]
+    saved = current(inventory).listing_json
+    assert saved["department"] == "" and saved["weight_lb"] is None and saved["weight_oz"] is None
+    assert saved["package_dimensions_in"] == "" and saved["zipCode"] == ""
+
+
+@pytest.mark.parametrize("edits", [
+    {"values": {"package_dimensions_in": "13 by 10"}},
+    {"values": {"weight_lb": -1}},
+    {"values": {"weight_lb": True}},
+])
+def test_invalid_remaining_general_fields_are_refused(inventory, edits):
+    response = inventory.client.post("/api/listings/bulk-edit/preview", json={"conversation_ids": ["coat"], "edits": edits})
+    assert response.status_code == 422
+
+
+def test_price_change_sets_percent_and_amount_per_item(inventory):
+    rows = preview(inventory, {"price_change": {"mode": "set", "value": 60}})
+    price_change = next(change for change in rows[0]["changes"] if change["field"] == "price")
+    assert price_change == {"field": "price", "old": 50, "new": 60}
+    assert apply(inventory, {"price_change": {"mode": "set", "value": 60}}, rows).json()["applied"]
+    assert current(inventory).listing_json["price"] == 60
+
+    # 10% off $60 floors to $54; 15% on $14 floors to $11 (not $12).
+    listing_persistence.save_revision(inventory.db, "coat", {**current(inventory).listing_json, "price": 60}, "user_form")
+    listing_persistence.save_revision(inventory.db, "shirt", {**current(inventory).listing_json, "price": 14}, "user_form")
+    edits = {"price_change": {"mode": "percent", "value": -10}}
+    rows = preview(inventory, edits)
+    assert {row["conversation_id"]: next(c["new"] for c in row["changes"] if c["field"] == "price") for row in rows} == {"coat": 54, "shirt": 12}
+    assert apply(inventory, edits, rows).json()["applied"]
+    assert current(inventory, "coat").listing_json["price"] == 54
+    assert current(inventory, "shirt").listing_json["price"] == 12
+
+    raise_edits = {"price_change": {"mode": "amount", "value": 5}}
+    rows = preview(inventory, raise_edits)
+    assert {row["conversation_id"]: next(c["new"] for c in row["changes"] if c["field"] == "price") for row in rows} == {"coat": 59, "shirt": 17}
+    assert apply(inventory, raise_edits, rows).json()["applied"]
+    assert current(inventory, "coat").listing_json["price"] == 59
+
+
+def test_price_change_validation_and_missing_price_are_explained(inventory):
+    for change in ({"mode": "set", "value": 0}, {"mode": "percent", "value": 0},
+                   {"mode": "percent", "value": -100}, {"mode": "amount", "value": 0},
+                   {"mode": "amount", "value": 1.5}):
+        response = inventory.client.post("/api/listings/bulk-edit/preview",
+                                         json={"conversation_ids": ["coat"], "edits": {"price_change": change}})
+        assert response.status_code == 422
+    assert inventory.client.post("/api/listings/bulk-edit/preview", json={
+        "conversation_ids": ["coat"],
+        "edits": {"values": {"price": 45}, "price_change": {"mode": "set", "value": 50}},
+    }).status_code == 422
+    listing_persistence.save_revision(inventory.db, "coat", {"title": "No price yet", "description": "x"}, "user_form")
+    rows = preview(inventory, {"price_change": {"mode": "percent", "value": -10}}, ids=["coat"])
+    assert rows[0]["skip_reason"] == "This listing has no price to change. Set a price first."
+
+
+@pytest.mark.parametrize("price,change,expected", [(50, 10, 55), (100, 10, 110), (100, -93, 7)])
+def test_percent_price_change_uses_exact_arithmetic(inventory, price, change, expected):
+    listing_persistence.save_revision(inventory.db, "coat", {**current(inventory).listing_json, "price": price}, "user_form")
+    edits = {"price_change": {"mode": "percent", "value": change}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert next(change_row["new"] for change_row in rows[0]["changes"] if change_row["field"] == "price") == expected
+    assert apply(inventory, edits, rows).json()["applied"]
+    assert current(inventory).listing_json["price"] == expected
+
+
+def test_marketplace_specific_fields_set_and_clear_from_review(inventory):
+    edits = {"fields": {
+        "ebay_specifics.color": "Blue",
+        "etsy_specifics.whoMade": "I did",
+        "poshmark_specifics.brand": "Acme",
+        "mercari_specifics.shippingLabel": "USPS Ground Advantage",
+        "depop_specifics.style": "Streetwear, Y2K",
+    }}
+    rows = preview(inventory, edits)
+    assert not rows[0]["skip_reason"], rows[0]
+    assert "ebay_specifics" in {change["field"] for change in rows[0]["changes"]}
+    assert len(apply(inventory, edits, rows).json()["applied"]) == 2
+    saved = current(inventory).listing_json
+    assert saved["ebay_specifics"]["color"] == "Blue"
+    assert saved["etsy_specifics"]["whoMade"] == "I did"
+    assert saved["poshmark_specifics"]["brand"] == "Acme"
+    assert saved["mercari_specifics"]["shippingLabel"] == "USPS Ground Advantage"
+    assert saved["depop_specifics"]["style"] == ["Streetwear", "Y2K"]
+
+    cleared = {"fields": {"ebay_specifics.color": None, "depop_specifics.style": ""}}
+    assert apply(inventory, cleared, preview(inventory, cleared)).json()["applied"]
+    saved = current(inventory).listing_json
+    assert "color" not in saved["ebay_specifics"]
+    assert saved["depop_specifics"]["style"] == []
+
+
+@pytest.mark.parametrize("edits", [
+    {"fields": {"title": "Not a marketplace field"}},
+    {"fields": {"ebay_specifics": "Whole object"}},
+    {"fields": {"ebay_specifics.seller_fields": ["x"]}},
+    {"fields": {"ebay_specifics.promotion": {"enabled": True, "adRate": "5"}}},
+    {"fields": {"ebay_specifics.price": 0}},
+    {"fields": {"ebay_specifics.color": {"nested": "object"}}},
+    {"fields": {"ebay_specifics.color": "x" * 4001}},
+])
+def test_invalid_marketplace_fields_are_refused(inventory, edits):
+    assert inventory.client.post("/api/listings/bulk-edit/preview",
+                                 json={"conversation_ids": ["coat"], "edits": edits}).status_code == 422
+
+
+def test_marketplace_fields_explain_inapplicable_and_invalid_values_per_item(inventory):
+    from anteroom.models.catalog import CategoryFieldSchema
+    from anteroom.services.category_fields import clear_memory_cache
+
+    _leaf(inventory.db, "ebay", "123", "Clothing > Coats")
+    listing_persistence.save_revision(inventory.db, "coat", {
+        **current(inventory).listing_json, "direct_category_ids": {"ebay": "123"},
+    }, "user_form")
+    listing_persistence.save_revision(inventory.db, "shirt", {
+        **current(inventory).listing_json, "direct_category_ids": {"ebay": "999"},
+    }, "user_form")
+    inventory.db.add(CategoryFieldSchema(marketplace="ebay", category_id="123", fields=[
+        {"key": "Color", "display": "Color", "required": False, "multi": False, "selection_only": True,
+         "options": {"1": "Blue", "2": "Black"}, "field_type": "select", "scales": {}},
+        {"key": "Material", "display": "Material", "required": False, "multi": False, "selection_only": True,
+         "options": {"1": "Cotton"}, "field_type": "select", "scales": {}},
+    ]))
+    inventory.db.add(CategoryFieldSchema(marketplace="ebay", category_id="999", fields=[
+        {"key": "Color", "display": "Color", "required": False, "multi": False, "selection_only": True,
+         "options": {"1": "Blue", "2": "Black"}, "field_type": "select", "scales": {}},
+    ]))
+    inventory.db.commit()
+    clear_memory_cache()
+
+    wrong_field = preview(inventory, {"fields": {"ebay_specifics.UnknownDetail": "x"}}, ids=["coat", "shirt"])
+    coat = next(row for row in wrong_field if row["conversation_id"] == "coat")
+    assert "does not have a Unknown Detail field" in coat["skip_reason"] and coat["issues"]
+    shirt = next(row for row in wrong_field if row["conversation_id"] == "shirt")
+    assert "does not have a Unknown Detail field" in shirt["skip_reason"] and shirt["issues"]
+    valid_field = preview(inventory, {"fields": {"ebay_specifics.Material": "Cotton"}}, ids=["coat"])
+    assert not valid_field[0]["skip_reason"], valid_field[0]
+    invalid = preview(inventory, {"fields": {"ebay_specifics.color": "Chartreuse"}}, ids=["coat"])
+    assert "Choose a eBay Color value from the list" in invalid[0]["skip_reason"]
+    assert inventory.client.post("/api/listings/bulk-edit/apply", json={
+        "edits": {"fields": {"ebay_specifics.color": "Chartreuse"}},
+        "rows": [{key: invalid[0][key] for key in ("conversation_id", "expected_revision_id", "expected_basis", "expected_result")}],
+    }).json()["applied"] == []
+
+
+def test_all_marketplace_categories_are_verified_and_written_where_each_reads_them(inventory):
+    _leaf(inventory.db, "poshmark", "posh-1", "Men > Coats")
+    _leaf(inventory.db, "mercari", "merc-1", "Women > Coats")
+    _leaf(inventory.db, "etsy", "1001", "Clothing > Coats")
+    stale = {**current(inventory).listing_json, "poshmark_specifics": {
+        "subcategory": "old", "sizeSetId": "9", "nativeSizeId": "6", "inventoryRows": [{"quantity": 2, "sku": "A"}]},
+             "mercari_specifics": {"nativeSizeId": "7"}, "etsy_specifics": {"category_specifics": {"old": "x"}}}
+    listing_persistence.save_revision(inventory.db, "coat", stale, "user_form")
+    edits = {"category": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001"}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert not rows[0]["skip_reason"], rows[0]
+    assert apply(inventory, edits, rows).json()["applied"]
+    saved = current(inventory).listing_json
+    assert saved["direct_category_ids"]["poshmark"] == "posh-1"
+    assert saved["direct_category_ids"]["mercari"] == "merc-1"
+    assert saved["direct_category_ids"]["etsy"] == "1001"
+    assert saved["direct_category_ids"]["etsy_path"] == "Clothing > Coats"
+    assert "subcategory" not in saved["poshmark_specifics"] and "sizeSetId" not in saved["poshmark_specifics"]
+    assert "nativeSizeId" not in saved["poshmark_specifics"]
+    assert saved["poshmark_specifics"]["inventoryRows"] == []
+    assert "nativeSizeId" not in saved["mercari_specifics"]
+    assert "category_specifics" not in saved["etsy_specifics"]
+    assert inventory.client.post("/api/listings/bulk-edit/preview", json={
+        "conversation_ids": ["coat"], "edits": {"category": {"etsy": "not-a-leaf"}},
+    }).status_code == 400
+
+
+def test_etsy_category_properties_are_checked_against_the_category_schema(inventory):
+    from anteroom.models.catalog import CategoryFieldSchema
+    from anteroom.services.category_fields import clear_memory_cache
+
+    _leaf(inventory.db, "etsy", "1001", "Clothing > Coats")
+    listing_persistence.save_revision(inventory.db, "coat", {
+        **current(inventory).listing_json, "direct_category_ids": {"etsy": "1001"},
+    }, "user_form")
+    inventory.db.add(CategoryFieldSchema(marketplace="etsy_properties", category_id="1001", fields=[
+        {"id": "primary_color", "name": "Primary color", "multi": False,
+         "values": [{"id": "white", "label": "White"}, {"id": "black", "label": "Black"}]},
+    ]))
+    inventory.db.commit()
+    clear_memory_cache()
+    wrong = preview(inventory, {"fields": {"etsy_specifics.category_specifics.Unknown": "x"}}, ids=["coat"])[0]
+    assert "does not have a Unknown property" in wrong["skip_reason"]
+    invalid = preview(inventory, {"fields": {"etsy_specifics.category_specifics.Primary color": "Purple"}}, ids=["coat"])[0]
+    assert "Choose an Etsy Primary color value from the list" in invalid["skip_reason"]
+    valid = preview(inventory, {"fields": {"etsy_specifics.category_specifics.Primary color": "White"}}, ids=["coat"])[0]
+    assert not valid["skip_reason"], valid
+    assert apply(inventory, {"fields": {"etsy_specifics.category_specifics.Primary color": "White"}}, [valid]).json()["applied"]
+    assert current(inventory).listing_json["etsy_specifics"]["category_specifics"]["Primary color"] == "White"
+
+
+def test_unchanged_categories_keep_dependent_marketplace_fields(inventory):
+    _leaf(inventory.db, "poshmark", "posh-1", "Men > Coats")
+    _leaf(inventory.db, "mercari", "merc-1", "Women > Coats")
+    _leaf(inventory.db, "etsy", "1001", "Clothing > Coats")
+    saved_listing = {
+        **current(inventory).listing_json,
+        "direct_category_ids": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001", "etsy_path": "Clothing > Coats"},
+        "poshmark_specifics": {
+            "subcategory": "Coats", "sizeSetId": "9", "nativeSizeId": "6",
+            "inventoryRows": [{"quantity": 2, "sku": "A"}],
+        },
+        "mercari_specifics": {"nativeSizeId": "7"},
+        "etsy_specifics": {"category_specifics": {"Primary color": "White"}},
+    }
+    listing_persistence.save_revision(inventory.db, "coat", saved_listing, "user_form")
+    edits = {"values": {"brand": "Updated brand"}, "category": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001"}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert not rows[0]["skip_reason"], rows[0]
+    assert apply(inventory, edits, rows).json()["applied"]
+    saved = current(inventory).listing_json
+    assert saved["brand"] == "Updated brand"
+    assert saved["direct_category_ids"] == saved_listing["direct_category_ids"]
+    assert saved["poshmark_specifics"] == saved_listing["poshmark_specifics"]
+    # Prepared editor saves reconcile Mercari's shipping label from the packaged weight.
+    assert {key: value for key, value in saved["mercari_specifics"].items() if key != "shippingLabel"} == saved_listing["mercari_specifics"]
+    assert saved["etsy_specifics"] == saved_listing["etsy_specifics"]
