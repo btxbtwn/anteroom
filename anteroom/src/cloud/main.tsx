@@ -32,6 +32,8 @@ import { ConnectorPage } from "./ConnectorPage";
 import { AppConsentPage } from "./AppConsentPage";
 import { isConsentPage } from "./appConsent";
 import { clearImportAll } from "../importAll";
+import { setInventoryViewScope } from "../lib/inventoryViewStorage";
+import { clearHostedInventoryView } from "./inventoryViewCleanup";
 import { DEVICE_BUSTER, DEVICE_MAX_AGE_MS, clearDeviceWorkspace, devicePersister, forgetDeviceWorkspace, keepReadsForDevice, keepsOnDevice, saveRuntime, savedRuntime } from "./deviceCache";
 import "./workspace.css";
 
@@ -47,6 +49,8 @@ supabase.auth.onAuthStateChange(event => { if (event === "PASSWORD_RECOVERY") re
 // A link from another browser or the Mac app carries a code this browser cannot use.
 const openedElsewhere = linkOpenedElsewhere(window.location.search);
 const sandbox = import.meta.env.DEV && import.meta.env.VITE_ANTEROOM_SANDBOX === "1" && new URL(url).hostname === "127.0.0.1";
+// Hosted view state is bound to the signed-in seller before the workspace mounts.
+setInventoryViewScope(null);
 installErrorReports();
 applyTheme();
 installSoftwareKeyboard(window);
@@ -83,7 +87,10 @@ function CloudApp() {
         // the content script and can discard the disconnect message. Signing out
         // returns to the sign-in form, not the landing page.
         // The last seller's thumbnails and workspace kept on this device go with them.
+        clearHostedInventoryView();
         void Promise.allSettled([cloudExtension({ id: previous, email: "" }).disconnect(), forgetDeviceImages(), forgetDeviceWorkspace()]).finally(() => {
+          // The workspace may still be writing while the cleanup above runs.
+          clearHostedInventoryView();
           window.location.replace(new URL(connectorMode ? "/?connector&sign-in" : SIGN_IN_PATH, window.location.origin).href);
         });
         return;
@@ -95,8 +102,10 @@ function CloudApp() {
         window.location.reload();
         return;
       }
+      setInventoryViewScope(value?.user.id ?? null);
       if (!value && !resolved) {
-        // A previous seller's session ended while the tab was closed: erase any kept workspace and thumbnails.
+        // A previous seller's session ended while the tab was closed: erase any kept workspace, view state and thumbnails.
+        clearHostedInventoryView();
         void Promise.allSettled([clearDeviceWorkspace(), forgetDeviceImages()]);
       } else if (value && previous !== value.user.id) {
         // Keep this seller's caches and prune any other seller's leftover caches on this browser.

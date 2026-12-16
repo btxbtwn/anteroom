@@ -7,6 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "../app/runtime";
 import { InventoryTablePage } from "./InventoryTablePage";
 import { getListingSearch, setListingSearch } from "./sidebar/listingSearch";
+import {
+  getInventoryTableScrollTop,
+  resetInventoryTableForTest,
+  setInventoryTableScrollTop,
+} from "./inventoryTableState";
 import type { Listing } from "./sidebar/listingShelves";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -135,6 +140,7 @@ async function mountPage(props: ComponentProps<typeof InventoryTablePage>) {
 
 afterEach(() => {
   setListingSearch("");
+  resetInventoryTableForTest();
   document.body.innerHTML = "";
 });
 
@@ -496,6 +502,108 @@ describe("InventoryTablePage", () => {
       }
     },
   );
+
+  it("remembers status, filters, sort, search and scroll after unmounting", async () => {
+    const soldFavorite: Listing = {
+      ...sampleListing,
+      id: "sold-favorite",
+      title: "Alpha Rain Jacket",
+      status: "sold",
+      favorite: true,
+    };
+    const soldPlain: Listing = {
+      ...sampleListing,
+      id: "sold-plain",
+      title: "Beta Rain Jacket",
+      status: "sold",
+      favorite: false,
+    };
+    const activeFavorite: Listing = {
+      ...sampleListing,
+      id: "active-favorite",
+      title: "Gamma Rain Jacket",
+      status: "active",
+      favorite: true,
+    };
+    const conversations = [soldFavorite, soldPlain, activeFavorite];
+    const first = await mountPage({ conversations, onOpenListing: () => {} });
+    const statusButton = () =>
+      [...first.container.querySelectorAll("button")].find((button) => button.textContent?.trim().startsWith("Sold")) as HTMLButtonElement;
+    try {
+      await act(async () => {
+        statusButton().click();
+      });
+
+      const filtersButton = [...first.container.querySelectorAll("button")].find(
+        (button) => button.getAttribute("aria-label") === "Filters",
+      );
+      await act(async () => {
+        filtersButton?.click();
+      });
+      const favoritesItem = [...document.querySelectorAll('[role="menuitemcheckbox"]')].find(
+        (item) => item.textContent?.includes("Favorites"),
+      );
+      await act(async () => {
+        (favoritesItem as HTMLElement).click();
+      });
+      expect(first.container.textContent).toContain("Alpha Rain Jacket");
+      expect(first.container.textContent).not.toContain("Beta Rain Jacket");
+      expect(first.container.textContent).not.toContain("Gamma Rain Jacket");
+
+      const sortTrigger = first.container.querySelector('button[aria-label="Sort listings"]') as HTMLButtonElement;
+      await act(async () => {
+        sortTrigger.click();
+      });
+      const sortOption = [...document.querySelectorAll('[role="option"]')].find(
+        (item) => item.textContent?.trim() === "Alphabetical (A-Z)",
+      );
+      expect(sortOption).toBeDefined();
+      await act(async () => {
+        (sortOption as HTMLElement).click();
+      });
+
+      await act(async () => {
+        setListingSearch("Rain Jacket");
+      });
+
+      await act(async () => {
+        setInventoryTableScrollTop(240);
+      });
+      expect(getInventoryTableScrollTop()).toBe(240);
+    } finally {
+      await first.unmount();
+    }
+
+    const second = await mountPage({ conversations, onOpenListing: () => {} });
+    try {
+      const restoredStatus = [...second.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim().startsWith("Sold"),
+      );
+      expect(restoredStatus?.getAttribute("aria-pressed")).toBe("true");
+      const filters = [...second.container.querySelectorAll("button")].find(
+        (button) => button.getAttribute("aria-label")?.startsWith("Filters, 1 on"),
+      );
+      expect(filters).toBeDefined();
+      expect(second.container.querySelector('[role="group"][aria-label="Active filters"]')?.textContent)
+        .toContain("Favorites");
+      expect(second.container.querySelector('button[aria-label="Sort listings"]')?.textContent)
+        .toContain("Alphabetical (A-Z)");
+      const search = second.container.querySelector('input[type="search"]') as HTMLInputElement;
+      expect(search.value).toBe("Rain Jacket");
+      expect(second.container.textContent).toContain("Alpha Rain Jacket");
+      expect(second.container.textContent).not.toContain("Beta Rain Jacket");
+      expect(second.container.textContent).not.toContain("Gamma Rain Jacket");
+      const restoredTable = second.container.querySelector('[role="table"][aria-label="Inventory"]') as HTMLDivElement;
+      expect(restoredTable.scrollTop).toBe(240);
+    } finally {
+      await second.unmount();
+    }
+  });
+
+  it("keeps the table scroll in memory even when storage is unavailable", async () => {
+    setInventoryTableScrollTop(120);
+    expect(getInventoryTableScrollTop()).toBe(120);
+  });
 
   it("shows Create a listing and Import existing listings actions when inventory is empty", async () => {
     const onCreateListing = vi.fn();

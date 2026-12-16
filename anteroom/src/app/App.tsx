@@ -70,6 +70,7 @@ import {
 import { ListingChatPane, ListingEditorPane, pageLoading, type ListingPaneActions } from "./ListingPanes";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { setListingSearch, useListingSearch } from "../components/sidebar/listingSearch";
+import { flushListingScroll, getListingScroll, setListingScroll } from "../components/sidebar/listingScroll";
 import { syncFollowedListing } from "../components/sidebar/sidebarFilters";
 import { prefetchListingReads } from "../api/navigationQueries";
 import { prefetchPageReads } from "../api/pageQueries";
@@ -139,14 +140,6 @@ export function App() {
   // A listing link opens the listing itself on phones, with inventory closed.
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const phoneInventory = isMobile && activeView === "listings" && mobileSidebarOpen;
-  const inventoryScroll = useRef(0);
-  useLayoutEffect(() => {
-    if (!phoneInventory) return;
-    window.scrollTo(0, inventoryScroll.current);
-    const remember = () => { inventoryScroll.current = window.scrollY; };
-    window.addEventListener("scroll", remember, { passive: true });
-    return () => window.removeEventListener("scroll", remember);
-  }, [phoneInventory]);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(setupGuideAutoOpen === true);
@@ -191,6 +184,20 @@ export function App() {
     : inventory.error
       ? String(inventory.error)
       : null;
+  const inventoryReady = conversations !== undefined;
+  useLayoutEffect(() => {
+    if (!phoneInventory || !inventoryReady) return;
+    window.scrollTo(0, getListingScroll("mobile"));
+    const remember = () => setListingScroll("mobile", window.scrollY);
+    const flush = () => flushListingScroll();
+    window.addEventListener("scroll", remember, { passive: true });
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("scroll", remember);
+      window.removeEventListener("pagehide", flush);
+      flushListingScroll();
+    };
+  }, [phoneInventory, inventoryReady]);
   const assistantThreads = useQuery({
     queryKey: ["assistant", "threads"],
     queryFn: ({ signal }) => api.assistant.threads({ signal }),

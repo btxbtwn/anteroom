@@ -1,17 +1,23 @@
 import { useVirtualizer, useWindowVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { loadPrivateImage } from "../../api/privateImages";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { displayCoverUrl } from "./coverSrc";
+import { flushListingScroll, getListingScroll, setListingScroll } from "./listingScroll";
 
 /** Mount just the visible threads; the inventory's full array still drives filters and bulk selection. */
-export function VirtualListingList<T extends { id: string; cover_photo_url?: string | null; vendoo_cover_url?: string | null }>({ rows, selectedId, renderRow, children }: {
+export function VirtualListingList<T extends { id: string; cover_photo_url?: string | null; vendoo_cover_url?: string | null }>({ rows, selectedId, renderRow, children, active = true, ready = true }: {
   rows: readonly T[];
   selectedId?: string | null;
   renderRow: (row: T) => ReactNode;
   children?: ReactNode;
+  /** The sidebar is on screen (not collapsed or covered by settings). */
+  active?: boolean;
+  /** The inventory has arrived, so the saved scroll can be restored against real rows. */
+  ready?: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const restoreScroll = useRef(true);
   const [mobile, setMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches);
   const [scrollMargin, setScrollMargin] = useState(0);
   const getScrollElement = useCallback(() => listRef.current, []);
@@ -39,6 +45,7 @@ export function VirtualListingList<T extends { id: string; cover_photo_url?: str
   });
   const virtualizer = mobile ? windowVirtualizer : elementVirtualizer;
   const { hosted } = useWorkspaceRuntime();
+  const totalSize = virtualizer.getTotalSize();
   const first = virtualizer.getVirtualItems()[0]?.index ?? 0;
   useEffect(() => {
     // Warm upcoming covers independently of row mounting. Keep downloads small
@@ -85,6 +92,66 @@ export function VirtualListingList<T extends { id: string; cover_photo_url?: str
   }, [mobile, selectedId, rows, elementVirtualizer]);
 
   useLayoutEffect(() => {
+    if (!active) {
+      restoreScroll.current = true;
+      return;
+    }
+    if (mobile || !ready || !restoreScroll.current) return;
+    const list = listRef.current;
+    if (!list) return;
+    let observer: ResizeObserver | undefined;
+    let cancelled = false;
+    const stop = () => {
+      observer?.disconnect();
+      observer = undefined;
+    };
+    const restore = () => {
+      if (cancelled) return;
+      const saved = getListingScroll("desktop");
+      if (saved <= 0) {
+        restoreScroll.current = false;
+        stop();
+        return;
+      }
+      // Coming back from display:none, the first layout can still have an
+      // unmeasured list; wait for the rows to give it a scroll range.
+      if (list.clientHeight === 0 || list.scrollHeight <= list.clientHeight) return;
+      restoreScroll.current = false;
+      list.scrollTop = saved;
+      stop();
+    };
+    restore();
+    if (restoreScroll.current && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(restore);
+      observer.observe(list);
+      if (list.firstElementChild) observer.observe(list.firstElementChild);
+    }
+    // StrictMode replays effects: the virtualizer writes its initial offset on
+    // replay, so let this effect run again and set the remembered scroll last.
+    return () => {
+      cancelled = true;
+      stop();
+      restoreScroll.current = true;
+    };
+  }, [active, mobile, ready, rows.length, totalSize]);
+
+  useEffect(() => {
+    const flush = () => flushListingScroll();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flushListingScroll();
+    };
+  }, []);
+
+  const rememberScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (mobile || !active || restoreScroll.current) return;
+    const list = event.currentTarget;
+    if (list.clientHeight === 0) return;
+    setListingScroll("desktop", list.scrollTop);
+  };
+
+  useLayoutEffect(() => {
     const media = window.matchMedia("(max-width: 900px)");
     const resize = () => setMobile(media.matches);
     media.addEventListener("change", resize);
@@ -99,9 +166,9 @@ export function VirtualListingList<T extends { id: string; cover_photo_url?: str
     return () => { media.removeEventListener("change", resize); observer.disconnect(); };
   }, [getScrollElement, mobile]);
 
-  return <div ref={listRef}
+  return <div ref={listRef} onScroll={rememberScroll}
     className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--sidebar-content-inset) pb-2 max-[900px]:flex-none max-[900px]:overflow-visible max-[900px]:pb-[calc(72px+env(safe-area-inset-bottom,0px))]">
-    <div role="list" aria-label="Listings" style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+    <div role="list" aria-label="Listings" style={{ height: totalSize, position: "relative" }}>
       {virtualizer.getVirtualItems().map(item => <div key={item.key} ref={virtualizer.measureElement} data-index={item.index}
         role="listitem" aria-posinset={item.index + 1} aria-setsize={rows.length}
         style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - scrollMargin}px)` }}>

@@ -6,7 +6,7 @@
  *   spreadsheet (desktop/iPad) and scan-first list + Quick Edit sheet (phone),
  *   editing the same saved marketplace forms with explicit 2-step List confirmation.
  */
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -52,13 +52,23 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { useInventoryReadiness } from "./useInventoryReadiness";
 import { FavoriteToggle } from "./favorites";
-import { InventoryTableFilters, NO_TABLE_FILTERS, type TableFilters } from "./InventoryTableFilters";
+import { InventoryTableFilters, NO_TABLE_FILTERS } from "./InventoryTableFilters";
+import {
+  flushInventoryTableScroll,
+  getInventoryTableScrollTop,
+  setInventoryTableFilters,
+  setInventoryTableScrollTop,
+  setInventoryTableSort,
+  setInventoryTableStatus,
+  setInventoryTableTab,
+  useInventoryTableView,
+  type InventoryTableTab,
+} from "./inventoryTableState";
 import { EmptyRow, Panel, WorkspacePage } from "./WorkspacePage";
 import { setListingSearch, useListingSearch } from "./sidebar/listingSearch";
 import "./workspaceControls.css";
 
 const NATIVE_MARKETPLACES: ReadonlySet<string> = new Set<NativeMarketplace>(["ebay", "poshmark", "mercari", "depop", "etsy"]);
-type InventoryTab = "overview" | NativeMarketplace;
 
 const ROW_HEIGHT = 56;
 const PHONE_OVERVIEW_ROW_HEIGHT = 112;
@@ -111,7 +121,7 @@ export function InventoryTablePage({
   /** Opens Settings → Connections to import existing listings. */
   onImportListings?: () => void;
   /** Optional initial tab (defaults to Overview). */
-  initialTab?: InventoryTab;
+  initialTab?: InventoryTableTab;
 }) {
   const queryClient = useQueryClient();
   const handleRetry = onRetry ?? (() => { void queryClient.refetchQueries({ queryKey: ["conversations"] }); });
@@ -132,10 +142,8 @@ export function InventoryTablePage({
   }, []);
 
   const narrow = isPhone || (overviewWidth > 0 && overviewWidth < NARROW_BREAKPOINT_PX);
-  const [activeTab, setActiveTab] = useState<InventoryTab>(initialTab);
-  const [status, setStatus] = useState<ListingStatusFilter>("active");
-  const [sort, setSort] = useState<ListingSortId>("recent");
-  const [tableFilters, setTableFilters] = useState<TableFilters>(NO_TABLE_FILTERS);
+  const table = useInventoryTableView(initialTab);
+  const { tab: activeTab, status, sort, filters: tableFilters } = table;
   const { data: pricingRules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules });
   const { data: listingWarnings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
   const warnMissingSku = Boolean(listingWarnings?.missing_sku);
@@ -156,7 +164,7 @@ export function InventoryTablePage({
     () => marketplaces.filter((id): id is NativeMarketplace => NATIVE_MARKETPLACES.has(id)),
     [marketplaces],
   );
-  const currentTab: InventoryTab = activeTab === "overview" || sheetMarketplaces.includes(activeTab) ? activeTab : "overview";
+  const currentTab: InventoryTableTab = activeTab === "overview" || sheetMarketplaces.includes(activeTab) ? activeTab : "overview";
   const isOverview = currentTab === "overview";
 
   // Until the inventory arrives nothing is known: no counts and no "No listings yet".
@@ -170,7 +178,7 @@ export function InventoryTablePage({
   const tableChips = useMemo(() => activeFilterChips(tableFilters), [tableFilters]);
   const isFiltered = Boolean(needle) || tableChips.length > 0;
   const clearFiltersAndSearch = () => {
-    setTableFilters(NO_TABLE_FILTERS);
+    setInventoryTableFilters(NO_TABLE_FILTERS);
     if (query) setListingSearch("");
   };
   const emptyListMessage = !all.length
@@ -200,6 +208,8 @@ export function InventoryTablePage({
   ) : undefined;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const restoredTableScroll = useRef(false);
+  const lastNarrow = useRef(narrow);
   // oxlint-disable-next-line react/incompatible-library -- The app does not use the React Compiler; nothing memoizes this component.
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -213,6 +223,39 @@ export function InventoryTablePage({
     virtualizer.measure();
   }, [narrow, virtualizer]);
   const visible = virtualizer.getVirtualItems();
+  const tableTotalSize = virtualizer.getTotalSize();
+  useLayoutEffect(() => {
+    if (lastNarrow.current !== narrow) {
+      lastNarrow.current = narrow;
+      restoredTableScroll.current = false;
+    }
+    if (currentTab !== "overview") {
+      restoredTableScroll.current = false;
+      return;
+    }
+    if (loading || !scrollRef.current || restoredTableScroll.current) return;
+    restoredTableScroll.current = true;
+    const saved = getInventoryTableScrollTop();
+    if (saved > 0) scrollRef.current.scrollTop = saved;
+    // StrictMode replays effects and row measurements adjust a virtualizer's
+    // offset, so let this effect run again and set the remembered scroll last.
+    return () => {
+      restoredTableScroll.current = false;
+    };
+  }, [currentTab, loading, narrow, rows.length, tableTotalSize]);
+  useEffect(() => {
+    const flush = () => flushInventoryTableScroll();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flushInventoryTableScroll();
+    };
+  }, []);
+  const rememberScroll = (event: UIEvent<HTMLDivElement>) => {
+    const element = event.currentTarget;
+    if (element.clientHeight === 0) return;
+    setInventoryTableScrollTop(element.scrollTop);
+  };
   const readiness = useInventoryReadiness(rows, visible[0]?.index ?? 0, visible[visible.length - 1]?.index ?? -1, isOverview);
   const columns = useMemo(
     () => ({ gridTemplateColumns: `minmax(${ITEM_MIN}, 1fr) 5.5rem repeat(${marketplaces.length}, ${CELL_WIDTH})` }) as CSSProperties,
@@ -231,7 +274,7 @@ export function InventoryTablePage({
       {/* Uses the page-tab style; WorkspaceTabs accepts string-only labels and lacks flex-1 min-h-0 scroll containment. */}
       <Tabs.Root
         value={currentTab}
-        onValueChange={(value) => setActiveTab(value as InventoryTab)}
+        onValueChange={(value) => setInventoryTableTab(value as InventoryTableTab)}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
         <Tabs.List aria-label="Inventory views" className="page-tabs shrink-0" style={{ marginBottom: 0 }}>
@@ -264,7 +307,7 @@ export function InventoryTablePage({
               value={[status]}
               onValueChange={(next) => {
                 const value = next[0] as ListingStatusFilter | undefined;
-                if (value) setStatus(value);
+                if (value) setInventoryTableStatus(value);
               }}
             >
               {LISTING_STATUS_TABS.map((tab) => (
@@ -283,13 +326,13 @@ export function InventoryTablePage({
               labelColors={uiPrefs?.label_colors}
               pricingRulesOn={Boolean(pricingRules?.enabled)}
               warnMissingSku={warnMissingSku}
-              onChange={setTableFilters}
+              onChange={setInventoryTableFilters}
             />
             <Select value={sort} onValueChange={(value) => {
               if (!value) return;
               const next = value as ListingSortId;
-              setSort(next);
-              setStatus(statusForSort(next, status));
+              setInventoryTableSort(next);
+              setInventoryTableStatus(statusForSort(next, status));
             }}>
               <SelectTrigger aria-label="Sort listings" className="ms-auto w-56 max-sm:ms-0 max-sm:w-full">
                 <SelectValue>{LISTING_SORTS.find((item) => item.id === sort)?.label}</SelectValue>
@@ -300,8 +343,8 @@ export function InventoryTablePage({
           <ActiveFilterChips
             chips={tableChips}
             labelColors={uiPrefs?.label_colors}
-            onRemove={(chip) => setTableFilters(removeActiveFilter(tableFilters, chip))}
-            onClearAll={() => setTableFilters(NO_TABLE_FILTERS)}
+            onRemove={(chip) => setInventoryTableFilters(removeActiveFilter(tableFilters, chip))}
+            onClearAll={() => setInventoryTableFilters(NO_TABLE_FILTERS)}
           />
         </div>
 
@@ -311,7 +354,7 @@ export function InventoryTablePage({
               {loading && loadFailed ? (
                 <InventoryLoadError error={loadError} retrying={retrying} onRetry={handleRetry} />
               ) : narrow ? (
-                <div ref={scrollRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain" role="list" aria-label="Inventory">
+                <div ref={scrollRef} onScroll={rememberScroll} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain" role="list" aria-label="Inventory">
                   {loading ? (
                     <PhoneOverviewSkeleton />
                   ) : rows.length === 0 ? (
@@ -319,7 +362,7 @@ export function InventoryTablePage({
                       <EmptyRow action={emptyAction}>{emptyListMessage}</EmptyRow>
                     </div>
                   ) : (
-                    <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+                    <div className="relative" style={{ height: tableTotalSize }}>
                       {visible.map((item) => {
                         const listing = rows[item.index];
                         return (
@@ -341,7 +384,7 @@ export function InventoryTablePage({
                   )}
                 </div>
               ) : (
-                <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto overscroll-contain" role="table" aria-label="Inventory" aria-rowcount={rows.length + 1}>
+                <div ref={scrollRef} onScroll={rememberScroll} className="min-h-0 flex-1 overflow-auto overscroll-contain" role="table" aria-label="Inventory" aria-rowcount={rows.length + 1}>
                   <div style={tableWidth}>
                     <div role="row" className="sticky top-0 z-20 grid border-b border-border/60 bg-background text-xs font-medium text-muted-foreground" style={columns}>
                       <div role="columnheader" className="sticky left-0 z-10 bg-background px-4 py-2.5">Item</div>
@@ -361,7 +404,7 @@ export function InventoryTablePage({
                         <EmptyRow action={emptyAction}>{emptyListMessage}</EmptyRow>
                       </div>
                     ) : (
-                      <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+                      <div className="relative" style={{ height: tableTotalSize }}>
                         {visible.map((item) => {
                           const listing = rows[item.index];
                           return (

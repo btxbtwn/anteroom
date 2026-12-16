@@ -1,0 +1,1 @@
+- The inventory table and listings sidebar now remember the status tab, filters, sort, search and scroll position after opening an item, hiding the sidebar or reloading.
