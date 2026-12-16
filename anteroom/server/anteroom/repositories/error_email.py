@@ -1,7 +1,7 @@
 """Operator outbox: one control lock, targeted group reads, no SMTP transaction.
 
 The JSON mirror and group_sync_version support running pre-migration workers.
-Remove the mirror/legacy-writer trigger after 2026-12-15 once all running hosted
+Remove the mirror/legacy-writer trigger after 2026-12-31 once all running hosted
 workers use this revision. It costs database-side rewrites, never a backlog read
 by the new client. See docs/error-email-storage.md for the rolling protocol.
 """

@@ -1,0 +1,1 @@
+- Keep operator error alerts delivering after the error-email storage transition window.

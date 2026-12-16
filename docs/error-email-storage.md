@@ -57,7 +57,7 @@ minutes up to one hour, shared by both outbox workers. A successful outbox
 send clears the backoff. Daily quota rejections pause delivery for 24 hours.
 Each Resend HTTP request has a 60-second deadline within the 120-second send lease.
 
-## Rolling deployment and removal after 2026-12-15
+## Rolling deployment and removal after 2026-12-31
 
 Revision `d7be65e14c2f` locks the old control row/table during backfill. It copies
 groups in their original order, including counts and per-fingerprint last-send
@@ -77,7 +77,7 @@ full compatibility snapshot used by migration/regression checks.
 The mirror is a dated rolling compatibility cost, not the permanent data model.
 It duplicates stored diagnostics and still serializes/rebuilds a large JSON row
 inside the database on writes. Old workers still incur their original network
-reads. After **2026-12-15**, and only after verifying all running web/worker
+reads. After **2026-12-31**, and only after verifying all running web/worker
 processes use this revision, remove the legacy JSON maps, projection trigger,
 `group_sync_version`, and mirror assembly in a forward Alembic revision. Keep
 the per-group table, control lock, budget/lease semantics, and regression tests.
