@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1552 — 2026-12-16
+
+- When a garment has no brand label but its care tag shows an RN number, listing generation now looks the number up and fills in the brand (for example, RN# 98516 is Coldwater Creek). Numbers shared by several brands or not on file stay Unbranded instead of guessing.
+
 ## 0.1.1551 — 2026-12-16
 
 - Show Labels once in the listing's inventory details, under Cost of goods, instead of twice.

@@ -1,1 +1,0 @@
-- When a garment has no brand label but its care tag shows an RN number, listing generation now looks the number up and fills in the brand (for example, RN# 98516 is Coldwater Creek). Numbers shared by several brands or not on file stay Unbranded instead of guessing.
