@@ -61,9 +61,10 @@ if _SCRIPTS_DIR not in sys.path:
 
 import recovery_evidence
 import verification_evidence
+import deploy_span
 
-RELEASE_PREFIX = "Release Anteroom "
-DEPLOYED_TITLE = "Deployed commit"
+RELEASE_PREFIX = deploy_span.RELEASE_PREFIX
+DEPLOYED_TITLE = deploy_span.DEPLOYED_TITLE
 MAX_HEALTH_BYTES = 64 * 1024
 MAX_COMPARE_BYTES = 16 * 1024 * 1024
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -231,122 +232,43 @@ def gh_api(path: str):
 
 
 def is_release(sha: str) -> bool:
-    return git("log", "-1", "--format=%s", sha).startswith(RELEASE_PREFIX)
+    return deploy_span.is_release(git, sha)
 
 
 def code_commit(head: str) -> str:
     """The nearest first-parent commit at or before head that is not a release commit."""
-    sha = git("rev-parse", head)
-    while is_release(sha):
-        sha = git("rev-parse", f"{sha}^")
-    return sha
+    return deploy_span.code_commit(git, is_release, head)
 
 
-class ProductionCommitUnknown(RuntimeError):
-    """Deploys have run, but the last one that shipped is older than the runs read."""
+ProductionCommitUnknown = deploy_span.ProductionCommitUnknown
 
 
 def production_commit(repo: str, limit: int = 50, pages: int = 6) -> str | None:
-    """The commit the newest successful deploy recorded, or None when no deploy ever recorded one.
-
-    A run's head_sha is main's tip when it was queued, not what it shipped, and
-    runs that skip at the gate or defer on pending CI succeed too, so the
-    deploy records its commit. Those runs can outnumber deploys while a slow
-    merge or a hold keeps production where it is, so this reads back several
-    pages. When even those hold no record and older runs remain unread, the
-    commit is unknown, which is not the same as "never deployed": it raises
-    rather than let the caller check less than the whole span.
-    """
-    runs: list[dict] = []
-    for page in range(1, pages + 1):
-        suffix = f"&page={page}" if page > 1 else ""
-        runs = gh_api(
-            f"repos/{repo}/actions/workflows/deploy-hosted.yml/runs?status=success&per_page={limit}{suffix}"
-        )["workflow_runs"]
-        for run in runs:
-            for job in gh_api(f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]:
-                for note in gh_api(f"repos/{repo}/check-runs/{job['id']}/annotations"):
-                    if note.get("title") == DEPLOYED_TITLE:
-                        return note["message"].strip()
-        if len(runs) < limit:
-            return None
-    raise ProductionCommitUnknown(
-        f"No deploy among the newest {limit * pages} successful Deploy hosted runs recorded the commit it shipped."
-    )
+    return deploy_span.production_commit(repo, api_fn=gh_api, limit=limit, pages=pages)
 
 
 def oldest_commit_at_version(head: str, version: str, limit: int = 5000) -> str | None:
-    """The oldest first-parent commit at or below head whose VERSION is version, or None.
-
-    Production was built from a commit carrying the version it reports, so it
-    runs this commit or a later one: every merge production does not have yet
-    comes after it. Using it as the baseline can only check more merges than
-    the recorded commit would, never fewer.
-    """
-    found: str | None = None
-    for sha in git("rev-list", "--first-parent", f"--max-count={limit}", head).splitlines():
-        at = _version_at(_read_git, sha)
-        if at == version:
-            found = sha
-        elif found:
-            return found
-    return None
+    return deploy_span.oldest_commit_at_version(git, _read_git, head, version, limit)
 
 
 def production_baseline(repo: str, head: str, health_url: str) -> tuple[str | None, str]:
-    """(the commit to count merges from, a note for the log); raises when it cannot be known.
-
-    Normally the last deploy's recorded commit. When that record is older than
-    the runs read, the baseline comes from what production itself reports.
-    """
-    try:
-        return production_commit(repo), ""
-    except ProductionCommitUnknown as unknown:
-        version = live_health_version(health_url)
-        base = oldest_commit_at_version(head, version)
-        if base is None:
-            raise ValueError(
-                f"{unknown} Production reports version {version}, which no commit below {head[:8]} on main carries."
-            ) from unknown
-        return base, (
-            f"{unknown} Production reports version {version}; counting merges from {base[:8]}, "
-            "the oldest commit on main at that version."
-        )
+    return deploy_span.production_baseline(
+        repo,
+        head,
+        health_url,
+        production_fn=production_commit,
+        live_version_fn=live_health_version,
+        git_fn=git,
+        show_git_fn=_read_git,
+    )
 
 
 def commits_to_check(head: str, production: str | None) -> tuple[list[str], str]:
-    """(code commits after production up to head, oldest first; why)."""
-    head = git("rev-parse", head)
-    if production is None:
-        why = "No deploy recorded which commit production runs"
-    elif production == head:
-        why = f"Production already runs {head[:8]}"
-    elif subprocess.run(["git", "merge-base", "--is-ancestor", production, head], capture_output=True).returncode:
-        why = f"Production's commit {production[:8]} is not below {head[:8]} on main"
-    else:
-        span = git("rev-list", "--first-parent", "--reverse", f"{production}..{head}").splitlines()
-        shas = [sha for sha in span if not is_release(sha)]
-        listed = ", ".join(sha[:8] for sha in shas) or "none"
-        return shas, f"Production runs {production[:8]}; checking CI on every merge since: {listed}."
-    nearest = code_commit(head)
-    return [nearest], f"{why}; checking only the nearest merge, {nearest[:8]}."
+    return deploy_span.commits_to_check(head, production, git_fn=git, is_release_fn=is_release)
 
 
 def ci_state(repo: str, sha: str) -> tuple[str, str]:
-    """(status, conclusion) of the latest CI run for a push of sha, or ("missing", "").
-
-    A re-run updates the same run, so this is its latest attempt's result.
-    """
-    out = subprocess.run(
-        ["gh", "api", f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=1"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    runs = json.loads(out)["workflow_runs"]
-    if not runs:
-        return "missing", ""
-    return runs[0]["status"], runs[0]["conclusion"] or ""
+    return deploy_span.ci_state(repo, sha, api_fn=gh_api)
 
 
 def live_health_version(url: str) -> str:
@@ -433,14 +355,7 @@ def checkpoint_eligible(
 
 def _version_at(run_git, sha: str) -> str:
     """Read VERSION at a commit, falling back to the pre-rename path for historical commits."""
-    for path in ("anteroom/VERSION", "vendoo-studio/VERSION"):
-        try:
-            version = run_git("show", f"{sha}:{path}").strip()
-        except (KeyError, RuntimeError, subprocess.SubprocessError):
-            continue
-        if version:
-            return version
-    return ""
+    return deploy_span.version_at(run_git, sha)
 
 
 def verify_historical_checkpoint(

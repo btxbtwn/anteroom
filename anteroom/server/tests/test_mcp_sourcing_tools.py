@@ -10,13 +10,12 @@ from fastapi.testclient import TestClient
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
-from anteroom.database import SessionLocal
+from anteroom.database import Base, SessionLocal, load_models
 from anteroom.main import app
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
-from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.models.sourcing_lot import SourcingLot
 from anteroom.services import sales_ledger, sourcing, sourcing_catalog
 
@@ -51,18 +50,10 @@ def _tool_names(client: TestClient, extra_headers: dict | None = None) -> set[st
 @pytest.fixture(autouse=True)
 def _clean_tables():
     def clean():
+        load_models()
         with SessionLocal() as db:
-            for model in (
-                SourcingLot,
-                McpAccessToken,
-                McpOAuthConnection,
-                MarketplaceSale,
-                MarketplaceListing,
-                Listing,
-                ListingRevision,
-                Conversation,
-            ):
-                db.query(model).delete()
+            for table in reversed(Base.metadata.sorted_tables):
+                db.execute(table.delete())
             db.commit()
 
     clean()
