@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1591 — 2026-12-16
+
+- The inventory table and listings sidebar now remember the status tab, filters, sort, search and scroll position after opening an item, hiding the sidebar or reloading.
+
 ## 0.1.1590 — 2026-12-16
 
 - Warn on Today when a marketplace with live listings has not had a successful sale check recently, showing how many live items are at risk and how to reconnect.
