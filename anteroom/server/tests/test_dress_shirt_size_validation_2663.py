@@ -5,13 +5,10 @@ import copy
 import json
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from worker_sessions import worker_sessions
 
-from anteroom.database import Base
 from anteroom.repositories.queries import ConversationRepo
 from anteroom.services import listing_persistence, native_contract
 from anteroom.services.ebay_fields import normalize_ebay_chest_size
@@ -110,9 +107,8 @@ def test_fractional_and_numeric_sizes_are_idempotent_in_readiness_fixes():
         assert listing["title"] == before
 
 
-def test_generation_keeps_fractional_title_and_corrects_chest_size():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
+def test_generation_keeps_fractional_title_and_corrects_chest_size(migrated_engine):
+    engine = migrated_engine
     with worker_sessions(engine):
         db = sessionmaker(bind=engine)()
         try:
@@ -146,9 +142,8 @@ def test_generation_keeps_fractional_title_and_corrects_chest_size():
 # --- eBay Chest Size ----------------------------------------------------------
 
 
-def test_any_saved_revision_corrects_chest_size_before_storing():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
+def test_any_saved_revision_corrects_chest_size_before_storing(migrated_engine):
+    engine = migrated_engine
     with worker_sessions(engine):
         db = sessionmaker(bind=engine)()
         try:
@@ -214,6 +209,123 @@ def test_ebay_chest_size_respects_the_native_form_choices():
 # --- Required marketplace sizes ----------------------------------------------
 
 
+def test_chest_size_respects_seller_locks_and_existing_full_chest_choices():
+    locked = _listing(
+        seller_fields=["ebay_specifics.Chest Size"],
+        ebay_specifics={"Chest Size": "48 in"},
+    )
+    assert normalize_ebay_chest_size(locked) is False
+    assert locked["ebay_specifics"]["Chest Size"] == "48 in"
+
+    explicit = _listing(ebay_specifics={"Chest Size": "48 in"})
+    assert normalize_ebay_chest_size(explicit) is False
+    assert explicit["ebay_specifics"]["Chest Size"] == "48 in"
+
+    fractional = _listing(
+        description='Classic dress shirt.\n\nMeasurements: Pit to pit: 26 1/2"; Length: 31"',
+        ebay_specifics={"Chest Size": "52 in"},
+    )
+    assert normalize_ebay_chest_size(fractional) is False
+    assert fractional["ebay_specifics"]["Chest Size"] == "52 in"
+
+    absent = _listing(ebay_specifics={
+        "Size": "16.5", "Department": "Men", "Type": "Button-Up", "Brand": "Tommy Hilfiger",
+    })
+    assert normalize_ebay_chest_size(absent) is True
+    assert absent["ebay_specifics"]["Chest Size"] == "52 in"
+
+
+def test_locked_chest_size_survives_save_and_generation(migrated_engine):
+    engine = migrated_engine
+    with worker_sessions(engine):
+        db = sessionmaker(bind=engine)()
+        try:
+            conv = ConversationRepo(db).create(title="Dress shirt")
+            saved = listing_persistence.save_revision(db, conv.id, _listing(
+                seller_fields=["ebay_specifics.Chest Size"],
+                ebay_specifics={"Chest Size": "48 in"},
+            ), source="user_form")
+            assert saved.listing_json["ebay_specifics"]["Chest Size"] == "48 in"
+
+            locked = _listing(
+                title="Tommy Hilfiger 16 1/2-34 Classic Dress Shirt White Cotton",
+                description='Classic dress shirt.\n\nMeasurements: Pit to pit: 26 1/2"; Length: 31"',
+                ebay_specifics={"Chest Size": "52 in", "Size": "16.5", "Brand": "Tommy Hilfiger",
+                                "Department": "Men", "Type": "Button-Up"},
+                seller_fields=["ebay_specifics.Chest Size"],
+            )
+            listing_persistence.save_revision(db, conv.id, locked, source="user_form")
+            ConversationRepo(db).write_notes(conv.id, json.dumps({
+                "size": "16 1/2-34", "garment": "top",
+                "measurements": {"top": {"pitToPit": "26.5", "length": "31"}},
+            }))
+            generated = persist_generated_listing(db, conv.id, "", parsed={
+                "title": "Tommy Hilfiger 16 1/2-34 Classic Dress Shirt White Cotton",
+                "description": "Classic dress shirt.",
+                "brand": "Tommy Hilfiger",
+                "size": "16 1/2-34",
+                "price": 32,
+                "condition": "Pre-Owned - Good",
+                "department": "Men",
+                "category_path": "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > Dress Shirts",
+                "ebay_specifics": {"Chest Size": "26 in", "Size": "16.5", "Brand": "Tommy Hilfiger",
+                                   "Department": "Men", "Type": "Button-Up"},
+            })
+            assert generated is not None
+            assert generated["ebay_specifics"]["Chest Size"] == "52 in"
+        finally:
+            db.close()
+
+
+def test_chest_size_parses_mixed_fraction_and_ignores_full_chest_labels():
+    for written in ("26 1/2", "26-1/2"):
+        fractional = _listing(
+            description=f'Classic dress shirt.\n\nMeasurements: Pit to pit: {written}"; Length: 31"',
+            ebay_specifics={"Chest Size": f"{written} in"},
+        )
+        fractional[native_contract.KEY] = {"ebay": {"fields": [{
+            "path": "ebay_specifics.Chest Size", "label": "Chest Size",
+            "options": ["52 in", "53 in"],
+            "option_values": {"52 in": "52 in", "53 in": "53 in"},
+        }]}}
+        assert normalize_ebay_chest_size(fractional) is True
+        assert fractional["ebay_specifics"]["Chest Size"] == "53 in"
+
+    omitted = _listing(
+        description='Classic dress shirt.\n\nMeasurements: Pit to pit: 15 1/2"; Length: 28"',
+        ebay_specifics={"Chest Size": "15 1/2 in"},
+    )
+    assert normalize_ebay_chest_size(omitted) is True
+    assert "Chest Size" not in omitted["ebay_specifics"]
+
+    structured = _listing(
+        description="Classic dress shirt.",
+        ebay_specifics={"Chest Size": "26 1/2 in"},
+        measurements={"top": {"pitToPit": "26 1/2"}},
+    )
+    structured[native_contract.KEY] = {"ebay": {"fields": [{
+        "path": "ebay_specifics.Chest Size", "label": "Chest Size",
+        "options": ["52 in", "53 in"],
+    }]}}
+    assert normalize_ebay_chest_size(structured) is True
+    assert structured["ebay_specifics"]["Chest Size"] == "53 in"
+
+    for label in ("Chest", "Bust"):
+        full = _listing(
+            description=f'Classic dress shirt.\n\nMeasurements: {label}: 52 in; Length: 31"',
+            ebay_specifics={"Chest Size": "52 in"},
+        )
+        assert normalize_ebay_chest_size(full) is False
+        assert full["ebay_specifics"]["Chest Size"] == "52 in"
+
+    width = _listing(
+        description='Classic dress shirt.\n\nMeasurements: Chest Width: 26"; Length: 31"',
+        ebay_specifics={"Chest Size": "26 in"},
+    )
+    assert normalize_ebay_chest_size(width) is True
+    assert width["ebay_specifics"]["Chest Size"] == "52 in"
+
+
 @pytest.mark.parametrize("general_size,title,ebay_size", [
     ("16 1/2-34", "Tommy Hilfiger 16.5 34 Classic Dress Shirt White Cotton", "16.5"),
     ("44", "Juilliard 44 Classic Dress Shirt Navy Cotton", "44"),
@@ -248,10 +360,11 @@ def test_required_size_fields_only_apply_to_selected_marketplaces():
 def test_required_size_validation_interacts_with_native_forms_and_unrelated_forms():
     native = _listing(depop_specifics={"size": "", "source": "Preloved", "age": "Modern",
                                        "style": ["Casual"], "parcelSize": "Small", "occasion": ["Casual"]})
-    native[native_contract.KEY] = {"depop": {"fields": [{
+    form = {"category_id": "menswear_tops", "fields": [{
         "path": "depop_specifics.size", "label": "Size", "required": True,
-        "selection_only": True, "options": ["S", "M", "L"],
-    }]}}
+        "selection_only": True, "options": ["S", "M", "L"], "category_specific": True,
+    }]}
+    native[native_contract.KEY] = native_contract.capture(native, {"depop": form}, ["depop"])
     result = validate_listing(native, 1, selected_marketplaces=["depop"])
     assert not result.can_send
     assert any(error["field"] == "depop_specifics.size" for error in result.errors)
@@ -263,6 +376,98 @@ def test_required_size_validation_interacts_with_native_forms_and_unrelated_form
     }]}}
     result = validate_listing(unrelated, 1, selected_marketplaces=["depop"])
     assert not any(error["field"] == "depop_specifics.size" for error in result.errors)
+
+
+def test_legacy_shared_general_size_passes_required_size_checks():
+    poshmark = _listing(
+        title="Tommy Hilfiger M Classic Dress Shirt White Cotton",
+        size="M",
+        poshmark_specifics={"originalPrice": 0},
+    )
+    result = validate_listing(poshmark, 1, selected_marketplaces=["poshmark"])
+    assert result.can_send, result.errors
+
+    depop = _listing(
+        title="Tommy Hilfiger M Classic Dress Shirt White Cotton",
+        size="M",
+        depop_specifics={"source": "Preloved", "age": "Modern", "style": ["Casual"],
+                         "parcelSize": "Small", "occasion": ["Casual"]},
+    )
+    result = validate_listing(depop, 1, selected_marketplaces=["depop"])
+    assert result.can_send, result.errors
+
+    ebay = _listing(
+        title="Tommy Hilfiger M Classic Dress Shirt White Cotton",
+        size="M",
+        ebay_specifics={"condition": "3000", "Type": "Button-Up", "Department": "Men", "Brand": "Tommy Hilfiger"},
+    )
+    result = validate_listing(ebay, 1, selected_marketplaces=["ebay"])
+    assert not any(error["field"] == "ebay_specifics.Size" for error in result.errors), result.errors
+
+
+def test_captured_contracts_defer_to_native_gaps_shared_answers():
+    depop = _listing(
+        title="Tommy Hilfiger L Classic Dress Shirt White Cotton",
+        size="L",
+        depop_specifics={"source": "Preloved", "age": "Modern", "style": ["Casual"],
+                         "parcelSize": "Small", "occasion": ["Casual"]},
+    )
+    depop_form = {"category_id": "menswear_tops", "fields": [{
+        "path": "depop_specifics.size", "label": "Size", "required": True,
+        "selection_only": True, "options": ["S", "M", "L"], "category_specific": True,
+    }]}
+    depop[native_contract.KEY] = native_contract.capture(depop, {"depop": depop_form}, ["depop"])
+    result = validate_listing(depop, 1, selected_marketplaces=["depop"])
+    assert not any(error["field"] == "depop_specifics.size" for error in result.errors), result.errors
+
+    ebay = _listing(
+        title="Tommy Hilfiger M Classic Dress Shirt White Cotton",
+        size="M",
+        ebay_specifics={"condition": "3000", "Type": "Button-Up", "Department": "Men", "Brand": "Tommy Hilfiger"},
+    )
+    ebay_form = {"category_id": "57990", "fields": [{
+        "path": "ebay_specifics.Size", "label": "Size", "required": True,
+        "selection_only": True, "options": ["S", "M", "L"],
+        "option_values": {"S": "S", "M": "M", "L": "L"},
+    }]}
+    ebay[native_contract.KEY] = native_contract.capture(ebay, {"ebay": ebay_form}, ["ebay"])
+    result = validate_listing(ebay, 1, selected_marketplaces=["ebay"])
+    assert not any(error["field"] == "ebay_specifics.Size" for error in result.errors), result.errors
+
+
+def test_captured_optional_and_group_less_size_rows_do_not_block():
+    optional = _listing(poshmark_specifics={
+        "inventoryRows": [{"sizeSetId": "", "sizeId": "", "quantity": 1, "sku": ""}],
+    })
+    form = {"category_id": "", "fields": [{
+        "path": "poshmark_specifics.inventoryRows", "label": "Size",
+        "required": False, "input_type": "inventory",
+    }]}
+    optional[native_contract.KEY] = native_contract.capture(optional, {"poshmark": form}, ["poshmark"])
+    result = validate_listing(optional, 1, selected_marketplaces=["poshmark"])
+    assert not any(error["field"] == "poshmark_specifics.inventoryRows" for error in result.errors), result.errors
+
+    no_groups = _listing(poshmark_specifics={
+        "inventoryRows": [{"sizeSetId": "", "sizeId": "", "quantity": 1, "sku": ""}],
+    })
+    form = {"category_id": "", "fields": [{
+        "path": "poshmark_specifics.inventoryRows", "label": "Size",
+        "required": True, "input_type": "inventory", "inventory_groups": [],
+    }]}
+    no_groups[native_contract.KEY] = native_contract.capture(no_groups, {"poshmark": form}, ["poshmark"])
+    result = validate_listing(no_groups, 1, selected_marketplaces=["poshmark"])
+    assert not any(error["field"] == "poshmark_specifics.inventoryRows" for error in result.errors), result.errors
+
+    optional_ebay = _listing(ebay_specifics={
+        "Size": "", "Type": "Button-Up", "Department": "Men", "Brand": "Tommy Hilfiger",
+    })
+    form = {"category_id": "57990", "fields": [{
+        "path": "ebay_specifics.Size", "label": "Size", "required": False,
+        "selection_only": True, "options": ["S", "M", "L"],
+    }]}
+    optional_ebay[native_contract.KEY] = native_contract.capture(optional_ebay, {"ebay": form}, ["ebay"])
+    result = validate_listing(optional_ebay, 1, selected_marketplaces=["ebay"])
+    assert not any(error["field"] == "ebay_specifics.Size" for error in result.errors), result.errors
 
 
 # --- Cross-marketplace neck and letter sizes ---------------------------------

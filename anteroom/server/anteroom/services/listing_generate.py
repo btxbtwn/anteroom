@@ -2274,6 +2274,12 @@ def persist_generated_listing(
         # After the native blocks are restored, so the preset's shipping choices stay.
         apply_marketplace_shipping(listing, shipping_preset, respect_locks=False)
     cap_listing_description(listing)
+    from anteroom.services.ebay_fields import normalize_ebay_chest_size
+    from anteroom.services.seller_overrides import preserving_locks
+
+    # The seller's measurements reach the description after readiness fixes and
+    # native blocks are restored late, so correct Chest Size against the final copy.
+    preserving_locks(listing, normalize_ebay_chest_size)
     if revisions:
         from anteroom.services.seller_overrides import capture_locked, restore_locked, materialize_prices
 
@@ -2282,11 +2288,6 @@ def persist_generated_listing(
     from anteroom.services.generation_defaults import apply_generation_defaults
 
     apply_generation_defaults(listing, shipping_preset=shipping_preset)
-    from anteroom.services.ebay_fields import normalize_ebay_chest_size
-
-    # The seller's measurements reach the description after readiness fixes and
-    # native blocks are restored late, so correct Chest Size against the final copy.
-    normalize_ebay_chest_size(listing)
     from anteroom.services.sku_guard import keep_trusted_skus
 
     listing = keep_trusted_skus(listing, trusted_skus)

@@ -233,8 +233,8 @@ EBAY_FABRIC_WEIGHT_RE = re.compile(
 # deterministic without storing a flat pit-to-pit measurement.
 EBAY_CHEST_SIZE_NUMBERS = tuple(range(30, 63, 2))
 _PIT_TO_PIT_RE = re.compile(
-    r"(?i)\b(?:pit[\s-]*to[\s-]*pit|chest(?:\s+width)?|bust)\b\s*[:=]?\s*"
-    r"(\d+(?:\.\d+)?|\d+\s+\d+/\d+|\d+/\d+)\s*"
+    r"(?i)\b(?:pit[\s-]*to[\s-]*pit|chest\s+width)\b\s*[:=]?\s*"
+    r"(\d+\s*[- ]\s*\d+\s*/\s*\d+|\d+\s*/\s*\d+|\d+(?:\.\d+)?)\s*"
     r"(?:inches|inch|in\.?|\"|”|″)?"
 )
 
@@ -577,7 +577,7 @@ def _listing_pit_to_pit_inches(listing: dict) -> float | None:
         for container in containers:
             for key, value in container.items():
                 folded = re.sub(r"[^a-z0-9]", "", str(key or "").casefold())
-                if folded in {"pittopit", "chest"}:
+                if folded == "pittopit":
                     number = _measurement_number(value)
                     if number is not None and number > 0:
                         return number
@@ -610,8 +610,8 @@ def _ebay_category_id(listing: dict) -> str:
     return str(ebay.get("categoryId") or "").strip() if isinstance(ebay, dict) else ""
 
 
-def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] | None:
-    """Chest Size choices and stored values from the captured form or category cache, when known."""
+def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str], str] | None:
+    """Chest Size choices, stored values and preferred key from the form or category cache, when known."""
     contract = (listing.get("_native_forms") or {}).get("ebay")
     fields = contract.get("fields") if isinstance(contract, dict) else None
     for row in fields if isinstance(fields, list) else []:
@@ -625,7 +625,8 @@ def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] 
         options = [str(item) for item in row.get("options") or [] if str(item).strip()]
         stored = {str(key): str(value) for key, value in (row.get("option_values") or {}).items()}
         if options or stored:
-            return options or list(stored), stored
+            leaf = path.split("_specifics.", 1)[-1] if path.startswith("ebay_specifics.") else ""
+            return options or list(stored), stored, leaf or "Chest Size"
     category_id = _ebay_category_id(listing)
     if not category_id:
         return None
@@ -638,7 +639,7 @@ def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] 
                          if (item.display or item.key).replace(" ", "").casefold() == "chestsize"), None)
             if spec is not None and spec.options:
                 labels = [str(value) for value in spec.options.values() if str(value).strip()]
-                return labels, {}
+                return labels, {}, str(spec.display or spec.key or "Chest Size")
         rows = load_rows("ebay_aspects_v3", category_id)
         for row in rows or []:
             if not isinstance(row, dict):
@@ -650,7 +651,7 @@ def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] 
                       for value in row.get("values") or []
                       if isinstance(value, dict) and str(value.get("label") or value.get("id") or "").strip()]
             if labels:
-                return labels, {}
+                return labels, {}, name or "Chest Size"
     except Exception:
         return None
     return None
@@ -659,6 +660,8 @@ def _ebay_chest_size_choices(listing: dict) -> tuple[list[str], dict[str, str]] 
 def _format_chest_size(target: float, original: Any) -> str:
     number = str(int(target)) if float(target).is_integer() else f"{target:g}"
     text = str(original or "").strip()
+    if not text:
+        return f"{number} in"
     match = re.search(r"(?i)(\s*(?:inches|inch|in\.?|[\"”″]))\s*$", text)
     return f"{number}{match.group(1)}" if match else number
 
@@ -666,49 +669,86 @@ def _format_chest_size(target: float, original: Any) -> str:
 def normalize_ebay_chest_size(listing: dict) -> bool:
     """Keep eBay's Chest Size a full chest circumference, never a flat pit-to-pit read.
 
-    A flat pit-to-pit measurement is doubled. The result is kept only when it is
-    one of eBay's Chest Size choices (or its standard even-inch range); otherwise
-    the field is omitted rather than storing a value eBay would refuse.
+    Only a stored flat pit-to-pit value is doubled, or a missing answer is
+    filled from the seller's measurement. An existing full-chest choice is left
+    alone (including seller-locked values), and a flat value whose full-chest
+    answer is outside eBay's choices/range is omitted.
     """
     if not isinstance(listing, dict):
         return False
     ebay = listing.get("ebay_specifics")
     if not isinstance(ebay, dict):
         return False
-    keys = ebay_optional_keys(ebay, "chestSize")
-    if not keys:
+    from anteroom.services.seller_overrides import field_locked
+
+    if field_locked(listing, "ebay", "Chest Size"):
         return False
+    keys = ebay_optional_keys(ebay, "chestSize")
     pit = _listing_pit_to_pit_inches(listing)
+    config = _ebay_chest_size_choices(listing)
+
+    def resolve(target: float) -> str | None:
+        if config is not None:
+            choices, stored, _key = config
+            matched = next((choice for choice in choices
+                            if (number := _measurement_number(choice)) is not None
+                            and abs(number - target) < 1e-6), None)
+            return stored.get(matched, matched) if matched is not None else None
+        if float(target).is_integer() and int(target) in EBAY_CHEST_SIZE_NUMBERS:
+            return _format_chest_size(target, None)
+        return None
+
+    def accepted(value: Any) -> bool:
+        number = _measurement_number(value)
+        if number is None:
+            return False
+        if config is not None:
+            choices, _stored, _key = config
+            return any((choice_number := _measurement_number(choice)) is not None
+                       and abs(choice_number - number) < 1e-6 for choice in choices)
+        return float(number).is_integer() and int(number) in EBAY_CHEST_SIZE_NUMBERS
+
+    def remove(keys_to_remove: list[str], current: dict) -> bool:
+        if not any(key in current for key in keys_to_remove):
+            return False
+        updated = dict(current)
+        for key in keys_to_remove:
+            updated.pop(key, None)
+        listing["ebay_specifics"] = updated
+        return True
+
+    current = ebay.get(keys[0]) if keys else None
+    if keys and not ebay_optional_blank(current):
+        stored_number = _measurement_number(current)
+        if stored_number is None:
+            return False
+        if pit is None:
+            return False
+        is_flat = abs(stored_number - pit) < 1e-6 or (not accepted(current) and stored_number <= pit)
+        if not is_flat:
+            return False
+        value = resolve(pit * 2)
+        if value is None:
+            return remove(keys, ebay)
+        updated = dict(ebay)
+        for key in keys:
+            updated.pop(key, None)
+        updated[keys[0]] = value
+        listing["ebay_specifics"] = updated
+        return True
+
     if pit is None:
         return False
-    target = pit * 2
-    config = _ebay_chest_size_choices(listing)
-    if config is not None:
-        choices, stored = config
-        matched = next((choice for choice in choices
-                        if (number := _measurement_number(choice)) is not None and abs(number - target) < 1e-6), None)
-        if matched is None:
-            updated = dict(ebay)
-            for key in keys:
-                updated.pop(key, None)
-            listing["ebay_specifics"] = updated
-            return True
-        value = stored.get(matched, matched)
-    else:
-        if not float(target).is_integer() or int(target) not in EBAY_CHEST_SIZE_NUMBERS:
-            updated = dict(ebay)
-            for key in keys:
-                updated.pop(key, None)
-            listing["ebay_specifics"] = updated
-            return True
-        value = _format_chest_size(target, ebay.get(keys[0]))
-    current = ebay.get(keys[0])
-    if len(keys) == 1 and current == value:
+    value = resolve(pit * 2)
+    if value is None:
+        return remove(keys, ebay) if keys else False
+    key = keys[0] if keys else (config[2] if config is not None else "Chest Size")
+    if ebay.get(key) == value and len(keys) == 1:
         return False
     updated = dict(ebay)
-    for key in keys:
-        updated.pop(key, None)
-    updated[keys[0]] = value
+    for other in keys:
+        updated.pop(other, None)
+    updated[key] = value
     listing["ebay_specifics"] = updated
     return True
 

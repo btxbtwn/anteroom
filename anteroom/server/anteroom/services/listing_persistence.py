@@ -302,8 +302,16 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         listing_json = follow_general_quantity(before, listing_json)
         if source not in {"native_schema", "auto_relist"}:
             from anteroom.services.ebay_fields import normalize_ebay_chest_size
+            from anteroom.services.seller_overrides import preserving_locks
 
-            if normalize_ebay_chest_size(listing_json):
+            changed = {"value": False}
+
+            def normalize_chest(listing: dict) -> None:
+                if normalize_ebay_chest_size(listing):
+                    changed["value"] = True
+
+            preserving_locks(listing_json, normalize_chest)
+            if changed["value"]:
                 listing_json = native_contract.copy_listing(listing_json)
     from anteroom.services.pricing_rules import SNAPSHOT_RULES
     from anteroom.services.unsent_edits import normalized_listing_hash
