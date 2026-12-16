@@ -1,0 +1,1 @@
+- Keep your chosen Mercari shipping label when the package changes, or switch to the closest label Mercari offers and tell you; a missing label stays an error until chosen.
