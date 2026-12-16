@@ -9,7 +9,7 @@ from anteroom.services import inventory_import, service_context
 
 @contextmanager
 def seller(identity):
-    with service_context.use(SimpleNamespace(seller_id=identity)):
+    with service_context.use(SimpleNamespace(seller_id=identity, acting_user_id=identity)):
         yield
 
 

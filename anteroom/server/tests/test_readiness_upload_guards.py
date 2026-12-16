@@ -29,7 +29,7 @@ def test_admission_rejects_before_receiving_multipart(router, path):
         request = Request({'type': 'http', 'method': 'POST', 'path': path, 'app': app,
                            'headers': [(b'content-type', b'multipart/form-data; boundary=x')],
                            'query_string': b''}, receive)
-        with use(SimpleNamespace(seller_id='seller')):
+        with use(SimpleNamespace(seller_id='seller', acting_user_id='seller')):
             async with slots.hold('seller'):
                 with pytest.raises(HTTPException) as error:
                     await route.get_route_handler()(request)
@@ -78,7 +78,7 @@ def test_receive_deadline_is_total_releases_slot_and_stops_after_body(monkeypatc
                  'fastapi_middleware_astack': AsyncExitStack(),
                  'fastapi_inner_astack': AsyncExitStack(),
                  'fastapi_function_astack': AsyncExitStack()}
-        with use(SimpleNamespace(seller_id='seller')):
+        with use(SimpleNamespace(seller_id='seller', acting_user_id='seller')):
             with pytest.raises(HTTPException) as error:
                 await route.get_route_handler()(Request(scope, slow_receive))
             assert error.value.status_code == 408
@@ -127,7 +127,7 @@ def test_non_upload_requests_do_not_wait_for_upload_slots(router, method, path, 
         app.include_router(router)
         app.state.upload_slots = slots = UploadSlots(total=1, wait=0.01)
         app.dependency_overrides[get_db] = lambda: None
-        with use(SimpleNamespace(seller_id='seller')):
+        with use(SimpleNamespace(seller_id='seller', acting_user_id='seller')):
             async with slots.hold('seller'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                     response = await client.request(method, path, json=body)

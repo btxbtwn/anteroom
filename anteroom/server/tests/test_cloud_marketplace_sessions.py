@@ -126,6 +126,7 @@ def _patch_vault(monkeypatch) -> _FakeVault:
         ctx = orig_for_seller(seller_id, *args, **kwargs)
         return SimpleNamespace(
             seller_id=ctx.seller_id,
+            acting_user_id=getattr(ctx, "acting_user_id", ctx.seller_id),
             session_factory=ctx.session_factory,
             secrets=vault.bind(seller_id),
             photos=ctx.photos,
