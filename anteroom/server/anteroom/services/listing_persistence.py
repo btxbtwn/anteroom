@@ -95,6 +95,7 @@ def _recheck_error_flag(db: Session, conv_id: str) -> None:
     other way would otherwise stay flagged forever.
     """
     from anteroom.services import native_contract
+    from anteroom.services.photo_roles import roles_for_conversation
     from anteroom.services.validation import validate_listing
 
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
@@ -102,8 +103,10 @@ def _recheck_error_flag(db: Session, conv_id: str) -> None:
         return
     revision = db.get(ListingRevision, listing.current_revision_id) if listing.current_revision_id else None
     data = native_contract.copy_listing(revision.listing_json) if revision and isinstance(revision.listing_json, dict) else {}
-    photo_count = db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None)).count()
-    validation = validate_listing(data, photo_count, require_photos=True)
+    photos = (db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
+              .order_by(Photo.display_order).all())
+    validation = validate_listing(data, len(photos), require_photos=True,
+                                  photo_roles=roles_for_conversation(db, conv_id, photos))
     listing.validation_status = "valid" if validation.valid else "error"
     listing.validation_errors = validation.errors + validation.warnings
 

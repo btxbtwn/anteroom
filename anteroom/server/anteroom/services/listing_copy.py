@@ -170,7 +170,13 @@ def add_draft(db: Session, title: str, notes: dict, listing: dict, images: list[
     )
     db.add(revision)
     db.flush()
-    validation = validate_listing(listing, len(images), require_photos=True)
+    from anteroom.services.photo_roles import roles_for_conversation
+
+    photos = (db.query(Photo)
+              .filter(Photo.conversation_id == conv.id, Photo.marketplace.is_(None))
+              .order_by(Photo.display_order).all())
+    validation = validate_listing(listing, len(photos), require_photos=True,
+                                  photo_roles=roles_for_conversation(db, conv.id, photos))
     db.add(Listing(conversation_id=conv.id, current_revision_id=revision.id,
                    validation_status="valid" if validation.valid else "error", validation_errors=validation.errors + validation.warnings))
     return conv.id

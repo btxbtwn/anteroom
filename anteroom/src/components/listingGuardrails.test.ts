@@ -98,6 +98,19 @@ describe("listing warnings", () => {
     expect(guardrailWarnings({ listing: { sku: "" }, drift: [], warnMissingSku: false, inactive: [] })).toEqual([]);
     expect(guardrailWarnings({ listing: { sku: "A1" }, drift: [], warnMissingSku: true, inactive: [] })).toEqual([]);
   });
+
+  it("shows validation's photo-cover warning above the form without duplicating other validation notes", () => {
+    const warnings = guardrailWarnings({
+      listing: { sku: "A1" }, drift: [], warnMissingSku: false, inactive: [],
+      validationWarnings: [
+        { field: "photos", message: "Add a photo of the whole item; the cover is a measurement photo" },
+        { field: "ebay_specifics.material", message: "Material evidence is missing." },
+      ],
+    });
+    expect(warnings).toEqual([{
+      id: "photos-0", text: "Add a photo of the whole item; the cover is a measurement photo",
+    }]);
+  });
 });
 
 describe("pricing rule examples", () => {

@@ -1867,12 +1867,15 @@ def listing_save_summary(
     from anteroom.services.listing_field_gaps import remaining_discovered_gap_count
     from anteroom.services.marketplaces import get_selected_marketplaces
 
-    photos = len(ConversationRepo(db).get_photos(conv_id))
+    from anteroom.services.photo_roles import roles_for_conversation
+
+    photos = ConversationRepo(db).get_photos(conv_id)
     validation = validate_listing(
         listing,
-        photos,
+        len(photos),
         require_photos=False,
         selected_marketplaces=get_selected_marketplaces(),
+        photo_roles=roles_for_conversation(db, conv_id, photos),
     )
     missing = len(validation.errors)
     discovered = remaining_discovered_gap_count(db, listing)

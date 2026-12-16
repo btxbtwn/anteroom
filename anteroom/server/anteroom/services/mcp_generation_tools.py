@@ -155,17 +155,23 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
         raise GenerationToolError("Connect an AI provider in Settings to generate listings.")
     skipped: list[dict[str, str]] = []
     ready: list[str] = []
+    warnings: list[dict[str, str]] = []
+    from anteroom.services.photo_roles import roles_for_conversation, warning_for_roles
+
     for conv_id in ids:
         reason = _why_not(db, conv_id)
         if reason is not None:
             skipped.append({"conversation_id": conv_id, "reason": reason})
         else:
             ready.append(conv_id)
+            if message := warning_for_roles(roles_for_conversation(db, conv_id)):
+                warnings.append({"conversation_id": conv_id, "field": "photos", "message": message})
     db.rollback()
     if current() is None:
         # On the Mac generation runs in this process: start it once the session is closed.
-        return ({"_after": [{_PLACEHOLDER: {"ready": ready, "skipped": skipped, "reads": reads}}]}
-                if ready else _result([], skipped))
+        return ({"_after": [{_PLACEHOLDER: {"ready": ready, "skipped": skipped, "reads": reads,
+                                             "warnings": warnings}}]}
+                if ready else _result([], skipped, warnings))
     started = []
     take = submission_limit.get()
     for conv_id in ready:
@@ -178,7 +184,7 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
             skipped.append({"conversation_id": conv_id, "reason": _reason(exc)})
         else:
             started.append(conv_id)
-    return _result(started, skipped)
+    return _result(started, skipped, warnings)
 
 
 def _queue(db: Session, conv_id: str, reads: dict[str, Any] | None) -> None:
@@ -211,10 +217,13 @@ def _reason(exc: HTTPException) -> str:
     return str(exc.detail)
 
 
-def _result(started: list[str], skipped: list[dict[str, str]]) -> dict[str, Any]:
+def _result(started: list[str], skipped: list[dict[str, str]],
+            warnings: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    started_set = set(started)
     return {
         "started": started,
         "skipped": skipped,
+        "warnings": [warning for warning in (warnings or []) if warning["conversation_id"] in started_set],
         "published": False,
         "pushed_to_marketplaces": False,
         "note": _NOTE if started else "Nothing was started.",
@@ -328,6 +337,6 @@ def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]
 
 def finish(result: dict[str, Any], spec: dict[str, Any], started: list[str], skipped: list[dict[str, str]]) -> None:
     """Write what actually started into the call's result."""
-    data = _result(started, [*spec["skipped"], *skipped])
+    data = _result(started, [*spec["skipped"], *skipped], spec.get("warnings"))
     result["content"] = [{"type": "text", "text": json.dumps(data, indent=2)}]
     result["isError"] = False

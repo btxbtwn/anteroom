@@ -26,6 +26,7 @@ from anteroom.routes.api_contract import (
 )
 from anteroom.services.etsy_fields import etsy_eligible
 from anteroom.services.hosted_limits import limit_seller_submissions
+from anteroom.services.photo_roles import roles_for_conversation
 from anteroom.services.validation import validate_listing
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ListingRepo, ConversationRepo
@@ -68,10 +69,13 @@ def get_listing(conv_id: str, db: Session = Depends(get_db)):
     if latest:
         listing_data = copy.deepcopy(latest.listing_json)
 
-    photo_count = len(conv_repo.get_photos(conv_id))
+    photos = conv_repo.get_photos(conv_id)
+    photo_count = len(photos)
+    photo_roles = roles_for_conversation(db, conv_id, photos)
     # Validation can normalize its input. Return the saved values unchanged;
     # opening a listing must not look like a seller edit on the next save.
-    validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True)
+    validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True,
+                                  photo_roles=photo_roles)
 
     return ListingDocument(
         conversation_id=conv_id,
@@ -105,8 +109,10 @@ def validate(conv_id: str, db: Session = Depends(get_db)):
     listing_repo = ListingRepo(db)
     latest = listing_repo.latest_revision(conv_id)
     listing_data = copy.deepcopy(latest.listing_json) if latest else {}
-    photo_count = len(conv_repo.get_photos(conv_id))
-    result = validate_listing(listing_data, photo_count, require_photos=True)
+    photos = conv_repo.get_photos(conv_id)
+    photo_count = len(photos)
+    result = validate_listing(listing_data, photo_count, require_photos=True,
+                              photo_roles=roles_for_conversation(db, conv_id, photos))
 
     return ListingValidation(
         valid=result.valid,

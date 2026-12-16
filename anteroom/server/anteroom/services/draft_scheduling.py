@@ -702,12 +702,16 @@ def check_revision(
     get_listing reports this same check, saved marketplace forms included, so a
     draft it calls valid is never refused here for the same revision.
     """
-    photo_count = db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None)).count()
+    from anteroom.services.photo_roles import roles_for_conversation
+
+    photos = (db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
+              .order_by(Photo.display_order).all())
     return validate_listing(
         copy.deepcopy(listing_json),
-        photo_count,
+        len(photos),
         require_photos=True,
         selected_marketplaces=marketplaces,
+        photo_roles=roles_for_conversation(db, conv_id, photos),
     )
 
 

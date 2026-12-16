@@ -195,6 +195,47 @@ def test_get_listing_says_where_generation_is_on_the_mac(provider):
     assert not error and listing["generation"] == {"state": "running"}
 
 
+def _add_analysis(conv_id: str, views: str) -> None:
+    from anteroom.repositories.queries import ConversationRepo
+    from anteroom.services.listing_generate import photo_fingerprint
+
+    with SessionLocal() as db:
+        photos = ConversationRepo(db).get_photos(conv_id)
+        db.add(Message(
+            conversation_id=conv_id, role="system",
+            text=f"Photo analysis:\n- brand: Forever 21\n- photos checked for flaws: {views}",
+            photo_fingerprint=photo_fingerprint(photos),
+        ))
+        db.commit()
+
+
+def test_get_listing_validation_and_generate_listings_warn_when_cover_is_a_measurement_photo(provider, started):
+    client = TestClient(app)
+    conv_id = _draft(client, photos=3)
+    _add_analysis(conv_id, "1 crossed yardsticks measurement shot; 2 sleeve-cuff measurement shot; 3 tag")
+    listing, error = _call(client, "get_listing", {"conversation_id": conv_id})
+    assert not error, listing
+    warning = {"field": "photos", "message": "Add a photo of the whole item; the cover is a measurement photo"}
+    assert warning in listing["validation"]["warnings"]
+    assert warning not in listing["validation"]["errors"]
+
+    generated, error = _call(client, "generate_listings", {"conversation_ids": [conv_id]})
+    assert not error, generated
+    assert generated["started"] == started == [conv_id]
+    assert generated["warnings"] == [{"conversation_id": conv_id, **warning}]
+    assert generated["published"] is False
+
+    # A whole-item photo later is suggested as the new cover instead.
+    with SessionLocal() as db:
+        message = (db.query(Message).filter(Message.conversation_id == conv_id, Message.role == "system")
+                   .order_by(Message.created_at.desc()).first())
+        message.text = "Photo analysis:\n- brand: Forever 21\n- photos checked for flaws: 1 measurement view; 2 front view; 3 tag"
+        db.commit()
+    listing, error = _call(client, "get_listing", {"conversation_id": conv_id})
+    assert not error, listing
+    assert {"field": "photos", "message": "Make photo 2 the cover; it shows the whole item (the cover is a measurement photo)."} in listing["validation"]["warnings"]
+
+
 def test_get_listing_says_how_the_last_mac_run_ended(provider):
     import asyncio
 
