@@ -21,6 +21,7 @@ from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.database import SessionLocal
 from anteroom.main import app
+from anteroom.models.automation import ScheduledPublishLog
 from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.models.job import Job, JobEvent
 from anteroom.models.listing import Listing, ListingRevision
@@ -388,7 +389,7 @@ def test_a_pending_result_never_run_says_nothing_started(monkeypatch):
 def test_publish_at_schedules_through_scheduled_draft_publishing(monkeypatch, services):
     client = TestClient(app)
     conv_id, revision_id = _listing()
-    _, bearer = _token(client, "Claude", marketplaces="publish")
+    token, bearer = _token(client, "Claude", marketplaces="publish")
     base = {"conversation_id": conv_id, "marketplaces": ["ebay"], "expected_revision_id": revision_id, "confirm": True}
 
     past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
@@ -412,6 +413,7 @@ def test_publish_at_schedules_through_scheduled_draft_publishing(monkeypatch, se
     (conv, kwargs), = scheduled_calls
     assert conv == conv_id
     assert kwargs["marketplaces"] == ["ebay"] and kwargs["confirm"] is True and kwargs["requested_by"] == "mcp:Claude"
+    assert kwargs["requested_agent_ref"] == f"token:{token['id']}"
     assert kwargs["publish_at"] == datetime(2030, 1, 1, 14, tzinfo=UTC)
     assert services["list_now"].calls == []
 
@@ -482,6 +484,48 @@ def test_a_publish_an_agent_scheduled_names_it_on_the_jobs_that_publish_it(monke
         draft_scheduling.unschedule_draft(db, conv_id)
         db.refresh(listing)
         assert listing.scheduled_requested_by is None
+
+
+def test_revoking_the_agents_access_skips_its_due_scheduled_publish():
+    client = TestClient(app)
+    conv_id, revision_id = _listing()
+    token, _bearer = _token(client, "Claude", marketplaces="publish")
+    past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    with SessionLocal() as db:
+        listing = db.query(Listing).filter_by(conversation_id=conv_id).one()
+        digest, _rules = draft_scheduling._schedule_content_digest(db, conv_id, ["ebay"])
+        listing.ready_to_list = True
+        listing.scheduled_publish_at = past
+        listing.scheduled_marketplaces = ["ebay"]
+        listing.scheduled_revision_id = revision_id
+        listing.scheduled_confirmed_at = past - timedelta(hours=1)
+        listing.scheduled_status = "scheduled"
+        listing.scheduled_content_digest = digest
+        listing.scheduled_requested_by = "mcp:Claude"
+        listing.scheduled_agent_ref = f"token:{token['id']}"
+        db.commit()
+    with SessionLocal() as db:
+        mcp_tokens.update_permissions(db, token["id"], {
+            "listings": "read", "analytics": "read", "attention": "read", "marketplaces": "none",
+        })
+
+    published = []
+
+    async def publisher(*args):
+        published.append(args)
+        return {"ok": True, "marketplaces": {"ebay": {"state": "published"}}}
+
+    outcomes = asyncio.run(draft_scheduling.run_due_scheduled_publishes(publisher=publisher))
+    assert published == []
+    assert outcomes == []
+    with SessionLocal() as db:
+        listing = db.query(Listing).filter_by(conversation_id=conv_id).one()
+        assert listing.scheduled_status == "failed"
+        assert "access was removed" in (listing.scheduled_error or "")
+        assert listing.scheduled_agent_ref == f"token:{token['id']}"
+        log = db.query(ScheduledPublishLog).order_by(ScheduledPublishLog.created_at.desc()).first()
+        assert log is not None and log.status == "failed"
+        assert "access was removed" in (log.error or "")
 
 
 def test_sandbox_refuses_publish_update_and_delist(monkeypatch, services):

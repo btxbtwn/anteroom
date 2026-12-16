@@ -15,7 +15,6 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
-from anteroom.models.listing import Listing
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import inventory_analytics, label_costs, profit_and_loss, schema_migrations
@@ -322,7 +321,14 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                         "uid": "00000000-0000-0000-0000-000000000000",
                     },
                 )
-                db.add(Listing(conversation_id=conv.id, current_revision_id=rev_id))
+                # Insert the old-schema row without current model columns added later.
+                db.execute(
+                    sa.text(
+                        "INSERT INTO listings (conversation_id, current_revision_id, user_id) "
+                        "VALUES (:cid, :rid, :uid)"
+                    ),
+                    {"cid": conv.id, "rid": rev_id, "uid": "00000000-0000-0000-0000-000000000000"},
+                )
                 db.add(MarketplaceListing(
                     conversation_id=conv.id,
                     marketplace="ebay",

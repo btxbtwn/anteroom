@@ -51,6 +51,8 @@ class Listing(SellerOwned, Base):
     scheduled_content_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The MCP agent that scheduled it ("mcp:<name>"), carried onto the jobs that publish it; null for the seller.
     scheduled_requested_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # The exact MCP token or connected app that scheduled it, re-checked before publish ("token:<id>" / "oauth:<id>").
+    scheduled_agent_ref: Mapped[str | None] = mapped_column(String(180), nullable=True)
     scheduled_ebay_ad_rate: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # "specific" (pinned time) or "cadence" (managed by the seller's daily publishing cadence).
     scheduled_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)

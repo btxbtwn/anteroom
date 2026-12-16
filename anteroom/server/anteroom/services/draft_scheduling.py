@@ -842,6 +842,7 @@ def _clear_schedule(db: Session, listing: Listing, *, reason: str | None = None)
     listing.scheduled_error = None
     listing.scheduled_content_digest = None
     listing.scheduled_requested_by = None
+    listing.scheduled_agent_ref = None
     listing.scheduled_ebay_ad_rate = None
     listing.scheduled_mode = None
     listing.scheduled_queue_position = None
@@ -857,6 +858,7 @@ def schedule_draft(
     confirm: bool,
     now: datetime | None = None,
     requested_by: str | None = None,
+    requested_agent_ref: str | None = None,
     confirmed_ebay_ad_rate: str | None = None,
     mode: str = "specific",
     timezone: str | None = None,
@@ -894,6 +896,7 @@ def schedule_draft(
     listing.scheduled_error = None
     listing.scheduled_content_digest = digest
     listing.scheduled_requested_by = requested_by
+    listing.scheduled_agent_ref = requested_agent_ref
     listing.scheduled_ebay_ad_rate = rate
 
     if mode == "cadence":
@@ -1408,6 +1411,53 @@ def has_due_or_abandoned_publishes(
     )
 
 
+def _agent_can_publish(db: Session, ref: str) -> bool:
+    """Whether the token or connected app that scheduled the draft may still publish."""
+    from anteroom.models.mcp_token import McpOAuthConnection
+    from anteroom.services import mcp_tokens
+
+    kind, _, identifier = ref.partition(":")
+    if kind == "token":
+        permissions = mcp_tokens.permissions_for(db, identifier)
+    elif kind == "oauth":
+        row = db.query(McpOAuthConnection).filter(McpOAuthConnection.client_id == identifier).first()
+        if row is None or row.revoked_at is not None:
+            return False
+        permissions = mcp_tokens.stored_permissions(row.permissions)
+    else:
+        return True
+    return bool(permissions) and mcp_tokens.allows(permissions, "marketplaces", "publish")
+
+
+def _mark_agent_access_removed(db: Session, row: Listing, moment: datetime) -> None:
+    reason = "Scheduled publish skipped because this agent's Marketplaces access was removed."
+    result = db.execute(
+        update(Listing)
+        .execution_options(synchronize_session=False)
+        .where(
+            Listing.conversation_id == row.conversation_id,
+            Listing.scheduled_status == row.scheduled_status,
+            Listing.scheduled_revision_id == row.scheduled_revision_id,
+            Listing.scheduled_publish_at == row.scheduled_publish_at,
+            Listing.scheduled_confirmed_at == row.scheduled_confirmed_at,
+        )
+        .values(scheduled_status="failed", scheduled_error=reason, updated_at=moment)
+    )
+    if getattr(result, "rowcount", 0) != 1:
+        return
+    db.add(ScheduledPublishLog(
+        id=new_id(),
+        conversation_id=row.conversation_id,
+        revision_id=row.scheduled_revision_id or row.current_revision_id or "",
+        marketplaces=list(row.scheduled_marketplaces or []),
+        scheduled_for=row.scheduled_publish_at or moment,
+        status="failed",
+        error=reason,
+        created_at=moment,
+        finished_at=moment,
+    ))
+
+
 def _claim_due_drafts(
     db: Session,
     moment: datetime,
@@ -1455,6 +1505,10 @@ def _claim_due_drafts(
                 if not markets or not row.scheduled_confirmed_at or not row.scheduled_revision_id:
                     if not from_failed:
                         _clear_schedule(db, row, reason="Scheduled publish refused: missing confirmation or marketplaces.")
+                    continue
+                if row.scheduled_agent_ref and not _agent_can_publish(db, row.scheduled_agent_ref):
+                    if not from_failed:
+                        _mark_agent_access_removed(db, row, moment)
                     continue
                 conv = db.get(Conversation, row.conversation_id)
                 if conv is None:
