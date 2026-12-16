@@ -68,9 +68,14 @@ def _clean_answers(value):
 
 def reusable_listing(raw: dict) -> dict:
     """Known contract fields plus saved category selections; no job snapshot metadata."""
-    fields = {*ListingSchema.model_fields, *CATEGORY_KEYS, "material"}
-    return {key: _clean_answers(value) if key.endswith("_specifics") or key in CATEGORY_KEYS else copy.deepcopy(value)
-            for key, value in raw.items() if key in fields}
+    fields = {*ListingSchema.model_fields, *CATEGORY_KEYS, "material", "_native_forms", "_native_field_evidence"}
+    copied = {}
+    for key, value in raw.items():
+        if key not in fields:
+            continue
+        copied[key] = (_clean_answers(value) if key.endswith("_specifics") or key in CATEGORY_KEYS
+                       else copy.deepcopy(value))
+    return copied
 
 
 def read_source(db: Session, conv_id: str):

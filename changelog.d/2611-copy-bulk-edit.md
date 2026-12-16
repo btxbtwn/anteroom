@@ -1,0 +1,1 @@
+- A bulk edit on a copied or hosted draft now lists and saves only the fields you changed.

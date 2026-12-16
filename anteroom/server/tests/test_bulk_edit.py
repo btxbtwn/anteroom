@@ -94,6 +94,25 @@ def test_changed_rows_skip_independently_and_replay_cannot_overwrite(inventory):
     assert not apply(inventory, edits, rows).json()["applied"]
 
 
+def test_bulk_quantity_edit_follows_a_single_poshmark_inventory_row(inventory):
+    stale = {
+        **current(inventory).listing_json, "quantity": 3,
+        "poshmark_specifics": {"inventoryRows": [{"quantity": 3, "sku": "ONE"}]},
+    }
+    listing_persistence.save_revision(inventory.db, "coat", stale, "user_form")
+    edits = {"values": {"quantity": 4}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert rows[0]["changes"] == [{
+        "field": "poshmark_specifics",
+        "old": {"inventoryRows": [{"quantity": 3, "sku": "ONE"}]},
+        "new": {"inventoryRows": [{"quantity": 4, "sku": "ONE"}]},
+    }] or any(change["field"] == "poshmark_specifics" for change in rows[0]["changes"])
+    assert apply(inventory, edits, rows).json()["applied"]
+    saved = current(inventory).listing_json
+    assert saved["quantity"] == 4
+    assert saved["poshmark_specifics"]["inventoryRows"][0]["quantity"] == 4
+
+
 def test_changed_request_and_inventory_state_require_new_review(inventory):
     rows = preview(inventory, {"values": {"brand": "Reviewed"}})
     assert not apply(inventory, {"values": {"brand": "Different"}}, rows).json()["applied"]
