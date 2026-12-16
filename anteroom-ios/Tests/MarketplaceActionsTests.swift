@@ -132,6 +132,25 @@ struct MarketplaceActionsTests {
         precondition(everywhere.message.contains("eBay, Etsy and Depop") && everywhere.message.contains("desktop Chrome for Depop"))
         precondition(MarketplaceActions.listEverywhereQuestion(title: "Blue shirt", marketplaces: ["ebay"]) == one)
 
+        // A stale saved form gap calls for Reload fields; a reload refusal says what failed and to try again.
+        let staleGap = NativePreflight.Gap(field: "direct_category_ids.mercari",
+                                           message: "The form's category or dependent choices changed. Reload its fields before listing.",
+                                           blocking: true)
+        let otherGap = NativePreflight.Gap(field: "price", message: "Add a price.", blocking: true)
+        precondition(MarketplaceActions.needsFieldReload(gaps: [staleGap]))
+        precondition(!MarketplaceActions.needsFieldReload(gaps: [otherGap]))
+        precondition(MarketplaceActions.needsFieldReload(gaps: [], detail: "Mercari: Reload its fields before listing."))
+        precondition(!MarketplaceActions.needsFieldReload(gaps: [], detail: nil))
+        precondition(MarketplaceActions.reloadFailureMessage(marketplace: "mercari", detail: "The listing changed.")
+            == "Mercari fields could not be reloaded: The listing changed. Press Reload fields to try again.")
+        precondition(MarketplaceActions.reloadFailureMessage(marketplace: "ebay", detail: "  ")
+            == "eBay fields could not be reloaded. Press Reload fields to try again.")
+        // The shared contract's form refresh input and result encode and decode their revision.
+        let refreshInput = try JSONEncoder().encode(FormRefreshInput(revisionID: "r1"))
+        precondition(String(data: refreshInput, encoding: .utf8) == #"{"revision_id":"r1"}"#)
+        let refreshResult = try JSONDecoder().decode(FormRefreshResult.self, from: Data(#"{"revision_id":"r2"}"#.utf8))
+        precondition(refreshResult.revisionID == "r2")
+
         // A rate limit counts down from the marketplace's retry time.
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         precondition(MarketplaceActions.secondsUntil("2027-01-15T08:00:30Z", now: now) == 30)

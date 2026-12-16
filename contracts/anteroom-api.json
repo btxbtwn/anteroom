@@ -2558,6 +2558,39 @@
         "title": "FavoriteResult",
         "type": "object"
       },
+      "FormRefreshInput": {
+        "additionalProperties": false,
+        "description": "Reload one marketplace's saved form at the listing's current revision.",
+        "properties": {
+          "revision_id": {
+            "description": "The saved revision whose marketplace fields to reload.",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id"
+        ],
+        "title": "FormRefreshInput",
+        "type": "object"
+      },
+      "FormRefreshResult": {
+        "description": "The saved listing revision that now holds the reloaded marketplace fields.",
+        "properties": {
+          "revision_id": {
+            "description": "The revision to use for List and the next save; unchanged when the fields already matched.",
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_id"
+        ],
+        "title": "FormRefreshResult",
+        "type": "object"
+      },
       "GoalChangeResult": {
         "properties": {
           "goal_id": {
@@ -6280,6 +6313,100 @@
           }
         },
         "summary": "Create Conversation"
+      }
+    },
+    "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conv_id",
+            "required": true,
+            "schema": {
+              "title": "Conv Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "marketplace",
+            "required": true,
+            "schema": {
+              "enum": [
+                "poshmark",
+                "depop",
+                "mercari",
+                "ebay",
+                "etsy"
+              ],
+              "title": "Marketplace",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormRefreshInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormRefreshResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The listing or its revision does not exist for this seller."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The listing changed while fields loaded. Reload its fields again."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "The marketplace fields could not be loaded. The saved listing is unchanged."
+          }
+        },
+        "summary": "Refresh Native Catalog Form"
       }
     },
     "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list": {

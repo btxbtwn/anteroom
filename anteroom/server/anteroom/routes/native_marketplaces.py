@@ -9,6 +9,7 @@ from pydantic import BaseModel, StrictBool
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
+from anteroom.routes import api_contract as contract
 from anteroom.services import native_marketplaces as native
 from anteroom.services.native_marketplaces import CheckRequest, ListRequest, Marketplace
 
@@ -101,9 +102,10 @@ async def check_result(conv_id: str, marketplace: Marketplace, body: CheckReques
     return await _reply(native.check_result(conv_id, marketplace, body))
 
 
-@router.post("/{marketplace}/form/refresh")
+@router.post("/{marketplace}/form/refresh", response_model=contract.FormRefreshResult,
+             responses=contract.FORM_REFRESH_ERRORS)
 async def refresh_form(conv_id: str, marketplace: Literal["ebay", "poshmark", "mercari", "depop", "etsy"],
-                       body: SaveDraftRequest):
+                       body: contract.FormRefreshInput):
     from anteroom.services import native_editor
 
     return await _reply(native_editor.refresh_editor_form(conv_id, marketplace, body.revision_id))

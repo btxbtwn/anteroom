@@ -990,6 +990,26 @@ struct FavoriteResult: Identifiable, Codable, Hashable, Sendable {
     var favorite: Bool
 }
 
+/// Reload one marketplace's saved form at the listing's current revision.
+struct FormRefreshInput: Codable, Hashable, Sendable {
+    /// The saved revision whose marketplace fields to reload.
+    var revisionID: String
+
+    enum CodingKeys: String, CodingKey {
+        case revisionID = "revision_id"
+    }
+}
+
+/// The saved listing revision that now holds the reloaded marketplace fields.
+struct FormRefreshResult: Codable, Hashable, Sendable {
+    /// The revision to use for List and the next save; unchanged when the fields already matched.
+    var revisionID: String
+
+    enum CodingKeys: String, CodingKey {
+        case revisionID = "revision_id"
+    }
+}
+
 struct GoalChangeResult: Codable, Hashable, Sendable {
     var ok: Bool
     var goalID: String?

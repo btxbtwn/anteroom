@@ -33,7 +33,7 @@ ROUTE_SECONDS: dict[tuple[str, str], float] = {
         ("POST", "/api/cloud-sessions/{marketplace}/upload"),
         ("POST", "/api/cloud-sessions/{marketplace}/verify"),
         ("GET", "/api/conversations/{identity}/native-marketplaces/{marketplace}/form"),
-        ("POST", "/api/conversations/{identity}/native-marketplaces/{marketplace}/form/refresh"),
+        ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh"),
         # These check the marketplace and copy the approved photos, then answer.
         ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
         ("POST", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/update"),

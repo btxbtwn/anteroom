@@ -60,6 +60,10 @@ final class ListingEditorModel {
     /// Each marketplace tab's form. A form stays while a newer one loads.
     private(set) var forms: [String: NativeForm] = [:]
     private(set) var formErrors: [String: String] = [:]
+    /// Marketplaces whose saved fields are being rebuilt by form/refresh.
+    private(set) var reloadingForms: Set<String> = []
+    /// A Reload fields refusal or a refreshed-form read failure, per marketplace.
+    private(set) var formReloadErrors: [String: String] = [:]
     /// Form downloads in flight, owned here so switching tabs never cancels one.
     @ObservationIgnored private var formLoads: [String: FormLoad] = [:]
     /// The item's photos, from the same read as the listing.
@@ -180,6 +184,7 @@ final class ListingEditorModel {
         photosLoaded = true
         hasLoaded = true
         loadError = nil
+        formReloadErrors.removeAll()
         if !checkedStash {
             checkedStash = true
             restoreStash()
@@ -432,13 +437,86 @@ final class ListingEditorModel {
 
     private struct FormLoad {
         let revisionID: String?
-        let task: Task<Void, Never>
+        let task: Task<Bool, Never>
     }
 
     /// Loads a tab's form, or joins the download already running for it.
     /// The download belongs to the model: leaving the tab doesn't stop it.
     func loadForm(_ marketplace: String) async {
+        _ = await loadFormResult(marketplace)
+    }
+
+    private func loadFormResult(_ marketplace: String) async -> Bool {
         await startFormLoad(marketplace).value
+    }
+
+    func isReloadingFields(_ marketplace: String) -> Bool { reloadingForms.contains(marketplace) }
+
+    /// Reload fields is allowed only on the saved revision with no edits waiting to save.
+    func canReloadFields(_ marketplace: String) -> Bool {
+        hasLoaded && !isLoading && !isSaving && !hasChanges && revisionID != nil
+            && reloadingForms.isEmpty
+    }
+
+    /// Rebuilds this marketplace's saved fields on the server and reloads the
+    /// listing, its form and readiness so List uses the new revision.
+    @discardableResult
+    func reloadFields(_ marketplace: String) async -> Bool {
+        guard canReloadFields(marketplace), revisionID != nil else { return false }
+        reloadingForms.insert(marketplace)
+        formReloadErrors[marketplace] = nil
+        defer { reloadingForms.remove(marketplace) }
+        let name = Marketplaces.name(marketplace)
+        for attempt in 0..<2 {
+            guard let startingRevision = revisionID else { return false }
+            var savedRevision: String?
+            do {
+                let result = try await api.refreshMarketplaceForm(listingID, marketplace: marketplace, revisionID: startingRevision)
+                savedRevision = result.revisionID
+                // A save sends the whole document: read the saved revision so it carries
+                // the refreshed marketplace contract instead of replacing it.
+                let doc = try await api.listing(listingID)
+                if !hasChanges {
+                    let reloaded = Self.form(from: doc.listing)
+                    form.fields = reloaded.fields
+                    form.price = reloaded.price
+                    form.cost = reloaded.cost
+                    form.quantity = reloaded.quantity
+                    form.weightLb = reloaded.weightLb
+                    form.weightOz = reloaded.weightOz
+                    form.labels = reloaded.labels
+                    saved.fields = reloaded.fields
+                    saved.price = reloaded.price
+                    saved.cost = reloaded.cost
+                    saved.quantity = reloaded.quantity
+                    saved.weightLb = reloaded.weightLb
+                    saved.weightOz = reloaded.weightOz
+                    saved.labels = reloaded.labels
+                }
+                document = doc.listing
+                revisionID = doc.currentRevisionID ?? result.revisionID
+                let formLoaded = await loadFormResult(marketplace)
+                if !formLoaded {
+                    formReloadErrors[marketplace] = "Fields were saved, but the refreshed \(name) form could not be loaded. Press Reload fields to try again."
+                }
+                await loadReadiness()
+                return formLoaded
+            } catch let error as APIError where error.isConflict && attempt == 0 {
+                // Another device or tab saved first; reload its revision and retry once.
+                await load()
+                continue
+            } catch {
+                if let savedRevision {
+                    if revisionID == startingRevision { revisionID = savedRevision }
+                    formReloadErrors[marketplace] = "Fields were saved, but the refreshed \(name) form could not be loaded. Press Reload fields to try again."
+                } else {
+                    formReloadErrors[marketplace] = MarketplaceActions.reloadFailureMessage(
+                        marketplace: marketplace, detail: error.localizedDescription)
+                }
+                return false
+            }
+        }
+        return false
     }
 
     /// Starts every tab's form at once, so switching tabs finds it ready.
@@ -450,7 +528,7 @@ final class ListingEditorModel {
     }
 
     @discardableResult
-    private func startFormLoad(_ marketplace: String) -> Task<Void, Never> {
+    private func startFormLoad(_ marketplace: String) -> Task<Bool, Never> {
         if let running = formLoads[marketplace] {
             if running.revisionID == revisionID { return running.task }
             // Asked for a revision since replaced.
@@ -458,7 +536,7 @@ final class ListingEditorModel {
         }
         let revision = revisionID
         formErrors[marketplace] = nil
-        let task = Task { [api, listingID] in
+        let task = Task {
             let result: Result<NativeForm, Error>
             do {
                 result = .success(try await api.nativeForm(listingID, marketplace: marketplace))
@@ -466,6 +544,8 @@ final class ListingEditorModel {
                 result = .failure(error)
             }
             self.finishFormLoad(marketplace, revision: revision, result)
+            if case .success = result { return true }
+            return false
         }
         formLoads[marketplace] = FormLoad(revisionID: revision, task: task)
         return task

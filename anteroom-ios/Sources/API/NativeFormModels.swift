@@ -7,11 +7,16 @@ struct NativeForm: Decodable, Sendable {
     let marketplace: String
     let categoryID: String?
     var fields: [NativeField]
+    /// True when a retry can restore choices missing from this otherwise usable form.
+    var reloadRecommended: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case marketplace, fields
         case categoryID = "category_id"
+        case reloadRecommended = "reload_recommended"
     }
+
+    var recommendsReload: Bool { reloadRecommended == true }
 }
 
 struct NativeField: Decodable, Identifiable, Sendable {

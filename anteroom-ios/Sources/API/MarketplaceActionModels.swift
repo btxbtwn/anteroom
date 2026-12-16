@@ -87,6 +87,22 @@ enum MarketplaceActions {
         }
     }
 
+    /// A blocking gap or refusal says the saved marketplace fields need reloading.
+    static func needsFieldReload(gaps: [NativePreflight.Gap], detail: String? = nil) -> Bool {
+        let phrase = "reload its fields"
+        if gaps.contains(where: { $0.message.range(of: phrase, options: .caseInsensitive) != nil }) { return true }
+        return detail?.range(of: phrase, options: .caseInsensitive) != nil
+    }
+
+    /// The web's `reloadFailureMessage`: says what the server refused and how to retry.
+    static func reloadFailureMessage(marketplace: String, detail: String) -> String {
+        let name = Marketplaces.name(marketplace)
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            ? "\(name) fields could not be reloaded. Press Reload fields to try again."
+            : "\(name) fields could not be reloaded: \(trimmed) Press Reload fields to try again."
+    }
+
     /// Problems outside the listing: chat cannot sign in, wait out a limit, fix an outage or check a result.
     static let notForChat: Set<String> = ["signed_out", "challenge", "rate_limited", "network", "uncertain"]
 

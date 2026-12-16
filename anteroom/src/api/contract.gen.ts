@@ -500,6 +500,18 @@ export interface FavoriteResult {
   favorite: boolean;
 }
 
+/** Reload one marketplace's saved form at the listing's current revision. */
+export interface FormRefreshInput {
+  /** The saved revision whose marketplace fields to reload. */
+  revision_id: string;
+}
+
+/** The saved listing revision that now holds the reloaded marketplace fields. */
+export interface FormRefreshResult {
+  /** The revision to use for List and the next save; unchanged when the fields already matched. */
+  revision_id: string;
+}
+
 export interface GoalChangeResult {
   ok: boolean;
   goal_id?: string | null;

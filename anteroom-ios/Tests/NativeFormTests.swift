@@ -36,6 +36,13 @@ struct NativeFormTests {
         let brand = named.filled(with: [ref: ChoiceList(options: ["Nike", "Adidas"], optionValues: ["Nike": "Nike"])]).fields[0]
         precondition(brand.options == ["Nike", "Adidas"] && brand.stored(for: "Nike") == "Nike" && brand.choiceList == nil)
 
+        // A partial form can ask for Reload fields; forms that do not say still decode.
+        let recommended = try JSONDecoder().decode(NativeForm.self, from: Data(#"""
+{"marketplace": "mercari", "reload_recommended": true, "fields": []}
+"""#.utf8))
+        precondition(recommended.recommendsReload)
+        precondition(!named.recommendsReload)
+
         // A long list is looked up by stored value without searching it: the first
         // label in the list's order names a value, and `known` holds labels and values.
         var big = named.fields[0]

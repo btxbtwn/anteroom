@@ -44,6 +44,26 @@ def test_size_tag_response_is_shared_and_generated():
     assert "Body_read_size_tags" not in generated[api_contract.SWIFT]
 
 
+def test_form_refresh_contract_is_shared_and_generated():
+    contract = api_contract.contract(*api_contract._apps())
+    operation = contract["paths"]["/api/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh"]["post"]
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/FormRefreshResult"}
+    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/FormRefreshInput"}
+    schemas = contract["components"]["schemas"]
+    assert set(schemas["FormRefreshInput"]["required"]) == {"revision_id"}
+    assert set(schemas["FormRefreshResult"]["required"]) == {"revision_id"}
+    assert schemas["FormRefreshResult"]["properties"]["revision_id"]["type"] == "string"
+    generated = api_contract.outputs()
+    assert "interface FormRefreshInput" in generated[api_contract.TYPESCRIPT]
+    assert "interface FormRefreshResult" in generated[api_contract.TYPESCRIPT]
+    swift = generated[api_contract.SWIFT]
+    assert "struct FormRefreshInput: Codable, Hashable, Sendable" in swift
+    assert "struct FormRefreshResult: Codable, Hashable, Sendable" in swift
+    assert 'var revisionID: String' in swift
+
+
 def test_desktop_routes_that_drift_from_the_hosted_contract_fail():
     from fastapi import FastAPI
 

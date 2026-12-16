@@ -1,6 +1,6 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
-import type { ListRequest } from "./contract.gen";
+import type { FormRefreshInput, FormRefreshResult, ListRequest } from "./contract.gen";
 import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
@@ -506,15 +506,16 @@ async function refreshMarketplaceForm(
   marketplace: string,
   revisionId: string,
   options?: ReadOptions,
-): Promise<{ revision_id: string }> {
+): Promise<FormRefreshResult> {
   const path = `/conversations/${seg(convId)}/native-marketplaces/${seg(marketplace)}/form/refresh`;
+  const input: FormRefreshInput = { revision_id: revisionId };
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
       response = await studioFetch(`${BASE}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revision_id: revisionId }),
+        body: JSON.stringify(input),
         signal: options?.signal,
       });
       if (response.ok) return await response.json();

@@ -880,11 +880,6 @@ def discard_blank_conversation(identity: str, request: Request, db=Depends(get_s
     return {'discarded': True}
 
 
-class FormRefreshInput(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    revision_id: str = Field(min_length=1, max_length=100)
-
-
 def _hosted_form_snapshot(db, identity: str, marketplace: str, revision_id: str | None):
     from anteroom.services.native_editor import form_snapshot
 
@@ -894,21 +889,22 @@ def _hosted_form_snapshot(db, identity: str, marketplace: str, revision_id: str 
     return form_snapshot(db, identity, marketplace, revision_id)
 
 
-@router.post('/conversations/{identity}/native-marketplaces/{marketplace}/form/refresh')
+@router.post('/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh',
+             response_model=contract.FormRefreshResult, responses=contract.FORM_REFRESH_ERRORS)
 async def refresh_native_catalog_form(
-    identity: str,
+    conv_id: str,
     marketplace: Literal['poshmark', 'depop', 'mercari', 'ebay', 'etsy'],
-    body: FormRefreshInput,
+    body: contract.FormRefreshInput,
     request: Request,
 ):
     from anteroom.services.native_editor import build_form, form_snapshot, save_refreshed_form
     from anteroom.services.native_marketplaces import NativeMarketplaceError
 
     try:
-        inputs = await in_seller_session(request, form_snapshot, identity, marketplace, body.revision_id)
+        inputs = await in_seller_session(request, form_snapshot, conv_id, marketplace, body.revision_id)
         with inputs.cached_context():
             form = await build_form(inputs.snapshot, inputs.listing_json, marketplace, refresh=True)
-        return await in_seller_session(request, save_refreshed_form, identity, marketplace, body.revision_id, form)
+        return await in_seller_session(request, save_refreshed_form, conv_id, marketplace, body.revision_id, form)
     except NativeMarketplaceError as error:
         raise HTTPException(error.status_code, str(error)) from None
 
