@@ -421,13 +421,6 @@ names the code that moved focus.
   of three fix-branch `./check.sh --fast` runs that didn't touch the
   Assistant, then passed alone (2026-11-17). Likely a fixed wait on the
   streamed answer under load.
-- `AutomationOffersSandboxTests.testOfferOverviewAndEvidenceWithAccessibilityText`:
-  failed at `SandboxTests.swift:11` in `./check.sh --all` (2026-11-18). The
-  "Automations" button was not found right after tapping More, so
-  `openMorePage` waited for a "More" back button that wasn't there. It passed
-  alone. Likely cause: `openMorePage` checks `isHittable` before the More list
-  has rendered (slower at accessibility text sizes under load). Wait for the
-  list or the destination before choosing the back-button branch.
 - `e2e/photoReorder.e2e.ts` "photos on a marketplace form reorder by
   dragging" [desktop]: hit the 120 s test timeout before the order check,
   on two of four fix-branch `./check.sh` runs that did not touch photos;
