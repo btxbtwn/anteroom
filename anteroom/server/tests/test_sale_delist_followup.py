@@ -18,13 +18,19 @@ _H = delist_tests.MarketplaceDelistTest
 
 class SaleDelistFollowupTest(unittest.TestCase):
     _inject_migrated_engine = _H._inject_migrated_engine
-    setUp = _H.setUp
     tearDown = _H.tearDown
     _answer_by_marketplace = _H._answer_by_marketplace
     _sales = _H._sales
     _states = _H._states
     _status = _H._status
     _row = _H._row
+
+    def setUp(self):
+        _H.setUp(self)
+        self.enterContext(patch("anteroom.services.keychain.get_marketplace_accounts", return_value={
+            "ebay": {"accessToken": "test"},
+            "etsy": {"accessToken": "test"},
+        }))
 
     def _sold(self, *, marketplace="depop", listing_id="shop-classic-tee-136d", status="paid", source="marketplace",
               days_ago=0) -> str:
@@ -320,6 +326,74 @@ class SaleDelistFollowupTest(unittest.TestCase):
         states = self._states()
         self.assertEqual((states["ebay"], states["etsy"], states["poshmark"], states["mercari"]),
                          ("deleted", "deleted", "live", "live"))
+
+    def test_signed_out_targets_stay_visible_and_retry_only_after_reconnect(self):
+        from types import SimpleNamespace
+
+        sale_id = self._sold()
+        self._fail(["ebay", "poshmark"])
+        self._age_records(minutes=90)
+        self.ebay.reset_mock()
+        self.bridge.reset_mock()
+        self.bridge.side_effect = None
+        self.bridge.return_value = {"ok": True, "state": "deleted"}
+
+        accounts = {"ebay": {"accessToken": "test", "authError": "Sign in again."},
+                    "etsy": {"accessToken": "test"}}
+        with patch("anteroom.services.keychain.get_marketplace_accounts", return_value=accounts):
+            with patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=False)):
+                self._run()
+                self._run()
+                self.ebay.assert_not_awaited()
+                self.bridge.assert_not_awaited()
+                self.etsy.assert_awaited_once()
+                [item] = self._still()
+                self.assertEqual(item["saleId"], sale_id)
+                left = {entry["marketplace"]: entry["state"] for entry in item["stillListed"]}
+                self.assertEqual(left["ebay"], "failed")
+                self.assertEqual(left["poshmark"], "failed")
+                response = self.client.get("/api/home/attention")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(any(item["kind"] == "still_listed" for item in response.json()["needs_attention"]))
+
+            del accounts["ebay"]["authError"]
+            self._run(autodelist=False)
+            self.ebay.assert_not_awaited()
+            self._run()
+
+        self.ebay.assert_awaited_once()
+        self.assertEqual(self.ebay.await_args.args[0], "377507697747")
+        self.assertEqual(self._states()["poshmark"], "deleted")
+
+    def test_expired_cloud_session_resumes_after_reconnect_without_chrome(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from anteroom.models.cloud_session import CloudMarketplaceSession
+
+        self._sold()
+        now = datetime.now(UTC)
+        cloud_session = CloudMarketplaceSession(
+            marketplace="poshmark", state="connected", expires_at=now - timedelta(minutes=1),
+        )
+        self.db.add(cloud_session)
+        self.db.commit()
+        with patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=False)), \
+                patch("anteroom.services.cloud_sessions.is_cloud_enabled", side_effect=lambda name: name == "poshmark"), \
+                patch("anteroom.services.cloud_marketplace.execute", new_callable=AsyncMock) as cloud:
+            cloud.return_value = {"ok": True, "state": "deleted"}
+            self._run()
+            cloud.assert_not_awaited()
+            self.assertEqual(self._states()["poshmark"], "live")
+
+            cloud_session.expires_at = now + timedelta(days=1)
+            self.db.commit()
+            self._run()
+
+        cloud.assert_awaited_once()
+        self.assertEqual(cloud.await_args.args[1]["payload"]["listing_id"], "6aae234280cb08338a8cb591")
+        self.assertEqual(self._states()["poshmark"], "deleted")
+        self.bridge.assert_not_awaited()
 
     def test_a_sale_refunded_before_its_delist_starts_deletes_nothing(self):
         sale_id = self._sold()
