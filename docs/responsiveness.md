@@ -11,6 +11,56 @@ and accounts must overlap; long work must leave navigation, input and unrelated
 drafts usable. This is a product requirement, not a promise of infinite hardware
 capacity or zero model/network latency.
 
+## Analytics cached navigation (#2485), 2026-12-16
+
+**Root cause:** `App` unmounted `AnalyticsPage` whenever another rail page
+was shown. Prefetched query data survived in TanStack Query, but returning to
+Analytics rebuilt the page: its five `WorkspaceTabs`, the Sales records ledger
+and `SalesOverview` weekly chart, and reset the active tab, period, filters and
+scroll position. A production-build run with 50 sales rows and 4× Chromium CPU
+throttling reproduced the reported desktop miss: 15 of 20 cached Today →
+Analytics switches exceeded 200 ms.
+
+**Fix:** `App` mounts Analytics on first visit and keeps it mounted through
+`KeptPage` (`src/app/KeptPage.tsx`). While another page is active the wrapper
+is `hidden` (`display: none`), leaving layout, painting, focus and the
+accessibility tree; while active, `display: contents` leaves the page root as
+the main panel's flex item. Hidden renders reuse the last element, so unrelated
+`App` state changes do not re-render the page. Returning restores the seller's
+tab, period, filters, chart and state without remounting. A `usePageActive`
+context disables every Analytics query while hidden (clearing polling timers,
+window-focus refetches and invalidation refetches); returning re-enables them
+and refreshes stale data. Analytics owns a separate "Analytics" error boundary
+that resets only when entering the page, so a hidden Analytics error cannot
+replace the visible page or block navigation, and hidden children stay unmounted
+after a failure.
+
+**Measurement:** production `anteroom/dist` served over loopback, headless
+Chromium desktop 1440×900, macOS arm64 shared host with other agent work, and
+the mocked 1,000-item shop from `anteroom/scripts/benchmark-web.mjs` (50
+sales-ledger rows, 52 chart weeks, four marketplaces). Browser timing starts at
+the Analytics rail DOM click and ends on the animation frame showing the
+Analytics tabs and weekly chart, excluding Playwright command transport. Counts
+are 20 samples of Today → Analytics after one warm-up open. The benchmark
+records `analytics_cached_nav_p50_ms`/`_p95_ms` and exits non-zero above 200 ms.
+
+| Condition | Before p50 / p95 (n=20) | After p50 / p95 (n=20) | Over 200 ms before → after |
+| --- | --- | --- | --- |
+| No CPU throttle | 34.3 / 35.0 ms | 30.7 / 31.8 ms | 0/20 → 0/20 |
+| 4× CPU throttle (slower-device proxy) | 220.6 / 284.6 ms | 118.5 / 127.1 ms | 15/20 → 0/20 |
+
+Repeated 4× after runs measured p95 127.1–158.4 ms, all under 200 ms. The first open, before the page has ever mounted, did not improve: 70.9 → 83.2
+ms unthrottled and 250.6 → 206.1 ms at 4× throttle (within run-to-run noise). It
+still mounts the page once and is outside the cached-navigation target measured
+here. These are
+single-run local production-bundle observations on a shared host, not
+Fly/hosted or native-device latency claims. Vitest
+(`src/app/KeptPage.test.tsx`) pins child retention, hidden state, error
+isolation and recovery; `src/components/AnalyticsHiddenQueries.test.tsx` pins
+paused polling/invalidation and refresh on return; Playwright
+(`e2e/analyticsNavigation.e2e.ts`) pins retained DOM nodes, hidden
+accessibility and preserved tab/period state across rail switches.
+
 ## Slowest API hotpaths & web page responsiveness (#2798), 2026-12-07
 
 Reproducible benchmarks added in `anteroom/scripts/benchmark-hotpaths.py` (1,000-item synthetic shop: 500 active across 0–180 days, 350 sold with `MarketplaceSale` financials, 150 draft, realistic ~16 KB `_native_forms` JSON blobs, ~5% near-duplicate apparel titles, pricing rules enabled, source boxes, expenses, goals, jobs) and `anteroom/scripts/benchmark-web.mjs` (Playwright against production `anteroom/dist` with 1,000-item fixture and 28,853 Mercari brands). Every API endpoint's canonical SHA-256 response digest was verified **100% identical** before vs after on both SQLite and Postgres 16.
@@ -1088,8 +1138,10 @@ page/sign-in and phase-end observations are excluded from these percentiles:
 
 The feature journeys met the shared 100 ms input / 200 ms cached-navigation
 targets at these observed p95s. The existing Analytics reference journey missed
-200 ms on desktop; its implementation is outside this diff, and this measurement
-does not establish the cause or waive that gap. The first driver attempted to
+200 ms on desktop; its implementation was outside this diff, and this measurement
+did not establish the cause or waive that gap. Issue #2485 later kept Analytics
+mounted across page switches; its 2026-12-16 production-bundle measurements are
+recorded above. The first driver attempted to
 return through Settings, which replaces desktop Pages navigation, and timed out
 before desktop timing. Its valid phone Settings → Automations observations
 also missed 200 ms (idle/load p95 251/265 ms). Those results are retained, not

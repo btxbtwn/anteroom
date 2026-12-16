@@ -73,6 +73,7 @@ import { setListingSearch, useListingSearch } from "../components/sidebar/listin
 import { syncFollowedListing } from "../components/sidebar/sidebarFilters";
 import { prefetchListingReads } from "../api/navigationQueries";
 import { prefetchPageReads } from "../api/pageQueries";
+import { KeptPage } from "./KeptPage";
 
 // A page's code is fetched the first time it is opened. Fetching it once the
 // app has settled means a tap does not wait on the network for it.
@@ -118,6 +119,8 @@ export function App() {
     runtime.hosted && runtime.views.has("analytics") && new URLSearchParams(window.location.search).has("oauth_state_id")
       ? "analytics" : linkedSettingsSection ? "settings" : launchView,
   );
+  /** Analytics stays mounted after its first visit so its chart and five tabs do not rebuild. */
+  const [analyticsMounted, setAnalyticsMounted] = useState(activeView === "analytics");
   /** Where Analytics, Settings and the rest return: the most recent inventory or Assistant view. */
   const shell = useRef<"listings" | "assistant">(shellView);
   const viewBeforeSettings = useRef<WorkspaceView>(launchView);
@@ -394,6 +397,7 @@ export function App() {
 
   const openPage = (view: "home" | "analytics" | "automations") => {
     if (!runtime.views.has(view)) return;
+    if (view === "analytics") setAnalyticsMounted(true);
     setMobilePane(runtime.hosted ? "editor" : "workspace");
     setActiveView(view);
     closeMobileSidebar();
@@ -561,6 +565,7 @@ export function App() {
       goListings();
       setMobileSidebarOpen(true);
     } else {
+      if (target === "analytics") setAnalyticsMounted(true);
       setActiveView(target);
       closeMobileSidebar();
     }
@@ -1098,11 +1103,7 @@ export function App() {
                       }}
                     />
                   </Suspense>
-                ) : activeView === "analytics" ? (
-                  <Suspense fallback={pageLoading}>
-                    <AnalyticsPage onOpenListing={openListing} />
-                  </Suspense>
-                ) : activeView === "automations" ? (
+                ) : activeView === "analytics" ? null : activeView === "automations" ? (
                   <Suspense fallback={pageLoading}>
                     <AutomationsPage onOpenListing={openListing} />
                   </Suspense>
@@ -1172,6 +1173,13 @@ export function App() {
                   </Empty>
                 )}
               </ErrorBoundary>
+              {runtime.views.has("analytics") && (analyticsMounted || activeView === "analytics") ? (
+                <KeptPage active={activeView === "analytics"} errorLabel="Analytics">
+                  <Suspense fallback={pageLoading}>
+                    <AnalyticsPage onOpenListing={openListing} />
+                  </Suspense>
+                </KeptPage>
+              ) : null}
               {selectedConvId && (
                 <div hidden={activeView !== "listings"} className="listing-workspace">
                   {openListingState && (

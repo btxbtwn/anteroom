@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { usePageActive } from "../app/pageActive";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { pollMs } from "../api/polling";
@@ -65,6 +66,7 @@ export function BusinessExpenses({ report, mode, setMode }: {
   mode: AccountingMode;
   setMode: (mode: AccountingMode) => void;
 }) {
+  const pageActive = usePageActive();
   const [today] = useState(() => new Date().toISOString().slice(0, 10));
   const [start, setStart] = useState(`${today.slice(0, 4)}-01-01`);
   const [end, setEnd] = useState(today);
@@ -79,19 +81,22 @@ export function BusinessExpenses({ report, mode, setMode }: {
   const expenses = useQuery({
     queryKey: ["business-expenses", expenseParams.toString()],
     queryFn: ({ signal }) => api.businessExpenses.list(expenseParams.toString(), signal),
-    enabled: valid && !report,
-    refetchInterval: () => pollMs(60_000),
+    enabled: pageActive && valid && !report,
+    refetchInterval: pageActive ? () => pollMs(60_000) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const labelCosts = useQuery({
     queryKey: LABEL_COSTS_QUERY_KEY,
     queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
-    enabled: !report,
-    refetchInterval: () => pollMs(60_000),
+    enabled: pageActive && !report,
+    refetchInterval: pageActive ? () => pollMs(60_000) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const uiPrefs = useQuery({
     queryKey: ["settings-ui"],
     queryFn: api.settings.ui,
-    enabled: !report,
+    enabled: pageActive && !report,
+    refetchOnWindowFocus: pageActive,
   });
   const pools = useMemo(() => labelCosts.data?.pools ?? [], [labelCosts.data?.pools]);
   const availableLabels = useMemo(() => labelCosts.data?.available_labels ?? [], [labelCosts.data?.available_labels]);
@@ -104,8 +109,9 @@ export function BusinessExpenses({ report, mode, setMode }: {
   const pnl = useQuery({
     queryKey: ["profit-and-loss", reportParams],
     queryFn: ({ signal }) => api.businessExpenses.report(reportParams, signal),
-    enabled: valid && report,
-    refetchInterval: () => pollMs(60_000),
+    enabled: pageActive && valid && report,
+    refetchInterval: pageActive ? () => pollMs(60_000) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const active = report ? pnl : expenses;
   const reportRows = pnl.isError ? undefined : pnl.data;

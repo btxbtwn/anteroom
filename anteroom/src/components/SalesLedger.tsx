@@ -1,4 +1,5 @@
 import { cn } from "../lib/utils";
+import { usePageActive } from "../app/pageActive";
 import { useDeferredValue, useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, ListFilterIcon, RefreshCwIcon } from "lucide-react";
@@ -64,6 +65,7 @@ export function SalesLedgerSummary({ summary }: { summary: SalesLedgerPage["summ
 export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => void }) {
 
   const queryClient = useQueryClient();
+  const pageActive = usePageActive();
   const timezone = useMemo(() => browserTimeZone(), []);
   const [initial] = useState(() => localLastThirtyDays());
   const today = initial.end;
@@ -84,12 +86,16 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const filters = { start, end, q, attention, sort, timezone, ...(marketplace !== "all" ? { marketplace } : {}) };
   const valid = Boolean(start && end && start >= "1970-01-01" && start <= end && end <= today);
   const query = useQuery({ ...salesLedgerQuery(filters, page),
-    enabled: valid, refetchInterval: (ledger) => pollMs(15000, ledger) });
+    enabled: pageActive && valid,
+    refetchInterval: pageActive ? (ledger) => pollMs(15000, ledger) : false,
+    refetchOnWindowFocus: pageActive });
   const data = valid ? query.data : undefined;
   const allTime = period === "all";
   const overview = useQuery({
     ...salesOverviewQuery(allTime ? null : start, end, marketplace, timezone),
-    enabled: valid, placeholderData: keepPreviousData, refetchInterval: (figures) => pollMs(15000, figures),
+    enabled: pageActive && valid, placeholderData: keepPreviousData,
+    refetchInterval: pageActive ? (figures) => pollMs(15000, figures) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const filtered = search || attention !== "all" || marketplace !== "all" || sort !== "newest" || period !== "30";
   const clearFilters = () => { setSearch(""); setAttention("all"); setMarketplace("all"); setSort("newest"); setPeriod("30"); setEnd(today); setStart(shiftIsoDay(today, -29)); setPage(1); };
@@ -266,7 +272,13 @@ function returnCents(raw: string): number | null {
 
 function ReturnDialog({ row, onClose, onSaved }: { row: SalesLedgerRow; onClose: () => void; onSaved: (sale: SalesLedgerRow) => void }) {
   const recorded = row.return ?? null;
-  const locations = useQuery({ queryKey: STOCK_LOCATIONS_QUERY_KEY, queryFn: api.stockLocations.list });
+  const pageActive = usePageActive();
+  const locations = useQuery({
+    queryKey: STOCK_LOCATIONS_QUERY_KEY,
+    queryFn: api.stockLocations.list,
+    enabled: pageActive,
+    refetchOnWindowFocus: pageActive,
+  });
   const [reason, setReason] = useState<ReturnReason>(recorded?.reason ?? "size");
   const existingRefund = row.financials?.refunds;
   const [refund, setRefund] = useState(

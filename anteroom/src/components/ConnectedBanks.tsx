@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePageActive } from "../app/pageActive";
 import { api } from "../api/client";
 import type { ConnectionStatus } from "../api/contract.gen";
 import { useWorkspaceRuntime } from "../app/runtime";
@@ -51,6 +52,7 @@ function loadLink(): Promise<PlaidLink> {
 }
 
 export function ConnectedBanks() {
+  const pageActive = usePageActive();
   const queryClient = useQueryClient();
   const { account } = useWorkspaceRuntime();
   const resumeKey = account ? `anteroom-plaid-link:${account.id}` : null;
@@ -70,7 +72,9 @@ export function ConnectedBanks() {
   const status = useQuery({
     queryKey: statusKey,
     queryFn: ({ signal }) => api.plaid.status(signal),
-    refetchInterval: () => pollMs(60_000),
+    enabled: pageActive,
+    refetchInterval: pageActive ? () => pollMs(60_000) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: statusKey }),

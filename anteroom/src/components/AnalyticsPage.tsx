@@ -2,6 +2,7 @@ import { SalesLedger } from "./SalesLedger";
 import { AccountingChoice, BusinessExpenses, expenseMoney, type AccountingMode } from "./BusinessExpenses";
 import { TaxReportView } from "./TaxReportView";
 import { WorkspaceTabs } from "./WorkspaceTabs";
+import { usePageActive } from "../app/pageActive";
 import { memo, useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
@@ -70,12 +71,14 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   const [customEnd, setCustomEnd] = useState(() => isoDay(new Date()));
   const timezone = useMemo(() => browserTimeZone(), []);
   const queryClient = useQueryClient();
+  const pageActive = usePageActive();
   const custom = range === "custom";
   const customValid = customStart !== "" && customEnd !== "" && customStart <= customEnd;
   const query = useQuery({
     ...inventoryAnalyticsQuery(range, custom ? { start: customStart, end: customEnd } : undefined, timezone),
     placeholderData: keepPreviousData,
-    enabled: !custom || customValid,
+    enabled: pageActive && (!custom || customValid),
+    refetchOnWindowFocus: pageActive,
   });
   const data = query.data;
   const heading = data?.range === "custom"
@@ -261,6 +264,7 @@ function InventoryStrip({ inventory }: { inventory: InventoryAnalytics["inventor
 
 /** Same names, order and wording as the figures on Sales records. */
 function SalesStats({ data, accountingMode }: { data: InventoryAnalytics; accountingMode?: AccountingMode }) {
+  const pageActive = usePageActive();
   const sales = data.sales;
   const previous = data.previous?.sales ?? null;
   const unitsSold = data.units_sold ?? sales.count;
@@ -281,12 +285,14 @@ function SalesStats({ data, accountingMode }: { data: InventoryAnalytics; accoun
   const pnl = useQuery({
     queryKey: ["profit-and-loss", reportParams],
     queryFn: ({ signal }) => api.businessExpenses.report(reportParams, signal),
-    enabled: Boolean(accountingMode && data.window_end),
+    enabled: pageActive && Boolean(accountingMode && data.window_end),
+    refetchOnWindowFocus: pageActive,
   });
   const previousPnl = useQuery({
     queryKey: ["profit-and-loss", previousParams],
     queryFn: ({ signal }) => api.businessExpenses.report(previousParams ?? "", signal),
-    enabled: Boolean(accountingMode && previousParams),
+    enabled: pageActive && Boolean(accountingMode && previousParams),
+    refetchOnWindowFocus: pageActive,
   });
   const report = pnl.isError ? undefined : pnl.data;
   const previousReport = previousPnl.isError ? undefined : previousPnl.data;
