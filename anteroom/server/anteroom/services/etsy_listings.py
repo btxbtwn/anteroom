@@ -28,7 +28,7 @@ from anteroom.services.etsy_fields import (
     etsy_when_raw, etsy_when_to_store, etsy_what_raw, etsy_who_raw, is_etsy_digital_listing,
 )
 from anteroom.services import marketplace_accounts, marketplace_schemas, service_context
-from anteroom.services.keychain import get_marketplace_accounts
+from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.services.listing_result import ListingProblem, failure, missing, retry_after_seconds, scrub
 from anteroom.services.direct_preflight import Context, gap, requirement
 from anteroom.services.native_form import vendoo_form
@@ -67,17 +67,42 @@ async def _is_active(active: ActiveFn) -> bool:
     return bool(result)
 
 
-def _connected_shop() -> tuple[str, float | None]:
-    account = get_marketplace_accounts().get("etsy") or {}
-    shop_id = str(account.get("accountId") or "")
-    if not account.get("accessToken") or not re.fullmatch(r"[1-9]\d*", shop_id):
+def _resolve_etsy_connection(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[MarketplaceConnection, dict]:
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    with SessionLocal() as db:
+        conn = marketplace_connections.resolve_connection(
+            db, "etsy", connection=connection, connection_id=connection_id,
+        )
+    if conn is None or not re.fullmatch(r"[1-9]\d*", str(conn.account_id or "")):
         raise ValueError("Connect Etsy in Settings → Connections first.")
+    account = marketplace_connections.load_connection_tokens(conn)
+    if not account.get("accessToken"):
+        raise ValueError("Connect Etsy in Settings → Connections first.")
+    return conn, account
+
+
+def _connected_shop(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[str, float | None]:
+    conn, account = _resolve_etsy_connection(connection=connection, connection_id=connection_id)
     connected_at = account.get("connectedAt")
-    return shop_id, connected_at if isinstance(connected_at, (int, float)) else None
+    return str(conn.account_id), connected_at if isinstance(connected_at, (int, float)) else None
 
 
-def connected_shop_id() -> str:
-    return _connected_shop()[0]
+def connected_shop_id(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> str:
+    return _connected_shop(connection=connection, connection_id=connection_id)[0]
 
 
 def listing_id(url: str | None) -> str:
@@ -508,11 +533,19 @@ async def _write_properties(write, shop_id: str, item_id: str, assignments: list
         await write("PUT", f"shops/{shop_id}/listings/{item_id}/properties/{row['property_id']}", "properties", data=data)
 
 
-async def unkept_properties(shop_id: str, item_id: str, assignments: list[dict]) -> list[str]:
+async def unkept_properties(
+    shop_id: str,
+    item_id: str,
+    assignments: list[dict],
+    *,
+    connection_id: str | None = None,
+) -> list[str]:
     """The written properties Etsy did not keep, read back from the listing."""
     if not assignments:
         return []
-    body = await marketplace_accounts.etsy_api("GET", f"shops/{shop_id}/listings/{item_id}/properties")
+    body = await marketplace_accounts.etsy_api(
+        "GET", f"shops/{shop_id}/listings/{item_id}/properties", connection_id=connection_id,
+    )
     kept = {str(row.get("property_id")): ({str(value) for value in row.get("value_ids") or []},
                                           {str(value).casefold() for value in row.get("values") or []})
             for row in body.get("results") or []}
@@ -525,11 +558,15 @@ async def unkept_properties(shop_id: str, item_id: str, assignments: list[dict])
     return lost
 
 
-async def _read(shop_id: str, item_id: str) -> dict:
-    remote = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}", params={"includes": "Images"})
+async def _read(shop_id: str, item_id: str, *, connection_id: str | None = None) -> dict:
+    remote = await marketplace_accounts.etsy_api(
+        "GET", f"listings/{item_id}", params={"includes": "Images"}, connection_id=connection_id,
+    )
     if str(remote.get("shop_id")) != shop_id or str(remote.get("listing_id")) != item_id:
         raise ValueError("Etsy returned a listing outside the connected shop. Check the draft link.")
-    remote["_inventory"] = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}/inventory")
+    remote["_inventory"] = await marketplace_accounts.etsy_api(
+        "GET", f"listings/{item_id}/inventory", connection_id=connection_id,
+    )
     return remote
 
 
@@ -751,8 +788,8 @@ def _video_choice(snapshot: dict) -> dict | None | Literal[False]:
     return video
 
 
-async def _listing_videos(item_id: str) -> list[dict]:
-    found = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}/videos")
+async def _listing_videos(item_id: str, *, connection_id: str | None = None) -> list[dict]:
+    found = await marketplace_accounts.etsy_api("GET", f"listings/{item_id}/videos", connection_id=connection_id)
     return [video for video in found.get("results") or [] if isinstance(video, dict)]
 
 
@@ -762,7 +799,7 @@ def _active_videos(videos: list[dict]) -> list[str]:
 
 
 async def _sync_video(write, shop_id: str, item_id: str, snapshot: dict, binding: dict,
-                      record: RecordFn) -> None:
+                      record: RecordFn, *, connection_id: str | None = None) -> None:
     """Make the listing's one video the selected file, or none. Each file is uploaded once.
 
     A removed video stays on Etsy's servers, so it is attached again by ID
@@ -776,7 +813,7 @@ async def _sync_video(write, shop_id: str, item_id: str, snapshot: dict, binding
     choice = _video_choice(snapshot)
     if choice is False:
         return
-    videos = await _listing_videos(item_id)
+    videos = await _listing_videos(item_id, connection_id=connection_id)
     active = _active_videos(videos)
     saved = binding.get("etsy_video")
     if not isinstance(saved, dict):
@@ -816,7 +853,7 @@ async def _sync_video(write, shop_id: str, item_id: str, snapshot: dict, binding
     await _record(record, {"etsy_video": {"checksum": choice["checksum"], "video_id": video_id}, "etsy_pending_write": None})
 
 
-async def _video_kept(item_id: str, snapshot: dict, binding: dict) -> bool:
+async def _video_kept(item_id: str, snapshot: dict, binding: dict, *, connection_id: str | None = None) -> bool:
     """Whether Etsy shows exactly the selected video, active, or none once cleared."""
     choice = _video_choice(snapshot)
     if choice is False:
@@ -829,7 +866,7 @@ async def _video_kept(item_id: str, snapshot: dict, binding: dict) -> bool:
         if saved.get("checksum") != choice["checksum"] or not saved.get("video_id"):
             return False
         expected = [str(saved["video_id"])]
-    return _active_videos(await _listing_videos(item_id)) == expected
+    return _active_videos(await _listing_videos(item_id, connection_id=connection_id)) == expected
 
 
 CLEARED_DRAFT = {
@@ -848,16 +885,25 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                   record: RecordFn, active: ActiveFn, *, confirm: bool = False,
                   shipping_profile_id: str | None = None, readiness_state_id: str | None = None,
                   return_policy_id: str | None = None, package: dict | None = None,
-                  default_renewal: str | None = None) -> dict:
+                  default_renewal: str | None = None,
+                  connection: MarketplaceConnection | None = None,
+                  connection_id: str | None = None) -> dict:
     attempted = False
     rejected = False
     draft_replaced = False
     try:
-        shop_id = await asyncio.to_thread(connected_shop_id)
-        account = (await asyncio.to_thread(get_marketplace_accounts)).get("etsy") or {}
+        try:
+            conn, account = await asyncio.to_thread(
+                _resolve_etsy_connection, connection=connection, connection_id=connection_id,
+            )
+        except ValueError as exc:
+            raise ValueError("The Etsy action stopped or the connected shop changed. Check its result.") from exc
+        shop_id = str(conn.account_id)
+        active_conn_id = conn.id
+        active_connected_at = conn.connected_at
         expected_identity: tuple[str, str] | None = (
             (shop_id, str(account.get("connectedAt", "")))
-            if str(account.get("accountId") or "") == shop_id and account.get("accessToken")
+            if account.get("accessToken")
             else None
         )
         if binding.get("etsy_shop_id") and binding["etsy_shop_id"] != shop_id:
@@ -865,17 +911,22 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
         await _record(record, {"etsy_shop_id": shop_id})
 
         def _same_shop() -> bool:
-            if connected_shop_id() != shop_id:
+            try:
+                cur_conn, cur_account = _resolve_etsy_connection(connection_id=active_conn_id)
+            except ValueError:
+                return False
+            if str(cur_conn.account_id) != shop_id:
                 return False
             if expected_identity is not None:
-                cur = get_marketplace_accounts().get("etsy") or {}
-                if (str(cur.get("accountId") or ""), str(cur.get("connectedAt", ""))) != expected_identity:
+                if (str(cur_conn.account_id), str(cur_account.get("connectedAt", ""))) != expected_identity:
                     return False
             from anteroom.database import SessionLocal
             from anteroom.services import marketplace_connections
 
             with SessionLocal() as db:
-                return marketplace_connections.verify_active_account(db, "etsy", shop_id)
+                return marketplace_connections.verify_connection(
+                    db, active_conn_id, "etsy", shop_id, expected_connected_at=active_connected_at,
+                )
 
         async def write(method: str, path: str, kind: str, **kwargs):
             nonlocal attempted, rejected
@@ -890,7 +941,9 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                 await _record(record, {"etsy_pending_write": None})
                 raise
             attempted = True
-            api_kwargs = {"expected_identity": expected_identity} if expected_identity is not None else {}
+            api_kwargs: dict[str, object] = {"connection_id": active_conn_id}
+            if expected_identity is not None:
+                api_kwargs["expected_identity"] = expected_identity
             try:
                 response = await marketplace_accounts.etsy_api(method, path, **api_kwargs, **kwargs)
             except marketplace_accounts.SignInRequired:
@@ -913,7 +966,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
             item_id = str(binding.get("listing_id") or "")
             if not re.fullmatch(r"[1-9]\d*", item_id):
                 item_id = listing_id(binding.get("draft_url"))
-            remote = await _read(shop_id, item_id)
+            remote = await _read(shop_id, item_id, connection_id=active_conn_id)
             if remote.get("state") != "active":
                 raise ValueError("This Etsy listing is not live. Check it in Etsy before updating it.")
             fields = draft_fields(snapshot, creating=False)
@@ -924,11 +977,11 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
             await write("PATCH", f"shops/{shop_id}/listings/{item_id}", "update", data={key: value for key, value in fields.items() if key != "price"})
             await _record(record, {"etsy_pending_write": None})
             await _sync_photos(write, shop_id, item_id, remote, photos, binding, record)
-            await _sync_video(write, shop_id, item_id, snapshot, binding, record)
-            remote = await _read(shop_id, item_id)
+            await _sync_video(write, shop_id, item_id, snapshot, binding, record, connection_id=active_conn_id)
+            remote = await _read(shop_id, item_id, connection_id=active_conn_id)
             if remote.get("state") != "active" or not _matches(remote, snapshot):
                 raise ValueError("Etsy has not confirmed the update on the live listing. Check it before trying again.")
-            if not await _video_kept(item_id, snapshot, binding):
+            if not await _video_kept(item_id, snapshot, binding, connection_id=active_conn_id):
                 raise ValueError("Etsy did not keep the listing video. Check the live listing before trying again.")
             return _success(remote)
 
@@ -937,7 +990,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                 raise ValueError("Confirm listing on Etsy.")
             item_id = listing_id(binding.get("draft_url"))
             try:
-                remote = await _read(shop_id, item_id)
+                remote = await _read(shop_id, item_id, connection_id=active_conn_id)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     return _failure(exc, safe=True, draft_gone=True)
@@ -955,7 +1008,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
                 return _success(remote)
             if remote.get("state") != "draft" or not _matches(remote, snapshot):
                 raise ValueError("Etsy did not accept this listing's fields or photos.")
-            if not await _video_kept(item_id, snapshot, binding):
+            if not await _video_kept(item_id, snapshot, binding, connection_id=active_conn_id):
                 # A flagged, removed or missing video is never published. Save Draft uploads it again.
                 raise ListingProblem("Etsy does not show the selected video on this draft. Save Draft again, or clear the video.",
                                      "missing_fields", fields=[{"field": VIDEO_FIELD, "message": "Etsy does not show this video."}])
@@ -979,7 +1032,7 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
         if not creating:
             item_id = listing_id(binding["draft_url"])
             try:
-                existing_remote = await _read(shop_id, item_id)
+                existing_remote = await _read(shop_id, item_id, connection_id=active_conn_id)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     creating = True
@@ -1029,20 +1082,20 @@ async def execute(action: str, snapshot: dict, photos: list, binding: dict,
         # Each property write replaces that property, so writing it again is safe.
         await _write_properties(write, shop_id, item_id, assignments)
         await _record(record, {"etsy_pending_write": None})
-        lost = await unkept_properties(shop_id, item_id, assignments)
+        lost = await unkept_properties(shop_id, item_id, assignments, connection_id=active_conn_id)
         if lost:
             rejected = True
             raise ListingProblem(f"Etsy did not keep these category details: {', '.join(lost)}. Check them in the Etsy draft.",
                                  "rejected", fields=[{"field": f"etsy_specifics.category_specifics.{name}", "message": "Etsy did not keep it."}
                                                      for name in lost])
         await _sync_photos(write, shop_id, item_id, remote, photos, binding, record)
-        await _sync_video(write, shop_id, item_id, snapshot, binding, record)
-        remote = await _read(shop_id, item_id)
+        await _sync_video(write, shop_id, item_id, snapshot, binding, record, connection_id=active_conn_id)
+        remote = await _read(shop_id, item_id, connection_id=active_conn_id)
         if remote.get("state") != "draft" or not _matches(remote, snapshot):
             raise ValueError("Etsy did not retain the private draft fields and photos. Check its result.")
         if binding.get("etsy_photo_ids") and len(remote["images"]) != len(binding["etsy_photo_ids"]):
             raise ValueError("Etsy did not retain every draft photo. Check its result.")
-        if not await _video_kept(item_id, snapshot, binding):
+        if not await _video_kept(item_id, snapshot, binding, connection_id=active_conn_id):
             raise ValueError("Etsy did not keep the listing video. Check its result.")
         result = _success(remote)
         if draft_replaced:

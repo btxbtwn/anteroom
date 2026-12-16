@@ -1005,7 +1005,7 @@ class EbayListingsTest(unittest.IsolatedAsyncioTestCase):
         real = httpx.AsyncClient
         refreshed = []
 
-        async def access_token(marketplace, *, rejected=None):
+        async def access_token(marketplace, *, rejected=None, connection_id=None):
             refreshed.append(rejected)
             return "fresh"
 

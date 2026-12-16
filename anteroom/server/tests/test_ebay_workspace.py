@@ -51,8 +51,9 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(ebay_client, "APIZ", origin)
     monkeypatch.setattr(ebay_client, "APIM", origin)
     accounts = {"ebay": {"accountId": "seller-id", "label": "seller", "accessToken": "test-token", "connectedAt": 1}}
-    monkeypatch.setattr(ebay_client, "get_marketplace_accounts", lambda: accounts)
     monkeypatch.setattr(keychain, "get_marketplace_accounts", lambda: accounts)
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: accounts.get("ebay"))
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _acc: True)
     monkeypatch.setattr(ebay_client, "access_token", AsyncMock(return_value="test-token"))
     async def research(_method, _path, *, json_body):
         paths = {"categories": "/commerce/taxonomy/v1/category_tree/0/get_category_suggestions",

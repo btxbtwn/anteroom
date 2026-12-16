@@ -14,7 +14,6 @@ import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from anteroom.services import listing_persistence
 from anteroom.services.photo_store import LocalPhotoStore
@@ -22,7 +21,7 @@ from anteroom.database import Base, get_db
 from anteroom.main import app
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, JobRepo
-from anteroom.services import etsy_listings, marketplace_connections, native_marketplaces, relay_client, service_context
+from anteroom.services import etsy_listings, keychain, marketplace_connections, native_marketplaces, relay_client, service_context
 
 LISTING = {"title": "Private api check - do not publish", "description": "Private draft check.", "price": 12,
            "direct_category_ids": {"etsy": "482"}, "etsy_specifics": {
@@ -33,7 +32,8 @@ URL = "https://www.etsy.com/your/shops/me/listing-editor/edit/123456"
 
 class EtsyListingsTest(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        engine = create_engine(f"sqlite:///{self.temp}/test.db", connect_args={"check_same_thread": False})
         Base.metadata.create_all(engine)
         self.sessions = sessionmaker(bind=engine)
         self.db = self.sessions()
@@ -41,14 +41,15 @@ class EtsyListingsTest(unittest.TestCase):
         self.client = TestClient(app)
         self.conv = ConversationRepo(self.db).create(title=LISTING["title"])
         self.rev = listing_persistence.save_revision(self.db, self.conv.id, copy.deepcopy(LISTING), "model")
-        self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("anteroom.services.photo_store._store", LocalPhotoStore(self.temp)))
         for index in range(2):
             name = f"test-{index}.jpg"
             Path(self.temp, name).write_bytes(b"image")
             listing_persistence.add_photo(self.db, self.conv.id, name, name, "image/jpeg", 5)
         etsy_accounts = {"etsy": {"accountId": "123", "accessToken": "never-expose"}}
-        self.enterContext(patch.object(etsy_listings, "get_marketplace_accounts", return_value=etsy_accounts))
+        self.enterContext(patch.object(keychain, "get_marketplace_accounts", return_value=etsy_accounts))
+        self.enterContext(patch.object(keychain, "get_connection_tokens", side_effect=lambda _cid: keychain.get_marketplace_accounts().get("etsy")))
+        self.enterContext(patch.object(keychain, "set_connection_tokens", return_value=True))
         marketplace_connections.sync_from_credentials(self.db, accounts=etsy_accounts)
         self.enterContext(patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=False)))
         self.bridge = self.enterContext(patch("anteroom.services.native_marketplaces.browser_bridge.request", new_callable=AsyncMock))
@@ -508,7 +509,7 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertTrue(all(c[0] == "GET" for c in self.calls))
 
     def test_disconnected_account_fails_before_a_job_or_write(self):
-        with patch.object(etsy_listings, "get_marketplace_accounts", return_value={}):
+        with patch.object(keychain, "get_marketplace_accounts", return_value={}):
             r = self.client.post(self.base + "/list", json={"revision_id": self.rev.id, "confirm": True})
         self.assertEqual(r.status_code, 409)
         self.assertFalse(self.calls)
@@ -544,7 +545,17 @@ class EtsyListingsTest(unittest.TestCase):
             save.assert_not_called()
 
     def test_listing_profiles_share_reads_only_within_one_seller_connection(self):
+        from sqlalchemy import insert as sa_insert
+        from anteroom.models.marketplace_connection import MarketplaceConnection
+
         account = {"etsy": {"accountId": "123", "accessToken": "test", "connectedAt": 1.0}}
+        for seller_id in ("a", "b"):
+            self.db.execute(
+                sa_insert(MarketplaceConnection).values(
+                    user_id=seller_id, marketplace="etsy", account_id="123", status="active",
+                )
+            )
+        self.db.commit()
         callers = []
 
         async def request(method, path, **kwargs):
@@ -580,7 +591,7 @@ class EtsyListingsTest(unittest.TestCase):
             self.assertEqual(self.api.await_count, 15)
 
         self.api.side_effect = request
-        with patch.object(etsy_listings, "get_marketplace_accounts", return_value=account):
+        with patch.object(keychain, "get_marketplace_accounts", return_value=account):
             asyncio.run(check())
 
     def test_failed_profile_fetch_is_not_cached(self):
@@ -595,7 +606,7 @@ class EtsyListingsTest(unittest.TestCase):
             self.assertEqual(profiles["shipping"][0]["id"], "99")
             self.assertEqual(self.api.await_count, 6)
 
-        with patch.object(etsy_listings, "get_marketplace_accounts", return_value=account):
+        with patch.object(keychain, "get_marketplace_accounts", return_value=account):
             asyncio.run(check())
 
     def test_reconnecting_during_profile_load_rejects_old_connection(self):
@@ -612,7 +623,7 @@ class EtsyListingsTest(unittest.TestCase):
             self.assertEqual(self.api.await_count, 6)
 
         self.api.side_effect = request
-        with patch.object(etsy_listings, "get_marketplace_accounts", return_value=account):
+        with patch.object(keychain, "get_marketplace_accounts", return_value=account):
             asyncio.run(check())
 
     def test_cancelling_a_profile_reader_does_not_cancel_shared_fetch(self):
@@ -638,7 +649,7 @@ class EtsyListingsTest(unittest.TestCase):
             self.assertEqual(profiles["shipping"][0]["id"], "99")
             self.assertEqual(self.api.await_count, 3)
 
-        with patch.object(etsy_listings, "get_marketplace_accounts", return_value=account):
+        with patch.object(keychain, "get_marketplace_accounts", return_value=account):
             asyncio.run(check())
 
     def test_another_shops_shipping_profile_is_validated_by_etsy(self):

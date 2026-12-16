@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 
-from anteroom.services.keychain import get_marketplace_accounts
+from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.services.marketplace_accounts import SignInRequired, access_token
 from anteroom.services.relay_client import relay_request
 from anteroom.services.shared_http import http_client
@@ -329,40 +329,92 @@ def trading_xml(root: ET.Element) -> str:
     return TRADING_XML_DECLARATION + ET.tostring(root, encoding="unicode")
 
 
-def identity() -> tuple[str, str]:
-    account = get_marketplace_accounts().get("ebay") or {}
-    if not account.get("accountId") or not account.get("accessToken"):
+def _resolve_connection(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[MarketplaceConnection, dict]:
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    with SessionLocal() as db:
+        conn = marketplace_connections.resolve_connection(
+            db, "ebay", connection=connection, connection_id=connection_id,
+        )
+    if conn is None:
         raise SignInRequired("Connect eBay to use this workspace.")
+    account = marketplace_connections.load_connection_tokens(conn)
+    if not account.get("accessToken"):
+        raise SignInRequired("Connect eBay to use this workspace.")
+    return conn, account
+
+
+def identity(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[str, str]:
+    conn, account = _resolve_connection(connection=connection, connection_id=connection_id)
     # Reconnecting, including to the same seller, invalidates outstanding reviews.
-    return str(account["accountId"]), str(account.get("connectedAt", ""))
+    return str(conn.account_id), str(account.get("connectedAt", ""))
 
 
-def assert_identity(expected: tuple[str, str]) -> None:
-    if identity() != expected:
+def assert_identity(
+    expected: tuple[str, str],
+    *,
+    connection_id: str | None = None,
+    expected_connected_at=None,
+) -> None:
+    try:
+        conn, account = _resolve_connection(connection_id=connection_id)
+    except SignInRequired as exc:
+        raise EbayFailure("The eBay connection changed. Review the action again.", 409, code="rejected") from exc
+    if (str(conn.account_id), str(account.get("connectedAt", ""))) != expected:
         raise EbayFailure("The eBay connection changed. Review the action again.", 409, code="rejected")
     from anteroom.database import SessionLocal
     from anteroom.services import marketplace_connections
 
     with SessionLocal() as db:
-        if not marketplace_connections.verify_active_account(db, "ebay", expected[0]):
+        if not marketplace_connections.verify_connection(
+            db, conn.id, "ebay", expected[0], expected_connected_at=expected_connected_at,
+        ):
             raise EbayFailure("The eBay connection changed. Review the action again.", 409, code="rejected")
 
 
 class EbayClient:
-    def __init__(self, token: str, seller: tuple[str, str]):
+    def __init__(
+        self,
+        token: str,
+        seller: tuple[str, str],
+        *,
+        connection_id: str | None = None,
+        connected_at=None,
+    ):
         self.token = token
         self.seller = seller
+        self.connection_id = connection_id
+        self.connected_at = connected_at
 
     @classmethod
     @marketplace_call("ebay")
-    async def connect(cls):
+    async def connect(
+        cls,
+        *,
+        connection: MarketplaceConnection | None = None,
+        connection_id: str | None = None,
+    ):
         # On the web the account is a Vault read on a pooled connection. Waiting
         # for one on the request loop froze every request and then answered 503.
         # This first read fills the request's cache, so later identity checks are free.
-        seller = await asyncio.to_thread(identity)
-        token = await access_token("ebay")
-        await asyncio.to_thread(assert_identity, seller)
-        return cls(token, seller)
+        conn, account = await asyncio.to_thread(
+            _resolve_connection, connection=connection, connection_id=connection_id,
+        )
+        seller = (str(conn.account_id), str(account.get("connectedAt", "")))
+        token = await access_token("ebay", connection_id=conn.id)
+        await asyncio.to_thread(
+            assert_identity, seller, connection_id=conn.id, expected_connected_at=conn.connected_at,
+        )
+        return cls(token, seller, connection_id=conn.id, connected_at=conn.connected_at)
 
     @marketplace_call("ebay")
     async def request(self, method: str, path: str, *, params: dict | None = None, body: dict | None = None,
@@ -370,7 +422,12 @@ class EbayClient:
                       raw: bool = False, binary: bytes | Path | None = None) -> dict:
         if not path.startswith(("/sell/", "/commerce/", "/buy/", "/ws/")) or ".." in path:
             raise EbayFailure("Invalid eBay operation.", 422)
-        await asyncio.to_thread(assert_identity, self.seller)
+        await asyncio.to_thread(
+            assert_identity,
+            self.seller,
+            connection_id=self.connection_id,
+            expected_connected_at=self.connected_at,
+        )
         token = self.token
         response: httpx.Response | None = None
         if app:
@@ -401,7 +458,12 @@ class EbayClient:
             response = await relay_request("POST", "/studio/ebay/research", json_body={
                 "operation": operation, "params": research_params, **regional, **({"image": body["image"]} if operation == "image" and body is not None else {}),
             })
-            await asyncio.to_thread(assert_identity, self.seller)
+            await asyncio.to_thread(
+            assert_identity,
+            self.seller,
+            connection_id=self.connection_id,
+            expected_connected_at=self.connected_at,
+        )
         host = api_host(path)
 
         async def _stream_file(file_path: Path, chunk_size: int = 1024 * 1024):
@@ -446,8 +508,13 @@ class EbayClient:
             response = await send(token)
             if response.status_code == 401:
                 # eBay refused the token before running the call: refresh and send it once more.
-                self.token = await access_token("ebay", rejected=token)
-                await asyncio.to_thread(assert_identity, self.seller)
+                self.token = await access_token("ebay", rejected=token, connection_id=self.connection_id)
+                await asyncio.to_thread(
+            assert_identity,
+            self.seller,
+            connection_id=self.connection_id,
+            expected_connected_at=self.connected_at,
+        )
                 response = await send(self.token)
         assert response is not None
         # Never put response bodies in our own words: eBay errors can echo private
@@ -461,7 +528,12 @@ class EbayClient:
         if not response.is_success:
             raise _failure_for(response)
         try:
-            await asyncio.to_thread(assert_identity, self.seller)
+            await asyncio.to_thread(
+            assert_identity,
+            self.seller,
+            connection_id=self.connection_id,
+            expected_connected_at=self.connected_at,
+        )
         except (SignInRequired, EbayFailure) as exc:
             # A successful HTTP write may already have taken effect. A changed
             # connection after its response is uncertain, never a safe failure.

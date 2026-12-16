@@ -12,7 +12,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import quote
 
-from anteroom.services import keychain, marketplace_accounts
+from anteroom.models.marketplace_connection import MarketplaceConnection
+from anteroom.services import marketplace_accounts
 from anteroom.services.marketplace_accounts import SignInRequired
 from anteroom.services.marketplace_errors import marketplace_call
 
@@ -32,45 +33,97 @@ def _id(value) -> str:
     return result
 
 
-def identity() -> tuple[str, str]:
-    account = keychain.get_marketplace_accounts().get("etsy") or {}
-    if not account.get("accountId") or not account.get("accessToken"):
+def _resolve_connection(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[MarketplaceConnection, dict]:
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    with SessionLocal() as db:
+        conn = marketplace_connections.resolve_connection(
+            db, "etsy", connection=connection, connection_id=connection_id,
+        )
+    if conn is None:
         raise SignInRequired("Connect Etsy to view your shop dashboard.")
-    return _id(account["accountId"]), str(account.get("connectedAt", ""))
+    account = marketplace_connections.load_connection_tokens(conn)
+    if not account.get("accessToken"):
+        raise SignInRequired("Connect Etsy to view your shop dashboard.")
+    return conn, account
+
+
+def identity(
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> tuple[str, str]:
+    conn, account = _resolve_connection(connection=connection, connection_id=connection_id)
+    return _id(conn.account_id), str(account.get("connectedAt", ""))
 
 
 _identity = identity
 
 
-def assert_identity(expected: tuple[str, str]) -> None:
-    if identity() != expected:
+def assert_identity(
+    expected: tuple[str, str],
+    *,
+    connection_id: str | None = None,
+    expected_connected_at=None,
+) -> None:
+    try:
+        conn, account = _resolve_connection(connection_id=connection_id)
+    except SignInRequired as exc:
+        raise EtsyFailure("The Etsy connection changed. Refresh this view.", 409) from exc
+    if (_id(conn.account_id), str(account.get("connectedAt", ""))) != expected:
         raise EtsyFailure("The Etsy connection changed. Refresh this view.", 409)
     from anteroom.database import SessionLocal
     from anteroom.services import marketplace_connections
 
     with SessionLocal() as db:
-        if not marketplace_connections.verify_active_account(db, "etsy", expected[0]):
+        if not marketplace_connections.verify_connection(
+            db, conn.id, "etsy", expected[0], expected_connected_at=expected_connected_at,
+        ):
             raise EtsyFailure("The Etsy connection changed. Refresh this view.", 409)
 
 
 class EtsyClient:
-    def __init__(self):
-        self.identity = _identity()
+    def __init__(
+        self,
+        *,
+        connection: MarketplaceConnection | None = None,
+        connection_id: str | None = None,
+    ):
+        conn, account = _resolve_connection(connection=connection, connection_id=connection_id)
+        self.connection_id: str = conn.id
+        self.connected_at = conn.connected_at
+        self.identity = (_id(conn.account_id), str(account.get("connectedAt", "")))
         self.shop_id = self.identity[0]
 
     @classmethod
     @marketplace_call("etsy")
-    async def connect(cls) -> EtsyClient:
+    async def connect(
+        cls,
+        *,
+        connection: MarketplaceConnection | None = None,
+        connection_id: str | None = None,
+    ) -> EtsyClient:
         # The account read is a Vault query on the web; keep it off the request loop.
-        return await asyncio.to_thread(cls)
+        return await asyncio.to_thread(cls, connection=connection, connection_id=connection_id)
 
     def assert_current(self) -> None:
-        assert_identity(self.identity)
+        assert_identity(
+            self.identity,
+            connection_id=self.connection_id,
+            expected_connected_at=self.connected_at,
+        )
 
     @marketplace_call("etsy")
     async def _get(self, path: str, params: dict | None = None) -> dict:
         await asyncio.to_thread(self.assert_current)
-        result = await marketplace_accounts.etsy_api("GET", path, params=params)
+        result = await marketplace_accounts.etsy_api(
+            "GET", path, params=params, connection_id=self.connection_id,
+        )
         await asyncio.to_thread(self.assert_current)
         if not isinstance(result, dict):
             raise EtsyFailure("Etsy returned an unreadable response. Try again.")
