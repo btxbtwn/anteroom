@@ -620,8 +620,8 @@ def ensure_ebay_category_optionals(listing: dict) -> bool:
     """Fill eBay Show-Optional-Fields rows: fixed defaults, and values the listing's words show."""
     if not isinstance(listing, dict):
         return False
-    changed = apply_category_field_guard(listing)
-    if flatten_ebay_specifics(listing):
+    changed = flatten_ebay_specifics(listing)
+    if apply_category_field_guard(listing):
         changed = True
     raw = listing.get("ebay_specifics")
     if not isinstance(raw, dict):
