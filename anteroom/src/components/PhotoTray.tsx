@@ -54,9 +54,13 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
   });
 
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const deleteMutation = useMutation({
     mutationFn: (photoId: string) => api.conversations.deletePhoto(convId, photoId),
-    onMutate: () => setUploadError(null),
+    onMutate: (photoId) => {
+      setDeletingId(photoId);
+      setUploadError(null);
+    },
     onError: (err: Error) => setUploadError(err.message || "Could not remove the photo. Try again."),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
@@ -64,7 +68,13 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
       // The sidebar thumbnail comes from the conversation list's cover photo.
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
+    onSettled: () => setDeletingId(null),
   });
+  const requestDelete = (photoId: string, options?: Parameters<typeof deleteMutation.mutate>[1]) => {
+    if (deletingId === photoId || (deleteMutation.isPending && deleteMutation.variables === photoId)) return;
+    setDeletingId(photoId);
+    deleteMutation.mutate(photoId, options);
+  };
 
   // A rotation or edit keeps the photo's ID and serves a new file under a new URL.
   const replacePhoto = (changed: ListingPhoto) => {
@@ -194,9 +204,6 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     try {
       const only = groups[0]?.files || files;
       const result = await api.conversations.uploadPhotos(convId, only);
-      await queryClient.invalidateQueries({ queryKey: ["photos", convId] });
-      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
       const errors = result.errors || [];
       if (errors.length) {
         setUploadError(errors.join("; "));
@@ -204,6 +211,9 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     } finally {
+      await queryClient.invalidateQueries({ queryKey: ["photos", convId] });
+      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
       setUploading(false);
       resetInputs();
     }
@@ -251,7 +261,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
       ) : undefined}
     >
       {!canAdd && <p className="text-xs text-muted-foreground">{DRAFT_ONLY_PHOTOS}</p>}
-      {uploadError && <div className="text-destructive-foreground text-xs">{uploadError}</div>}
+      {uploadError && <div role="alert" className="text-destructive-foreground text-xs">{uploadError}</div>}
       {photos && photos.length === 0 && canAdd && (
         <div
           data-photo-dropzone=""
@@ -310,7 +320,8 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
                     onOpen={() => setPreviewId(p.id)}
                     onRotate={canEditPhotos ? () => adjustPhoto(p.id, 90) : undefined}
                     rotating={resetPhotoMutation.isPending && resetPhotoMutation.variables === p.id}
-                    onRemove={studioPending ? undefined : () => deleteMutation.mutate(p.id)}
+                    onRemove={studioPending ? undefined : () => requestDelete(p.id)}
+                    removing={deletingId === p.id || (deleteMutation.isPending && deleteMutation.variables === p.id)}
                     controlsInViewerOnTouch
                   />
                 )}
@@ -339,10 +350,23 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
           onRevert={canEditPhotos && previewPhoto.edits ? () => adjustPhoto(previewPhoto.id, null) : undefined}
           onStep={(next) => setPreviewId(photos[next].id)}
           onMove={(delta) => movePhoto(previewIndex, previewIndex + delta)}
+          removing={deleteMutation.isPending && deleteMutation.variables === previewPhoto.id}
           onRemove={studioPending ? undefined : () => {
-            const rest = photos.filter((photo) => photo.id !== previewPhoto.id);
-            deleteMutation.mutate(previewPhoto.id);
-            setPreviewId(rest.length ? rest[Math.min(previewIndex, rest.length - 1)].id : null);
+            const removedId = previewPhoto.id;
+            const removedIndex = previewIndex;
+            deleteMutation.mutate(removedId, {
+              onSuccess: () => {
+                setPreviewState((current) => {
+                  if (current.convId !== convId || current.id !== removedId) return current;
+                  const latest = queryClient.getQueryData<ListingPhoto[]>(["photos", convId]) ?? photos;
+                  const rest = latest.filter((photo) => photo.id !== removedId);
+                  return {
+                    convId,
+                    id: rest.length ? rest[Math.min(removedIndex, rest.length - 1)].id : null,
+                  };
+                });
+              },
+            });
           }}
           onClose={() => setPreviewId(null)}
         />

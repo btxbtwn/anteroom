@@ -1,0 +1,3 @@
+- Improved Today snooze button accessible name and replaced native browser validation bubbles on the Today goal form with inline validation errors.
+- Fixed PhotoTray to keep the lightbox on the current photo if deletion fails, disable duplicate delete clicks with `role="alert"` errors, and show already-uploaded photos immediately after a connection drop.
+- Cleared stale Chrome sign-in error text in Connections once the marketplace session confirms signed in.

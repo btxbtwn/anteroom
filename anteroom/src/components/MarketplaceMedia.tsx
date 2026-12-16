@@ -123,12 +123,17 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       let updated = listing;
       if (images.length > acceptedImages.length) problems.push(`${name} takes JPEG or PNG photos.`);
       if (acceptedImages.length) {
-        const result = await api.conversations.uploadPhotos(convId, acceptedImages, marketplace);
-        await queryClient.invalidateQueries({ queryKey: ownKey });
-        void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-        problems.push(...(result.errors || []));
-        updated = withPick(updated, marketplace, [...ids, ...result.photos.map((photo) => photo.id)], item);
-        setSavedPick(pickedIds(updated, marketplace));
+        try {
+          const result = await api.conversations.uploadPhotos(convId, acceptedImages, marketplace);
+          problems.push(...(result.errors || []));
+          if (result.photos.length) {
+            updated = withPick(updated, marketplace, [...ids, ...result.photos.map((photo) => photo.id)], item);
+            setSavedPick(pickedIds(updated, marketplace));
+          }
+        } finally {
+          await queryClient.invalidateQueries({ queryKey: ownKey });
+          void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+        }
       }
       if (videos.length) {
         if (videos.length > 1) problems.push(`${name} takes one video. Only ${videos[0].name} was added.`);

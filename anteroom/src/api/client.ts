@@ -1217,11 +1217,23 @@ export const api = {
         const uploaded = new Map<string, string>(); const errors: string[] = [];
         for (const file of files) {
           if (file.size > 10 * 1024 * 1024) { errors.push(`${file.name}: choose a photo smaller than 10 MB.`); continue; }
-          const response = await postHostedPhoto(convId, file, marketplace);
-          if (!response.ok) { errors.push(`${file.name}: could not upload this photo.`); continue; }
-          uploaded.set((await response.json()).id, file.name);
+          try {
+            const response = await postHostedPhoto(convId, file, marketplace);
+            if (!response.ok) { errors.push(`${file.name}: could not upload this photo.`); continue; }
+            uploaded.set((await response.json()).id, file.name);
+          } catch {
+            errors.push(`${file.name}: could not upload this photo. Check your connection and try again.`);
+          }
         }
-        const photos = await request<ListingPhoto[]>(`/conversations/${seg(convId)}/photos${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`);
+        if (uploaded.size === 0) {
+          return { ok: errors.length === 0, count: 0, photos: [], errors };
+        }
+        let photos: ListingPhoto[] = [];
+        try {
+          photos = await request<ListingPhoto[]>(`/conversations/${seg(convId)}/photos${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`);
+        } catch {
+          errors.push("Some photos were saved, but Anteroom couldn't refresh the photo list. Check your connection and reload.");
+        }
         // Hosted storage uses a generic name. Keep this upload's source names
         // by ID, so preview rotations cannot shift after a failed upload.
         return { ok: errors.length === 0, count: uploaded.size,
