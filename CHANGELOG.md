@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1555 — 2026-12-16
+
+- Lower OpenRouter AI costs by routing to the cheapest fast provider (`sort: price` with a throughput floor) and keeping photo-analysis system prompts static for better prompt caching.
+
 ## 0.1.1554 — 2026-12-16
 
 - Sales records now let you record a return with its reason, refund, return shipping cost, returned condition, and restock location or unsellable choice; restocked items return to active inventory, return shipping is recorded as an expense, refunded/cancelled orders reopen automatically and appear in Needs attention until reviewed.

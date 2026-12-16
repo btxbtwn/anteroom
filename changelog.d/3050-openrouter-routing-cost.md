@@ -1,1 +1,0 @@
-- Lower OpenRouter AI costs by routing to the cheapest fast provider (`sort: price` with a throughput floor) and keeping photo-analysis system prompts static for better prompt caching.
