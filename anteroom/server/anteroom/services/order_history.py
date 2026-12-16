@@ -283,9 +283,11 @@ def save_orders(
     from anteroom.services.sale_matching import carry_over, replace_stand_in
     from anteroom.services.hosted_database import note_changes
     from anteroom.services.sales_ledger import edit_basis, financial_values, order_basis
+    from anteroom.models.sale_return import SaleReturn
 
     counts = {"recorded": 0, "updated": 0, "replaced": 0}
     announce: list[str] = []
+    refunded_conversations: set[str] = set()
     for order in orders:
         for line, money in zip(order.lines, line_amounts(order), strict=True):
             keys = [line.line_id, *line.alt_ids, line.listing_id]
@@ -304,6 +306,11 @@ def save_orders(
                 db.delete(row)
             db.flush()
             fresh = sale is None
+            if not fresh and sale is not None and db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None:
+                # A seller-recorded return owns the local disposition and amounts.
+                # Leave the whole order basis untouched so a paid order cannot undo it or stale it.
+                counts["updated"] += 1
+                continue
             before = None if sale is None else (edit_basis(sale), sale.sold_at)
             was_stale = sale is not None and financial_values(sale)[1]
             if sale is None:
@@ -315,6 +322,7 @@ def save_orders(
             sale.line_id = line.line_id
             sale.listing_id = line.listing_id
             sale.quantity = 1
+            previous_status = sale.order_status
             sale.order_status = order.status
             sale.order_observed_at = observed
             sale.conversation_id = conversation_id
@@ -326,6 +334,8 @@ def save_orders(
                 from anteroom.services.draft_scheduling import unschedule_on_sale
 
                 unschedule_on_sale(db, conversation_id)
+            if conversation_id and order.status in {"cancelled", "refunded"} and previous_status != order.status:
+                refunded_conversations.add(conversation_id)
             for row in placeholders:
                 carry_over(sale, row)
             replaced = len(placeholders) + (fresh and replace_stand_in(db, sale) is not None)
@@ -359,6 +369,11 @@ def save_orders(
             counts["recorded" if fresh else "updated"] += 1
             if fresh and sale.state == "new":
                 announce.append(sale.id)
+    if refunded_conversations:
+        from anteroom.services.sale_returns import reconcile_refunded_items
+
+        db.flush()
+        reconcile_refunded_items(db, refunded_conversations)
     db.commit()
     return {**counts, "announce": announce}
 

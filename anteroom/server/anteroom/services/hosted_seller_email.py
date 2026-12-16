@@ -51,6 +51,7 @@ SUMMARY_LABELS = {
     "duplicate_listing": "Possible duplicate listings",
     "stock_sync_failed": "Inventory changes to review",
     "sale_cancelled": "Cancelled sales to review",
+    "return_review": "Returns to review",
     "automation_run_failed": "Automation runs to review",
     "auto_relist_failed": "Auto-Relist attempts to review",
 }

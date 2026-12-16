@@ -19,6 +19,7 @@ enum AttentionText {
         case "pending_approval": "Approval"
         case "relist_gap": "Relist gap"
         case "duplicate_listing": "Possible duplicate"
+        case "return_review": "Return"
         default: "Alert"
         }
     }

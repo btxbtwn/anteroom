@@ -198,6 +198,10 @@ def get_sale(db: Session, sale_id: str) -> dict:
     found = next((record for record in records(db, row[0].conversation_id) if record["id"] == sale_id), None)
     if found is None:
         raise LedgerError("Sale record not found.", 404)
+    from anteroom.services import sale_returns
+
+    returned = sale_returns.get_return(db, sale_id)
+    found["return"] = sale_returns.return_view(returned) if returned is not None else None
     return found
 
 
@@ -354,6 +358,12 @@ def list_sales(db: Session, start: date, end: date, marketplace: str | None = No
     )
     totals = summary(records)
     rows = records[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    from anteroom.services import sale_returns
+
+    returns = sale_returns.returns_by_sale(db, [row["id"] for row in rows])
+    for row in rows:
+        row["return"] = returns.get(row["id"])
+    totals["returns"] = sale_returns.summary(db, [row["id"] for row in records])
     for row in rows:
         if row["order_basis"] is None and row["id"] in sales_by_id:
             row["order_basis"] = edit_basis(sales_by_id[row["id"]])
@@ -443,11 +453,12 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
     it back. When the deleted sale was the one that marked its marketplace
     sold, that mark goes too, so the item no longer counts the sale.
     """
-    from anteroom.models.marketplace_sale import PAID_STATUSES
+    from anteroom.models.business_expense import BusinessExpense
+    from anteroom.models.sale_return import SaleReturn
     from anteroom.repositories.queries import LISTING_STATUSES, _sync_settlement
     from anteroom.services import marketplace_delist
     from anteroom.services.item_status import status_for
-    from anteroom.services.vendoo_import import merge_notes, parse_notes
+    from anteroom.services.vendoo_import import parse_notes
 
     with start_gate():
         sale = db.get(MarketplaceSale, sale_id, populate_existing=True)
@@ -462,6 +473,15 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
             # generation or changing its marks. SQLite serializes the DELETE
             # writer; Postgres holds this row through the final commit.
             conv = db.query(Conversation).filter(Conversation.id == conv_id).populate_existing().with_for_update().first() if conv_id else None
+            returned = db.query(SaleReturn).filter(SaleReturn.sale_id == sale_id).one_or_none()
+            if returned is not None:
+                return_expense_id = returned.return_expense_id
+                db.delete(returned)
+                if return_expense_id:
+                    expense = db.get(BusinessExpense, return_expense_id)
+                    if expense is not None:
+                        db.delete(expense)
+                db.flush()
             result = db.execute(delete(MarketplaceSale).where(
                 MarketplaceSale.id == sale_id, MarketplaceSale.financial_revision == expected_revision,
             ).execution_options(synchronize_session=False))
@@ -473,15 +493,7 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
                 # acquired its writer lock, before touching the projection.
                 db.refresh(conv)
             if conv is not None and marketplace in MARKETPLACES:
-                marks = marketplace_delist._notes_dict(parse_notes(conv.notes), "marketplaceMarks")
-                mark = marks.get(marketplace)
-                marked = marketplace_delist._time(mark.get("at")) if isinstance(mark, dict) and mark.get("state") == "sold" else None
-                others = db.query(MarketplaceSale.id).filter(
-                    MarketplaceSale.conversation_id == conv_id, MarketplaceSale.marketplace == marketplace,
-                    MarketplaceSale.order_status.in_(PAID_STATUSES)).first()
-                if marked and recorded and marked >= recorded and others is None:
-                    conv.notes = merge_notes(conv.notes, {"marketplaceMarks": {
-                        name: value for name, value in marks.items() if name != marketplace}})
+                clear_returned_sold_mark(db, conv, marketplace, sale_id, recorded)
             if conv is not None and conv.status in LISTING_STATUSES:
                 # Once the last local sale is removed, the read-time sweep
                 # has no "own" evidence to replace a cached Sold label.
@@ -499,3 +511,29 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
             raise
         db.expire_all()
     return {"deleted": sale_id}
+
+
+def clear_returned_sold_mark(
+    db: Session, conv: Conversation, marketplace: str, sale_id: str, received_at,
+) -> None:
+    """Remove the marketplace sold mark that a returned sale left on its item."""
+    from anteroom.models.marketplace_sale import PAID_STATUSES
+    from anteroom.services import marketplace_delist
+    from anteroom.services.vendoo_import import merge_notes, parse_notes
+
+    if marketplace not in MARKETPLACES:
+        return
+    marks = marketplace_delist._notes_dict(parse_notes(conv.notes), "marketplaceMarks")
+    mark = marks.get(marketplace)
+    marked = marketplace_delist._time(mark.get("at")) if isinstance(mark, dict) and mark.get("state") == "sold" else None
+    recorded = marketplace_delist._time(received_at)
+    others = db.query(MarketplaceSale.id).filter(
+        MarketplaceSale.conversation_id == conv.id,
+        MarketplaceSale.marketplace == marketplace,
+        MarketplaceSale.order_status.in_(PAID_STATUSES),
+        MarketplaceSale.id != sale_id,
+    ).first()
+    if marked and recorded and marked >= recorded and others is None:
+        conv.notes = merge_notes(conv.notes, {"marketplaceMarks": {
+            name: value for name, value in marks.items() if name != marketplace
+        }})

@@ -8,16 +8,19 @@ import { localDay, localLastThirtyDays, salesLedgerQuery, salesOverviewQuery, sh
 import { downloadFile } from "./downloadFile";
 import { dayRange, formatCurrency } from "./analyticsFormat";
 import { MissingAmountsNotice } from "./MissingAmounts";
-import { SALE_FORM_FIELDS, showSaleChange, type SaleFormField, type SalesLedgerPage, type SalesLedgerRow } from "../api/salesLedger";
+import { SALE_FORM_FIELDS, showSaleChange, type ReturnReason, type SaleFormField, type SalesLedgerPage, type SalesLedgerRow } from "../api/salesLedger";
 import { pollMs } from "../api/polling";
 import { marketplaceName } from "./marketplaceNames";
 import { SalesOverview } from "./SalesOverview";
+import { STOCK_LOCATIONS_QUERY_KEY } from "./settings/StockLocationsRow";
 import { EmptyRow, PageError, PageHeader, PageNote, PageSection, PageSkeleton, Panel } from "./WorkspacePage";
 import { Button } from "./ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
+import { Switch } from "./ui/switch";
+import { Textarea } from "./ui/textarea";
 import { confirmDialog } from "../ui/confirmDialog";
 
 const MARKETS = ["ebay", "etsy", "poshmark", "mercari", "depop", "other"];
@@ -37,11 +40,14 @@ const PERIOD_LABELS: Record<string, string> = { "1": "Today", "30": "Last 30 day
 export function SalesLedgerSummary({ summary }: { summary: SalesLedgerPage["summary"] }) {
   // Dollar totals are in the figures above; other currencies keep their own.
   const other = summary.currencies.filter((group) => group.currency !== "USD");
+  const returns = summary.returns;
+  const returnReasons = (returns?.reasons ?? []).map((entry) => `${entry.label} ${entry.count}`).join(", ");
   return <>
     <PageNote>{[
       summary.lines === 1 ? "1 sale record" : `${summary.lines} sale records`,
       summary.needs_review ? `${summary.needs_review} need review` : "",
       summary.unmatched ? `${summary.unmatched} need an inventory link` : "",
+      returns?.count ? `${returns.count} ${returns.count === 1 ? "return" : "returns"} recorded${returnReasons ? ` (${returnReasons})` : ""}` : "",
     ].filter(Boolean).join(" · ")}</PageNote>
     {other.length ? <div className="grid gap-3">
       {other.map((group) => <Panel key={group.currency} className="space-y-2 p-3" divided={false}>
@@ -71,6 +77,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const [period, setPeriod] = useState("30");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<SalesLedgerRow | null>(null);
+  const [returning, setReturning] = useState<SalesLedgerRow | null>(null);
   const [editor, setEditor] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -100,6 +107,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     void queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
     void queryClient.invalidateQueries({ queryKey: ["analytics"] });
+    void queryClient.invalidateQueries({ queryKey: ["home"] });
   };
   // Only a sale the seller recorded can go: a marketplace's own sale would come back on its next check.
   const remove = useMutation({ mutationFn: (row: SalesLedgerRow) => api.salesLedger.remove(row.id, row.financial_revision),
@@ -174,6 +182,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
         {data.rows.length ? <ul className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-card/40">{data.rows.map((row) => <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm">
           <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5 break-words"><p className="font-medium">{row.title || `${marketplaceName(row.marketplace)} order ${row.order_id}`}</p>
             <p className="text-xs text-muted-foreground">{formatSaleDay(row.sold_at) || "Sale date missing"} · {marketplaceName(row.marketplace)} · {row.order_status.replace(/_/g, " ")} · quantity {row.quantity ?? "unknown"}</p>
+            {row.return ? <p className="text-xs text-muted-foreground">Return recorded: {row.return.label} · {row.return.restocked_at ? "restocked" : "not restocked"}</p> : null}
             {row.missing_sale_data?.length ? <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
               Missing {row.missing_sale_data.join(", ")}</p> : null}
@@ -187,6 +196,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
           </dl>
           <div className="flex flex-wrap gap-2">{row.conversation_id ? <Button size="xs" variant="ghost" onClick={() => onOpenListing(row.conversation_id!)}>Open item</Button> : null}
             <Button size="xs" variant="outline" onClick={() => { setSelected(row); setEditor((value) => value + 1); }}>Record amounts</Button>
+            <Button size="xs" variant="outline" onClick={() => setReturning(row)}>{row.return ? "Edit return" : "Record return"}</Button>
             {row.source === "seller" ? <Button size="xs" variant="ghost-destructive" disabled={remove.isPending && remove.variables?.id === row.id}
               onClick={() => void askRemove(row)}>{remove.isPending && remove.variables?.id === row.id ? "Deleting…" : "Delete"}</Button> : null}</div>
         </li>)}</ul> : <EmptyRow>No sales match these filters. Widen the date range or clear filters.</EmptyRow>}
@@ -199,6 +209,11 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
         refreshSales(selected.conversation_id);
         setSelected(null);
       }} /> : null}
+    {returning ? <ReturnDialog key={returning.id} row={returning} onClose={() => setReturning(null)} onSaved={(saved) => {
+      showSaleChange(queryClient, { saved });
+      refreshSales(returning.conversation_id);
+      setReturning(null);
+    }} /> : null}
   </>;
 }
 
@@ -228,6 +243,97 @@ function FinancialEditor({ row, onClose, onSaved, onReload }: { row: SalesLedger
         <PageNote>Cost of goods applies to this sale.{refunds != null && Number(refunds) !== 0 ? ` Refunded: ${ledgerMoney(refunds, currency)}.` : ""} Leave an amount blank if you don't know it. Nothing changes on any marketplace.</PageNote>
         {save.error ? <PageError message={save.error.message} /> : null}{reload.error ? <PageError message={reload.error.message} /> : null}
       </DialogPanel><DialogFooter className="shrink-0"><Button type="button" variant="ghost" disabled={busy} onClick={() => reload.mutate()}>Reload record</Button><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy}>{save.isPending ? "Saving…" : "Save amounts"}</Button></DialogFooter></form>
+    </DialogPopup>
+  </Dialog>;
+}
+
+const RETURN_REASONS: { value: ReturnReason; label: string }[] = [
+  { value: "size", label: "Size" },
+  { value: "fit", label: "Fit" },
+  { value: "damaged", label: "Damaged" },
+  { value: "not_as_described", label: "Not as described" },
+  { value: "changed_mind", label: "Changed mind" },
+  { value: "other", label: "Other" },
+];
+
+function returnCents(raw: string): number | null {
+  const value = raw.trim().replace(/^\$/, "").replace(/,/g, "");
+  if (!value) return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) throw new Error("Enter a valid positive amount.");
+  return Math.round(parsed * 100);
+}
+
+function ReturnDialog({ row, onClose, onSaved }: { row: SalesLedgerRow; onClose: () => void; onSaved: (sale: SalesLedgerRow) => void }) {
+  const recorded = row.return ?? null;
+  const locations = useQuery({ queryKey: STOCK_LOCATIONS_QUERY_KEY, queryFn: api.stockLocations.list });
+  const [reason, setReason] = useState<ReturnReason>(recorded?.reason ?? "size");
+  const existingRefund = row.financials?.refunds;
+  const [refund, setRefund] = useState(
+    recorded
+      ? (recorded.refund_cents / 100).toFixed(2)
+      : existingRefund && Number(existingRefund) !== 0 ? existingRefund : "",
+  );
+  const [shipping, setShipping] = useState(recorded?.return_shipping_cents ? (recorded.return_shipping_cents / 100).toFixed(2) : "");
+  const [condition, setCondition] = useState(recorded?.returned_condition ?? "");
+  const [note, setNote] = useState(recorded?.note ?? "");
+  const [restock, setRestock] = useState(recorded ? Boolean(recorded.restocked_at) : Boolean(row.conversation_id));
+  const [location, setLocation] = useState(recorded?.restock_location_id ?? "keep");
+  const save = useMutation({
+    mutationFn: () => api.salesLedger.returnSale(row.id, {
+      reason,
+      note: note.trim(),
+      returned_condition: condition.trim() || null,
+      restock: Boolean(row.conversation_id) && restock,
+      restock_location_id: restock && location !== "keep" ? location : null,
+      refund_cents: returnCents(refund),
+      return_shipping_cents: returnCents(shipping) ?? 0,
+      expected_revision: row.financial_revision,
+    }),
+    retry: false,
+    onSuccess: (result) => onSaved(result.sale),
+  });
+  const busy = save.isPending;
+  return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+    <DialogPopup className="sm:max-w-xl"><DialogHeader className="shrink-0">
+      <DialogTitle>{recorded ? "Edit return" : "Record return"}</DialogTitle>
+      <DialogDescription>{row.title || "Sale"} · {marketplaceName(row.marketplace)} · {row.order_status.replace(/_/g, " ")}</DialogDescription>
+    </DialogHeader>
+      <form className="flex min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); if (!busy) save.mutate(); }}>
+        <DialogPanel className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs">Reason
+              <Select value={reason} onValueChange={(value) => { if (value) setReason(value as ReturnReason); }} disabled={busy}>
+                <SelectTrigger aria-label="Return reason"><SelectValue>{RETURN_REASONS.find((item) => item.value === reason)?.label}</SelectValue></SelectTrigger>
+                <SelectPopup>{RETURN_REASONS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectPopup>
+              </Select>
+            </label>
+            <label className="space-y-1 text-xs">Refund total<Input inputMode="decimal" value={refund} placeholder="0.00" disabled={busy} onChange={(event) => setRefund(event.target.value)} /></label>
+            <label className="space-y-1 text-xs">Return shipping cost<Input inputMode="decimal" value={shipping} placeholder="0.00" disabled={busy} onChange={(event) => setShipping(event.target.value)} /></label>
+            <label className="space-y-1 text-xs">Returned condition<Input value={condition} placeholder="e.g. Like new, tags attached" maxLength={128} disabled={busy} onChange={(event) => setCondition(event.target.value)} /></label>
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3">
+            <div><p className="text-sm font-medium">Restock this item</p><p className="text-xs text-muted-foreground">Off keeps it out of active inventory as unsellable.</p></div>
+            <Switch aria-label="Restock this item" checked={restock && Boolean(row.conversation_id)} disabled={busy || !row.conversation_id} onCheckedChange={setRestock} />
+          </div>
+          {!row.conversation_id ? <PageNote>Link this sale to an inventory item before restocking it.</PageNote> : null}
+          {restock && row.conversation_id ? <label className="block space-y-1 text-xs">Restock location
+            <Select value={location} onValueChange={(value) => { if (value) setLocation(value); }} disabled={busy}>
+              <SelectTrigger aria-label="Restock location"><SelectValue>{location === "keep" ? "Keep current location" : (locations.data?.locations.find((item) => item.id === location)?.name ?? "Selected location")}</SelectValue></SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="keep">Keep current location</SelectItem>
+                {(locations.data?.locations ?? []).map((item) => <SelectItem key={item.id} value={item.id}>{item.name} · {item.postal_code}</SelectItem>)}
+              </SelectPopup>
+            </Select>
+          </label> : null}
+          <label className="block space-y-1 text-xs">Return note
+            <Textarea aria-label="Return note" value={note} rows={3} maxLength={2000} placeholder="What happened? No buyer details needed." disabled={busy} onChange={(event) => setNote(event.target.value)} />
+          </label>
+          <PageNote>Recording a return updates the refund and restock state, and records return shipping as a shipping-label expense. Nothing changes on any marketplace; relisting is a separate confirmed action.</PageNote>
+          {save.error ? <PageError message={save.error.message} /> : null}
+        </DialogPanel>
+        <DialogFooter className="shrink-0"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : recorded ? "Save return" : "Record return"}</Button></DialogFooter>
+      </form>
     </DialogPopup>
   </Dialog>;
 }

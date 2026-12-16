@@ -162,7 +162,8 @@
                 "unsent_edits",
                 "pending_approval",
                 "relist_gap",
-                "duplicate_listing"
+                "duplicate_listing",
+                "return_review"
               ],
               "type": "string"
             },
@@ -247,7 +248,8 @@
               "unsent_edits",
               "pending_approval",
               "relist_gap",
-              "duplicate_listing"
+              "duplicate_listing",
+              "return_review"
             ],
             "title": "Kind",
             "type": "string"
@@ -328,7 +330,8 @@
                 "unsent_edits",
                 "pending_approval",
                 "relist_gap",
-                "duplicate_listing"
+                "duplicate_listing",
+                "return_review"
               ],
               "type": "string"
             },
@@ -350,7 +353,8 @@
                 "unsent_edits",
                 "pending_approval",
                 "relist_gap",
-                "duplicate_listing"
+                "duplicate_listing",
+                "return_review"
               ],
               "type": "string"
             },
@@ -2813,7 +2817,8 @@
                 "unsent_edits",
                 "pending_approval",
                 "relist_gap",
-                "duplicate_listing"
+                "duplicate_listing",
+                "return_review"
               ],
               "type": "string"
             },

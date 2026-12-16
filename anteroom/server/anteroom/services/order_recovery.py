@@ -282,6 +282,8 @@ def _save(
     *,
     connection_id: str | None = None,
 ) -> dict:
+    from anteroom.models.sale_return import SaleReturn
+
     counts = {"recorded": 0, "updated": 0, "unchanged": 0, "conflicts": 0}
     unique = {}
     for line in lines:
@@ -290,6 +292,7 @@ def _save(
             raise RecoveryError("The marketplace returned conflicting duplicate order lines. This page was not saved.")
         unique[key] = line
     # All recovery batches acquire order locks in the same order.
+    refunded_conversations: set[str] = set()
     for key in sorted(unique):
         line = unique[key]
         sale = find_sale_line(db, marketplace, line.order_id, line.line_id, line.listing_id)
@@ -323,12 +326,17 @@ def _save(
             continue
         if connection_id is not None and sale.connection_id is None:
             sale.connection_id = connection_id
+        returned = db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None
+        if returned:
+            counts["unchanged"] += 1
+            continue
         if ((sale.order_observed_at and sale.order_observed_at > observed)
                 or (sale.order_updated_at and line.modified_at and line.modified_at < sale.order_updated_at)
                 or (sale.order_status in {"cancelled", "refunded"} and line.status not in {"cancelled", "refunded"}
                     and (not sale.order_updated_at or not line.modified_at or line.modified_at <= sale.order_updated_at))):
             counts["unchanged"] += 1
             continue
+        previous_status = sale.order_status
         changed = (sale.order_status != line.status or (line.quantity is not None and sale.quantity != line.quantity) or sale.listing_id is None)
         sale.listing_id = line.listing_id
         if line.quantity is not None:
@@ -344,7 +352,14 @@ def _save(
             from anteroom.services.draft_scheduling import unschedule_on_sale
 
             unschedule_on_sale(db, sale.conversation_id)
+        if sale.conversation_id and line.status in {"cancelled", "refunded"} and previous_status != line.status:
+            refunded_conversations.add(sale.conversation_id)
         counts["updated" if changed else "unchanged"] += 1
+    if refunded_conversations:
+        from anteroom.services.sale_returns import reconcile_refunded_items
+
+        db.flush()
+        reconcile_refunded_items(db, refunded_conversations)
     db.commit()
     return counts
 
