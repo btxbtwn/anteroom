@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usePageActive } from "../app/pageActive";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { api } from "../api/client";
@@ -56,6 +57,7 @@ function marketplaceComparison(currency: TaxCurrencyReport, market: TaxCurrencyR
 }
 
 export function TaxReportView() {
+  const pageActive = usePageActive();
   const [today] = useState(() => new Date().toISOString().slice(0, 10));
   const currentYear = Number(today.slice(0, 4));
   const years = Array.from({ length: 6 }, (_, index) => currentYear - index);
@@ -77,9 +79,10 @@ export function TaxReportView() {
   const report = useQuery({
     queryKey: ["tax-report", queryString],
     queryFn: ({ signal }) => api.businessExpenses.taxReport(queryString, signal),
-    enabled: valid,
+    enabled: pageActive && valid,
     placeholderData: keepPreviousData,
-    refetchInterval: () => pollMs(60_000),
+    refetchInterval: pageActive ? () => pollMs(60_000) : false,
+    refetchOnWindowFocus: pageActive,
   });
   const data: TaxReport | undefined = report.data;
 

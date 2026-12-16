@@ -27,7 +27,13 @@ is `hidden` (`display: none`), leaving layout, painting, focus and the
 accessibility tree; while active, `display: contents` leaves the page root as
 the main panel's flex item. Hidden renders reuse the last element, so unrelated
 `App` state changes do not re-render the page. Returning restores the seller's
-tab, period, filters, chart and state without remounting.
+tab, period, filters, chart and state without remounting. A `usePageActive`
+context disables every Analytics query while hidden (clearing polling timers,
+window-focus refetches and invalidation refetches); returning re-enables them
+and refreshes stale data. Analytics owns a separate "Analytics" error boundary
+that resets only when entering the page, so a hidden Analytics error cannot
+replace the visible page or block navigation, and hidden children stay unmounted
+after a failure.
 
 **Measurement:** production `anteroom/dist` served over loopback, headless
 Chromium desktop 1440×900, macOS arm64 shared host with other agent work, and
@@ -40,16 +46,18 @@ records `analytics_cached_nav_p50_ms`/`_p95_ms` and exits non-zero above 200 ms.
 
 | Condition | Before p50 / p95 (n=20) | After p50 / p95 (n=20) | Over 200 ms before → after |
 | --- | --- | --- | --- |
-| No CPU throttle | 34.3 / 35.0 ms | 31.0 / 33.5 ms | 0/20 → 0/20 |
-| 4× CPU throttle (slower-device proxy) | 220.6 / 284.6 ms | 133.5 / 148.9 ms | 15/20 → 0/20 |
+| No CPU throttle | 34.3 / 35.0 ms | 30.7 / 31.8 ms | 0/20 → 0/20 |
+| 4× CPU throttle (slower-device proxy) | 220.6 / 284.6 ms | 118.5 / 127.1 ms | 15/20 → 0/20 |
 
-Repeated 4× after runs measured p95 141.6–158.4 ms, all under 200 ms. The first open, before the page has ever mounted, did not improve: 70.9 → 87.9
-ms unthrottled and 250.6 → 239.6 ms at 4× throttle (within run-to-run noise). It
+Repeated 4× after runs measured p95 127.1–158.4 ms, all under 200 ms. The first open, before the page has ever mounted, did not improve: 70.9 → 83.2
+ms unthrottled and 250.6 → 206.1 ms at 4× throttle (within run-to-run noise). It
 still mounts the page once and is outside the cached-navigation target measured
 here. These are
 single-run local production-bundle observations on a shared host, not
 Fly/hosted or native-device latency claims. Vitest
-(`src/app/KeptPage.test.tsx`) pins child retention and hidden state; Playwright
+(`src/app/KeptPage.test.tsx`) pins child retention, hidden state, error
+isolation and recovery; `src/components/AnalyticsHiddenQueries.test.tsx` pins
+paused polling/invalidation and refresh on return; Playwright
 (`e2e/analyticsNavigation.e2e.ts`) pins retained DOM nodes, hidden
 accessibility and preserved tab/period state across rail switches.
 

@@ -1172,14 +1172,14 @@ export function App() {
                     </EmptyContent>
                   </Empty>
                 )}
-                {runtime.views.has("analytics") && (analyticsMounted || activeView === "analytics") ? (
-                  <KeptPage active={activeView === "analytics"}>
-                    <Suspense fallback={pageLoading}>
-                      <AnalyticsPage onOpenListing={openListing} />
-                    </Suspense>
-                  </KeptPage>
-                ) : null}
               </ErrorBoundary>
+              {runtime.views.has("analytics") && (analyticsMounted || activeView === "analytics") ? (
+                <KeptPage active={activeView === "analytics"} errorLabel="Analytics">
+                  <Suspense fallback={pageLoading}>
+                    <AnalyticsPage onOpenListing={openListing} />
+                  </Suspense>
+                </KeptPage>
+              ) : null}
               {selectedConvId && (
                 <div hidden={activeView !== "listings"} className="listing-workspace">
                   {openListingState && (

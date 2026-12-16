@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { usePageActive } from "../app/pageActive";
 import { ChevronRightIcon } from "lucide-react";
 import { api } from "../api/client";
 import type { EtsyNotAllowedItem } from "../api/types";
@@ -25,7 +26,13 @@ export function etsyNotAllowedSummary(count: number): string {
  * never delists. The seller opens each on Etsy and takes it down there.
  */
 export function EtsyNotAllowed({ onOpenListing }: { onOpenListing: (id: string) => void }) {
-  const query = useQuery({ queryKey: ["etsy-not-allowed"], queryFn: api.etsy.notAllowed });
+  const pageActive = usePageActive();
+  const query = useQuery({
+    queryKey: ["etsy-not-allowed"],
+    queryFn: api.etsy.notAllowed,
+    enabled: pageActive,
+    refetchOnWindowFocus: pageActive,
+  });
   const items = query.data?.items || [];
   return (
     <PageSection
