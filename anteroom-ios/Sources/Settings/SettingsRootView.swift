@@ -41,6 +41,10 @@ struct SettingsRootView: View {
                         }
                     }
                     Section {
+                        NavigationLink { PlanSettingsView(api: api) } label: {
+                            Label("Plan & usage", systemImage: "creditcard")
+                        }
+                        .accessibilityIdentifier("plan-usage")
                         if let email = session.email {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Signed in as").font(.footnote).foregroundStyle(.secondary)

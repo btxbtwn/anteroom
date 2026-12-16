@@ -53,6 +53,7 @@ client, and openapi-typescript's extra exports fail `knip`.
 | `GET /api/conversations/{id}/listing` | `ListingDocument` | |
 | `PUT /api/conversations/{id}/listing` | `ListingSaveResult` | `ListingSave` |
 | `GET /api/conversations/{id}/photos` | `ListingPhoto[]` (with `PhotoEdits`, `CropBox`) | |
+| `GET /api/settings/subscription` (hosted only) | `SubscriptionSummary` (plan, usage, catalog, `SubscriptionBillingTerms`) | |
 
 Errors: 400, 404 and 409 answer `ErrorDetail` (`{"detail": "<sentence for
 the seller>"}`). Each operation lists what either server may answer: the
@@ -101,7 +102,7 @@ the same shape, in its own change.
   their bodies are files, not JSON. Size-tag reads already share their response
   above; upload bodies remain assembled as files by both clients.
 - Photo bytes and thumbnails: images, not JSON.
-- Marketplace actions, native forms, settings, automations, analytics,
+- Marketplace actions, native forms, other settings, automations, analytics,
   revisions, templates, bulk edits and the rest: still typed separately on each
   client, most without a `response_model` on the server yet.
 - The Chrome extension and the webhook relay: separate products with their own

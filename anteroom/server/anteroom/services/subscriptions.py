@@ -37,6 +37,15 @@ _EXEMPT_LISTED_ITEM: ContextVar[bool] = ContextVar("anteroom_exempt_listed_item"
 # a working self-serve upgrade path (see deploy/fly/README.md for prerequisites).
 PLAN_LIMITS_ENFORCED: bool = False
 
+# Self-serve checkout and recurring billing are not open yet. Every plan screen
+# must show price, trial, next renewal, refund terms and the cancellation path
+# before payment. Keep this copy honest until billing exists, and update it,
+# the API contract and docs/billing-terms.md in the release that enables
+# checkout or PLAN_LIMITS_ENFORCED.
+BILLING_ENABLED: bool = False
+PLAN_TRIAL_DAYS: int = 0
+PLAN_SUPPORT_EMAIL: str = "support@myanteroom.com"
+
 
 def limits_enforced() -> bool:
     """Return whether hosted Smart Credit, listed-item, and feature gates block requests."""
@@ -283,6 +292,80 @@ def next_reset_iso(now: datetime | None = None) -> str:
     else:
         nxt = datetime(instant.year, instant.month + 1, 1, tzinfo=UTC)
     return nxt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _format_cents(cents: int) -> str:
+    return f"${cents / 100:,.2f}"
+
+
+def _plan_price_summary(plan: PlanDefinition, billing_interval: str) -> str:
+    if plan.monthly_credits is None and plan.monthly_listed_items is None:
+        return "Unmetered — not billed"
+    if plan.monthly_price_cents == 0:
+        return "Free — $0"
+    if billing_interval == "annual":
+        annual = _format_cents(plan.annual_price_cents)
+        monthly = _format_cents((plan.annual_price_cents + 6) // 12)
+        return f"{annual} per year ({monthly} per month)"
+    return f"{_format_cents(plan.monthly_price_cents)} per month"
+
+
+def billing_terms(plan: PlanDefinition, billing_interval: str) -> dict[str, Any]:
+    """The plain-language terms every plan screen shows before any payment.
+
+    Billing is off today, so no price is charged, no trial exists, no payment
+    method is stored, no renewal is scheduled and no plan charge can be
+    refunded. Cancellation is one step through support because no self-serve
+    cancellation route exists; this presents that real path rather than
+    inventing a billing provider.
+    """
+    unlimited = plan.monthly_credits is None and plan.monthly_listed_items is None
+    free = not unlimited and plan.monthly_price_cents == 0
+
+    if unlimited:
+        trial_summary = "Internal accounts have no free trial and aren't billed."
+        renewal_summary = "Internal accounts don't renew or bill."
+        cancellation_summary = "Internal Unlimited account. There's nothing to cancel."
+    elif free:
+        trial_summary = "The Free plan is free for as long as you use it."
+        renewal_summary = "The Free plan has no charge and doesn't renew."
+        cancellation_summary = "You're on the Free plan. There's nothing to cancel."
+    elif BILLING_ENABLED:
+        # No checkout or billing provider ships yet. This branch is the place to
+        # describe real charges, renewals and refunds in the same release that
+        # turns billing on; see docs/billing-terms.md.
+        trial_summary = f"Paid plans have no free trial ({PLAN_TRIAL_DAYS} days)."
+        renewal_summary = "Billing is enabled. Your next renewal date will appear here once billing confirms it."
+        cancellation_summary = (
+            f"Cancel in one step by emailing {PLAN_SUPPORT_EMAIL} from your account email; "
+            "we'll switch you to the Free plan when the current billing period ends."
+        )
+    else:
+        trial_summary = "Paid plans have no free trial. You aren't charged for your current plan while billing is off."
+        renewal_summary = (
+            "Billing isn't open yet, so there's no payment method on file and nothing will renew or be charged."
+        )
+        cancellation_summary = (
+            "Plans are managed by the Anteroom team right now. Cancel in one step by emailing "
+            f"{PLAN_SUPPORT_EMAIL} from your account email; we'll move you to the Free plan. "
+            "No plan charge applies while billing is off."
+        )
+
+    return {
+        "billing_enabled": BILLING_ENABLED,
+        "price_summary": _plan_price_summary(plan, billing_interval),
+        "trial_days": PLAN_TRIAL_DAYS,
+        "trial_summary": trial_summary,
+        "next_renewal_at": None,
+        "renewal_summary": renewal_summary,
+        "refund_summary": (
+            "No plan charges are being taken, so there is nothing to refund. "
+            "Failed AI and photo calls return their Smart Credits automatically."
+        ),
+        "cancellation_summary": cancellation_summary,
+        "cancellation_self_serve": False,
+        "cancellation_support_email": PLAN_SUPPORT_EMAIL,
+    }
 
 
 def photo_credit_cost(options: StudioOptions) -> tuple[str, int]:
@@ -869,6 +952,7 @@ def seller_subscription_summary(
             "manual_listing": 0,
         },
         "plans": [item.to_public_dict() for item in PUBLIC_PLANS],
+        "billing_terms": billing_terms(plan, billing_interval),
     }
 
 

@@ -89,6 +89,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("put", "/api/settings/email-alerts"),
     ("post", "/api/settings/email-alerts/preview"),
     ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/settings/subscription"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
@@ -99,6 +100,7 @@ HOSTED_ONLY_OPERATIONS = {
     ("put", "/api/settings/email-alerts"),
     ("post", "/api/settings/email-alerts/preview"),
     ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/settings/subscription"),
     ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
     ("get", "/api/photos/{photo_id}"),
     ("get", "/api/photos/{photo_id}/thumb"),
@@ -129,6 +131,157 @@ class SellerEmailPreview(ContractModel):
 
 class SellerEmailTestResult(ContractModel):
     accepted: bool
+
+
+class SubscriptionPlanFeatures(ContractModel):
+    """Plan features included with a hosted subscription."""
+
+    core_sync: bool
+    """Auto-delist and quantity sync after a sale."""
+    growth_automations: bool
+    """Marketplace sharing, offers, auto-relist and scheduled automations."""
+    plaid_expenses: bool
+    """Plaid bank and card expense sync."""
+    mcp_access: bool
+    """MCP agent access."""
+
+
+class SubscriptionPlanOption(ContractModel):
+    """One public plan in the plan catalog, with its price and included usage."""
+
+    id: str
+    name: str
+    tagline: str
+    monthly_price_cents: int
+    """Monthly price in US cents. 0 for the Free plan."""
+    annual_price_cents: int
+    """Annual price in US cents, billed once a year."""
+    monthly_credits: int | None
+    """Smart Credits allowed per month, or one-time starter credits. None is unlimited."""
+    credits_one_time: bool
+    """True when the allowance is a one-time starter balance that does not reset."""
+    monthly_listed_items: int | None
+    """Distinct items that can be listed each month. None is unlimited."""
+    features: SubscriptionPlanFeatures
+    recommended: bool
+    """Marked Popular in the plan catalog."""
+
+
+class SubscriptionCurrentPlan(ContractModel):
+    """The seller's current plan, billing interval and unlimited flag."""
+
+    id: str
+    name: str
+    tagline: str
+    monthly_price_cents: int
+    annual_price_cents: int
+    monthly_credits: int | None
+    credits_one_time: bool
+    monthly_listed_items: int | None
+    features: SubscriptionPlanFeatures
+    billing_interval: Literal["monthly", "annual"]
+    unlimited: bool
+    """True for internal unmetered accounts; no price, credits or item cap applies."""
+
+
+class SubscriptionCreditBreakdownEntry(ContractModel):
+    """Count and net Smart Credits for one kind of AI or photo call."""
+
+    count: int
+    credits: int
+    """Positive for usage; negative for automatic refunds."""
+
+
+class SubscriptionCreditBreakdown(ContractModel):
+    """This period's uses and automatic refunds, by kind."""
+
+    ai_listing: SubscriptionCreditBreakdownEntry
+    ai_listing_refund: SubscriptionCreditBreakdownEntry
+    photo_cutout: SubscriptionCreditBreakdownEntry
+    photo_studio: SubscriptionCreditBreakdownEntry
+    photo_refund: SubscriptionCreditBreakdownEntry
+    measurement_read: SubscriptionCreditBreakdownEntry
+    measurement_refund: SubscriptionCreditBreakdownEntry
+    comps_refresh: SubscriptionCreditBreakdownEntry
+    comps_refund: SubscriptionCreditBreakdownEntry
+
+
+class SubscriptionCredits(ContractModel):
+    """Smart Credit balance and usage for the current allowance."""
+
+    used: int
+    limit: int | None
+    """Allowance total. None is unlimited."""
+    remaining: int | None
+    """Clamped at 0. None is unlimited."""
+    one_time: bool
+    """True for the Free plan's one-time starter balance."""
+    breakdown: SubscriptionCreditBreakdown
+
+
+class SubscriptionListedItems(ContractModel):
+    """Distinct items listed this UTC month against the plan's monthly limit."""
+
+    used: int
+    limit: int | None
+    """Monthly limit. None is unlimited."""
+    remaining: int | None
+    """Clamped at 0. None is unlimited."""
+
+
+class SubscriptionCreditWeights(ContractModel):
+    """Smart Credits charged per AI or photo action."""
+
+    ai_listing: int
+    photo_cutout: int
+    photo_studio: int
+    measurement_read: int
+    comps_refresh: int
+    manual_listing: int
+    """Manual and bulk cross-listing never use Smart Credits."""
+
+
+class SubscriptionBillingTerms(ContractModel):
+    """Plain-language plan terms shown before any checkout or payment exists.
+
+    Billing is off while ``billing_enabled`` is false: no payment method is on
+    file, no payment is taken, and ``next_renewal_at`` is None. Update this
+    model and the service copy in the same release that enables checkout or
+    plan limits (see docs/billing-terms.md).
+    """
+
+    billing_enabled: bool
+    price_summary: str
+    """The current plan's price, written for the seller."""
+    trial_days: int
+    """Free-trial length. 0 means there is no free trial."""
+    trial_summary: str
+    next_renewal_at: str | None
+    """When the next plan charge is due, in UTC. None when no renewal is scheduled."""
+    renewal_summary: str
+    refund_summary: str
+    cancellation_summary: str
+    cancellation_self_serve: bool
+    """True when the plan screen can cancel directly; false when support handles it."""
+    cancellation_support_email: str
+
+
+class SubscriptionSummary(ContractModel):
+    """Current seller's plan, usage, plan catalog and billing terms (Settings → Plan)."""
+
+    plan: SubscriptionCurrentPlan
+    period: str
+    """Usage period key, YYYY-MM in UTC."""
+    resets_at: str
+    """When the monthly Smart Credit allowance resets, in UTC."""
+    limits_enforced: bool
+    """Caps are off by default (PLAN_LIMITS_ENFORCED = False)."""
+    credits: SubscriptionCredits
+    listed_items: SubscriptionListedItems
+    credit_weights: SubscriptionCreditWeights
+    plans: list[SubscriptionPlanOption]
+    billing_terms: SubscriptionBillingTerms | None = None
+    """Terms that must be shown before any payment. None only from an older server."""
 
 
 class MarketplaceCloudStatus(ContractModel):

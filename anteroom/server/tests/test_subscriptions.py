@@ -571,6 +571,49 @@ def test_desktop_execution_without_service_context_is_never_limited(db):
     assert db.scalars(select(PlanUsageEvent)).all() == []
 
 
+def test_plan_terms_are_plain_and_honest_before_any_checkout(db):
+    free = subscriptions.seller_subscription_summary(db, SELLER_A, email="seller@example.com")
+    assert free["limits_enforced"] is False
+    free_terms = free["billing_terms"]
+    assert free_terms["billing_enabled"] is False
+    assert free_terms["price_summary"] == "Free — $0"
+    assert free_terms["trial_days"] == 0
+    assert free_terms["next_renewal_at"] is None
+    assert "free for as long as you use it" in free_terms["trial_summary"]
+    assert "doesn't renew" in free_terms["renewal_summary"]
+    assert "nothing to refund" in free_terms["refund_summary"]
+    assert "Failed AI and photo calls return their Smart Credits automatically." in free_terms["refund_summary"]
+    assert "nothing to cancel" in free_terms["cancellation_summary"]
+    assert free_terms["cancellation_self_serve"] is False
+
+    subscriptions.set_seller_plan(SELLER_A, "lister", billing_interval="monthly", db=db)
+    paid = subscriptions.seller_subscription_summary(db, SELLER_A)
+    paid_terms = paid["billing_terms"]
+    assert paid_terms["billing_enabled"] is False
+    assert paid_terms["price_summary"] == "$14.99 per month"
+    assert paid_terms["trial_days"] == 0
+    assert "Paid plans have no free trial." in paid_terms["trial_summary"]
+    assert paid_terms["next_renewal_at"] is None
+    assert "no payment method on file" in paid_terms["renewal_summary"]
+    assert "nothing to refund" in paid_terms["refund_summary"]
+    assert "Cancel in one step" in paid_terms["cancellation_summary"]
+    assert paid_terms["cancellation_support_email"] == "support@myanteroom.com"
+    assert paid_terms["cancellation_self_serve"] is False
+
+    subscriptions.set_seller_plan(SELLER_A, "lister", billing_interval="annual", db=db)
+    annual = subscriptions.seller_subscription_summary(db, SELLER_A)
+    assert annual["billing_terms"]["price_summary"] == "$149.90 per year ($12.49 per month)"
+
+    subscriptions.set_seller_plan(SELLER_A, "business", billing_interval="annual", db=db)
+    business = subscriptions.seller_subscription_summary(db, SELLER_A)
+    assert business["billing_terms"]["price_summary"] == "$999.90 per year ($83.33 per month)"
+
+    subscriptions.set_seller_plan(SELLER_A, "unlimited", db=db)
+    unlimited = subscriptions.seller_subscription_summary(db, SELLER_A)
+    assert unlimited["billing_terms"]["price_summary"] == "Unmetered — not billed"
+    assert "nothing to cancel" in unlimited["billing_terms"]["cancellation_summary"]
+
+
 def test_seller_and_operator_http_routes(db, monkeypatch):
     from anteroom.database import SessionLocal
 
@@ -606,6 +649,10 @@ def test_seller_and_operator_http_routes(db, monkeypatch):
     assert body["credits"]["one_time"] is True
     assert body["listed_items"]["limit"] == 10
     assert [p["id"] for p in body["plans"]] == ["free", "lister", "starter", "pro", "business"]
+    assert body["billing_terms"]["billing_enabled"] is False
+    assert body["billing_terms"]["trial_days"] == 0
+    assert body["billing_terms"]["next_renewal_at"] is None
+    assert body["billing_terms"]["cancellation_support_email"] == "support@myanteroom.com"
 
     # 2. Non-operator cannot access operator plan endpoints.
     monkeypatch.setenv("ANTEROOM_OPERATOR_USER_ID", OPERATOR_ID)

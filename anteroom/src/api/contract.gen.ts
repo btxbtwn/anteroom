@@ -1031,6 +1031,148 @@ export interface StudioOptions {
   virtual_model?: VirtualModel | null;
 }
 
+/**
+ * Plain-language plan terms shown before any checkout or payment exists.
+ *
+ * Billing is off while ``billing_enabled`` is false: no payment method is on
+ * file, no payment is taken, and ``next_renewal_at`` is None. Update this
+ * model and the service copy in the same release that enables checkout or
+ * plan limits (see docs/billing-terms.md).
+ */
+export interface SubscriptionBillingTerms {
+  billing_enabled: boolean;
+  /** The current plan's price, written for the seller. */
+  price_summary: string;
+  /** Free-trial length. 0 means there is no free trial. */
+  trial_days: number;
+  trial_summary: string;
+  /** When the next plan charge is due, in UTC. None when no renewal is scheduled. */
+  next_renewal_at: string | null;
+  renewal_summary: string;
+  refund_summary: string;
+  cancellation_summary: string;
+  /** True when the plan screen can cancel directly; false when support handles it. */
+  cancellation_self_serve: boolean;
+  cancellation_support_email: string;
+}
+
+/** This period's uses and automatic refunds, by kind. */
+export interface SubscriptionCreditBreakdown {
+  ai_listing: SubscriptionCreditBreakdownEntry;
+  ai_listing_refund: SubscriptionCreditBreakdownEntry;
+  photo_cutout: SubscriptionCreditBreakdownEntry;
+  photo_studio: SubscriptionCreditBreakdownEntry;
+  photo_refund: SubscriptionCreditBreakdownEntry;
+  measurement_read: SubscriptionCreditBreakdownEntry;
+  measurement_refund: SubscriptionCreditBreakdownEntry;
+  comps_refresh: SubscriptionCreditBreakdownEntry;
+  comps_refund: SubscriptionCreditBreakdownEntry;
+}
+
+/** Count and net Smart Credits for one kind of AI or photo call. */
+export interface SubscriptionCreditBreakdownEntry {
+  count: number;
+  /** Positive for usage; negative for automatic refunds. */
+  credits: number;
+}
+
+/** Smart Credits charged per AI or photo action. */
+export interface SubscriptionCreditWeights {
+  ai_listing: number;
+  photo_cutout: number;
+  photo_studio: number;
+  measurement_read: number;
+  comps_refresh: number;
+  /** Manual and bulk cross-listing never use Smart Credits. */
+  manual_listing: number;
+}
+
+/** Smart Credit balance and usage for the current allowance. */
+export interface SubscriptionCredits {
+  used: number;
+  /** Allowance total. None is unlimited. */
+  limit: number | null;
+  /** Clamped at 0. None is unlimited. */
+  remaining: number | null;
+  /** True for the Free plan's one-time starter balance. */
+  one_time: boolean;
+  breakdown: SubscriptionCreditBreakdown;
+}
+
+/** The seller's current plan, billing interval and unlimited flag. */
+export interface SubscriptionCurrentPlan {
+  id: string;
+  name: string;
+  tagline: string;
+  monthly_price_cents: number;
+  annual_price_cents: number;
+  monthly_credits: number | null;
+  credits_one_time: boolean;
+  monthly_listed_items: number | null;
+  features: SubscriptionPlanFeatures;
+  billing_interval: "monthly" | "annual";
+  /** True for internal unmetered accounts; no price, credits or item cap applies. */
+  unlimited: boolean;
+}
+
+/** Distinct items listed this UTC month against the plan's monthly limit. */
+export interface SubscriptionListedItems {
+  used: number;
+  /** Monthly limit. None is unlimited. */
+  limit: number | null;
+  /** Clamped at 0. None is unlimited. */
+  remaining: number | null;
+}
+
+/** Plan features included with a hosted subscription. */
+export interface SubscriptionPlanFeatures {
+  /** Auto-delist and quantity sync after a sale. */
+  core_sync: boolean;
+  /** Marketplace sharing, offers, auto-relist and scheduled automations. */
+  growth_automations: boolean;
+  /** Plaid bank and card expense sync. */
+  plaid_expenses: boolean;
+  /** MCP agent access. */
+  mcp_access: boolean;
+}
+
+/** One public plan in the plan catalog, with its price and included usage. */
+export interface SubscriptionPlanOption {
+  id: string;
+  name: string;
+  tagline: string;
+  /** Monthly price in US cents. 0 for the Free plan. */
+  monthly_price_cents: number;
+  /** Annual price in US cents, billed once a year. */
+  annual_price_cents: number;
+  /** Smart Credits allowed per month, or one-time starter credits. None is unlimited. */
+  monthly_credits: number | null;
+  /** True when the allowance is a one-time starter balance that does not reset. */
+  credits_one_time: boolean;
+  /** Distinct items that can be listed each month. None is unlimited. */
+  monthly_listed_items: number | null;
+  features: SubscriptionPlanFeatures;
+  /** Marked Popular in the plan catalog. */
+  recommended: boolean;
+}
+
+/** Current seller's plan, usage, plan catalog and billing terms (Settings → Plan). */
+export interface SubscriptionSummary {
+  plan: SubscriptionCurrentPlan;
+  /** Usage period key, YYYY-MM in UTC. */
+  period: string;
+  /** When the monthly Smart Credit allowance resets, in UTC. */
+  resets_at: string;
+  /** Caps are off by default (PLAN_LIMITS_ENFORCED = False). */
+  limits_enforced: boolean;
+  credits: SubscriptionCredits;
+  listed_items: SubscriptionListedItems;
+  credit_weights: SubscriptionCreditWeights;
+  plans: SubscriptionPlanOption[];
+  /** Terms that must be shown before any payment. None only from an older server. */
+  billing_terms?: SubscriptionBillingTerms | null;
+}
+
 export interface ValidationError {
   loc: (string | number)[];
   msg: string;

@@ -5154,6 +5154,526 @@
         "title": "StudioOptions",
         "type": "object"
       },
+      "SubscriptionBillingTerms": {
+        "description": "Plain-language plan terms shown before any checkout or payment exists.\n\nBilling is off while ``billing_enabled`` is false: no payment method is on\nfile, no payment is taken, and ``next_renewal_at`` is None. Update this\nmodel and the service copy in the same release that enables checkout or\nplan limits (see docs/billing-terms.md).",
+        "properties": {
+          "billing_enabled": {
+            "title": "Billing Enabled",
+            "type": "boolean"
+          },
+          "cancellation_self_serve": {
+            "description": "True when the plan screen can cancel directly; false when support handles it.",
+            "title": "Cancellation Self Serve",
+            "type": "boolean"
+          },
+          "cancellation_summary": {
+            "title": "Cancellation Summary",
+            "type": "string"
+          },
+          "cancellation_support_email": {
+            "title": "Cancellation Support Email",
+            "type": "string"
+          },
+          "next_renewal_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the next plan charge is due, in UTC. None when no renewal is scheduled.",
+            "title": "Next Renewal At"
+          },
+          "price_summary": {
+            "description": "The current plan's price, written for the seller.",
+            "title": "Price Summary",
+            "type": "string"
+          },
+          "refund_summary": {
+            "title": "Refund Summary",
+            "type": "string"
+          },
+          "renewal_summary": {
+            "title": "Renewal Summary",
+            "type": "string"
+          },
+          "trial_days": {
+            "description": "Free-trial length. 0 means there is no free trial.",
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "trial_summary": {
+            "title": "Trial Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "billing_enabled",
+          "price_summary",
+          "trial_days",
+          "trial_summary",
+          "next_renewal_at",
+          "renewal_summary",
+          "refund_summary",
+          "cancellation_summary",
+          "cancellation_self_serve",
+          "cancellation_support_email"
+        ],
+        "title": "SubscriptionBillingTerms",
+        "type": "object"
+      },
+      "SubscriptionCreditBreakdown": {
+        "description": "This period's uses and automatic refunds, by kind.",
+        "properties": {
+          "ai_listing": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "ai_listing_refund": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "comps_refresh": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "comps_refund": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "measurement_read": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "measurement_refund": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "photo_cutout": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "photo_refund": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          },
+          "photo_studio": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdownEntry"
+          }
+        },
+        "required": [
+          "ai_listing",
+          "ai_listing_refund",
+          "photo_cutout",
+          "photo_studio",
+          "photo_refund",
+          "measurement_read",
+          "measurement_refund",
+          "comps_refresh",
+          "comps_refund"
+        ],
+        "title": "SubscriptionCreditBreakdown",
+        "type": "object"
+      },
+      "SubscriptionCreditBreakdownEntry": {
+        "description": "Count and net Smart Credits for one kind of AI or photo call.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "credits": {
+            "description": "Positive for usage; negative for automatic refunds.",
+            "title": "Credits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "credits"
+        ],
+        "title": "SubscriptionCreditBreakdownEntry",
+        "type": "object"
+      },
+      "SubscriptionCreditWeights": {
+        "description": "Smart Credits charged per AI or photo action.",
+        "properties": {
+          "ai_listing": {
+            "title": "Ai Listing",
+            "type": "integer"
+          },
+          "comps_refresh": {
+            "title": "Comps Refresh",
+            "type": "integer"
+          },
+          "manual_listing": {
+            "description": "Manual and bulk cross-listing never use Smart Credits.",
+            "title": "Manual Listing",
+            "type": "integer"
+          },
+          "measurement_read": {
+            "title": "Measurement Read",
+            "type": "integer"
+          },
+          "photo_cutout": {
+            "title": "Photo Cutout",
+            "type": "integer"
+          },
+          "photo_studio": {
+            "title": "Photo Studio",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ai_listing",
+          "photo_cutout",
+          "photo_studio",
+          "measurement_read",
+          "comps_refresh",
+          "manual_listing"
+        ],
+        "title": "SubscriptionCreditWeights",
+        "type": "object"
+      },
+      "SubscriptionCredits": {
+        "description": "Smart Credit balance and usage for the current allowance.",
+        "properties": {
+          "breakdown": {
+            "$ref": "#/components/schemas/SubscriptionCreditBreakdown"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allowance total. None is unlimited.",
+            "title": "Limit"
+          },
+          "one_time": {
+            "description": "True for the Free plan's one-time starter balance.",
+            "title": "One Time",
+            "type": "boolean"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Clamped at 0. None is unlimited.",
+            "title": "Remaining"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "remaining",
+          "one_time",
+          "breakdown"
+        ],
+        "title": "SubscriptionCredits",
+        "type": "object"
+      },
+      "SubscriptionCurrentPlan": {
+        "description": "The seller's current plan, billing interval and unlimited flag.",
+        "properties": {
+          "annual_price_cents": {
+            "title": "Annual Price Cents",
+            "type": "integer"
+          },
+          "billing_interval": {
+            "enum": [
+              "monthly",
+              "annual"
+            ],
+            "title": "Billing Interval",
+            "type": "string"
+          },
+          "credits_one_time": {
+            "title": "Credits One Time",
+            "type": "boolean"
+          },
+          "features": {
+            "$ref": "#/components/schemas/SubscriptionPlanFeatures"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "monthly_credits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Credits"
+          },
+          "monthly_listed_items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Listed Items"
+          },
+          "monthly_price_cents": {
+            "title": "Monthly Price Cents",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tagline": {
+            "title": "Tagline",
+            "type": "string"
+          },
+          "unlimited": {
+            "description": "True for internal unmetered accounts; no price, credits or item cap applies.",
+            "title": "Unlimited",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "tagline",
+          "monthly_price_cents",
+          "annual_price_cents",
+          "monthly_credits",
+          "credits_one_time",
+          "monthly_listed_items",
+          "features",
+          "billing_interval",
+          "unlimited"
+        ],
+        "title": "SubscriptionCurrentPlan",
+        "type": "object"
+      },
+      "SubscriptionListedItems": {
+        "description": "Distinct items listed this UTC month against the plan's monthly limit.",
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Monthly limit. None is unlimited.",
+            "title": "Limit"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Clamped at 0. None is unlimited.",
+            "title": "Remaining"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "remaining"
+        ],
+        "title": "SubscriptionListedItems",
+        "type": "object"
+      },
+      "SubscriptionPlanFeatures": {
+        "description": "Plan features included with a hosted subscription.",
+        "properties": {
+          "core_sync": {
+            "description": "Auto-delist and quantity sync after a sale.",
+            "title": "Core Sync",
+            "type": "boolean"
+          },
+          "growth_automations": {
+            "description": "Marketplace sharing, offers, auto-relist and scheduled automations.",
+            "title": "Growth Automations",
+            "type": "boolean"
+          },
+          "mcp_access": {
+            "description": "MCP agent access.",
+            "title": "Mcp Access",
+            "type": "boolean"
+          },
+          "plaid_expenses": {
+            "description": "Plaid bank and card expense sync.",
+            "title": "Plaid Expenses",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "core_sync",
+          "growth_automations",
+          "plaid_expenses",
+          "mcp_access"
+        ],
+        "title": "SubscriptionPlanFeatures",
+        "type": "object"
+      },
+      "SubscriptionPlanOption": {
+        "description": "One public plan in the plan catalog, with its price and included usage.",
+        "properties": {
+          "annual_price_cents": {
+            "description": "Annual price in US cents, billed once a year.",
+            "title": "Annual Price Cents",
+            "type": "integer"
+          },
+          "credits_one_time": {
+            "description": "True when the allowance is a one-time starter balance that does not reset.",
+            "title": "Credits One Time",
+            "type": "boolean"
+          },
+          "features": {
+            "$ref": "#/components/schemas/SubscriptionPlanFeatures"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "monthly_credits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Smart Credits allowed per month, or one-time starter credits. None is unlimited.",
+            "title": "Monthly Credits"
+          },
+          "monthly_listed_items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Distinct items that can be listed each month. None is unlimited.",
+            "title": "Monthly Listed Items"
+          },
+          "monthly_price_cents": {
+            "description": "Monthly price in US cents. 0 for the Free plan.",
+            "title": "Monthly Price Cents",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "recommended": {
+            "description": "Marked Popular in the plan catalog.",
+            "title": "Recommended",
+            "type": "boolean"
+          },
+          "tagline": {
+            "title": "Tagline",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "tagline",
+          "monthly_price_cents",
+          "annual_price_cents",
+          "monthly_credits",
+          "credits_one_time",
+          "monthly_listed_items",
+          "features",
+          "recommended"
+        ],
+        "title": "SubscriptionPlanOption",
+        "type": "object"
+      },
+      "SubscriptionSummary": {
+        "description": "Current seller's plan, usage, plan catalog and billing terms (Settings \u2192 Plan).",
+        "properties": {
+          "billing_terms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionBillingTerms"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Terms that must be shown before any payment. None only from an older server."
+          },
+          "credit_weights": {
+            "$ref": "#/components/schemas/SubscriptionCreditWeights"
+          },
+          "credits": {
+            "$ref": "#/components/schemas/SubscriptionCredits"
+          },
+          "limits_enforced": {
+            "description": "Caps are off by default (PLAN_LIMITS_ENFORCED = False).",
+            "title": "Limits Enforced",
+            "type": "boolean"
+          },
+          "listed_items": {
+            "$ref": "#/components/schemas/SubscriptionListedItems"
+          },
+          "period": {
+            "description": "Usage period key, YYYY-MM in UTC.",
+            "title": "Period",
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/SubscriptionCurrentPlan"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionPlanOption"
+            },
+            "title": "Plans",
+            "type": "array"
+          },
+          "resets_at": {
+            "description": "When the monthly Smart Credit allowance resets, in UTC.",
+            "title": "Resets At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan",
+          "period",
+          "resets_at",
+          "limits_enforced",
+          "credits",
+          "listed_items",
+          "credit_weights",
+          "plans"
+        ],
+        "title": "SubscriptionSummary",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -8236,6 +8756,24 @@
           }
         },
         "summary": "Put Listing Formulas"
+      }
+    },
+    "/api/settings/subscription": {
+      "get": {
+        "description": "Current seller's plan, monthly Smart Credit usage, listed-item count, and tier catalog.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Subscription"
       }
     },
     "/api/size-tags/read": {

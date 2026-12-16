@@ -221,6 +221,12 @@ final class AnteroomAPI: Sendable {
         }
     }
 
+    /// Settings → Plan & usage: current plan, Smart Credits and listed-item
+    /// usage, public plan catalog, and the terms shown before any checkout.
+    func subscription() async throws -> SubscriptionSummary {
+        try await decode(request("GET", "api/settings/subscription"))
+    }
+
     /// What this workspace offers (`/api/runtime`): views, features, the
     /// marketplace tabs it edits natively and the marketplaces it can list on
     /// now. Screens asking at about the same time share one request, and an
