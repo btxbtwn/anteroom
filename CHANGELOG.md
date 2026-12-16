@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1585 — 2026-12-16
+
+- Keep Analytics open quickly when switching back to it from another page, keeping your selected view and filters.
+- Stop Analytics from refreshing or failing over other pages while you are on a different page.
+
 ## 0.1.1584 — 2026-12-16
 
 - Updating a live Mercari listing now sends the selling fee Mercari asks for, so saved edits reach Mercari again.
