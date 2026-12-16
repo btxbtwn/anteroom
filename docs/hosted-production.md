@@ -742,6 +742,10 @@ Supabase settings (dashboard, or `[auth.oauth_server]` in `config.toml`):
    session token to Supabase Auth itself; these make a password or email change
    need the seller's recent sign-in or email confirmation, so an app cannot take
    over the account.
+5. **Authentication → Sign In / Providers → Email → Password Requirements**:
+   turn on **Prevent use of leaked passwords** (also labelled **Leaked password
+   protection**). This is plan-dependent; see the [owner security
+   checklist](#owner-security-checklist).
 
 A new app starts with **Marketplaces** at No access, and an app approved before
 that area existed reads as No access too. Only when the seller sets it in
@@ -788,6 +792,42 @@ For official Google Connected Apps Platform submission, set
 issued by Google Connected Console; `GET /.well-known/google-connected-apps`
 serves it unauthenticated with `200 OK` (`404` when unset).
 
+## Owner security checklist
+
+These settings belong in the owner's Supabase dashboard and GitHub environment,
+not in the repository. Confirm them on the project that serves hosted
+production (and staging) before public onboarding.
+
+- **Leaked-password protection (plan-dependent).** In the Supabase dashboard,
+  open **Authentication → Sign In / Providers → Email**, expand **Password
+  Requirements** (the exact menu label varies by dashboard version), turn on
+  **Prevent use of leaked passwords** / **Leaked password protection**, and
+  save. Supabase checks new passwords against the HaveIBeenPwned Pwned
+  Passwords API; this is available on the Pro plan and above. If the project's
+  plan does not include it, record the gap and upgrade before public
+  onboarding, and keep a strong minimum length and character requirement in
+  the meantime. Do not mark the checklist item done until the dashboard shows
+  the setting enabled.
+- **Client-role table grants.** Revision `c8f4a2e9d613` revokes `anon`,
+  `authenticated`, and `PUBLIC` table and sequence privileges on every Anteroom
+  table in `public` (including `alembic_version`). Hosted API traffic uses
+  `anteroom_api`; seller sessions use `anteroom_seller` with row security. The
+  only retained client grant is `SELECT` on `seller_changes` for
+  `authenticated`, which Supabase Realtime Postgres Changes needs until the
+  installed iPhone app moves fully to Broadcast (target 2026-12-20, revision
+  `26c67b32452c`). Supabase's `auth`, `storage`, `realtime`, and `vault`
+  schemas are not touched. The revision also removes inherited default
+  privileges for tables and sequences created by the migration role in
+  `public`. If the deploy uses a different role than the one that holds
+  Supabase's public default grants, revoke those defaults for that role too.
+  After the deploy, Supabase Security Advisor should report no
+  `anon`/`authenticated` grants or TRUNCATE warnings on Anteroom tables, and
+  draft saves, photo uploads and live changes should still pass the release
+  smoke checks.
+- **Auth and storage toggles.** Keep **Confirm email**, **Secure email
+  change**, and **Secure password change** on, and keep the
+  `anteroom-photos` bucket private. Never put a service-role key on Fly.
+
 ## Audit
 
 | Priority | State on 2026-11-03 | Still required |
@@ -795,7 +835,7 @@ serves it unauthenticated with `200 OK` (`404` when unset).
 | 1: Remove avoidable load | Lease renewal no longer publishes `listings`. Saves and terminal task states still do. Seller A inventory list is about 1.3k drafts / 565 KB and took 7–71 s on 0.1.702. The list endpoint now closes its seller session before encoding that body. | Page or slim the inventory payload so the encode/send itself is cheap; measure again under generate. |
 | 2: Size and separate execution | Routing across processes is implemented and tested. One shared CPU idle load about 0.17 after the 0.1.702 deploy. | Set `ANTEROOM_PROCESS_TOKEN` and apply `b6e2c4a81f09` before a second Machine. Cost options above are unchanged. |
 | 3: Tune database access | Hosted pool is 8 plus 4 overflow, 3 s wait. SSE and inventory list release before long waits/bodies. On 0.1.708: inventory list ~2.1 s; idle draft GET p50/p95 571/698 ms; under two generates, overlapping draft GET p50/p95 1.8/5.8 s; QueuePool still timed out once—stack was suggestions nested settings while native form refreshes held checkouts across eBay/Chrome waits. Native `editor_form` now rollbacks before those waits. | Re-measure two concurrent generates after deploy; expect no QueuePool errors. Do not raise the pool further. |
-| 4: Operational readiness | Request concurrency is explicit. Readiness exists and is not the only Machine's routing check. Seller asked to keep the existing database password (no rotation). | Dashboard review of plan, backups, Auth delivery, and storage egress. |
+| 4: Operational readiness | Request concurrency is explicit. Readiness exists and is not the only Machine's routing check. Seller asked to keep the existing database password (no rotation). | Dashboard review of plan, backups, Auth delivery, leaked-password protection, and storage egress. |
 | 5: Release load | Partial on 0.1.702. Seller A Mac ChatGPT connected (`gpt-6.1-sol`). Two generate streams returned keepalives while draft reads continued. QueuePool still timed out under that overlap. One Mac worker still serves one hosted account. | Second seller ChatGPT on another Mac. Sustained session with zero QueuePool errors. Only then add a Machine (token + migration first). |
 
 ## Operator error emails

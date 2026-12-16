@@ -349,6 +349,15 @@ policy: only its migration owner may read or change it. Supabase may report
 this as an informational [RLS enabled without policy](https://supabase.com/docs/guides/database/database-linter?lint=0008_rls_enabled_no_policy)
 notice. Do not add a client policy to silence that expected notice.
 
+Revision `c8f4a2e9d613` revokes `anon`, `authenticated`, and `PUBLIC` table and
+sequence grants on Anteroom's public tables and removes inherited default
+privileges for the migration role. Keep the migration login as the role that
+creates hosted tables so future tables do not inherit broad Supabase client
+grants. `authenticated` keeps only `SELECT` on `seller_changes` until Realtime
+Postgres Changes is removed after the iPhone app moves to Broadcast
+(2026-12-20 target). See the [owner security
+checklist](../../docs/hosted-production.md#owner-security-checklist).
+
 ## Cloud sign-in and drafts
 
 The Docker build embeds Supabase's project URL from `[build.args]` and the
@@ -374,6 +383,10 @@ username `resend`, sender `auth@myanteroom.com`) before public onboarding. See
 [the Fly.io and Supabase operating guide](../../docs/hosted-production.md#operator-error-emails)
 for Resend domain verification and Fly secrets (`ANTEROOM_RESEND_API_KEY`,
 `ANTEROOM_EMAIL_FROM`, `ANTEROOM_ERROR_EMAIL_DAILY_LIMIT`).
+Also turn on **Prevent use of leaked passwords** under **Authentication →
+Sign In / Providers → Email → Password Requirements** (plan-dependent; see the
+[owner security
+checklist](../../docs/hosted-production.md#owner-security-checklist)).
 
 Signed-in sellers can create a draft, edit its title and notes, explicitly save,
 and reopen it. Inventory starts with the 100 most recently updated drafts and supports search and Load more. Saves

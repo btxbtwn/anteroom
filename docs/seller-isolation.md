@@ -144,6 +144,31 @@ assistant thread IDs, automation run IDs, copy source IDs and IDs embedded in
 JSON. Their retention/deletion semantics must be settled before adding
 constraints. File scoping, account import and client sign-in remain pending.
 
+## Client role grants (#2520)
+
+Revision `c8f4a2e9d613` revokes table and sequence privileges from `anon`,
+`authenticated`, and `PUBLIC` on every Anteroom table in the `public` schema
+(including `alembic_version`). Row security blocked their rows before, but
+`TRUNCATE` is not governed by RLS, so direct grants were a defense-in-depth
+gap. The only retained client grant is `SELECT` on `seller_changes` for
+`authenticated`: Supabase Realtime Postgres Changes reads the seller's own
+change feed with that role until the installed iPhone app moves fully to
+Broadcast (target 2026-12-20, revision `26c67b32452c`); the existing
+restrictive owner and connected-app policies still limit it to the seller's
+rows. Supabase's `auth`, `storage`, `realtime`, and `vault` schemas are
+deliberately untouched.
+
+The revision also revokes inherited `ALTER DEFAULT PRIVILEGES` for future
+tables and sequences created by the migration role in `public`, guarded to
+Postgres and idempotent. If a deploy uses a different role than the one holding
+Supabase's public defaults, apply the same revoke for that role. New public
+tables should still be created with explicit `REVOKE ALL ... FROM PUBLIC,
+anon, authenticated` for clarity. `anteroom_api` operator grants and
+`anteroom_seller` row-secured grants are unchanged. The Postgres security test
+`test_postgres_client_role_grants.py` verifies that no direct client privileges
+remain on any public application table or sequence, that new tables inherit no
+default grants, and that Realtime keeps its read-only `seller_changes` grant.
+
 ## Workspace membership & multi-seller roadmap (#2357 / #2365)
 
 Hosted Anteroom is evolving from a single-login-per-tenant model toward optional
@@ -173,4 +198,3 @@ table policy:
   3. Each marketplace connection belongs to one authorizing member and one shop;
      credentials are never shared across logins, and every write verifies the
      expected seller account identity before mutating a marketplace.
-
