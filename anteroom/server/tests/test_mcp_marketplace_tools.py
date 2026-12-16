@@ -146,7 +146,8 @@ def test_new_and_existing_tokens_and_apps_have_no_marketplace_access():
     with SessionLocal() as db:
         approved = mcp_oauth.approve(db, "app-1", client_name="Claude", permissions={"listings": "write"})
         assert approved["permissions"]["marketplaces"] == "none"
-        assert mcp_oauth.permissions_for(db, "app-new")["marketplaces"] == "none"
+        assert mcp_oauth.permissions_for(db, "app-new") is None
+        assert mcp_oauth.approve(db, "app-new", client_name="New", permissions={})["permissions"]["marketplaces"] == "none"
     with pytest.raises(mcp_tokens.McpTokenError):
         mcp_tokens.normalize_permissions({"marketplaces": "everything"})
 

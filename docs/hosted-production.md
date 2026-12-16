@@ -756,6 +756,15 @@ none is connected the tool answers with the refusal the app would show (for
 example, Connect Chrome first). Jobs it starts record `requested_by` =
 `mcp:<app name>`.
 
+App access is fail-closed: a token whose `client_id` has no explicit consent
+approval row in `mcp_oauth_connections` is refused with `403` on `/api/mcp`.
+Anteroom does not auto-provision a connection or read access for an unknown
+app. The `/oauth/consent` page records the seller's chosen permissions before
+Supabase authorizes the app, and existing connections with recorded rows keep
+working. Once Supabase supports RFC 8707 resource indicators, also validate the
+token audience against `https://myanteroom.com/api/mcp`; tokens carrying
+`client_id` remain restricted to `/api/mcp` only.
+
 Storage, Realtime and the change feed refuse any JWT with a `client_id` claim
 (restrictive policies in revision `138d3602d2e2`), so an app cannot read or
 delete photos directly. Its photo work through `/api/mcp` runs on the server key.

@@ -15,7 +15,6 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.models.mcp_token import McpOAuthConnection
@@ -165,27 +164,19 @@ def mark_signed_out(db: Session, client_id: Any) -> dict[str, Any] | None:
 
 
 def permissions_for(db: Session, client_id: str) -> dict[str, str] | None:
-    """What a connected app may reach on this call, or None once the seller turned it off.
+    """What a connected app may reach on this call, or None when it is not approved or turned off.
 
-    An app the seller approved before this record existed, or whose approval
-    Supabase repeated without showing Anteroom's page, starts read-only.
+    Fail closed: an app must have an explicit consent approval in
+    ``mcp_oauth_connections`` (recorded by Anteroom's consent page or Settings)
+    before its token can reach ``/api/mcp``. A token whose ``client_id`` has no
+    row is refused with 403; no row is created on its behalf.
     """
-    now = _now()
     row = _find(db, client_id)
     if row is None:
-        db.add(McpOAuthConnection(
-            client_id=client_id, permissions=dict(mcp_tokens.DEFAULT_PERMISSIONS), created_at=now,
-        ))
-        try:
-            db.commit()
-        except IntegrityError:
-            # The app's first calls arrived together; another one made the row.
-            db.rollback()
-        row = _find(db, client_id)
-        if row is None:
-            return None
+        return None
     if row.revoked_at is not None:
         return None
+    now = _now()
     last = row.last_used_at
     if last is None or now - (last if last.tzinfo else last.replace(tzinfo=UTC)) > LAST_USED_RESOLUTION:
         row.last_used_at = now
