@@ -1,12 +1,23 @@
 # Marketplace API references
 
-Checked 2026-10-31. Start with the marketplace page below before changing an API call.
+Checked 2026-12-16. Start with the marketplace page below before changing an API call.
 Release notes, deprecations, policies and fees are listed in [market watch](../market-watch.md).
 Downloaded OpenAPI contracts live in `specs/`; `sources.json` records their original
 URLs, retrieval times, upstream versions, and SHA-256 checksums. Depop's downloaded
 credential examples are replaced with explicit placeholders; its manifest entry
 also retains the upstream checksum and describes that transformation. They are reference
 snapshots, not runtime dependencies. Upstream documentation can change after retrieval.
+
+eBay publishes current OpenAPI specs at
+`https://developer.ebay.com/develop/api/spec/<name>.json`; the snapshots here use
+`inventory_api.json`, `account_api_v1.json`, `taxonomy_api.json`,
+`metadata_api.json`, `fulfillment_api.json`, and `media_api.json`. The older
+`developer.ebay.com/api-docs/master/...` URLs can keep serving a previous revision.
+Other eBay APIs Anteroom calls are published at the same `/develop/api/spec/` path:
+`marketing_api.json`, `negotiation_api.json`, `finances_api.json`,
+`analytics_api.json`, `notification_api.json`, `browse_api.json`,
+`identity_api.json`, `feedback_api.json`, `message_api.json`, and
+`recommendation_api.json`.
 
 | Marketplace | Local reference | Official contract snapshot | Current Anteroom integration |
 | --- | --- | --- | --- |

@@ -21,50 +21,50 @@
   },
   {
     "file": "specs/ebay-inventory.json",
-    "url": "https://developer.ebay.com/api-docs/master/sell/inventory/openapi/3/sell_inventory_v1_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:00.874313+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/inventory_api.json",
+    "retrieved_at": "2026-12-16T05:25:31.624872+00:00",
     "title": "Inventory API",
-    "version": "1.18.5",
-    "sha256": "070e35efbc1e6b0c67c702d3bd9d8a4fb5046bcd948dca7170f1bc33d5a36a46"
+    "version": "1.18.8",
+    "sha256": "a08b9d6ffe69712bf954ccee90cba2eac49530ff38c719b4237b3a80deb9d709"
   },
   {
     "file": "specs/ebay-account.json",
-    "url": "https://developer.ebay.com/api-docs/master/sell/account/openapi/3/sell_account_v1_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:01.062612+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/account_api_v1.json",
+    "retrieved_at": "2026-12-16T05:25:31.688551+00:00",
     "title": "Account v1 API",
     "version": "v1.9.3",
-    "sha256": "3f04cf1fd7c80160312d68be5afd7d0de00eb57fd32d508cbb5eeec526b8bfbb"
+    "sha256": "2f681e8886ff1a8f83a1ea6aa7b289696bde9bd3646d81fd75a3d00d52583830"
   },
   {
     "file": "specs/ebay-taxonomy.json",
-    "url": "https://developer.ebay.com/api-docs/master/commerce/taxonomy/openapi/3/commerce_taxonomy_v1_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:01.111745+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/taxonomy_api.json",
+    "retrieved_at": "2026-12-16T05:25:31.742825+00:00",
     "title": "Taxonomy API",
     "version": "v1.1.1",
-    "sha256": "294c327d8484b172d81c29a23e3ab6c28f4ba679bdb7d7c1dca4df901574a14d"
+    "sha256": "d1fab9404c71861c21b6d7a07b61d574b0a098a580fedd597310d4fd207482c8"
   },
   {
     "file": "specs/ebay-metadata.json",
-    "url": "https://developer.ebay.com/api-docs/master/sell/metadata/openapi/3/sell_metadata_v1_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:01.298791+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/metadata_api.json",
+    "retrieved_at": "2026-12-16T05:25:31.803773+00:00",
     "title": "Metadata API",
-    "version": "v1.12.1",
-    "sha256": "b35e8e51a4bb3b7d937a3586700a329ba26700b4f0fd939385fa506f9764182f"
+    "version": "v1.13.0",
+    "sha256": "60b5f15cbddd6b93632314486b75c6d63373db8b6144e266e3ff0c1a4551247d"
   },
   {
     "file": "specs/ebay-fulfillment.json",
-    "url": "https://developer.ebay.com/api-docs/master/sell/fulfillment/openapi/3/sell_fulfillment_v1_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:01.458475+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/fulfillment_api.json",
+    "retrieved_at": "2026-12-16T05:25:31.862404+00:00",
     "title": "Fulfillment API",
     "version": "v1.20.7",
-    "sha256": "db06cfec913918dc675c19f36efcc8c5d8ae57231463a7e322b4c43b30c16eb9"
+    "sha256": "9752c9d17cfbb3b83ca4cbb9dfbfb256153e5735e6cbff6e49307e49a27a7a16"
   },
   {
     "file": "specs/ebay-media.json",
-    "url": "https://developer.ebay.com/api-docs/master/commerce/media/openapi/3/commerce_media_v1_beta_oas3.json",
-    "retrieved_at": "2026-10-31T03:56:01.520807+00:00",
+    "url": "https://developer.ebay.com/develop/api/spec/media_api.json",
+    "retrieved_at": "2026-12-16T05:25:31.920339+00:00",
     "title": "Media API",
-    "version": "v1_beta.5.0",
-    "sha256": "0ad949cd2fd6e1973506d5a6f4f673e3195d73844236f626e4fb031ec5e10f18"
+    "version": "v1_beta.5.1",
+    "sha256": "792aee5e68e6dbb20a38fadfc4bbd42a48ad49d88b9d01b3e4e65135cddf141b"
   }
 ]
