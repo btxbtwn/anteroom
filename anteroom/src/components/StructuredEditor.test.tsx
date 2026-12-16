@@ -233,4 +233,20 @@ describe("General form", () => {
       disabled={false} onChange={vi.fn()} listing={{ title: "Tee" }} />);
     expect(html).toMatch(/aria-expanded="true"[^>]*>More details/);
   });
+
+  it("puts the rail's inventory labels once, under the stock rows", () => {
+    const html = renderToStaticMarkup(<StructuredEditor convId="item" tab="general" target={null} disabled={false} onChange={vi.fn()}
+      listing={{ title: "Tee", sku: "A-1", cost: 7, quantity: 1 }}
+      inventoryLabels={<span data-testid="rail-labels">Labels block</span>} />);
+    expect(html.match(/data-testid="rail-labels"/g)).toHaveLength(1);
+    expect(html.indexOf('data-listing-row="quantity"')).toBeLessThan(html.indexOf('data-testid="rail-labels"'));
+  });
+
+  it("still shows the rail's inventory labels when SKU is hidden or missing", () => {
+    const html = renderToStaticMarkup(<StructuredEditor convId="item" tab="general" target={null} disabled={false} onChange={vi.fn()}
+      listing={{ title: "Tee", cost: 7, quantity: 1 }}
+      inventoryLabels={<span data-testid="rail-labels">Labels block</span>} />);
+    expect(html.match(/data-testid="rail-labels"/g)).toHaveLength(1);
+    expect(html.indexOf('data-listing-row="quantity"')).toBeLessThan(html.indexOf('data-testid="rail-labels"'));
+  });
 });
