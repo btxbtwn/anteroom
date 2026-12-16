@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1579 — 2026-12-16
+
+- Show each marketplace's quantity in the inventory table when it differs from the item's quantity.
+
 ## 0.1.1578 — 2026-12-16
 
 - Isolated the wholesale sourcing backend test fixture so other tests cannot leave rows behind.
