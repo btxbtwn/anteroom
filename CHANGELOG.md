@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1561 — 2026-12-16
+
+- Delete drafts with only inactive jobs or unlisted marketplace history through MCP, with clear reasons when a live listing, sale, running job, or unconfirmed action blocks deletion.
+
 ## 0.1.1560 — 2026-12-16
 
 - Show an error under Price when you enter a negative price or a value outside the marketplace's price limits.
