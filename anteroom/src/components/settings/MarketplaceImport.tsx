@@ -72,7 +72,7 @@ export function MarketplaceImportScreen({ marketplace, onBack, onOpenListing }: 
           Connections
         </Button>
         <span className="flex items-center gap-2 text-sm text-muted-foreground">
-          <MarketplaceLogo id={marketplace} label={marketplaceName(marketplace)} size={16} />
+          <MarketplaceLogo id={marketplace} label="" size={16} />
           {marketplaceName(marketplace)}
         </span>
       </div>

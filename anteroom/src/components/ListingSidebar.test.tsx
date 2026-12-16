@@ -126,10 +126,13 @@ it("preserves select mode when hidden and reopened", async () => {
       <ListingSidebar {...base} conversations={[draft]} hidden={false} />
     </WorkspaceRuntimeProvider>,
   ));
-  const selectButton = () => container.querySelector('button[aria-label="Select listings"], button[aria-label="Stop selecting"]') as HTMLButtonElement;
+  const selectButton = () => container.querySelector('button[aria-label="Select listings"], button[aria-label="Done selecting listings"]') as HTMLButtonElement;
   expect(selectButton().getAttribute("aria-pressed")).toBe("false");
+  expect(selectButton().textContent).toBe("Select");
   await act(() => selectButton().click());
   expect(selectButton().getAttribute("aria-pressed")).toBe("true");
+  expect(selectButton().textContent).toBe("Done");
+  expect(selectButton().getAttribute("aria-label")).toContain("Done");
 
   await act(() => root.render(
     <WorkspaceRuntimeProvider value={desktopRuntime}>

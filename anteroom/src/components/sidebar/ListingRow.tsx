@@ -175,7 +175,7 @@ export const ListingRow = memo(function ListingRow({
       <div
         data-active={selected}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer min-h-22 items-center gap-4 rounded-[var(--control-radius)] px-3 py-2 max-[900px]:min-h-24 max-[900px]:py-3 max-[900px]:pr-11 pointer-coarse:pr-11 text-left text-sidebar-foreground/90 transition-colors hover:bg-sidebar-row-hover",
+          "flex w-full min-w-0 cursor-pointer min-h-22 items-center gap-4 rounded-[var(--control-radius)] px-3 py-2 max-[900px]:min-h-24 max-[900px]:py-3 max-[900px]:pr-11 pointer-coarse:pr-11 text-left text-sidebar-foreground/90 transition-colors hover:bg-sidebar-row-hover has-[a:focus-visible]:bg-sidebar-row-hover",
           "data-[active=true]:bg-sidebar-row-selected data-[active=true]:text-sidebar-foreground",
           settled && "text-sidebar-muted-foreground group-hover/row:text-sidebar-foreground group-focus-within/row:text-sidebar-foreground data-[active=true]:text-sidebar-foreground",
         )}
@@ -221,7 +221,7 @@ export const ListingRow = memo(function ListingRow({
               href={listingHref(listing.id)}
               draggable={false}
               className={cn(
-                "block w-full cursor-pointer truncate text-left text-base font-medium leading-snug text-inherit no-underline outline-none",
+                "block w-full cursor-pointer truncate rounded-sm text-left text-base font-medium leading-snug text-inherit no-underline outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 // Stretch the link over the row so right-click anywhere offers "Open in new tab".
                 !selecting && "after:absolute after:inset-0 after:content-['']",
                 // The four hover actions (4 x 24px, 8px from the edge) sit over the

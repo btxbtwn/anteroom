@@ -1,7 +1,7 @@
 /** The inventory filter bar, sized for Studio's sidebar. */
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
 import { FavoriteStar } from "./favorites";
@@ -275,7 +275,7 @@ export function MarketplaceFilterGroups<T extends MarketplaceSlice>({
                 checked={filters.marketplaces.includes(id)}
                 count={count}
                 ariaLabel={`Listed on ${name}, ${count}`}
-                glyph={<MarketplaceLogo id={id} label={name} size={14} />}
+                glyph={<MarketplaceLogo id={id} label="" size={14} />}
                 label={name}
                 onSelect={() => onChange(toggleMarketplaceFilter(filters, id))}
               />
@@ -307,7 +307,7 @@ export function MarketplaceFilterGroups<T extends MarketplaceSlice>({
               count={count}
               ariaLabel={`Not listed on ${name}, ${count}`}
               title={`Missing from ${name} — pick multiple to match items missing from all of them`}
-              glyph={<MarketplaceLogo id={id} label={name} size={14} />}
+              glyph={<MarketplaceLogo id={id} label="" size={14} />}
               label={name}
               onSelect={() => onChange(toggleNotListedMarketplaceFilter(filters, id))}
             />
@@ -379,6 +379,14 @@ export function ListingFilters({
   const chosen = activeFilterCount(filters);
   const chips = activeFilterChips(filters);
   const sortLabel = LISTING_SORTS.find((option) => option.id === filters.sort)?.label ?? "Sort";
+  const statusTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeStatusIndex = Math.max(0, LISTING_STATUS_TABS.indexOf(filters.status));
+  const moveStatusTab = (nextIndex: number) => {
+    const nextStatus = LISTING_STATUS_TABS[nextIndex];
+    if (!nextStatus) return;
+    statusTabRefs.current[nextIndex]?.focus();
+    if (nextStatus !== filters.status) onChange({ ...filters, status: nextStatus });
+  };
 
   return (
     <div className="flex shrink-0 flex-col gap-1.5 px-(--sidebar-content-inset) pb-2">
@@ -393,19 +401,36 @@ export function ListingFilters({
         aria-label="Listing status"
       >
         <GlassLens value={filters.status} />
-        {LISTING_STATUS_TABS.map((status) => {
+        {LISTING_STATUS_TABS.map((status, index) => {
           const selected = filters.status === status;
           return (
             <button
               key={status}
+              ref={(el) => { statusTabRefs.current[index] = el; }}
               type="button"
               role="tab"
+              tabIndex={index === activeStatusIndex ? 0 : -1}
               aria-selected={selected}
               data-active={selected}
               className="group/tab relative flex h-6 max-[900px]:h-9 max-[900px]:after:absolute max-[900px]:after:inset-x-0 max-[900px]:after:-inset-y-1 min-w-0 flex-auto cursor-pointer items-center justify-center overflow-hidden rounded-md px-1 text-xs font-medium text-sidebar-muted-foreground outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[active=true]:text-sidebar-foreground"
               // A narrow sidebar drops the counts, so the tab itself carries one.
               title={counts ? `${LISTING_STATUS_LABELS[status]} · ${counts[status] || 0}` : LISTING_STATUS_LABELS[status]}
               onClick={() => onChange({ ...filters, status })}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  moveStatusTab((index + 1) % LISTING_STATUS_TABS.length);
+                } else if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  moveStatusTab((index - 1 + LISTING_STATUS_TABS.length) % LISTING_STATUS_TABS.length);
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  moveStatusTab(0);
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  moveStatusTab(LISTING_STATUS_TABS.length - 1);
+                }
+              }}
             >
               {selected ? (
                 <span

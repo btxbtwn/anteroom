@@ -677,9 +677,10 @@ function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
 
 function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
+  if (toasts.length === 0) return null;
   return (
     <Toast.Portal data-slot="toast-portal-anchored">
-      <Toast.Viewport className="outline-none" data-slot="toast-viewport-anchored">
+      <Toast.Viewport aria-label="Anchored notifications" className="outline-none" data-slot="toast-viewport-anchored">
         {toasts
           .map((toast) => {
             const tooltipStyle = toast.data?.tooltipStyle ?? false;

@@ -428,7 +428,7 @@ function ListingCompareColumn({
                     className="inline-flex items-center gap-1 text-xs text-foreground"
                     title={label}
                   >
-                    <MarketplaceLogo id={market} label={label} size={14} />
+                    <MarketplaceLogo id={market} label="" size={14} />
                     <span className="max-sm:sr-only">{label}</span>
                   </span>
                 );

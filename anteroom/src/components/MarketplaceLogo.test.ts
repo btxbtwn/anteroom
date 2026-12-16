@@ -66,4 +66,13 @@ describe("MarketplaceLogo", () => {
     expect(marketplaceLogoBox("poshmark", 20, "wordmark")).toEqual({ width: 20, height: 20 });
     expect(marketplaceLogoBox("unknown-market", 20, "wordmark")).toEqual({ width: 20, height: 20 });
   });
+
+  it("hides decorative logos with an empty label from assistive tech", () => {
+    for (const id of ["ebay", "unknown-market"]) {
+      const html = renderToStaticMarkup(createElement(MarketplaceLogo, { id, label: "", size: 16 }));
+      expect(html).toContain('aria-hidden="true"');
+      expect(html).not.toContain('role="img"');
+      expect(html).not.toContain("aria-label=");
+    }
+  });
 });

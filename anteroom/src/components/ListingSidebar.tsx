@@ -282,7 +282,7 @@ export function ListingSidebar({
             className="sidebar-select-btn"
             data-active={selecting}
             aria-pressed={selecting}
-            aria-label={selecting ? "Stop selecting" : "Select listings"}
+            aria-label={selecting ? "Done selecting listings" : "Select listings"}
             disabled={!runtime.features.has("bulk_actions")}
             onClick={() => {
               if (selecting) exitSelecting();
@@ -364,8 +364,8 @@ export function ListingSidebar({
               type="button"
               data-active={selecting}
               className={cn(SIDEBAR_ROW, "w-auto shrink-0 px-2 text-xs font-semibold")}
-              title={selecting ? "Stop selecting" : "Select listings"}
-              aria-label={selecting ? "Stop selecting" : "Select listings"}
+              title={selecting ? "Done selecting listings" : "Select listings"}
+              aria-label={selecting ? "Done selecting listings" : "Select listings"}
               aria-pressed={selecting}
               disabled={!runtime.features.has("bulk_actions")}
               onClick={() => {

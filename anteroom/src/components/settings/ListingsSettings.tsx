@@ -97,7 +97,7 @@ function MarketplacesSection() {
                   key={item.id}
                   className="flex min-h-11 cursor-pointer items-center gap-2.5 bg-background px-3 py-2 font-normal transition-colors hover:bg-muted/40 dark:bg-card"
                 >
-                  <MarketplaceLogo id={item.id} label={item.label} size={16} />
+                  <MarketplaceLogo id={item.id} label="" size={16} />
                   <span className="min-w-0 flex-1 truncate text-sm text-foreground">{item.label}</span>
                   {!item.fillable ? (
                     <Badge variant="outline" size="sm" className="shrink-0 text-muted-foreground">

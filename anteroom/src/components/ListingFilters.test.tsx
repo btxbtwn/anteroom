@@ -36,6 +36,59 @@ describe("ListingFilters status tabs", () => {
     expect(html).not.toMatch(/tabular-nums[^>]*>0</);
     expect(html).not.toContain(" · 0");
   });
+
+  it("moves across Draft, Active, and Sold tabs with arrow keys and roving tabIndex", async () => {
+    const onChange = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <ListingFilters
+            filters={{ ...DEFAULT_LISTING_FILTERS, status: "active" }}
+            counts={{ draft: 1, active: 3, sold: 2 }}
+            labels={[]}
+            labelCounts={{}}
+            marketplaces={[]}
+            marketplaceCounts={{}}
+            notListedCount={0}
+            unsentCount={0}
+            missingSaleCount={0}
+            staleCounts={{}}
+            onChange={onChange}
+          />,
+        );
+      });
+      const tabButtons = [...container.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]')];
+      expect(tabButtons.map((b) => b.tabIndex)).toEqual([-1, 0, -1]);
+
+      await act(async () => {
+        tabButtons[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: "sold" }));
+      expect(document.activeElement).toBe(tabButtons[2]);
+
+      await act(async () => {
+        tabButtons[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: "draft" }));
+      expect(document.activeElement).toBe(tabButtons[0]);
+
+      await act(async () => {
+        tabButtons[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      });
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: "draft" }));
+
+      await act(async () => {
+        tabButtons[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      });
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ status: "sold" }));
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });
 
 describe("ListingFilters active filter chips", () => {

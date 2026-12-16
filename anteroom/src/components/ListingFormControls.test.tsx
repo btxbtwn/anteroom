@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { categoryPathOptions, CategoryTreeSelect, DependentSelectPair, EbayCategorySelect, groupedChoices, SearchableMultiSelect, SearchableSelect } from "./ListingFormControls";
+import { categoryPathOptions, CategoryTreeSelect, DependentSelectPair, EbayCategorySelect, groupedChoices, SearchableMultiSelect, SearchableSelect, SegmentedTabs } from "./ListingFormControls";
 
 describe("marketplace choice controls", () => {
   it("identifies an unsupported saved choice without silently clearing it", () => {
@@ -76,9 +76,31 @@ describe("marketplace choice controls", () => {
       options={["Casual", "Minimalist", "Indie", "Streetwear"]}
       onChange={() => { throw new Error("Rendering must not save"); }} />);
     expect(html).toContain('aria-label="Clear values"');
+    expect(html).toContain('aria-label="Show options"');
     expect(html).toContain("Casual");
     expect(html).toContain("Minimalist");
     expect(html).toContain("Indie");
+  });
+
+  it("uses Choose… as the default placeholder for empty searchable selects", () => {
+    const html = renderToStaticMarkup(<SearchableSelect id="condition" fieldKey="condition" value=""
+      options={["New", "Pre-owned"]} onChange={() => {}} />);
+    expect(html).toContain('placeholder="Choose…"');
+    expect(html).not.toContain('placeholder="Search"');
+  });
+
+  it("gives SegmentedTabs a roving tabIndex so the tablist is a single Tab stop", () => {
+    const html = renderToStaticMarkup(
+      <SegmentedTabs
+        label="Format"
+        value="auction"
+        tabs={[{ id: "fixed", label: "Fixed" }, { id: "auction", label: "Auction" }]}
+        onChange={() => {}}
+      />,
+    );
+    const matches = [...html.matchAll(/role="tab"[^>]*tabindex="(-1|0)"[^>]*aria-selected="(true|false)"/gi)]
+      .map((match) => [match[1], match[2]]);
+    expect(matches).toEqual([["-1", "false"], ["0", "true"]]);
   });
 });
 

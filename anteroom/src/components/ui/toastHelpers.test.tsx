@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider, toastManager } from "./toast";
+import { AnchoredToastProvider, ToastProvider, toastManager } from "./toast";
 import { UNDO_TOAST_TIMEOUT_MS, showUndoToast } from "./toastHelpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -106,6 +106,28 @@ describe("showUndoToast", () => {
       );
     } finally {
       view.unmount();
+    }
+  });
+
+  it("renders only one Notifications region when AnchoredToastProvider has no active toasts", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <ToastProvider>
+            <AnchoredToastProvider>
+              <div />
+            </AnchoredToastProvider>
+          </ToastProvider>,
+        );
+      });
+      const notificationRegions = document.querySelectorAll('[role="region"][aria-label="Notifications"]');
+      expect(notificationRegions.length).toBe(1);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
     }
   });
 });
