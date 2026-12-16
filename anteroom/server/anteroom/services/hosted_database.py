@@ -280,9 +280,8 @@ def _check_isolation(connection):
 
 @event.listens_for(SellerDatabaseSession, "before_flush")
 def _assign_owner(session, flush_context, instances):
-    if (lease := session.info.get('background_lease')) is not None:
-        from anteroom.services.background_tasks import check_write_lease
-        check_write_lease(session, *lease)
+    if session.new or session.dirty or session.deleted:
+        _mark_background_write(session)
     for obj in session.new:
         if isinstance(obj, SellerOwned) and obj.user_id is None:
             obj.user_id = session.user_id
@@ -348,11 +347,37 @@ def quiet_changes(session: Session, enabled: bool = True) -> Iterator[None]:
 def _note_statement(state):
     if state.is_insert or state.is_update or state.is_delete:
         note_changes(state.session, state.statement.table.name)
+        _mark_background_write(state.session)
+
+
+def _mark_background_write(session: Session) -> None:
+    """Remember that a leased worker session wrote; its lock is taken at commit.
+
+    Holding the background_tasks row lock from the first flush until commit
+    kept lease renewals and other draft flushes waiting across the rest of a
+    save transaction's queries and CPU work. A lost lease still rolls the
+    transaction back before anything commits.
+    """
+    if session.info.get('background_lease') is not None:
+        session.info['background_lease_writes'] = True
+
+
+def _check_commit_lease(session: Session) -> None:
+    """Acquire the worker lease lock only at commit, after the statement flush."""
+    lease = session.info.get('background_lease')
+    if lease is None or not session.info.get('background_lease_writes'):
+        return
+    if session.info.get('background_lease_checked') == lease:
+        return
+    from anteroom.services.background_tasks import check_write_lease
+
+    check_write_lease(session, *lease)
 
 
 @event.listens_for(SellerDatabaseSession, "before_commit")
 def _publish_changes(session):
     session.flush()
+    _check_commit_lease(session)
     topics = session.info.pop("changed_topics", None)
     # A Mac moving into the account writes in hundreds of batches; it
     # announces once when it finishes instead (account_import.finish).
@@ -372,7 +397,43 @@ def _publish_changes(session):
         index_elements=["user_id", "topic"], set_={"changed_at": statement.excluded.changed_at}))
 
 
+@event.listens_for(SellerDatabaseSession, "after_transaction_create")
+def _snapshot_lease_state(session, transaction):
+    if transaction.parent is not None:
+        session.info.setdefault("background_lease_savepoints", {})[transaction] = (
+            session.info.get("background_lease_writes"),
+            session.info.get("background_lease_checked"),
+        )
+
+
 @event.listens_for(SellerDatabaseSession, "after_soft_rollback")
 def _forget_changes(session, previous_transaction):
     if previous_transaction.parent is None:
         session.info.pop("changed_topics", None)
+        session.info.pop("background_lease_writes", None)
+        session.info.pop("background_lease_checked", None)
+        session.info.pop("background_lease_savepoints", None)
+        return
+    # A rolled-back savepoint released any lease lock it acquired, so keep
+    # neither its checked marker nor writes that existed only inside it.
+    snapshot = session.info.setdefault("background_lease_savepoints", {}).pop(previous_transaction, None)
+    if snapshot is None:
+        session.info.pop("background_lease_checked", None)
+        return
+    writes, checked = snapshot
+    if writes is None:
+        session.info.pop("background_lease_writes", None)
+    else:
+        session.info["background_lease_writes"] = writes
+    if checked is None:
+        session.info.pop("background_lease_checked", None)
+    else:
+        session.info["background_lease_checked"] = checked
+
+
+@event.listens_for(SellerDatabaseSession, "after_transaction_end")
+def _forget_lease_check(session, transaction):
+    if transaction.parent is None:
+        session.info.pop("background_lease_writes", None)
+        session.info.pop("background_lease_checked", None)
+        session.info.pop("background_lease_savepoints", None)

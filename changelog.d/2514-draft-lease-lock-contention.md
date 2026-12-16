@@ -1,0 +1,1 @@
+- Draft generation saves no longer hold the draft task's row lock while they finish their non-lease work, so lease renewals and concurrent saves don't wait on each other during bulk generation.

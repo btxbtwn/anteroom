@@ -139,8 +139,25 @@ def renew(task_id, token):
             raise _lost(db, task_id)
 
 
+def _lock_conversation(db, conversation_id):
+    """Lock the draft before the task row so commits match worker save order.
+
+    ``FOR NO KEY UPDATE`` serializes against a worker's conversation update
+    without blocking a message insert's foreign-key ``KEY SHARE`` lock.
+    """
+    if conversation_id is not None:
+        db.scalar(
+            select(Conversation.id).where(Conversation.id == conversation_id)
+            .with_for_update(key_share=True)
+        )
+
+
 def finish(task_id, token, *, error=None):
     with _sessions()() as db:
+        target = db.execute(
+            select(BackgroundTask.conversation_id).where(BackgroundTask.id == task_id)
+        ).first()
+        _lock_conversation(db, target.conversation_id if target is not None else None)
         finished = db.execute(update(BackgroundTask).where(
             BackgroundTask.id == task_id, BackgroundTask.status == 'running',
             BackgroundTask.lease_token == token, BackgroundTask.leased_until > func.now(),
@@ -177,6 +194,10 @@ def expire_unclaimed(db, task_id):
             and_(peer.status == 'completed', peer.updated_at > func.now() - text("interval '2 minutes'")),
         ),
     ).correlate(BackgroundTask).exists()
+    target = db.execute(
+        select(BackgroundTask.conversation_id).where(BackgroundTask.id == task_id)
+    ).first()
+    _lock_conversation(db, target.conversation_id if target is not None else None)
     expired = db.execute(update(BackgroundTask).where(
         BackgroundTask.id == task_id, BackgroundTask.status == 'queued',
         BackgroundTask.created_at < func.now() - text(f"interval '{UNCLAIMED_LIMIT_S} seconds'"),
@@ -195,6 +216,12 @@ def expire_unclaimed(db, task_id):
 
 
 def cancel(db, task_id):
+    row = db.scalar(
+        select(BackgroundTask).where(BackgroundTask.id == task_id)
+    )
+    if row is None:
+        raise HTTPException(404, 'Task not found')
+    _lock_conversation(db, row.conversation_id)
     row = db.scalar(
         select(BackgroundTask)
         .where(BackgroundTask.id == task_id)
@@ -225,6 +252,9 @@ def check_write_lease(db, task_id, token):
     ).with_for_update())
     if valid is None:
         raise _lost(db, task_id)
+    # SellerDatabaseSession checks again at commit unless this transaction
+    # already holds the lease lock (services/hosted_database._check_commit_lease).
+    db.info['background_lease_checked'] = (task_id, token)
 
 
 def _add_events(db, task_id, frames):
