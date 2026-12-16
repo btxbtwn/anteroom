@@ -1,0 +1,1 @@
+- Delete drafts with only inactive jobs or unlisted marketplace history through MCP, with clear reasons when a live listing, sale, running job, or unconfirmed action blocks deletion.

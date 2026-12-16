@@ -30,7 +30,7 @@ from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
-from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
+from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, RevisionConflict
@@ -409,12 +409,14 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "delete_draft_listing",
             "Delete draft listing",
-            "Delete an unsent Anteroom draft listing. Strictly refuses any listing that "
-            "is active, sold, has marketplace records, sales history, or jobs. "
-            "Requires confirm=true.",
+            "Delete an Anteroom draft that is not live or sold, including drafts with "
+            "failed/earlier jobs or unlisted marketplace records. Keeps sales records "
+            "and never contacts marketplaces. Refuses running jobs or tasks, live "
+            "listings, recorded sales, and unconfirmed marketplace actions, naming "
+            "the blocker. Requires confirm=true.",
             {
                 "conversation_id": str_prop,
-                "confirm": prop("boolean", "Must be true to delete the unsent Anteroom draft."),
+                "confirm": prop("boolean", "Must be true to delete this Anteroom draft and its saved history."),
             },
             required=["conversation_id", "confirm"],
             annotations=_DELETE_ANNOTATIONS,
@@ -1568,21 +1570,23 @@ def _tool_delete_draft_listing(
     if conv is None:
         raise McpToolError("Listing not found.")
 
+    from anteroom.services import bulk_delete
+
+    review = bulk_delete.review_row(db, conv_id, hosted=hosted)
+    if review.get("skip_reason"):
+        raise McpToolError(_draft_delete_refusal(db, conv, review["skip_reason"]))
+    if conv.status == "active":
+        from anteroom.services import item_status
+
+        derived = item_status.status_for(db, conv_id, parse_notes(conv.notes))
+        if not (derived.own and derived.status == "draft"):
+            raise McpToolError(_draft_delete_refusal(
+                db, conv,
+                "This item is marked as listed. Delist it or mark it not listed first; deleting it here would not take the listing down.",
+            ))
     _assert_not_busy(db, conv_id)
 
-    notes = parse_notes(conv.notes)
-    has_vendoo_markets = bool(notes.get("vendooMarketplaces"))
-    has_marketplace_rows = bool(
-        db.scalar(select(MarketplaceListing.id).where(MarketplaceListing.conversation_id == conv_id).limit(1))
-    )
-    has_jobs = bool(db.scalar(select(Job.id).where(Job.conversation_id == conv_id).limit(1)))
-    has_sales = bool(db.scalar(select(MarketplaceSale.id).where(MarketplaceSale.conversation_id == conv_id).limit(1)))
-
-    if conv.status != "draft" or has_marketplace_rows or has_vendoo_markets or has_jobs or has_sales:
-        raise McpToolError(
-            "Refused: only unsent Anteroom drafts with no marketplace records, jobs, or sales can be deleted via MCP."
-        )
-
+    history = _draft_delete_history(db, conv_id)
     if hosted:
         from anteroom.services import hosted_listing_delete
 
@@ -1607,7 +1611,97 @@ def _tool_delete_draft_listing(
         "deleted": True,
         "deleted_photos": deleted_photos,
         "delisted_from_marketplaces": False,
+        "cleared_history": history,
     }
+
+
+_DRAFT_DELETE_NEXT_STEP = {
+    "running_job": "Wait for the listing job to finish before deleting.",
+    "active_task": "Wait for the draft task to finish, or stop it first.",
+    "sales": "Recorded sales are kept; use the Anteroom app to review the sale.",
+    "unsettled_marketplace_record": "Check the last marketplace action in Anteroom before deleting.",
+    "live_listing": "Delist it or mark it not listed in Anteroom before deleting.",
+    "blocked": "Open the item in Anteroom to resolve the blocker.",
+}
+
+
+def _draft_delete_history(db: Session, conv_id: str) -> dict[str, int]:
+    """Inactive jobs and unlisted marketplace records this draft carries."""
+    jobs = db.scalar(
+        select(func.count()).select_from(Job).where(
+            Job.conversation_id == conv_id, Job.status.notin_(ACTIVE_JOB_STATUSES),
+        )
+    ) or 0
+    records = db.scalar(
+        select(func.count()).select_from(MarketplaceListing).where(
+            MarketplaceListing.conversation_id == conv_id,
+            MarketplaceListing.state.notin_((*LIVE_STATES, *UNSETTLED_STATES)),
+        )
+    ) or 0
+    return {"inactive_jobs": int(jobs), "unlisted_marketplace_records": int(records)}
+
+
+def _draft_delete_refusal(db: Session, conv: Conversation, skip_reason: str) -> str:
+    """Name the blocker category, why it blocks, and what still does not."""
+    from anteroom.models.marketplace_sale import PAID_STATUSES
+    from anteroom.services.bulk_marketplace import NAMES
+    from anteroom.services.marketplace_delist import reported_sales
+
+    reasons: list[dict[str, str]] = []
+    if db.scalar(select(Job.id).where(
+        Job.conversation_id == conv.id, Job.status.in_(ACTIVE_JOB_STATUSES),
+    ).limit(1)):
+        reasons.append({"code": "running_job", "message": "A listing job is running on this item."})
+    if db.scalar(select(BackgroundTask.id).where(
+        BackgroundTask.conversation_id == conv.id, BackgroundTask.status.in_(ACTIVE_TASK_STATUSES),
+    ).limit(1)):
+        reasons.append({"code": "active_task", "message": "A draft task is running on this item."})
+    notes = parse_notes(conv.notes)
+    has_paid_sales = bool(db.scalar(select(MarketplaceSale.id).where(
+        MarketplaceSale.conversation_id == conv.id,
+        MarketplaceSale.order_status.in_(PAID_STATUSES),
+    ).limit(1)))
+    if conv.status == "sold" or has_paid_sales or reported_sales(notes):
+        reasons.append({"code": "sales", "message": "This item has recorded sales and cannot be deleted so your sales records stay intact."})
+    records = MarketplaceListingRepo(db).for_conversation(conv.id)
+    if "Still listed on" in skip_reason or "marked as listed" in skip_reason:
+        reasons.append({"code": "live_listing", "message": skip_reason})
+    else:
+        still_live = [NAMES.get(name, name) for name, record in records.items() if record.get("state") in LIVE_STATES]
+        if still_live:
+            reasons.append({
+                "code": "live_listing",
+                "message": f"Still listed on {', '.join(still_live)}. Delist it or mark it not listed first; "
+                           "deleting it here would not take the listing down.",
+            })
+    unsettled = [NAMES.get(name, name) for name, record in records.items() if record.get("state") in UNSETTLED_STATES]
+    if skip_reason.startswith("Check the last "):
+        reasons.append({"code": "unsettled_marketplace_record", "message": skip_reason})
+    elif unsettled:
+        reasons.append({
+            "code": "unsettled_marketplace_record",
+            "message": f"An unconfirmed marketplace action exists on {', '.join(unsettled)}. Check it first.",
+        })
+    if not reasons:
+        reasons.append({"code": "blocked", "message": skip_reason})
+    lines = ["Refused: this item cannot be deleted via MCP right now. Blockers:"]
+    for reason in reasons:
+        lines.append(
+            f"- {reason['code']}: {reason['message']} "
+            f"{_DRAFT_DELETE_NEXT_STEP[reason['code']]}"
+        )
+    history = _draft_delete_history(db, conv.id)
+    parts = []
+    if history["inactive_jobs"]:
+        parts.append(f"{history['inactive_jobs']} inactive job(s)")
+    if history["unlisted_marketplace_records"]:
+        parts.append(f"{history['unlisted_marketplace_records']} unlisted marketplace record(s)")
+    if parts:
+        lines.append(
+            f"Non-blocking history: {', '.join(parts)} do not prevent deletion. "
+            "Historical or failed jobs do not count as running work."
+        )
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
