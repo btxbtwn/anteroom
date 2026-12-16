@@ -354,11 +354,13 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
 
     title = (listing_json.get("title") or "").strip()
     if title:
+        from anteroom.services.generation_schema import is_placeholder_title
         from anteroom.services.vendoo_import import parse_notes
 
-        conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
-        if conv and not parse_notes(conv.notes).get("titlePinned"):
-            conv.title = title
+        if not is_placeholder_title(title):
+            conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
+            if conv and not parse_notes(conv.notes).get("titlePinned"):
+                conv.title = title
 
     if commit:
         db.commit()

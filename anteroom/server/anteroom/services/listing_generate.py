@@ -2190,6 +2190,9 @@ def persist_generated_listing(
         _apply_measured_generation_size(listing, seed, measured_size, size_source, raw_generated_size)
     _sync_marketplace_copy(listing, seed)
     constrain_generated(listing, seed)
+    from anteroom.services.generation_schema import clear_placeholder_titles
+
+    clear_placeholder_titles(listing)
     if shipping_preset:
         from anteroom.services.shipping_presets import apply_marketplace_shipping
 

@@ -312,16 +312,18 @@ def tool_definitions() -> list[dict[str, Any]]:
         tool_def(
             "create_draft_listing",
             "Create draft listing",
-            "Create a new Anteroom draft (never publishes; use publish_listing when approved). "
-            "Passed fields like title are locked and kept by generation; omit title for "
-            "generate_listings to write it. Add photos via add_listing_photos or "
-            "create_photo_upload_url."
+            "Create an Anteroom draft; never publishes (publish_listing when approved). "
+            "A passed title is locked and kept by generation; omit it for generation to write one. "
+            "Bin/folder placeholder titles (e.g. A7-1) name only the draft. "
+            "Add photos: add_listing_photos or create_photo_upload_url."
             + mcp_catalog_tools.WRITE_GUIDANCE,
             {
                 "title": prop(
                     "string",
                     "Optional draft title. A title passed here is kept by generation; "
-                    "omit it to let generate_listings write the title.",
+                    "omit it to let generate_listings write the title. A folder/bin "
+                    "placeholder title (such as A7-1) is used only as the draft name "
+                    "until generation writes the listing title.",
                     max_length=200,
                 ),
                 "description": prop("string", max_length=20000),
@@ -1278,6 +1280,9 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
     if len(title) > 200:
         raise McpToolError("title must be at most 200 characters.")
     private_notes = args.get("private_notes")
+    from anteroom.services.generation_schema import is_placeholder_title
+
+    placeholder_title = bool(title) and is_placeholder_title(title)
 
     raw_fields = {k: v for k, v in args.items() if k not in {"private_notes", "title"}}
     listing_data = _normalize_incoming_fields(raw_fields)
@@ -1298,7 +1303,10 @@ def _tool_create_draft_listing(db: Session, args: dict[str, Any], **_kw: Any) ->
     db.add(conv)
     db.flush()
 
-    saved = listing_editor.save_listing_edit(conv.id, listing_data, db, source="mcp", commit=True)
+    saved = listing_editor.save_listing_edit(
+        conv.id, listing_data, db, source="mcp", commit=True,
+        unlock_fields={"title"} if placeholder_title else None,
+    )
     return {
         "ok": True,
         "conversation_id": conv.id,

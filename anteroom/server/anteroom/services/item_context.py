@@ -44,14 +44,21 @@ def item_decisions_prompt(db: Session, conv_id: str) -> str:
     """Latest seller-owned values always accompany retrieved message evidence."""
     from anteroom.services.listing_generate import seller_item_details
     from anteroom.services.listing_evidence import generation_evidence_prompt
+    from anteroom.services.generation_schema import is_placeholder_title
 
     repo = ConversationRepo(db)
     conv = repo.get(conv_id)
     current = ListingRepo(db).get_current(conv_id)
     revision = ListingRepo(db).get_revision(current.current_revision_id) if current else None
     listing = revision.listing_json if revision else {}
-    owned = {path: get_path(listing, path) for path in sorted(locked_paths(listing))
-             if path.split(".")[0] not in {"cost", "photos", "photo_urls", "internal_notes"}}
+    owned = {}
+    for path in sorted(locked_paths(listing)):
+        if path.split(".")[0] in {"cost", "photos", "photo_urls", "internal_notes"}:
+            continue
+        value = get_path(listing, path)
+        if (path == "title" or path.endswith("_specifics.title")) and is_placeholder_title(value):
+            continue
+        owned[path] = value
     details = seller_item_details(conv.notes if conv else "")
     corrections = generation_evidence_prompt(db, conv_id)
     return (

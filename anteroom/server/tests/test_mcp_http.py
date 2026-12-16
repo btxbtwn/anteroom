@@ -1939,10 +1939,19 @@ def test_mcp_create_draft_optional_title_and_edit_listing_unlock_fields():
     assert not edited_bare["listing"].get("title")
 
     # 2) Unlock a single locked field via unlock_fields (without needing fields).
-    locked, err = _call_tool(client, "create_draft_listing", {"title": "A10-2", "price": 25.0})
+    locked, err = _call_tool(client, "create_draft_listing", {"title": "Vintage Denim Tee", "price": 25.0})
     assert not err, locked
     conv_id = locked["conversation_id"]
     assert set(locked["listing"].get("seller_fields") or []) == {"title", "price"}
+
+    # 2b) A folder/bin placeholder title names the draft only and is not locked.
+    placeholder, err = _call_tool(client, "create_draft_listing", {"title": "A10-1", "sku": "A10-1"})
+    assert not err, placeholder
+    placeholder_id = placeholder["conversation_id"]
+    assert placeholder["listing"].get("title") == "A10-1"
+    assert "title" not in (placeholder["listing"].get("seller_fields") or [])
+    with SessionLocal() as db:
+        assert db.get(Conversation, placeholder_id).title == "A10-1"
 
     unlocked, err = _call_tool(client, "edit_listing", {
         "conversation_id": conv_id,
@@ -2166,4 +2175,3 @@ def test_mcp_edit_updates_already_locked_marketplace_fields():
     assert (second["listing"].get("ebay_specifics") or {}).get("style") == "Basic"
     seller_fields = set(second["listing"].get("seller_fields") or [])
     assert {"ebay_specifics.description", "mercari_specifics.nativeSizeId", "ebay_specifics.style"} <= seller_fields
-

@@ -118,10 +118,20 @@ def clear_corrections(db: Session, conv_id: str, fields: set[str]) -> None:
 
 
 def corrections_context(db: Session, conv_id: str, listing: dict) -> dict:
+    from anteroom.services.generation_schema import is_placeholder_title
+
+    def placeholder_title_copy(field: str, change: dict) -> bool:
+        return (
+            (field == "title" or field.endswith("_specifics.title"))
+            and any(is_placeholder_title(change.get(side)) for side in ("before", "after"))
+        )
+
     own = db.query(ListingCorrection).filter_by(conversation_id=conv_id).order_by(ListingCorrection.created_at.desc()).limit(30).all()
     corrections = {}
     for row in own:
         for field, change in row.changes.items():
+            if placeholder_title_copy(field, change):
+                continue
             if field not in corrections and len(corrections) < 20:
                 corrections[field] = {"value": change["after"], "source": row.source, "recorded_at": row.created_at.isoformat()}
     # Examples from other items teach editing choices, not facts about this one.
@@ -136,8 +146,11 @@ def corrections_context(db: Session, conv_id: str, listing: dict) -> dict:
     for row in related:
         if row.conversation_id in seen:
             continue
-        changed_copy = {key: {side: str(value or "")[:600] for side, value in change.items()}
-                        for key, change in row.changes.items() if key in {"title", "description"}}
+        changed_copy = {
+            key: {side: str(value or "")[:600] for side, value in change.items()}
+            for key, change in row.changes.items()
+            if key in {"title", "description"} and not placeholder_title_copy(key, change)
+        }
         if changed_copy:
             seen.add(row.conversation_id)
             examples.append({"changes": changed_copy, "recorded_at": row.created_at.isoformat()})

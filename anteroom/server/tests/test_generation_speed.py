@@ -82,6 +82,18 @@ class ListingPromptOrderTest(unittest.TestCase):
         content = chat_prompts.listing_generation_messages("R", "", "", self.db, self.conv.id)[0]["content"]
         self.assertIn("Zara M Boho Blouse White", content[content.index("Saved listing JSON"):])
 
+    def test_placeholder_seed_keeps_existing_draft_name(self):
+        from anteroom.services.generation_schema import seed_general_fields
+
+        self.conv.title = "A7-1"
+        self.db.commit()
+        listing_persistence.save_revision(
+            self.db, self.conv.id, seed_general_fields({"category_path": "Clothing > Tops"}),
+            source="category_analysis",
+        )
+        self.db.expire_all()
+        self.assertEqual(self.db.get(Conversation, self.conv.id).title, "A7-1")
+
     def test_prompt_requires_general_color_options(self):
         rules = chat_prompts.load_skill_rules("navy tee", self.db)
         self.assertIn("MUST be an exact general color value", rules)
