@@ -104,7 +104,7 @@ struct MarketplaceActionBar: View {
 
     @ViewBuilder
     private func content(_ row: MarketplaceRow, name: String) -> some View {
-        let busy = model.starting.contains(marketplace)
+        let busy = model.starting.contains(marketplace) || editor.isReloadingFields(marketplace)
         let gaps = model.gaps(marketplace)
         let blocking = gaps.filter(\.blocking)
         if let detail = row.detail { Text(detail).font(.footnote).foregroundStyle(WorkspaceStyle.mutedText) }
@@ -142,7 +142,7 @@ struct MarketplaceActionBar: View {
                 }
             }
         }
-        if let error = model.actionErrors[marketplace] {
+        if let error = model.actionErrors[marketplace] ?? editor.formReloadErrors[marketplace] {
             Text(error).font(.footnote).foregroundStyle(WorkspaceStyle.destructive)
         }
         if editor.hasChanges && (row.canList || row.canUpdate) {
@@ -158,6 +158,18 @@ struct MarketplaceActionBar: View {
     @ViewBuilder
     private func buttons(_ row: MarketplaceRow, name: String, busy: Bool, blocked: Bool) -> some View {
         let unsaved = editor.hasChanges || editor.revisionID == nil
+        let reloading = editor.isReloadingFields(marketplace)
+        let said = [row.detail, model.actionErrors[marketplace]].compactMap { $0 }.joined(separator: " ")
+        let needsReload = MarketplaceActions.needsFieldReload(gaps: model.gaps(marketplace), detail: said)
+            || editor.formReloadErrors[marketplace] != nil
+            || editor.forms[marketplace]?.recommendsReload == true
+            || reloading
+        if needsReload {
+            Button(reloading ? "Reloading fields…" : "Reload fields") { reloadFields() }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+                .disabled(busy || row.running || row.unconfirmed || !editor.canReloadFields(marketplace))
+                .accessibilityHint("Reloads the saved \(name) fields so List is not blocked")
+        }
         if row.running && row.tone == .busy && row.label != "Delisting…" {
             Button("Cancel") { Task { await model.cancel(marketplace) } }
                 .buttonStyle(.bordered).frame(minHeight: 44).disabled(busy)
@@ -193,6 +205,17 @@ struct MarketplaceActionBar: View {
         Button("More actions…", action: onManage)
             .buttonStyle(.borderless).frame(minHeight: 44)
             .accessibilityHint("Delist and every marketplace's status")
+    }
+
+    private func reloadFields() {
+        let before = editor.revisionID
+        Task {
+            let reloaded = await editor.reloadFields(marketplace)
+            guard reloaded else { return }
+            // A changed revision rebuilds this bar through ListingEditorView's `.id`.
+            if editor.revisionID == before { await model.load() }
+            onChange()
+        }
     }
 
     private func color(_ tone: MarketplaceRow.Tone) -> Color {

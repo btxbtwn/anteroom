@@ -182,7 +182,8 @@ struct MarketplaceFormView: View {
         let format = shown("ebay_specifics.listingFormat", form) == "AUCTION" ? "AUCTION" : "FIXED_PRICE"
         let varied = ebayVaried(form)
         return NativeForm(marketplace: form.marketplace, categoryID: form.categoryID,
-                          fields: form.fields.map { EbayFormRules.present($0, format: format, varied: varied) })
+                          fields: form.fields.map { EbayFormRules.present($0, format: format, varied: varied) },
+                          reloadRecommended: form.reloadRecommended)
     }
 
     private func ebayVaried(_ form: NativeForm) -> Bool {

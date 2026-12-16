@@ -328,6 +328,14 @@ final class AnteroomAPI: Sendable {
         }
     }
 
+    /// Rebuilds and saves one marketplace's form fields at `revisionID`, returning
+    /// the revision to use for List and the next save. The server fences this write
+    /// against edits made since `revisionID` (409).
+    func refreshMarketplaceForm(_ id: String, marketplace: String, revisionID: String) async throws -> FormRefreshResult {
+        try await decode(request("POST", "api/conversations/\(id)/native-marketplaces/\(marketplace)/form/refresh",
+                                 json: FormRefreshInput(revisionID: revisionID)))
+    }
+
     /// A marketplace tab's form, with the shared lists it names downloaded side by side.
     func nativeForm(_ id: String, marketplace: String) async throws -> NativeForm {
         let form: NativeForm = try await decode(request("GET", "api/conversations/\(id)/native-marketplaces/\(marketplace)/form"))

@@ -174,6 +174,16 @@ final class AnteroomAPITests: XCTestCase {
 
     // MARK: Seller confirmation
 
+    func testRefreshMarketplaceFormSendsRevisionAndDecodesSavedRevision() async throws {
+        StubProtocol.answer(.init(status: 200, body: #"{"revision_id":"r2"}"#))
+        let result = try await api.refreshMarketplaceForm("a", marketplace: "mercari", revisionID: "r1")
+        XCTAssertEqual(result.revisionID, "r2")
+        let sent = try XCTUnwrap(StubProtocol.requests.first)
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.url?.path, "/api/conversations/a/native-marketplaces/mercari/form/refresh")
+        XCTAssertEqual(sent.json?["revision_id"] as? String, "r1")
+    }
+
     func testListSendsConfirmOnlyWithTheSellersConfirmation() async throws {
         StubProtocol.answer(.init(status: 200, body: "{}"))
         try await api.listOnMarketplace("a", marketplace: "ebay", revisionID: "r1",

@@ -61,6 +61,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("put", "/api/conversations/{identity}/listing"),
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/update"),
+    ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh"),
     ("get", "/api/conversations/{identity}/photos"),
     ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
     ("get", "/api/photos/{photo_id}"),
@@ -192,6 +193,11 @@ SCHEDULE_REFUSED: Responses = {
 }
 CONFLICT: Responses = {409: {"model": ErrorDetail, "description": "The listing changed elsewhere or is busy."}}
 REFUSED: Responses = {400: {"model": ErrorDetail, "description": "The change was refused, such as an empty title or a busy listing."}}
+FORM_REFRESH_ERRORS: Responses = {
+    404: {"model": ErrorDetail, "description": "The listing or its revision does not exist for this seller."},
+    409: {"model": ErrorDetail, "description": "The listing changed while fields loaded. Reload its fields again."},
+    502: {"model": ErrorDetail, "description": "The marketplace fields could not be loaded. The saved listing is unchanged."},
+}
 
 
 class SizeTagReadResult(ContractModel):
@@ -499,6 +505,22 @@ class ListingSaveResult(ContractModel):
     listing: dict
     etsy_eligible: bool
     validation: ListingValidation
+
+
+class FormRefreshInput(ContractModel):
+    """Reload one marketplace's saved form at the listing's current revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision_id: str = Field(min_length=1, max_length=100)
+    """The saved revision whose marketplace fields to reload."""
+
+
+class FormRefreshResult(ContractModel):
+    """The saved listing revision that now holds the reloaded marketplace fields."""
+
+    revision_id: str
+    """The revision to use for List and the next save; unchanged when the fields already matched."""
 
 
 class OfferAnalyticsMarketplace(ContractModel):
