@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1594 — 2026-12-16
+
+- Tighten hosted database permissions so only the Anteroom API can read, change, or empty shop records.
+- Add the owner checklist step to reject known-leaked passwords for hosted sign-in.
+
 ## 0.1.1593 — 2026-12-16
 
 - Searching inventory from an agent now filters and paginates in the database, so large shops only load the page they return.
