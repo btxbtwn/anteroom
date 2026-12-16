@@ -91,14 +91,18 @@ def with_renditions(key: str) -> list[str]:
     return [key, *(rendition_key(key, size) for size in KEPT_THUMB_SIZES)]
 
 
-def _request(method: str, url: str, *, headers: dict, timeout: float,
-             json: dict | None = None, content: bytes | None = None) -> httpx.Response:
-    """One Storage HTTP call; retry once when a reused connection drops before answering."""
+def _send_request(method: str, url: str, *, headers: dict, timeout: float,
+                  json: dict | None = None, content: bytes | None = None) -> tuple[httpx.Response, bool]:
+    """One Storage HTTP call; retry once when a reused connection drops before answering.
+
+    Returns the response and whether it came from the retry.
+    """
     last: BaseException | None = None
-    for _attempt in range(2):
+    for attempt in range(2):
         try:
-            return _storage.request(method, url, headers=headers, json=json, content=content,
-                                    timeout=timeout, follow_redirects=False)
+            response = _storage.request(method, url, headers=headers, json=json, content=content,
+                                        timeout=timeout, follow_redirects=False)
+            return response, attempt > 0
         except _RETRY_ERRORS as exc:
             # Type only: the exception can name the Storage URL.
             log.warning('Photo storage %s failed: %s', method, type(exc).__name__)
@@ -108,6 +112,40 @@ def _request(method: str, url: str, *, headers: dict, timeout: float,
             raise
     assert last is not None
     raise last
+
+
+def _request(method: str, url: str, *, headers: dict, timeout: float,
+             json: dict | None = None, content: bytes | None = None) -> httpx.Response:
+    """One Storage HTTP call; retry once when a reused connection drops before answering."""
+    response, _retried = _send_request(method, url, headers=headers, timeout=timeout, json=json, content=content)
+    return response
+
+
+def _is_safe_photo_key(key: str, owner: str | None = None) -> bool:
+    """True when ``key`` names a seller photo or kept thumbnail rendition, never a path escape."""
+    parts = key.split('/')
+    if len(parts) != 3 or (owner is not None and parts[0] != owner):
+        return False
+    if not _DRAFT_ID_RE.fullmatch(parts[1]):
+        return False
+    name = parts[2]
+    is_photo = len(name) == 36 and name.endswith('.jpg') and all(c in '0123456789abcdef' for c in name[:-4])
+    return is_photo or _RENDITION_RE.fullmatch(name) is not None
+
+
+def _uploaded_object_exists(key: str, token: str, *, owner: str | None, timeout: float) -> bool:
+    """After a refused overwrite retry, check with the seller's JWT whether Storage saved the object.
+
+    HEAD applies Storage RLS, so another seller's object never counts as ours; the key must
+    also be a valid opaque photo/rendition key in this seller's namespace.
+    """
+    if not _is_safe_photo_key(key, owner):
+        return False
+    try:
+        storage_call('HEAD', key, token, owner=owner, timeout=timeout)
+    except HTTPException:
+        return False
+    return True
 
 
 def storage_call(method: str, key: str, token: str, data: bytes | None = None, *,
@@ -140,9 +178,11 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
         hosted_photo_cache.cache().drop(renditions)
         signed_url_cache().drop(renditions)
     try:
-        response = _request(method, url, headers=headers, timeout=timeout,
-                            json={'prefixes': with_renditions(key)} if method == 'DELETE' else None,
-                            content=None if method == 'DELETE' else data)
+        response, retried = _send_request(
+            method, url, headers=headers, timeout=timeout,
+            json={'prefixes': with_renditions(key)} if method == 'DELETE' else None,
+            content=None if method == 'DELETE' else data,
+        )
     except httpx.HTTPError:
         raise HTTPException(503, 'Photo storage is temporarily unavailable') from None
     if method == 'DELETE':
@@ -156,6 +196,15 @@ def storage_call(method: str, key: str, token: str, data: bytes | None = None, *
     if method == 'HEAD' and response.status_code in {400, 404}:
         # Storage answers a missing or unreadable object with 400 or 404.
         raise HTTPException(404, 'Photo not found')
+    if method == 'POST' and retried and response.status_code == 403 and _uploaded_object_exists(
+        key, token, owner=owner, timeout=timeout
+    ):
+        # The first POST saved the immutable key before the connection dropped. Retrying
+        # with x-upsert asks Storage to UPDATE it, but the seller role has no UPDATE policy
+        # on storage.objects and answers 403; the object being found by HEAD (same seller)
+        # means the upload is safely stored (#2003).
+        hosted_photo_cache.cache().keep(key, data or b'')
+        return b''
     if not response.is_success:
         raise HTTPException(503, 'Could not upload or load the photo. Please try again.')
     if method in {'GET', 'POST'}:
@@ -480,12 +529,7 @@ class PhotoObjectMissing(Exception):
 
 def _check_signed_key(key: str, owner: str) -> None:
     """Verify ``key`` names a photo or kept thumbnail rendition inside ``owner``'s namespace."""
-    parts = key.split('/')
-    if not owner or len(parts) != 3 or parts[0] != owner or not _DRAFT_ID_RE.fullmatch(parts[1]):
-        raise HTTPException(404, 'Photo not found')
-    name = parts[2]
-    is_photo = len(name) == 36 and name.endswith('.jpg') and all(c in '0123456789abcdef' for c in name[:-4])
-    if not is_photo and not _RENDITION_RE.fullmatch(name):
+    if not owner or not _is_safe_photo_key(key, owner):
         raise HTTPException(404, 'Photo not found')
 
 

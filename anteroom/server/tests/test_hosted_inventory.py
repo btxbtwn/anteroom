@@ -146,6 +146,100 @@ def test_storage_call_retries_a_stale_connection_once(monkeypatch):
     assert attempts['n'] == 2
 
 
+def test_upload_is_saved_after_a_dropped_response_and_a_refused_overwrite_retry(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """#2003: retry POST uses x-upsert, which asks for UPDATE the seller role lacks (403).
+
+    The first POST already stored the immutable key. HEAD finds it with the seller's
+    own JWT, so the upload is reported saved instead of 503.
+    """
+    monkeypatch.setenv('SUPABASE_URL', 'https://example.supabase.co')
+    monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'public-test-key')
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    draft = client.post('/api/drafts', headers=alice, json={'title': 'Coat'}).json()
+    path = '/api/drafts/' + draft['id'] + '/photos'
+    calls = []
+    seen = {}
+
+    def request(method, url, **kwargs):
+        key = url.split('/anteroom-photos/', 1)[1] if '/anteroom-photos/' in url else ''
+        calls.append((method, key, kwargs))
+        if method == 'POST' and key and '.t' not in key.rsplit('/', 1)[-1]:
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] == 1:
+                raise httpx.RemoteProtocolError('Server disconnected without sending a response.')
+            if seen[key] == 2:
+                assert kwargs['headers'].get('x-upsert') == 'true'
+                return httpx.Response(403, json={'statusCode': '403', 'error': 'Unauthorized'})
+        if method == 'HEAD':
+            return httpx.Response(200, content=b'')
+        return httpx.Response(200, content=b'')
+
+    monkeypatch.setattr(hosted_photos._storage, 'request', request)
+    uploaded = client.post(path, headers=alice, content=image_bytes())
+    assert uploaded.status_code == 201, uploaded.text
+    photo = uploaded.json()
+    assert photo['width'] == 40 and photo['height'] == 30
+    assert client.get(path, headers=alice).json() == [photo]
+    upload_key = next(key for method, key, _ in calls
+                      if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1])
+    head = [kwargs for method, key, kwargs in calls if method == 'HEAD' and key == upload_key]
+    assert len(head) == 1
+    assert head[0]['headers']['Authorization'] == alice['Authorization']
+    assert 'x-upsert' not in head[0]['headers']
+    assert not any(method == 'DELETE' for method, _key, _kwargs in calls)
+
+
+def test_refused_overwrite_retry_requires_a_valid_key_in_the_seller_namespace(monkeypatch):
+    monkeypatch.setenv('SUPABASE_URL', 'https://example.supabase.co')
+    monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'public-test-key')
+    calls = []
+
+    def request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == 'POST':
+            if len(calls) == 1:
+                raise httpx.RemoteProtocolError('Server disconnected without sending a response.')
+            return httpx.Response(403)
+        raise AssertionError('HEAD must not run for an invalid or foreign key')
+
+    monkeypatch.setattr(hosted_photos._storage, 'request', request)
+    foreign = BOB + '/draft/' + 'd' * 32 + '.jpg'
+    with pytest.raises(Exception) as error:
+        hosted_photos.storage_call('POST', foreign, 'seller-token', b'jpeg-bytes', owner=USER_ID)
+    assert error.value.status_code == 503
+    assert [method for method, _url, _kwargs in calls] == ['POST', 'POST']
+
+    calls.clear()
+    malformed = USER_ID + '/..%2Fdraft/' + 'd' * 32 + '.jpg'
+    with pytest.raises(Exception) as error:
+        hosted_photos.storage_call('POST', malformed, 'seller-token', b'jpeg-bytes', owner=USER_ID)
+    assert error.value.status_code == 503
+    assert [method for method, _url, _kwargs in calls] == ['POST', 'POST']
+
+
+def test_refused_overwrite_retry_still_fails_when_head_does_not_find_the_object(monkeypatch):
+    monkeypatch.setenv('SUPABASE_URL', 'https://example.supabase.co')
+    monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'public-test-key')
+    key = USER_ID + '/draft/' + 'e' * 32 + '.jpg'
+    calls = []
+
+    def request(method, url, **kwargs):
+        calls.append(method)
+        if method == 'POST':
+            if len(calls) == 1:
+                raise httpx.RemoteProtocolError('Server disconnected without sending a response.')
+            return httpx.Response(403)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(hosted_photos._storage, 'request', request)
+    with pytest.raises(Exception) as error:
+        hosted_photos.storage_call('POST', key, 'seller-token', b'jpeg-bytes', owner=USER_ID)
+    assert error.value.status_code == 503
+    assert error.value.detail == 'Could not upload or load the photo. Please try again.'
+    assert calls == ['POST', 'POST', 'HEAD']
+
+
 def test_storage_call_gives_up_after_a_second_connection_failure(monkeypatch):
     monkeypatch.setenv('SUPABASE_URL', 'https://example.supabase.co')
     monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY', 'public-test-key')
