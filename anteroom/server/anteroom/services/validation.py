@@ -1314,6 +1314,19 @@ def validate_listing(
             if not any(existing["field"] == item["field"] for existing in bucket):
                 # General's checks cover every marketplace at once; say which form refused.
                 add_issue(result, item["field"], f"{name}: {item['message']}", warning=not blocking)
+    from anteroom.services.buyer_text import buyer_text_fields, internal_note_text
+
+    for field, text in buyer_text_fields(payload):
+        market = field.split("_specifics.", 1)[0] if "_specifics." in field else ""
+        if market and market not in selected_set:
+            continue
+        marker = internal_note_text(text)
+        if marker:
+            add_issue(
+                result,
+                field,
+                f"{field}: Remove the seller-only note ({marker}) before listing; buyers can see this field.",
+            )
     from anteroom.services.user_settings import get_listing_warnings
 
     if not str(payload.get("sku") or "").strip() and get_listing_warnings()["missing_sku"]:

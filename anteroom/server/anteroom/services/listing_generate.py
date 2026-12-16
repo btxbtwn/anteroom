@@ -1821,7 +1821,7 @@ def seller_item_details(notes: str | None) -> str:
     lines = []
     seller_notes = str(parsed.get("sellerNotes") or "").strip()
     if seller_notes:
-        lines.append(f"- Notes: {seller_notes}")
+        lines.append(f"- Notes: {seller_notes} (private Item Details notes; never copy into buyer-visible fields)")
     if parsed.get("condition"):
         lines.append(f"- Condition: {parsed['condition']}")
     category = str(parsed.get("categoryOverride") or "").strip()
