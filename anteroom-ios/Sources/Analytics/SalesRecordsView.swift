@@ -272,12 +272,11 @@ private struct SaleAmountsSheet: View {
     }
 
     private var footnote: String {
-        let cost = SalesLedgerFormat.money((row.financials?["item_cost"] ?? nil), currency)
         var refunded = ""
         if let refunds = row.financials?["refunds"] ?? nil, let amount = Decimal(string: refunds), amount != 0 {
             refunded = " Refunded: \(SalesLedgerFormat.money(refunds, currency))."
         }
-        return "Cost of goods: \(cost), from the item's form.\(refunded) Leave an amount blank if you don't know it. Nothing changes on any marketplace."
+        return "Cost of goods applies to this sale.\(refunded) Leave an amount blank if you don't know it. Nothing changes on any marketplace."
     }
 
     private func fill(_ record: SalesLedgerRow) {

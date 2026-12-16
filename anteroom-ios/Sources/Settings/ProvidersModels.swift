@@ -44,6 +44,14 @@ struct ProviderOrder: Decodable, Sendable {
     }
 }
 
+/// Hosted subscription status is a readiness check through the account's Mac
+/// connection, not a claim that this device holds the subscription.
+enum SubscriptionReadiness {
+    static func label(ready: Bool) -> String {
+        ready ? "Available via Mac" : "Not ready via Mac"
+    }
+}
+
 struct ProviderModels: Decodable, Sendable {
     struct Reasoning: Decodable, Sendable {
         struct Option: Decodable, Sendable { let value: String; let label: String }

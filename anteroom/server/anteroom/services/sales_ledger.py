@@ -215,8 +215,8 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: 
         if edit_basis(sale) != body.expected_order_basis:
             raise LedgerError("The order or its item link changed. Reload the record before saving.", 409)
         data = body.model_dump(exclude={"expected_revision", "expected_order_basis", "sold_on"})
-        # The record form asks what Mark as sold asks. Amounts it leaves out
-        # (a marketplace's refund, an imported item cost) stay as they were.
+        # The record form asks what Mark as sold asks plus cost of goods.
+        # A marketplace's refund it leaves out stays as it was.
         kept = sale.financials if isinstance(sale.financials, dict) else {}
         for key in ("refunds", "item_cost"):
             if key not in body.model_fields_set:

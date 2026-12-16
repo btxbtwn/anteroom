@@ -1,0 +1,2 @@
+- Enter cost of goods on an iPhone sale record so profit can be completed without a computer.
+- iPhone Settings now says when ChatGPT or Claude is available via your Mac instead of claiming a connection.

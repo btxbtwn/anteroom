@@ -36,11 +36,11 @@ struct SalesLedgerPage: Decodable, Sendable {
 }
 
 struct SalesLedgerRow: Decodable, Identifiable, Sendable {
-    /// The amounts Mark as sold asks for, in its order and words (SALE_FORM_FIELDS).
-    /// Refunds and the item's cost are left as they are.
-    static let fields = ["item_revenue", "shipping_credit", "fees", "shipping_cost"]
+    /// The amounts Mark as sold asks for plus cost of goods, in its order and
+    /// words (SALE_FORM_FIELDS). Refunds are left as they are.
+    static let fields = ["item_revenue", "shipping_credit", "fees", "shipping_cost", "item_cost"]
     static let labels = ["item_revenue": "Sale price", "shipping_credit": "Shipping the buyer paid",
-                         "fees": "Fees", "shipping_cost": "Shipping you paid"]
+                         "fees": "Fees", "shipping_cost": "Shipping you paid", "item_cost": "Cost of goods"]
 
     let id: String
     let marketplace: String
