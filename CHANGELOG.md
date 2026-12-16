@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1564 — 2026-12-16
+
+- Combine two or more inventory items into one local bundle draft with linked components, combined measurements and cost shares, marketplace compatibility checks, bundle sale reconciliation, and confirmed unbundling.
+
 ## 0.1.1563 — 2026-12-16
 
 - MCP drafts created with a folder or bin placeholder title (such as A7-1) no longer keep that placeholder through generation or copy it into marketplace titles.
