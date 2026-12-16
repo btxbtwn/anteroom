@@ -1,1 +1,0 @@
-- Join the sale-returns and Etsy-eligibility migration heads so hosted deploy and upgrades can run again.

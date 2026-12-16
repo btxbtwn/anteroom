@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1556 — 2026-12-16
+
+- Join the sale-returns and Etsy-eligibility migration heads so hosted deploy and upgrades can run again.
+
 ## 0.1.1555 — 2026-12-16
 
 - Lower OpenRouter AI costs by routing to the cheapest fast provider (`sort: price` with a throughput floor) and keeping photo-analysis system prompts static for better prompt caching.
