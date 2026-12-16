@@ -94,6 +94,30 @@ class ConversationActivityRouteTest(unittest.TestCase):
         self.assertEqual(body["items"], [])
         self.assertEqual(body["message_count"], 1)
         self.assertEqual(body["last_message_id"], message.id)
+        self.assertIsNone(body["listing_revision_id"])
+
+    def test_activity_reports_a_new_listing_revision_even_when_the_save_finished_between_polls(self):
+        first = listing_persistence.save_revision(self.db, self.conv.id, {"title": "AI title"}, "model")
+        self.assertEqual(self.activity()["listing_revision_id"], first.id)
+        # The background final save lands before the next activity check, so
+        # activity never reports busy; the revision still tells the page to reload.
+        final = listing_persistence.save_revision(
+            self.db, self.conv.id, {"title": "Final title"}, "native_fields", expected_revision_id=first.id,
+        )
+        body = self.activity()
+        self.assertFalse(body["busy"])
+        self.assertEqual(body["listing_revision_id"], final.id)
+        stale = self.client.put(
+            f"/api/conversations/{self.conv.id}/listing",
+            json={"listing": {"title": "Seller edit"}, "expected_revision_id": first.id},
+        )
+        self.assertEqual(stale.status_code, 409)
+        saved = self.client.put(
+            f"/api/conversations/{self.conv.id}/listing",
+            json={"listing": {"title": "Seller edit"}, "expected_revision_id": final.id},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.activity()["listing_revision_id"], saved.json()["revision_id"])
 
     def test_scoped_agent_revision_preserves_other_fields_and_reports_its_lock(self):
         repo = ListingRepo(self.db)

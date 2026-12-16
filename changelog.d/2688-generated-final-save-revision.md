@@ -1,0 +1,1 @@
+- Keep an open listing in sync with Anteroom's last save after generation finishes, so your first edit saves instead of asking you to reload.

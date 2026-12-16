@@ -1095,6 +1095,36 @@ def test_activity_names_a_running_marketplace_action_for_the_seller(cloud, signi
     assert activity['items'] == ['Poshmark: Listing…']
 
 
+def test_hosted_activity_reports_the_listing_revision_for_background_saves(cloud, signing_keys):  # noqa: F811
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    path = f'/api/conversations/{identity}/listing'
+    self_activity = f'/api/conversations/{identity}/activity'
+    assert client.get(self_activity, headers=alice).json()['listing_revision_id'] is None
+    first = client.put(path, headers=alice, json={'expected_revision_id': '', 'listing': {'title': 'AI title'}})
+    assert first.status_code == 200, first.text
+    assert client.get(self_activity, headers=alice).json()['listing_revision_id'] == first.json()['revision_id']
+    # A background save finished before the next activity check: busy is false,
+    # but the revision moved and an edit carrying the old one is still refused.
+    final = client.put(path, headers=alice, json={
+        'expected_revision_id': first.json()['revision_id'], 'listing': {'title': 'Final title'},
+    })
+    assert final.status_code == 200, final.text
+    activity = client.get(self_activity, headers=alice).json()
+    assert activity['busy'] is False
+    assert activity['listing_revision_id'] == final.json()['revision_id']
+    stale = client.put(path, headers=alice, json={
+        'expected_revision_id': first.json()['revision_id'], 'listing': {'title': 'Seller edit'},
+    })
+    assert stale.status_code == 409
+    saved = client.put(path, headers=alice, json={
+        'expected_revision_id': final.json()['revision_id'], 'listing': {'title': 'Seller edit'},
+    })
+    assert saved.status_code == 200, saved.text
+    assert client.get(self_activity, headers=alice).json()['listing_revision_id'] == saved.json()['revision_id']
+
+
 def test_general_category_fills_each_marketplace_category_on_a_hosted_save(cloud, signing_keys, monkeypatch):  # noqa: F811
     """The iPhone and web app save through this route: a new General category fills each form's own category."""
     from unittest.mock import AsyncMock

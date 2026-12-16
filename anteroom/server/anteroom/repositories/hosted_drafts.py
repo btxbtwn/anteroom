@@ -73,6 +73,14 @@ def current_fields_revision(db, draft_id):
         & (Listing.user_id == ListingRevision.user_id)).where(Listing.conversation_id == draft_id))
 
 
+def current_fields_revision_id(db, draft_id):
+    """The current revision id only, without loading the listing body for activity polls."""
+    return db.scalar(select(ListingRevision.id).join(Listing,
+        (Listing.current_revision_id == ListingRevision.id)
+        & (Listing.conversation_id == ListingRevision.conversation_id)
+        & (Listing.user_id == ListingRevision.user_id)).where(Listing.conversation_id == draft_id))
+
+
 def editable_fields(db, draft_id):
     revision = current_fields_revision(db, draft_id)
     raw = revision.listing_json if revision and isinstance(revision.listing_json, dict) else {}

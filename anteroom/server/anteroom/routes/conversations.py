@@ -262,6 +262,11 @@ class ActivityResponse(BaseModel):
     items: list[str]
     message_count: int
     last_message_id: str | None
+    # The current listing revision. A background save (generation's finishing
+    # writes, a field fill, Vendoo sync) can finish between two activity polls;
+    # an open page compares this with the revision it loaded instead of relying
+    # only on seeing busy go true then false.
+    listing_revision_id: str | None = None
     # The latest state of each parallel agent in this listing's current
     # generation, in the same shape as the generate stream's ``agent`` events.
     # Marketplace fields are filled after that stream ends; this is how the
@@ -318,6 +323,7 @@ def get_activity(conv_id: str, db: Session = Depends(get_db)):
         items=items,
         message_count=message_count,
         last_message_id=last_id,
+        listing_revision_id=ConversationRepo(db).current_revision_id(conv_id),
         agents=activity.agents(conv_id),
         locked_fields=activity.locked_fields(conv_id),
     )

@@ -82,6 +82,8 @@ export interface ConversationActivity {
   items: string[];
   message_count: number;
   last_message_id: string | null;
+  /** The newest saved listing revision, so an open page notices a background save between polls. */
+  listing_revision_id?: string | null;
   locked_fields?: string[];
 }
 
