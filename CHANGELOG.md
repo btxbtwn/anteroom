@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1573 — 2026-12-16
+
+- Reload a marketplace's saved fields on iPhone when they're out of date, so List works again.
+
 ## 0.1.1572 — 2026-12-16
 
 - Warn in the editor and in MCP validation when a draft has no photo of the whole item and its cover is a measurement or tag photo, and suggest a later whole-item photo as the cover. Nothing is blocked or published.
