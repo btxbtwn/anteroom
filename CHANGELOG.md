@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1551 — 2026-12-16
+
+- Show Labels once in the listing's inventory details, under Cost of goods, instead of twice.
+
 ## 0.1.1550 — 2026-12-16
 
 - Pause post-sale delist retries while a marketplace connection is signed out, and resume them after reconnecting.
