@@ -205,6 +205,14 @@ validation always run. The changelog check fails a pull request that changes
 `anteroom/` without adding `changelog.d/<branch-slug>.md`, so a missing note
 shows up in Quick checks instead of after the full stage. Native iPhone checks remain in their separate workflow.
 
+Backend jobs restore the Hugging Face cache under a key containing the
+immutable `minishlab/potion-code-16M-v2` revision pinned in
+`.github/scripts/semble-model.py`. They download that revision from the Hub
+only on a cache miss, then run the backend tests offline against the cached
+snapshot, so a Hub outage or 429 does not fail backend CI when the cache is
+warm. Update the pin and both backend jobs' cache keys together;
+`.github/scripts/test-semble-model.py` checks the configuration.
+
 On PRs, standalone `*.e2e.ts` specs at the top of `anteroom/e2e/` or
 `anteroom/hosted-e2e/` select their owning browser suite. Treat shared helpers
 as inputs to both. For example, hosted specs import `e2e/fixtures.ts`. A rename
