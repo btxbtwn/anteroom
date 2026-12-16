@@ -265,3 +265,81 @@ def test_unsettled_listing_blocks_bundling_and_scheduling_respects_bundle_guards
     finally:
         client.close()
         db.close()
+
+
+def test_imported_live_component_blocked_and_scheduled_bundle_unscheduled_on_edit_or_unbundle(migrated_engine):
+    import json
+    from anteroom.models.listing import Listing
+
+    db, client = _setup(migrated_engine)
+    try:
+        # 1. Imported live URL in notes.vendooListingUrls blocks bundling.
+        third = Conversation(
+            id="item-2", title="Silk scarf", status="active",
+            notes=json.dumps({"vendooListingUrls": {"ebay": "https://www.ebay.com/itm/1234567890"}}),
+        )
+        db.add(third)
+        db.flush()
+        listing_persistence.save_revision(db, third.id, {
+            "title": "Silk scarf", "description": "Scarf description", "price": 25,
+            "quantity": 1, "cost": 8, "department": "Women",
+        }, "test", commit=False)
+        db.commit()
+
+        refused = client.post("/api/bundles", json={
+            "request_id": "5" * 32, "component_ids": ["item-0", "item-2"],
+            "title": "Should block imported live", "price": 50, "include_photos": False,
+        })
+        assert refused.status_code == 409
+
+        # Clear imported live URL and create a 3-item bundle.
+        third.notes = ""
+        db.commit()
+        bundle_id = client.post("/api/bundles", json={
+            "request_id": "6" * 32, "component_ids": ["item-0", "item-1", "item-2"],
+            "title": "Three-item bundle", "price": 75, "include_photos": False,
+        }).json()["conversation_id"]
+
+        # 2. Scheduled publishing in progress blocks component edits and unbundling.
+        listing = db.query(Listing).filter_by(conversation_id=bundle_id).one()
+        listing.scheduled_status = "publishing"
+        listing.ready_to_list = True
+        db.commit()
+        assert client.post(f"/api/bundles/{bundle_id}/unbundle", json={"confirm": True}).status_code == 409
+        assert client.patch(f"/api/bundles/{bundle_id}/components", json={
+            "confirm": True,
+            "components": [
+                {"conversation_id": "item-0", "quantity": 1, "cost_cents": 1000},
+                {"conversation_id": "item-1", "quantity": 2, "cost_cents": 3000},
+            ],
+        }).status_code == 409
+
+        # 3. Removing item-2 while scheduled clears schedule, reconciles description, and clears ready_to_list.
+        listing.scheduled_status = "scheduled"
+        listing.ready_to_list = True
+        db.commit()
+        updated = client.patch(f"/api/bundles/{bundle_id}/components", json={
+            "confirm": True,
+            "components": [
+                {"conversation_id": "item-0", "quantity": 1, "cost_cents": 1000},
+                {"conversation_id": "item-1", "quantity": 2, "cost_cents": 3000},
+            ],
+        })
+        assert updated.status_code == 200, updated.text
+        db.refresh(listing)
+        assert listing.scheduled_status != "scheduled"
+        assert listing.ready_to_list is False
+        saved = ListingRepo(db).get_revision(listing.current_revision_id).listing_json
+        assert "Silk scarf" not in saved["description"] and "Scarf description" not in saved["description"]
+        assert "Wool coat" in saved["description"] and "Canvas tote" in saved["description"]
+
+        # 4. Unbundling a scheduled bundle clears its schedule.
+        listing.scheduled_status = "scheduled"
+        db.commit()
+        released = client.post(f"/api/bundles/{bundle_id}/unbundle", json={"confirm": True})
+        assert released.status_code == 200
+        db.refresh(listing)
+        assert listing.scheduled_status != "scheduled"
+    finally:
+        client.close()
+        db.close()

@@ -285,10 +285,47 @@ def is_bundle(db: Session, conv_id: str) -> bool:
 
 
 def is_bundle_live(db: Session, bundle_id: str) -> bool:
-    return db.query(MarketplaceListing.id).filter(
+    if db.query(MarketplaceListing.id).filter(
         MarketplaceListing.conversation_id == bundle_id,
         MarketplaceListing.state.in_((*LIVE_STATES, *UNSETTLED_STATES)),
+    ).first() is not None:
+        return True
+    from anteroom.services import marketplace_delist
+
+    known = marketplace_delist.listings(db, bundle_id)
+    return any(
+        entry.get("listing_id") and entry.get("state") != "deleted" and not entry.get("sold_here")
+        for entry in known.values()
+    )
+
+
+def _is_scheduled_publishing(db: Session, conv_id: str) -> bool:
+    return db.query(Listing.conversation_id).filter(
+        Listing.conversation_id == conv_id,
+        Listing.scheduled_status == "publishing",
     ).first() is not None
+
+
+def _build_bundle_description(conversations: list[tuple[Conversation, dict[str, Any]]]) -> str:
+    lines: list[str] = []
+    descriptions: list[str] = []
+    for conv, listing in conversations:
+        details = [str(value).strip() for value in (
+            listing.get("brand"), listing.get("size"), listing.get("condition"),
+        ) if isinstance(value, str) and value.strip()]
+        lines.append(f"- {conv.title or 'Untitled'}" + (f" ({', '.join(details)})" if details else ""))
+        section_parts = []
+        if isinstance(listing.get("description"), str) and listing["description"].strip():
+            section_parts.append(listing["description"].strip())
+        formatted_meas = _format_measurements(listing.get("measurements"))
+        if formatted_meas:
+            section_parts.append(f"Measurements: {formatted_meas}")
+        if section_parts:
+            descriptions.append(f"### {conv.title or 'Untitled'}\n" + "\n".join(section_parts))
+    return "\n".join([
+        f"Bundle of {len(conversations)} items.", "", "Includes:", *lines, "",
+        *descriptions,
+    ]).strip()
 
 
 def is_bundle_sold(db: Session, bundle_id: str) -> bool:
@@ -535,9 +572,7 @@ def create_bundle(db: Session, body: BundleCreate) -> dict:
 
         cost_known = False
         total_cost_cents = 0
-        descriptions = []
         photos_to_copy: list[Photo] = []
-        lines = []
         components = []
         for conv, listing in conversations:
             notes = parse_notes(conv.notes)
@@ -547,25 +582,10 @@ def create_bundle(db: Session, body: BundleCreate) -> dict:
             if cost_cents is not None:
                 total_cost_cents += cost_cents
                 cost_known = True
-            details = [str(value).strip() for value in (
-                listing.get("brand"), listing.get("size"), listing.get("condition"),
-            ) if isinstance(value, str) and value.strip()]
-            lines.append(f"- {conv.title or 'Untitled'}" + (f" ({', '.join(details)})" if details else ""))
-            section_parts = []
-            if isinstance(listing.get("description"), str) and listing["description"].strip():
-                section_parts.append(listing["description"].strip())
-            formatted_meas = _format_measurements(listing.get("measurements"))
-            if formatted_meas:
-                section_parts.append(f"Measurements: {formatted_meas}")
-            if section_parts:
-                descriptions.append(f"### {conv.title or 'Untitled'}\n" + "\n".join(section_parts))
             components.append({"conv": conv, "quantity": quantity, "cost_cents": cost_cents})
             photos_to_copy.extend(ConversationRepo(db).get_photos(conv.id))
         title = body.title
-        description = "\n".join([
-            f"Bundle of {len(conversations)} items.", "", "Includes:", *lines, "",
-            *descriptions,
-        ]).strip()
+        description = _build_bundle_description(conversations)
         listing_json: dict[str, Any] = {
             "title": title, "description": description, "price": float(body.price),
             "quantity": body.quantity,
@@ -613,12 +633,21 @@ def update_bundle_components(db: Session, bundle_id: str, body: BundleComponents
         existing = db.query(BundleComponent).filter(BundleComponent.bundle_conversation_id == bundle_id).all()
         if not existing:
             raise BundleError("Bundle not found.", 404)
+        if _is_scheduled_publishing(db, bundle_id):
+            raise BundleError("This bundle is currently publishing and cannot be edited yet.", 409)
         if is_bundle_live(db, bundle_id):
             raise BundleError("Delist the bundle on every marketplace before editing its components.", 409)
         if is_bundle_sold(db, bundle_id):
             raise BundleError("This bundle has a recorded sale and its components cannot be edited.", 409)
+        from anteroom.services import draft_scheduling
+
+        draft_scheduling.unschedule_on_edit(
+            db, bundle_id, reason="Bundle components changed; review the bundle draft and photos before rescheduling.",
+        )
         by_comp = {row.component_conversation_id: row for row in existing}
+        previous_ids = set(by_comp)
         keep_ids = set(ids)
+        membership_changed = previous_ids != keep_ids
         for comp_id, row in list(by_comp.items()):
             if comp_id not in keep_ids:
                 db.delete(row)
@@ -641,18 +670,36 @@ def update_bundle_components(db: Session, bundle_id: str, body: BundleComponents
                     cost_cents=patch.cost_cents,
                 ))
         db.flush()
-        # Keep bundle draft cost aligned with updated component cost shares.
+        # Keep bundle draft cost and advertised contents aligned with component changes.
         current_json = _current_listing_json(db, bundle_id)
         if current_json is not None:
             updated_rows = db.query(BundleComponent).filter(
                 BundleComponent.bundle_conversation_id == bundle_id
-            ).all()
+            ).order_by(BundleComponent.created_at.asc(), BundleComponent.id.asc()).all()
+            patched_json = dict(current_json)
+            changed_draft = False
             if any(row.cost_cents is not None for row in updated_rows):
                 total_cost = round(sum(row.cost_cents or 0 for row in updated_rows) / 100, 2)
-                if current_json.get("cost") != total_cost:
-                    listing_persistence.save_revision(
-                        db, bundle_id, {**current_json, "cost": total_cost}, "bundle_edit", commit=False,
-                    )
+                if patched_json.get("cost") != total_cost:
+                    patched_json["cost"] = total_cost
+                    changed_draft = True
+            if membership_changed:
+                member_convs: list[tuple[Conversation, dict[str, Any]]] = []
+                for row in updated_rows:
+                    comp_conv = db.get(Conversation, row.component_conversation_id)
+                    comp_json = _current_listing_json(db, row.component_conversation_id)
+                    if comp_conv is not None and comp_json is not None:
+                        member_convs.append((comp_conv, comp_json))
+                patched_json["description"] = _build_bundle_description(member_convs)
+                changed_draft = True
+            if changed_draft:
+                listing_persistence.save_revision(
+                    db, bundle_id, patched_json, "bundle_edit", commit=False,
+                )
+        if membership_changed:
+            listing_row = db.query(Listing).filter(Listing.conversation_id == bundle_id).first()
+            if listing_row is not None:
+                listing_row.ready_to_list = False
         try:
             db.commit()
         except IntegrityError as exc:
@@ -668,10 +715,17 @@ def unbundle(db: Session, bundle_id: str, body: UnbundleRequest) -> dict:
         rows = db.query(BundleComponent).filter(BundleComponent.bundle_conversation_id == bundle_id).all()
         if not rows:
             raise BundleError("Bundle not found.", 404)
+        if _is_scheduled_publishing(db, bundle_id):
+            raise BundleError("This bundle is currently publishing and cannot be unbundled yet.", 409)
         if is_bundle_live(db, bundle_id):
             raise BundleError("Delist the bundle on every marketplace before unbundling it.", 409)
         if is_bundle_sold(db, bundle_id):
             raise BundleError("This bundle has a recorded sale and cannot be unbundled.", 409)
+        from anteroom.services import draft_scheduling
+
+        draft_scheduling.unschedule_on_edit(
+            db, bundle_id, reason="Bundle was unbundled; schedule cleared.",
+        )
         released = [row.component_conversation_id for row in rows]
         for row in rows:
             db.delete(row)
