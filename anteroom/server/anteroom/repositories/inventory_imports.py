@@ -28,7 +28,7 @@ def _price(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
 
 
-def create_import(db: Session, marketplace: str, snapshot: dict, listing_id: str, photos: list[dict], binding: dict | None = None, *, identity: str, normalized_hash: str | None = None) -> Conversation:
+def create_import(db: Session, marketplace: str, snapshot: dict, listing_id: str, photos: list[dict], binding: dict | None = None, *, identity: str, normalized_hash: str | None = None, listed_quantity: int | None = None) -> Conversation:
     public_url = public_listing_url(marketplace, listing_id)
     conv = Conversation(id=identity, title=snapshot["title"], status="active")
     revision = ListingRevision(id=new_id(), conversation_id=conv.id, listing_json=snapshot, normalized_hash=normalized_hash, source=f"{marketplace}_import")
@@ -41,6 +41,7 @@ def create_import(db: Session, marketplace: str, snapshot: dict, listing_id: str
             MarketplaceListing(conversation_id=conv.id, marketplace=marketplace, state="published",
                                listing_id=listing_id, revision_id=revision.id, listing_url=public_url,
                                listed_price=_price(snapshot.get("price")),
+                               listed_quantity=listed_quantity,
                                **({"ebay_listing_id": listing_id} if marketplace == "ebay" else {}), **(binding or {})),
             *(Photo(conversation_id=conv.id, display_order=index, **meta) for index, meta in enumerate(photos)),
         ])

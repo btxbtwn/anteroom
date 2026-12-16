@@ -34,6 +34,7 @@ import {
   type ListingStatusFilter,
 } from "./inventoryFilters";
 import { marketplacePrice, marketplacePriceDescription } from "./inventoryPrices";
+import { marketplaceQuantity, marketplaceQuantityDescription } from "./inventoryQuantities";
 import { inventoryRows, listedCounts, marketplaceCell, type MarketplaceCellKind } from "./inventoryTable";
 import { ActiveFilterChips } from "./ListingFilters";
 import { MarketplaceLogo } from "./MarketplaceLogo";
@@ -63,9 +64,9 @@ const ROW_HEIGHT = 56;
 const PHONE_OVERVIEW_ROW_HEIGHT = 112;
 const NARROW_BREAKPOINT_PX = 580;
 const ITEM_MIN = "13rem";
-// Room for a status badge and the live price beside it. Marketplace columns
-// stay this wide; the item column takes whatever the page has left.
-const CELL_WIDTH = "9.5rem";
+// Room for a status badge, a differing quantity and the live price beside it.
+// Marketplace columns stay this wide; the item column takes whatever the page has left.
+const CELL_WIDTH = "11.5rem";
 const BADGE_VARIANT: Record<MarketplaceCellKind, "success" | "info" | "warning" | "error" | "outline" | null> = {
   listed: "success",
   sold: "info",
@@ -644,12 +645,14 @@ function MarketplaceChipView({ listing, marketplace, title, onOpen, missing }: {
   const name = marketplaceName(marketplace);
   const price = marketplacePrice(listing, marketplace);
   const priceText = price ? marketplacePriceDescription(price, name, listing.price) : null;
+  const quantity = marketplaceQuantity(listing, marketplace);
+  const quantityText = quantity?.differs ? marketplaceQuantityDescription(quantity, name, listing.quantity) : null;
   return (
     <span className="inline-flex max-w-full items-center gap-0.5">
       <button
         type="button"
         className="inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-border/60 bg-card/60 px-2 py-1 text-left text-xs outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label={`${title} on ${name}: ${cell.detail ?? cell.label}${priceText ? `, ${priceText}` : ""}. Open the ${name} form`}
+        aria-label={`${title} on ${name}: ${cell.detail ?? cell.label}${quantityText ? `, ${quantityText}` : ""}${priceText ? `, ${priceText}` : ""}. Open the ${name} form`}
         onClick={onOpen}
       >
         <MarketplaceLogo id={marketplace} label="" size={14} />
@@ -658,16 +661,25 @@ function MarketplaceChipView({ listing, marketplace, title, onOpen, missing }: {
         ) : (
           <span className={cn("truncate text-xs text-muted-foreground", cell.kind === "not_listed" && "text-muted-foreground/70")}>{cell.label}</span>
         )}
-        {price ? (
-          <span
-            className={cn(
-              "shrink-0 text-xs tabular-nums",
-              price.differs ? "font-medium text-foreground" : "text-muted-foreground",
-              price.amount == null && "text-muted-foreground/70",
-            )}
-            data-differs={price.differs || undefined}
-          >
-            {price.label}
+        {quantity?.differs || price ? (
+          <span className="ms-auto flex shrink-0 items-center gap-1.5">
+            {quantity?.differs && quantity.label ? (
+              <span className="shrink-0 text-xs font-medium tabular-nums text-foreground" data-quantity-differs="true">
+                {quantity.label}
+              </span>
+            ) : null}
+            {price ? (
+              <span
+                className={cn(
+                  "shrink-0 text-xs tabular-nums",
+                  price.differs ? "font-medium text-foreground" : "text-muted-foreground",
+                  price.amount == null && "text-muted-foreground/70",
+                )}
+                data-differs={price.differs || undefined}
+              >
+                {price.label}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </button>
@@ -700,13 +712,15 @@ function MarketplaceCellView({ listing, marketplace, title, onOpen, missing }: {
   const name = marketplaceName(marketplace);
   const price = marketplacePrice(listing, marketplace);
   const priceText = price ? marketplacePriceDescription(price, name, listing.price) : null;
+  const quantity = marketplaceQuantity(listing, marketplace);
+  const quantityText = quantity?.differs ? marketplaceQuantityDescription(quantity, name, listing.quantity) : null;
   return (
     <div role="cell" className="flex min-w-0 items-center gap-1 px-1.5 group-hover/row:bg-accent">
       <button
         type="button"
         className="flex h-9 min-w-0 flex-1 cursor-pointer items-center rounded-md px-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label={`${title} on ${name}: ${cell.detail ?? cell.label}${priceText ? `, ${priceText}` : ""}. Open the ${name} form`}
-        title={[cell.detail, priceText, `Open the ${name} form`].filter(Boolean).join(". ")}
+        aria-label={`${title} on ${name}: ${cell.detail ?? cell.label}${quantityText ? `, ${quantityText}` : ""}${priceText ? `, ${priceText}` : ""}. Open the ${name} form`}
+        title={[cell.detail, quantityText, priceText, `Open the ${name} form`].filter(Boolean).join(". ")}
         onClick={onOpen}
       >
         {variant ? (
@@ -714,16 +728,25 @@ function MarketplaceCellView({ listing, marketplace, title, onOpen, missing }: {
         ) : (
           <span className={cn("truncate text-xs text-muted-foreground", cell.kind === "not_listed" && "text-muted-foreground/70")}>{cell.label}</span>
         )}
-        {price ? (
-          <span
-            className={cn(
-              "ms-auto shrink-0 ps-2 text-xs tabular-nums",
-              price.differs ? "font-medium text-foreground" : "text-muted-foreground",
-              price.amount == null && "text-muted-foreground/70",
-            )}
-            data-differs={price.differs || undefined}
-          >
-            {price.label}
+        {quantity?.differs || price ? (
+          <span className="ms-auto flex shrink-0 items-center gap-1.5">
+            {quantity?.differs && quantity.label ? (
+              <span className="shrink-0 text-xs font-medium tabular-nums text-foreground" data-quantity-differs="true">
+                {quantity.label}
+              </span>
+            ) : null}
+            {price ? (
+              <span
+                className={cn(
+                  "shrink-0 text-xs tabular-nums",
+                  price.differs ? "font-medium text-foreground" : "text-muted-foreground",
+                  price.amount == null && "text-muted-foreground/70",
+                )}
+                data-differs={price.differs || undefined}
+              >
+                {price.label}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </button>

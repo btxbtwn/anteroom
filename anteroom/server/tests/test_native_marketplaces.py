@@ -1269,6 +1269,41 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(record["state"], "published")
         self.assertNotIn("listed_price", record)
 
+    def test_a_confirmed_list_or_update_records_the_quantity_the_marketplace_got(self):
+        # Poshmark Single Item lists one unit even when the item has three.
+        listed = {**LISTING, "quantity": 3, "poshmark_specifics": {"multiItem": "false"}}
+        self.rev = listing_persistence.save_revision(self.db, self.conv.id, listed, "user")
+        self.bridge.return_value = {"ok": True, "state": "published", "listing_url": POSH_URL}
+        self.list("poshmark")
+        self.assertEqual(self.record("poshmark")["listed_quantity"], 1)
+        self.assertEqual(MarketplaceListingRepo(self.db).summaries(self.conv.id)[self.conv.id]["poshmark"]["quantity"], 1)
+
+        revised = listing_persistence.save_revision(self.db, self.conv.id, {
+            **listed,
+            "poshmark_specifics": {"multiItem": "true", "inventoryRows": [{"sizeSetId": "", "sizeId": "M", "quantity": 4}]},
+        }, "user")
+        self.bridge.return_value = {"ok": False, "safe_to_retry": True, "error": "Poshmark needs a size.", "error_code": "rejected"}
+        self.client.post(f"{self.base}/poshmark/update", json={"revision_id": revised.id, "confirm": True})
+        self.run_jobs()
+        # A refused update leaves the live listing, and its quantity, as they were.
+        self.assertEqual(self.record("poshmark")["listed_quantity"], 1)
+
+        self.bridge.return_value = {"ok": True, "state": "published", "listing_url": POSH_URL}
+        self.client.post(f"{self.base}/poshmark/update", json={"revision_id": revised.id, "confirm": True})
+        self.run_jobs()
+        self.assertEqual(self.record("poshmark")["listed_quantity"], 4)
+
+        # A listing the seller links by hand has a quantity Anteroom never saw.
+        from anteroom.services.marketplace_delist import mark
+
+        mark(self.db, self.conv.id, "poshmark", "not_listed")
+        self.assertNotIn("listed_quantity", self.record("poshmark"))
+        MarketplaceListingRepo(self.db).save(self.conv.id, "poshmark", {"listed_quantity": 4})
+        mark(self.db, self.conv.id, "poshmark", "listed", POSH_URL)
+        record = self.record("poshmark")
+        self.assertEqual(record["state"], "published")
+        self.assertNotIn("listed_quantity", record)
+
     def test_a_confirmed_list_records_when_it_went_up_and_an_update_keeps_it(self):
         self.bridge.return_value = {"ok": True, "state": "published", "listing_url": POSH_URL}
         before = datetime.now(UTC)

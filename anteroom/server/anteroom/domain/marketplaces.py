@@ -109,5 +109,6 @@ class MarketplaceListingRecord(TypedDict, total=False):
     sellwild_category_id: int | None
     sellwild_condition_id: int | None
     listed_price: float | None
+    listed_quantity: int | None
     listed_at: str | datetime | None
     inventory_observation: Any

@@ -1834,6 +1834,18 @@
             "description": "The live listing's price on this marketplace, when Anteroom knows it.",
             "title": "Price"
           },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The live listing's quantity on this marketplace, when Anteroom knows it.",
+            "title": "Quantity"
+          },
           "state": {
             "description": "A marketplace_listings state: not_saved, draft, saving, publishing, updating, unknown,\npublished or pending_review.",
             "title": "State",

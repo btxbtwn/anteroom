@@ -66,8 +66,8 @@ def test_inventory_reads_do_not_extract_large_marketplace_forms(migrated_engine)
         assert summary["scheduled_publish_at"] == "2030-01-02T15:30:00Z"
         assert summary["direct_marketplaces"] == ["ebay"]
         assert summary["direct_records"] == {
-            "ebay": {"state": "published", "listing_url": "https://www.ebay.com/itm/1", "failed": False, "fields": 0, "price": None, "listed_at": None},
-            "mercari": {"state": "not_saved", "listing_url": None, "failed": True, "fields": 1, "price": None, "listed_at": None},
+            "ebay": {"state": "published", "listing_url": "https://www.ebay.com/itm/1", "failed": False, "fields": 0, "price": None, "quantity": None, "listed_at": None},
+            "mercari": {"state": "not_saved", "listing_url": None, "failed": True, "fields": 1, "price": None, "quantity": None, "listed_at": None},
         }
         assert reads
         assert not any("listing_json" in query for query in reads)
@@ -454,5 +454,4 @@ def test_legacy_hash_backfill_batches_updates_into_one_statement(migrated_engine
         ]
         assert len(stored) == 20
         assert all(digest is not None for digest in stored)
-
 

@@ -15,7 +15,6 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
-from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import inventory_analytics, label_costs, profit_and_loss, schema_migrations
 
@@ -329,14 +328,22 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                     ),
                     {"cid": conv.id, "rid": rev_id, "uid": "00000000-0000-0000-0000-000000000000"},
                 )
-                db.add(MarketplaceListing(
-                    conversation_id=conv.id,
-                    marketplace="ebay",
-                    state="published",
-                    listing_id=f"eb-{idx}",
-                    revision_id=rev_id,
-                    listed_price=80,
-                ))
+                db.execute(
+                    sa.text(
+                        "INSERT INTO marketplace_listings "
+                        "(id, conversation_id, marketplace, state, listing_id, revision_id, listed_price, "
+                        "created_at, updated_at, user_id) "
+                        "VALUES (:id, :cid, 'ebay', 'published', :lid, :rid, 80, :now, :now, :uid)"
+                    ),
+                    {
+                        "id": f"ml-{idx}",
+                        "cid": conv.id,
+                        "lid": f"eb-{idx}",
+                        "rid": rev_id,
+                        "now": datetime(2026, 3, 15, 12, 0, 0),
+                        "uid": "00000000-0000-0000-0000-000000000000",
+                    },
+                )
             db.commit()
 
         command.upgrade(config, "head")

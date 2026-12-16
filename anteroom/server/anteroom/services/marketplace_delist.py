@@ -375,7 +375,8 @@ def _forget_deleted_listing(db: Session, conv_id: str, marketplace: str, deleted
     records.save(conv_id, marketplace, {"error": None, "error_code": None, "error_fields": None, "marketplace_message": None,
                                         "retry_after": None, "etsy_pending_write": None,
                                         "state": _resting_state(marketplace, record), "listing_url": None,
-                                        "listing_id": None, "revision_id": None, "listed_price": None},
+                                        "listing_id": None, "revision_id": None, "listed_price": None,
+                                        "listed_quantity": None},
                  connection_id=row.connection_id if row is not None else None)
 
 
@@ -443,17 +444,20 @@ def _mark(db: Session, conv_id: str, marketplace: str, state: str, url: str | No
 
         # Not live: keep the marketplace IDs so a new List reuses them, drop the link.
         records.save(conv_id, marketplace, {**cleared, "state": _resting_state(marketplace, record), "listing_url": None,
-                                            "listing_id": None, "revision_id": None, "listed_price": None})
+                                            "listing_id": None, "revision_id": None, "listed_price": None,
+                                            "listed_quantity": None})
     elif state == "listed" and record.get("state") != "published":
         # The seller looked and the listing is there. That is true whether the
         # record was unconfirmed or had already been reset to a resting state
         # after a publish Anteroom could not confirm: the mark is the evidence
         # the machine record was missing, so it becomes live here.
         records.save(conv_id, marketplace, {**cleared, "state": "published", "listing_url": value["url"],
-                                            "listing_id": value["listing_id"], "listed_price": None})
+                                            "listing_id": value["listing_id"], "listed_price": None,
+                                            "listed_quantity": None})
     elif state != "not_listed" and record.get("state") in UNSETTLED_STATES:
-        # The seller saw it listed, not at which price: the unconfirmed action may not have changed it.
-        records.save(conv_id, marketplace, {**cleared, "state": "published", "listed_price": None})
+        # The seller saw it listed, not at which price or quantity: the unconfirmed action may not have changed them.
+        records.save(conv_id, marketplace, {**cleared, "state": "published", "listed_price": None,
+                                            "listed_quantity": None})
     if record.get("job_id") and record.get("state") in UNSETTLED_STATES and JobRepo(db).get(record["job_id"]):
         JobRepo(db).add_event(record["job_id"], "native_marked", None, {"marketplace": marketplace, "mark": state})
     _store(db, conv_id, "marketplaceMarks", marketplace, value)
@@ -1124,6 +1128,7 @@ def _deleted_with_replacement(db: Session, conv_id: str, receipt: dict, replacem
     MarketplaceListingRepo(db).save(conv_id, "mercari", {
         **replacement, "operation_id": replacement["job_id"], "executor": "chrome",
         "listing_id": None, "listing_url": None, "listed_at": None, "listed_price": None,
+        "listed_quantity": None,
         "error": None, "error_code": None, "error_fields": None, "marketplace_message": None,
         "retry_after": None, "inventory_observation": None,
     })

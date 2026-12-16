@@ -258,6 +258,39 @@ describe("InventoryTablePage", () => {
   });
 
   it.each([false, true])(
+    "shows a marketplace's quantity beside its status when it differs from General (phone=%s)",
+    async (phone) => {
+      const restoreMedia = mockPhoneMedia(phone);
+      const quantityListing: Listing = {
+        ...sampleListing,
+        id: "conv-quantity",
+        title: "Three Tees",
+        quantity: 3,
+        direct_marketplaces: ["ebay", "poshmark"],
+        direct_records: {
+          ebay: { state: "published", listing_url: null, failed: false, fields: 0, quantity: 3 },
+          poshmark: { state: "published", listing_url: null, failed: false, fields: 0, quantity: 1 },
+        },
+      };
+      const view = await mountPage({
+        conversations: [quantityListing],
+        onOpenListing: () => {},
+      });
+      try {
+        expect(view.container.textContent).toContain("Qty 1");
+        expect(view.container.textContent).not.toContain("Qty 3");
+        expect(view.container.querySelector('[data-quantity-differs="true"]')?.textContent).toBe("Qty 1");
+        const poshCell = view.container.querySelector('button[aria-label*="Three Tees on Poshmark"]');
+        expect(poshCell?.getAttribute("aria-label")).toContain("Qty 1 on Poshmark, item quantity 3");
+        if (!phone) expect(poshCell?.getAttribute("title")).toContain("Qty 1 on Poshmark, item quantity 3");
+      } finally {
+        await view.unmount();
+        restoreMedia();
+      }
+    },
+  );
+
+  it.each([false, true])(
     "opens a tap-accessible popover with price drift details without opening the listing (phone=%s)",
     async (phone) => {
       const restoreMedia = mockPhoneMedia(phone);

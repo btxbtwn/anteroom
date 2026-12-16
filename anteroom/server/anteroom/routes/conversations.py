@@ -574,7 +574,7 @@ def _extras(
         "direct_records": dict(direct or {}),
         "sold_marketplaces": list(sold.sold_on) if sold else [],
         "units_sold": sold.units_sold if sold else 0,
-        "quantity": sold.quantity if sold else None,
+        "quantity": sold.quantity if sold else (facet or {}).get("quantity"),
         "sold_at": _iso(sold.sold_at) if sold else None,
         "missing_sale_data": missing_sale_data or [],
     }

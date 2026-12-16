@@ -47,7 +47,7 @@ from anteroom.services.api_job_lock import (
 from anteroom.services.chrome_listing import poshmark_fractional_price_error
 from anteroom.services.ebay_listing_promotion import PromotionMode
 from anteroom.services.listing_result import ERROR_CODES, ListingProblem, failure, scrub
-from anteroom.services.seller_overrides import price_for
+from anteroom.services.seller_overrides import price_for, quantity_for
 log = logging.getLogger("anteroom.native_marketplaces")
 
 
@@ -411,9 +411,11 @@ def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, acti
     except NativeMarketplaceError as exc:
         values = {"state": "unknown", **_CLEARED_ERROR, "error": str(exc), "error_code": "uncertain"}
     if isinstance(result, dict) and result.get("ok") is True and values["state"] in LIVE_STATES:
-        # Confirmed live: the marketplace has the price this action sent.
+        # Confirmed live: the marketplace has the price and quantity this action sent.
         job = JobRepo(db).get(job_id)
-        values["listed_price"] = price_for(job.listing_snapshot if job else None, marketplace)
+        snapshot = job.listing_snapshot if job else None
+        values["listed_price"] = price_for(snapshot, marketplace)
+        values["listed_quantity"] = quantity_for(snapshot, marketplace)
         if action in {"publish", "list"}:
             # A new listing went up, so its age starts over. An Update keeps the date.
             values["listed_at"] = datetime.now(UTC).replace(tzinfo=None)

@@ -12,7 +12,8 @@ def scheduled_publish_iso(when: datetime | None) -> str | None:
     return when.isoformat() + "Z" if when is not None else None
 
 
-def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: datetime | None) -> dict[str, Any]:
+def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: datetime | None,
+           quantity: Any = None) -> dict[str, Any]:
     from anteroom.services.etsy_fields import etsy_eligible
 
     text = str(sku or "").strip()
@@ -32,6 +33,7 @@ def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: dat
     return {
         "sku": text or None,
         "price": amount,
+        "quantity": quantity if isinstance(quantity, int) and not isinstance(quantity, bool) else None,
         "etsy_eligible": etsy_eligible(listing),
         "scheduled_publish_at": scheduled_publish_iso(scheduled_publish_at),
     }
@@ -43,4 +45,6 @@ def listing_facets(db: Session) -> dict[str, dict[str, Any]]:
 
 def listing_facet(db: Session, conv_id: str) -> dict[str, Any]:
     row = ConversationRepo(db).listing_facet_row(conv_id)
-    return _facet(*row) if row else {"sku": None, "price": None, "etsy_eligible": True, "scheduled_publish_at": None}
+    return _facet(*row) if row else {
+        "sku": None, "price": None, "quantity": None, "etsy_eligible": True, "scheduled_publish_at": None,
+    }
