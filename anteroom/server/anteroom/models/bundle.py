@@ -18,6 +18,8 @@ class BundleComponent(SellerOwned, Base):
     __table_args__ = (
         UniqueConstraint("user_id", "bundle_conversation_id", "component_conversation_id",
                          name="uq_bundle_components_owner_bundle_item"),
+        UniqueConstraint("user_id", "component_conversation_id",
+                         name="uq_bundle_components_owner_component"),
         UniqueConstraint("user_id", "id", name="uq_bundle_components_seller_id"),
         ForeignKeyConstraint(["user_id", "bundle_conversation_id"], ["conversations.user_id", "conversations.id"],
                              name="fk_bundle_components_seller_bundle", deferrable=True, initially="DEFERRED"),

@@ -1,7 +1,7 @@
 """Bundle component links.
 
 Revision ID: e5b8c3d1f2a7
-Revises: a2f6c9d4e812
+Revises: c9f1d2e3a4b5
 Create Date: 2026-12-15 05:00:00.000000
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "e5b8c3d1f2a7"
-down_revision = "a2f6c9d4e812"
+down_revision = "c9f1d2e3a4b5"
 branch_labels = None
 depends_on = None
 
@@ -61,6 +61,8 @@ def upgrade() -> None:
             sa.PrimaryKeyConstraint("id"),
             sa.UniqueConstraint("user_id", "bundle_conversation_id", "component_conversation_id",
                                 name="uq_bundle_components_owner_bundle_item"),
+            sa.UniqueConstraint("user_id", "component_conversation_id",
+                                name="uq_bundle_components_owner_component"),
             sa.UniqueConstraint("user_id", "id", name="uq_bundle_components_seller_id"),
             sa.ForeignKeyConstraint(["bundle_conversation_id"], ["conversations.id"], ondelete="CASCADE",
                                     name="fk_bundle_components_bundle"),

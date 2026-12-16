@@ -37,6 +37,7 @@ import { Toggle } from "./ui/toggle";
 import { RegenerateListingButton, useClearListing } from "./ClearListingButton";
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
 import { MarketplacesLayout, useReportFixTargets } from "./MarketplacesSection";
+import { BundlePanel } from "./BundlePanel";
 import { confirmDialog } from "../ui/confirmDialog";
 import { queueChatGenerate, useChatBusy } from "./chat/liveChatStore";
 import { MenuItem } from "./ui/menu";
@@ -205,6 +206,12 @@ export function ListingEditor({
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
   });
   const { data: conversation } = conversationQuery;
+  const { data: bundleData } = useQuery({
+    queryKey: ["bundle", convId],
+    queryFn: () => api.bundles.get(convId),
+    enabled: Boolean(conversation?.is_bundle),
+    retry: false,
+  });
   const { data: photos } = useQuery({
     queryKey: ["photos", convId],
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
@@ -288,6 +295,12 @@ export function ListingEditor({
       </div>
 
       <SoldElsewhereNotice convId={convId} />
+      <BundlePanel
+        convId={convId}
+        bundleId={conversation?.bundle_id}
+        bundleTitle={conversation?.bundle_title}
+        isBundle={conversation?.is_bundle}
+      />
 
 
 
@@ -309,6 +322,8 @@ export function ListingEditor({
         </Alert> :
       <MarketplacesLayout key={convId} convId={convId} revisionId={data?.current_revision_id || null} title={listingTitle}
         savedListing={data?.listing}
+        bundleBlock={conversation?.bundle_id ? "Part of a bundle. Unbundle before listing separately." : null}
+        bundleSupport={bundleData?.marketplace_support ?? null}
         disabled={writing || unsaved} etsyEligible={etsyEligible} onAskChat={askChat} onEditField={openBlocker}
         onOpenConnections={onOpenConnections} ids={tabs}
         onPrepare={(tab) => {

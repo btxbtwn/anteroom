@@ -486,7 +486,7 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
     conv = _conversation(db, conv_id)
     from anteroom.services import bundles
 
-    if blocked := bundles.bundle_block(db, conv_id):
+    if blocked := bundles.bundle_marketplace_block(db, conv_id, marketplace):
         raise NativeMarketplaceError(409, blocked)
     listing = ListingRepo(db).get_current(conv_id)
     if not listing or listing.current_revision_id != body.revision_id:

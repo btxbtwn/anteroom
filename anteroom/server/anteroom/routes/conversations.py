@@ -83,20 +83,25 @@ def list_conversations(db: Session = Depends(get_db)):
     financials_cache: dict[str, tuple[dict | None, bool]] = {}
     analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
     missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
+    from anteroom.services import bundles
     from anteroom.services.price_consistency import DriftReader
     from anteroom.services.price_floor import PriceFloorReader
 
     drift = DriftReader(db)
     floor_hits = PriceFloorReader(db)
+    bundle_info = bundles.bundle_summaries(db, {c.id for c in conversations})
     return [
-        _conv_response(c, _extras(
-            _cover_photo_url(covers.get(c.id)), facets.get(c.id), revisions.get(c.id), c.id in unsent,
-            direct.get(c.id, {}), sold.get(c.id), missing.get(c.id, []), drift.drift(c.id, direct.get(c.id, {})),
-            floor_hits.hits(
-                c.id, direct.get(c.id, {}),
-                sold_marketplaces=sold[c.id].sold_on if c.id in sold else (),
+        _conv_response(c, {
+            **_extras(
+                _cover_photo_url(covers.get(c.id)), facets.get(c.id), revisions.get(c.id), c.id in unsent,
+                direct.get(c.id, {}), sold.get(c.id), missing.get(c.id, []), drift.drift(c.id, direct.get(c.id, {})),
+                floor_hits.hits(
+                    c.id, direct.get(c.id, {}),
+                    sold_marketplaces=sold[c.id].sold_on if c.id in sold else (),
+                ),
             ),
-        ))
+            **(bundle_info.get(c.id) or {}),
+        })
         for c in conversations
     ]
 
@@ -589,19 +594,24 @@ def _extras_for(db: Session, conv_id: str) -> dict:
 
     direct = MarketplaceListingRepo(db).summaries(conv_id).get(conv_id, {})
     sold = sold_units(db, [conv] if conv else []).get(conv_id)
-    return _extras(
-        _cover_photo_url(repo.cover_photo(conv_id)),
-        inventory_facets.listing_facet(repo.db, conv_id),
-        revision_id,
-        conv_id in unsent,
-        direct,
-        sold,
-        missing_by_conversation(db, conv_id).get(conv_id, []),
-        DriftReader(db, conv_id).drift(conv_id, direct),
-        PriceFloorReader(db, conv_id).hits(
-            conv_id, direct, sold_marketplaces=sold.sold_on if sold else (),
+    from anteroom.services import bundles
+
+    return {
+        **_extras(
+            _cover_photo_url(repo.cover_photo(conv_id)),
+            inventory_facets.listing_facet(repo.db, conv_id),
+            revision_id,
+            conv_id in unsent,
+            direct,
+            sold,
+            missing_by_conversation(db, conv_id).get(conv_id, []),
+            DriftReader(db, conv_id).drift(conv_id, direct),
+            PriceFloorReader(db, conv_id).hits(
+                conv_id, direct, sold_marketplaces=sold.sold_on if sold else (),
+            ),
         ),
-    )
+        **(bundles.bundle_summaries(db, {conv_id}).get(conv_id) or {}),
+    }
 
 
 def _inactive(direct: dict[str, dict]) -> list[str]:
@@ -640,6 +650,10 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         price_drift=row.get("price_drift") or [],
         price_floor_hits=row.get("price_floor_hits") or [],
         favorite=bool(conv.favorite),
+        bundle_id=row.get("bundle_id"),
+        bundle_title=row.get("bundle_title"),
+        is_bundle=bool(row.get("is_bundle")),
+        bundle_component_count=int(row.get("bundle_component_count") or 0),
         **imported_fields(parse_notes(conv.notes), row.get("direct_records") or {}),
     )
 

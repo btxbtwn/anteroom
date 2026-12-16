@@ -431,6 +431,8 @@ def record_seller_sale(db: Session, conv_id: str, body: SellerSale) -> dict:
             from anteroom.services.draft_scheduling import unschedule_on_sale
 
             db.add(sale)
+            db.flush()
+            bundles.reconcile_bundle_sale(db, conv_id, sale)
             unschedule_on_sale(db, conv_id)
             db.commit()
             existing = sale
@@ -508,6 +510,10 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
                     conv.settled_at = None
                 conv.status = status
                 _sync_settlement(conv, status, backfill=True)
+            if conv is not None:
+                from anteroom.services import bundles
+
+                bundles.sync_bundle_components_after_sale_delete(db, conv.id)
             # The sale, its mark and inventory projection change together.
             db.commit()
         except BaseException:

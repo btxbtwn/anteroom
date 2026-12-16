@@ -717,6 +717,36 @@
       "Conversation": {
         "description": "One listing with the seller's notes.",
         "properties": {
+          "bundle_component_count": {
+            "default": 0,
+            "description": "Number of linked component items when ``is_bundle`` is True.",
+            "title": "Bundle Component Count",
+            "type": "integer"
+          },
+          "bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bundle conversation ID when this item is linked as a component of a bundle.",
+            "title": "Bundle Id"
+          },
+          "bundle_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Title of the bundle containing this component item.",
+            "title": "Bundle Title"
+          },
           "cover_photo_url": {
             "anyOf": [
               {
@@ -774,6 +804,12 @@
             },
             "title": "Inactive Marketplaces",
             "type": "array"
+          },
+          "is_bundle": {
+            "default": false,
+            "description": "True when this listing is a bundle linked to multiple component items.",
+            "title": "Is Bundle",
+            "type": "boolean"
           },
           "missing_sale_data": {
             "default": [],
@@ -1155,6 +1191,36 @@
       "ConversationSummary": {
         "description": "One inventory row. The sidebar polls the whole inventory, so the seller's\nnotes stay out: they are most of the payload and only the open listing reads them.",
         "properties": {
+          "bundle_component_count": {
+            "default": 0,
+            "description": "Number of linked component items when ``is_bundle`` is True.",
+            "title": "Bundle Component Count",
+            "type": "integer"
+          },
+          "bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bundle conversation ID when this item is linked as a component of a bundle.",
+            "title": "Bundle Id"
+          },
+          "bundle_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Title of the bundle containing this component item.",
+            "title": "Bundle Title"
+          },
           "cover_photo_url": {
             "anyOf": [
               {
@@ -1212,6 +1278,12 @@
             },
             "title": "Inactive Marketplaces",
             "type": "array"
+          },
+          "is_bundle": {
+            "default": false,
+            "description": "True when this listing is a bundle linked to multiple component items.",
+            "title": "Is Bundle",
+            "type": "boolean"
           },
           "missing_sale_data": {
             "default": [],

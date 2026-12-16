@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -7,21 +9,28 @@ from anteroom.database import get_db, load_models
 from anteroom.models.bundle import BundleComponent
 from anteroom.models.conversation import Conversation
 from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.queries import ListingRepo
 from anteroom.routes import bundles
-from anteroom.services import bundles as service, listing_persistence
+from anteroom.services import bulk_delete, bundles as service, item_status, listing_persistence, sales_ledger
+from anteroom.services.vendoo_import import parse_notes
 
 
 def _setup(engine):
     load_models()
     db = sessionmaker(bind=engine)()
-    for index, (title, cost, quantity) in enumerate((("Wool coat", 10, 1), ("Canvas tote", 15, 2))):
+    items = (
+        ("Wool coat", 10, 1, "Women", {"chest": "40 in", "length": "36 in"}),
+        ("Canvas tote", 15, 2, "Women", {"width": "14 in"}),
+    )
+    for index, (title, cost, quantity, dept, measurements) in enumerate(items):
         conv = Conversation(id=f"item-{index}", title=title, status="active")
         db.add(conv)
         db.flush()
         listing_persistence.save_revision(db, conv.id, {
             "title": title, "description": f"{title} description", "price": 20 + index * 10,
-            "quantity": quantity, "cost": cost, "brand": "Test",
+            "quantity": quantity, "cost": cost, "brand": "Test", "department": dept,
+            "measurements": measurements,
         }, "test", commit=False)
     db.commit()
     app = FastAPI()
@@ -30,7 +39,7 @@ def _setup(engine):
     return db, TestClient(app)
 
 
-def test_bundle_draft_combines_fields_costs_and_components_and_is_idempotent(migrated_engine):
+def test_bundle_draft_combines_fields_measurements_costs_and_is_idempotent(migrated_engine):
     db, client = _setup(migrated_engine)
     try:
         body = {
@@ -41,9 +50,9 @@ def test_bundle_draft_combines_fields_costs_and_components_and_is_idempotent(mig
         assert response.status_code == 200, response.text
         created = response.json()
         bundle_id = created["conversation_id"]
-        assert created["bundle"]["components"] == [
-            {"conversation_id": "item-0", "title": "Wool coat", "quantity": 1, "cost_cents": 1000},
-            {"conversation_id": "item-1", "title": "Canvas tote", "quantity": 2, "cost_cents": 3000},
+        assert [(c["conversation_id"], c["quantity"], c["cost_cents"]) for c in created["bundle"]["components"]] == [
+            ("item-0", 1, 1000),
+            ("item-1", 2, 3000),
         ]
         assert created["bundle"]["cost_cents"] == 4000
         listing = ListingRepo(db).get_current(bundle_id)
@@ -51,6 +60,7 @@ def test_bundle_draft_combines_fields_costs_and_components_and_is_idempotent(mig
         assert saved["title"] == "Coat and tote bundle"
         assert saved["price"] == 45 and saved["cost"] == 40 and saved["sku"] == "BUNDLE-1"
         assert "Wool coat description" in saved["description"] and "Canvas tote description" in saved["description"]
+        assert "Chest: 40 in" in saved["description"] and "Width: 14 in" in saved["description"]
         assert db.query(BundleComponent).count() == 2
         assert service.bundle_block(db, "item-0") is not None
 
@@ -66,7 +76,83 @@ def test_bundle_draft_combines_fields_costs_and_components_and_is_idempotent(mig
         db.close()
 
 
-def test_unbundle_requires_confirmation_and_blocks_while_bundle_is_live(migrated_engine):
+def test_bundle_preview_and_marketplace_refusals_for_incompatible_items(migrated_engine):
+    db, client = _setup(migrated_engine)
+    try:
+        # Add a Men's modern item so department mixing disables Poshmark & Depop, and Etsy rejects modern resale.
+        men_conv = Conversation(id="item-men", title="Men's jacket", status="active")
+        db.add(men_conv)
+        db.flush()
+        listing_persistence.save_revision(db, men_conv.id, {
+            "title": "Men's jacket", "description": "Modern jacket", "price": 50,
+            "quantity": 1, "cost": 20, "department": "Men",
+            "etsy_specifics": {"who_made": "someone_else", "when_made": "2020_2026"},
+        }, "test", commit=False)
+        # Mark item-1 live on eBay so preview flags it as ineligible.
+        db.add(MarketplaceListing(conversation_id="item-1", marketplace="ebay", state="published", listing_id="ebay-live-1"))
+        db.commit()
+
+        preview = client.post("/api/bundles/preview", json={"component_ids": ["item-0", "item-men", "item-1"]})
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["eligible_count"] == 2
+        by_id = {row["conversation_id"]: row for row in data["rows"]}
+        assert by_id["item-1"]["skip_reason"] is not None and "Delist" in by_id["item-1"]["skip_reason"]
+        assert data["marketplace_support"]["ebay"]["supported"] is True
+        assert data["marketplace_support"]["poshmark"]["supported"] is False
+        assert data["marketplace_support"]["depop"]["supported"] is False
+        assert data["marketplace_support"]["etsy"]["supported"] is False
+
+        created = client.post("/api/bundles", json={
+            "request_id": "f" * 32, "component_ids": ["item-0", "item-men"],
+            "title": "Mixed dept bundle", "price": 70, "include_photos": False,
+        })
+        assert created.status_code == 200, created.text
+        bundle_id = created.json()["conversation_id"]
+        assert service.bundle_marketplace_block(db, bundle_id, "ebay") is None
+        assert service.bundle_marketplace_block(db, bundle_id, "poshmark") is not None
+        assert service.bundle_marketplace_block(db, bundle_id, "depop") is not None
+        assert service.bundle_marketplace_block(db, bundle_id, "etsy") is not None
+    finally:
+        client.close()
+        db.close()
+
+
+def test_bundle_component_edit_requires_confirm_and_recalculates_cost(migrated_engine):
+    db, client = _setup(migrated_engine)
+    try:
+        bundle_id = client.post("/api/bundles", json={
+            "request_id": "1" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Bundle", "price": 45, "include_photos": False,
+        }).json()["conversation_id"]
+
+        unconfirmed = client.patch(f"/api/bundles/{bundle_id}/components", json={
+            "confirm": False,
+            "components": [
+                {"conversation_id": "item-0", "quantity": 1, "cost_cents": 1200},
+                {"conversation_id": "item-1", "quantity": 1, "cost_cents": 1500},
+            ],
+        })
+        assert unconfirmed.status_code == 400
+
+        updated = client.patch(f"/api/bundles/{bundle_id}/components", json={
+            "confirm": True,
+            "components": [
+                {"conversation_id": "item-0", "quantity": 1, "cost_cents": 1200},
+                {"conversation_id": "item-1", "quantity": 1, "cost_cents": 1500},
+            ],
+        })
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["cost_cents"] == 2700
+        listing = ListingRepo(db).get_current(bundle_id)
+        saved = ListingRepo(db).get_revision(listing.current_revision_id).listing_json
+        assert saved["cost"] == 27.0
+    finally:
+        client.close()
+        db.close()
+
+
+def test_unbundle_requires_confirmation_and_blocks_while_bundle_is_live_and_blocks_delete(migrated_engine):
     db, client = _setup(migrated_engine)
     try:
         created = client.post("/api/bundles", json={
@@ -74,6 +160,9 @@ def test_unbundle_requires_confirmation_and_blocks_while_bundle_is_live(migrated
             "title": "Bundle", "price": 45, "include_photos": False,
         }).json()
         bundle_id = created["conversation_id"]
+        # Bundled component cannot be deleted while in a bundle.
+        assert bulk_delete.review_row(db, "item-0")["skip_reason"] is not None
+
         assert client.post(f"/api/bundles/{bundle_id}/unbundle", json={"confirm": False}).status_code == 400
         db.add(MarketplaceListing(conversation_id=bundle_id, marketplace="ebay", state="published", listing_id="live-1"))
         db.commit()
@@ -88,21 +177,21 @@ def test_unbundle_requires_confirmation_and_blocks_while_bundle_is_live(migrated
         assert released.json()["released"] == ["item-0", "item-1"]
         assert db.query(BundleComponent).count() == 0
         assert service.bundle_block(db, "item-0") is None
+        assert bulk_delete.review_row(db, "item-0")["skip_reason"] is None
     finally:
         client.close()
         db.close()
 
 
-def test_bundled_component_cannot_be_recorded_as_an_independent_sale(migrated_engine):
-    from datetime import UTC, datetime
-    from anteroom.services import sales_ledger
-
+def test_bundle_sale_reconciles_components_and_allocates_without_double_counting(migrated_engine):
     db, client = _setup(migrated_engine)
     try:
-        client.post("/api/bundles", json={
+        bundle_id = client.post("/api/bundles", json={
             "request_id": "d" * 32, "component_ids": ["item-0", "item-1"],
             "title": "Bundle", "price": 45, "include_photos": False,
-        })
+        }).json()["conversation_id"]
+
+        # Component cannot be recorded as an independent sale.
         with pytest.raises(sales_ledger.LedgerError) as error:
             sales_ledger.record_seller_sale(db, "item-0", sales_ledger.SellerSale(
                 marketplace="ebay", sold_on=datetime.now(UTC).date(), request_id="e" * 32,
@@ -110,6 +199,69 @@ def test_bundled_component_cannot_be_recorded_as_an_independent_sale(migrated_en
                 fees="1", shipping_cost="1", item_cost="5",
             ))
         assert error.value.status == 409 and "part of a bundle" in str(error.value)
+
+        # Record one sale on the bundle itself.
+        result = sales_ledger.record_seller_sale(db, bundle_id, sales_ledger.SellerSale(
+            marketplace="ebay", sold_on=datetime.now(UTC).date(), request_id="2" * 32,
+            currency="USD", item_revenue="45.01", shipping_credit="0", refunds="0",
+            fees="5.00", shipping_cost="4.00", item_cost="40.00",
+        ))
+        assert result["status"] == "sold"
+
+        # Exactly ONE MarketplaceSale row exists (no double-counting in P&L / analytics).
+        sales = db.query(MarketplaceSale).all()
+        assert len(sales) == 1
+        allocations = sales[0].financials["bundle_allocations"]
+        assert len(allocations) == 2
+        assert sum(entry["allocated_proceeds_cents"] for entry in allocations) == 4501
+        # item-0 (cost 1000) vs item-1 (cost 3000) -> 25% / 75% of 4501 = 1125 + 3376
+        assert [entry["allocated_proceeds_cents"] for entry in allocations] == [1125, 3376]
+
+        # Components reflect sold status through item_status without duplicate sales.
+        st0 = item_status.status_for(db, "item-0", parse_notes(db.get(Conversation, "item-0").notes))
+        st1 = item_status.status_for(db, "item-1", parse_notes(db.get(Conversation, "item-1").notes))
+        assert st0.status == "sold" and st0.units_sold == 1
+        assert st1.status == "sold" and st1.units_sold == 2
+
+        # Sold bundle cannot be unbundled.
+        unbundle_resp = client.post(f"/api/bundles/{bundle_id}/unbundle", json={"confirm": True})
+        assert unbundle_resp.status_code == 409
+
+        # Deleting the seller-recorded bundle sale reopens components so they aren't stuck sold.
+        sales_ledger.delete_seller_sale(db, sales[0].id, sales[0].financial_revision or 1)
+        reloaded = db.get(Conversation, "item-0")
+        assert reloaded.status != "sold" and reloaded.settled_at is None
+        released = client.post(f"/api/bundles/{bundle_id}/unbundle", json={"confirm": True})
+        assert released.status_code == 200
+    finally:
+        client.close()
+        db.close()
+
+
+def test_unsettled_listing_blocks_bundling_and_scheduling_respects_bundle_guards(migrated_engine):
+    from anteroom.services import draft_scheduling
+
+    db, client = _setup(migrated_engine)
+    try:
+        # An item with an in-flight publish cannot be bundled.
+        db.add(MarketplaceListing(conversation_id="item-0", marketplace="ebay", state="publishing"))
+        db.commit()
+        refused = client.post("/api/bundles", json={
+            "request_id": "3" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Blocked bundle", "price": 45, "include_photos": False,
+        })
+        assert refused.status_code == 409
+        db.query(MarketplaceListing).delete()
+        db.commit()
+
+        bundle_id = client.post("/api/bundles", json={
+            "request_id": "4" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Draft bundle", "price": 45, "include_photos": False,
+        }).json()["conversation_id"]
+        with pytest.raises(draft_scheduling.SchedulePublishError) as err:
+            draft_scheduling._validate_ready(db, "item-0", marketplaces=["ebay"])
+        assert err.value.status == 409 and "part of a bundle" in str(err.value)
+        assert bundle_id
     finally:
         client.close()
         db.close()

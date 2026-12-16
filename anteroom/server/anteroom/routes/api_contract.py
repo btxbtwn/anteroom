@@ -352,6 +352,14 @@ class ConversationSummary(ContractModel):
     """Sale details the sales ledger still needs from the seller."""
     favorite: bool = False
     """Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was."""
+    bundle_id: str | None = None
+    """Bundle conversation ID when this item is linked as a component of a bundle."""
+    bundle_title: str | None = None
+    """Title of the bundle containing this component item."""
+    is_bundle: bool = False
+    """True when this listing is a bundle linked to multiple component items."""
+    bundle_component_count: int = 0
+    """Number of linked component items when ``is_bundle`` is True."""
 
 
 class Conversation(ConversationSummary):

@@ -348,6 +348,14 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     var missingSaleData: [String] = []
     /// Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was.
     var favorite: Bool = false
+    /// Bundle conversation ID when this item is linked as a component of a bundle.
+    var bundleID: String?
+    /// Title of the bundle containing this component item.
+    var bundleTitle: String?
+    /// True when this listing is a bundle linked to multiple component items.
+    var isBundle: Bool = false
+    /// Number of linked component items when ``is_bundle`` is True.
+    var bundleComponentCount: Int = 0
     var notes: String?
 
     enum CodingKeys: String, CodingKey {
@@ -382,6 +390,10 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         case unsentEdits = "unsent_edits"
         case etsyEligible = "etsy_eligible"
         case missingSaleData = "missing_sale_data"
+        case bundleID = "bundle_id"
+        case bundleTitle = "bundle_title"
+        case isBundle = "is_bundle"
+        case bundleComponentCount = "bundle_component_count"
     }
 }
 
@@ -425,6 +437,10 @@ extension Conversation {
         etsyEligible = try values.decodeIfPresent(Bool.self, forKey: .etsyEligible) ?? true
         missingSaleData = try values.decodeIfPresent([String].self, forKey: .missingSaleData) ?? []
         favorite = try values.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        bundleID = try values.decodeIfPresent(String.self, forKey: .bundleID)
+        bundleTitle = try values.decodeIfPresent(String.self, forKey: .bundleTitle)
+        isBundle = try values.decodeIfPresent(Bool.self, forKey: .isBundle) ?? false
+        bundleComponentCount = try values.decodeIfPresent(Int.self, forKey: .bundleComponentCount) ?? 0
         notes = try values.decodeIfPresent(String.self, forKey: .notes)
     }
 }
@@ -516,6 +532,14 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     var missingSaleData: [String] = []
     /// Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was.
     var favorite: Bool = false
+    /// Bundle conversation ID when this item is linked as a component of a bundle.
+    var bundleID: String?
+    /// Title of the bundle containing this component item.
+    var bundleTitle: String?
+    /// True when this listing is a bundle linked to multiple component items.
+    var isBundle: Bool = false
+    /// Number of linked component items when ``is_bundle`` is True.
+    var bundleComponentCount: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case id, title, status, sku, price, quantity, favorite
@@ -549,6 +573,10 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
         case unsentEdits = "unsent_edits"
         case etsyEligible = "etsy_eligible"
         case missingSaleData = "missing_sale_data"
+        case bundleID = "bundle_id"
+        case bundleTitle = "bundle_title"
+        case isBundle = "is_bundle"
+        case bundleComponentCount = "bundle_component_count"
     }
 }
 
@@ -592,6 +620,10 @@ extension ConversationSummary {
         etsyEligible = try values.decodeIfPresent(Bool.self, forKey: .etsyEligible) ?? true
         missingSaleData = try values.decodeIfPresent([String].self, forKey: .missingSaleData) ?? []
         favorite = try values.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        bundleID = try values.decodeIfPresent(String.self, forKey: .bundleID)
+        bundleTitle = try values.decodeIfPresent(String.self, forKey: .bundleTitle)
+        isBundle = try values.decodeIfPresent(Bool.self, forKey: .isBundle) ?? false
+        bundleComponentCount = try values.decodeIfPresent(Int.self, forKey: .bundleComponentCount) ?? 0
     }
 }
 

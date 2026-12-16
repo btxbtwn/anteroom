@@ -1,4 +1,5 @@
 import { BulkCopyDialog } from "../BulkCopyDialog";
+import { BundleCreateDialog } from "../BundleCreateDialog";
 import { BulkDeleteDialog } from "../BulkDeleteDialog";
 import { BulkEditDialog } from "../BulkEditDialog";
 import { BulkMarketplaceDialog } from "../BulkMarketplaceDialog";
@@ -30,7 +31,7 @@ export function BulkActionBar({
   editPhotos?: (ids: string[]) => void;
 }) {
   const { features } = useWorkspaceRuntime();
-  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setCopyIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
+  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setCopyIds, setBundleIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
   const count = selectedIds.size;
   const picked = () => eligibleIds.filter((id) => selectedIds.has(id));
   const none = count === 0;
@@ -75,6 +76,8 @@ export function BulkActionBar({
           title="Review a lower price for each selected listing. Saves in Anteroom only." onClick={() => setMarkdownIds(picked())}>Mark down</Button>)}
         {features.has("bulk_copy") && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
           title="Review separate draft copies of up to 300 selected items" onClick={() => setCopyIds(picked())}>Copy items</Button>)}
+        {features.has("bulk_copy") && (<Button type="button" variant="outline" size="xs" disabled={count < 2 || count > 20}
+          title="Combine 2 to 20 selected items into one local bundle draft" onClick={() => setBundleIds(picked())}>Bundle</Button>)}
         {(share || regenerate || remove || studio) && (
           <Menu>
             <MenuTrigger disabled={none} render={<Button type="button" variant="outline" size="xs" />}>
@@ -101,6 +104,8 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
     setEditIds,
     copyIds,
     setCopyIds,
+    bundleIds,
+    setBundleIds,
     marketIds,
     setMarketIds,
     promoteIds,
@@ -119,6 +124,7 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
   return (
     <>
       {copyIds ? <BulkCopyDialog conversationIds={copyIds} onOpenListing={(id) => { setCopyIds(null); exitSelecting(); onOpenListing(id); }} onClose={() => { setCopyIds(null); exitSelecting(); }} /> : null}
+      {bundleIds ? <BundleCreateDialog conversationIds={bundleIds} onOpenListing={(id) => { setBundleIds(null); exitSelecting(); onOpenListing(id); }} onClose={() => { setBundleIds(null); exitSelecting(); }} /> : null}
       {marketIds ? <BulkMarketplaceDialog conversationIds={marketIds} onClose={() => { setMarketIds(null); exitSelecting(); }} /> : null}
       {promoteIds ? <PromotionDialog conversationIds={promoteIds} onClose={() => { setPromoteIds(null); exitSelecting(); }} /> : null}
       {deleteIds ? <BulkDeleteDialog conversationIds={deleteIds} onClose={() => { setDeleteIds(null); exitSelecting(); }} /> : null}
