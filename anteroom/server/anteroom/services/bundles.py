@@ -712,7 +712,7 @@ def reconcile_bundle_sale(db: Session, bundle_id: str, sale: MarketplaceSale) ->
     financials["bundle_allocations"] = allocations
     sale.financials = financials
 
-    from anteroom.repositories.queries import _sync_settlement
+    from anteroom.repositories.queries import sync_settlement
     from anteroom.services.item_status import status_for
 
     for row in rows:
@@ -722,13 +722,13 @@ def reconcile_bundle_sale(db: Session, bundle_id: str, sale: MarketplaceSale) ->
         status = status_for(db, comp.id, parse_notes(comp.notes))
         if status.status == "sold":
             comp.status = "sold"
-            _sync_settlement(comp, "sold", status.sold_at)
+            sync_settlement(comp, "sold")
     return allocations
 
 
 def sync_bundle_components_after_sale_delete(db: Session, bundle_id: str) -> None:
     """Re-evaluate component status and automatic settlement after a bundle sale is removed."""
-    from anteroom.repositories.queries import LISTING_STATUSES, _sync_settlement
+    from anteroom.repositories.queries import LISTING_STATUSES, sync_settlement
     from anteroom.services.item_status import status_for
 
     rows = db.query(BundleComponent).filter(BundleComponent.bundle_conversation_id == bundle_id).all()
@@ -740,4 +740,4 @@ def sync_bundle_components_after_sale_delete(db: Session, bundle_id: str) -> Non
         if comp.status == "sold" and next_status != "sold" and not comp.settled_by_seller:
             comp.settled_at = None
         comp.status = next_status
-        _sync_settlement(comp, next_status, backfill=True)
+        sync_settlement(comp, next_status, backfill=True)
