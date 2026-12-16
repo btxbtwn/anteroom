@@ -17,6 +17,10 @@
  * Usage:
  *   node anteroom/scripts/benchmark-web.mjs --save-baseline /tmp/web-before.json
  *   node anteroom/scripts/benchmark-web.mjs --verify-baseline /tmp/web-before.json
+ *   node anteroom/scripts/benchmark-web.mjs --cpu-throttle 4   # slower-device proxy
+ *
+ * Exits 1 when cached Analytics navigation p95 exceeds 200 ms
+ * (override with --analytics-p95-budget <ms> or --analytics-p95-budget 0).
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -26,7 +30,10 @@ import { createRequire } from "node:module";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ANTEROOM_DIR = path.resolve(__dirname, "..");
-const DIST_DIR = path.join(ANTEROOM_DIR, "dist");
+const DIST_DIR = process.env.ANTEROOM_DIST_DIR
+  ? path.resolve(process.env.ANTEROOM_DIST_DIR)
+  : path.join(ANTEROOM_DIR, "dist");
+const VERSION = fs.readFileSync(path.join(ANTEROOM_DIR, "VERSION"), "utf8").trim();
 const require = createRequire(path.join(ANTEROOM_DIR, "package.json"));
 const { chromium } = require("playwright");
 
@@ -357,7 +364,7 @@ async function installApiMocks(page, fixtures) {
     }
     if (pathname === "/api/status") {
       return json({
-        version: "0.1.1452",
+        version: VERSION,
         provider_configured: true,
         extension_connected: false,
         active_job_id: null,
@@ -473,15 +480,48 @@ async function installApiMocks(page, fixtures) {
         undated_sales: 0,
         current: { count: 25, revenue: 1400, revenue_known: 25, profit: 720, profit_known: 22, fees_known: 22, shipping_known: 20, median_days: 18, average_days: 19, days_known: 25, sell_through: 12 },
         previous: null,
-        weeks: [],
+        weeks: Array.from({ length: 52 }, (_, index) => ({
+          start: new Date(Date.UTC(2025, 11, 29 + index * 7)).toISOString().slice(0, 10),
+          count: 4 + (index % 7),
+          revenue_known: 4 + (index % 7),
+          revenue: 220 + (index % 7) * 55,
+        })),
         weeks_truncated: false,
-        marketplaces: [],
+        marketplaces: ["ebay", "poshmark", "mercari", "depop"].map((id, index) => ({
+          id,
+          count: 40 + index * 8,
+          revenue_known: 40 + index * 8,
+          revenue: 2400 + index * 500,
+        })),
       });
     }
     if (pathname === "/api/sales-ledger") {
+      const sold = conversations.filter((item) => item.status === "sold").slice(0, 50);
+      const rows = sold.map((item, index) => ({
+        id: `sale-${index + 1}`,
+        marketplace: ["ebay", "poshmark", "mercari", "depop"][index % 4],
+        order_id: `ORDER-${String(index + 1).padStart(4, "0")}`,
+        line_id: "1",
+        listing_id: `listing-${index + 1}`,
+        quantity: 1,
+        order_status: "delivered",
+        source: "marketplace",
+        alert_state: "none",
+        conversation_id: item.id,
+        title: item.title,
+        sold_at: "2026-11-28T12:00:00Z",
+        received_at: "2026-11-28T12:00:00Z",
+        financials: { currency: "USD", item_revenue: String(item.price), shipping_credit: "0", refunds: "0", fees: "8.00", shipping_cost: "4.00", item_cost: "10.00" },
+        financials_stale: false,
+        financial_revision: 1,
+        financials_updated_at: "2026-11-28T12:00:00Z",
+        order_basis: "a".repeat(64),
+        net_revenue: String(item.price - 12),
+        profit: String(item.price - 22),
+      }));
       return json({
-        rows: [],
-        summary: { lines: 0, unmatched: 0, needs_review: 0, missing_records: 0, missing_counts: [], unrecorded: 0, currencies: [] },
+        rows,
+        summary: { lines: rows.length, unmatched: 0, needs_review: 0, missing_records: 0, missing_counts: [], unrecorded: 0, currencies: [] },
         page: 1,
         has_more: false,
       });
@@ -563,13 +603,83 @@ async function waitDoubleRaf(page) {
   );
 }
 
+/**
+ * Times one Analytics rail click in the page from the DOM click event until the
+ * next animation frame after the Analytics tabs and weekly chart are visible.
+ * Playwright command transport is excluded.
+ */
+async function measureAnalyticsNavigation(page) {
+  await page.evaluate(() => {
+    window.__analyticsNavMeasurement = new Promise((resolve, reject) => {
+      const button = document.querySelector('nav[aria-label="Pages"] button[aria-label="Analytics"]');
+      if (!button) {
+        reject(new Error("Analytics navigation button not found"));
+        return;
+      }
+      const visible = (element) => Boolean(element && (element.checkVisibility
+        ? element.checkVisibility()
+        : element.getClientRects().length > 0));
+      button.addEventListener("click", () => {
+        const start = performance.now();
+        let tabsAt = null;
+        const check = () => {
+          if (performance.now() - start > 8000) {
+            reject(new Error("Analytics did not become visible within 8 seconds"));
+            return;
+          }
+          const main = document.querySelector("main");
+          const tabs = main?.querySelector('[role="tablist"][aria-label="Analytics views"]');
+          const chart = main?.querySelector('section[aria-label="Sales overview"] [role="list"]');
+          if (tabsAt === null && visible(tabs)) tabsAt = performance.now() - start;
+          if (visible(tabs) && visible(chart)) {
+            const chartAt = performance.now() - start;
+            resolve({
+              total: performance.now() - start,
+              tabs: tabsAt ?? chartAt,
+              chart: chartAt,
+            });
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }, { once: true, capture: true });
+    });
+  });
+  await page.locator('nav[aria-label="Pages"] button[aria-label="Analytics"]').click();
+  return page.evaluate(() => window.__analyticsNavMeasurement);
+}
+
+/** Wait for the app's first page reads and preloaded page code before cached navigation. */
+async function waitForCachedPages(page) {
+  const readPaths = ["/api/sales-ledger", "/api/analytics/overview", "/api/analytics"];
+  await page.waitForFunction((paths) => {
+    const resources = performance.getEntriesByType("resource").map((entry) => entry.name);
+    const codeLoaded = ["AnalyticsPage", "AutomationsPage"].every((name) => resources.some((entry) => entry.includes(name)));
+    return codeLoaded && paths.every((path) => window.__mockReads?.has(path));
+  }, readPaths, { timeout: 20_000 }).catch(() => {});
+  // Let any remaining idle page preloads finish, then measure from a quiet page.
+  let lastCount = -1;
+  for (let quiet = 0; quiet < 20; quiet += 1) {
+    const count = await page.evaluate(() => performance.getEntriesByType("resource").length);
+    if (count === lastCount) break;
+    lastCount = count;
+    await page.waitForTimeout(200);
+  }
+  await waitDoubleRaf(page);
+}
+
 async function run() {
   const args = process.argv.slice(2);
   let savePath = null;
   let verifyPath = null;
+  let analyticsBudgetMs = 200;
+  let cpuThrottle = 1;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--save-baseline") savePath = args[++i];
     if (args[i] === "--verify-baseline") verifyPath = args[++i];
+    if (args[i] === "--analytics-p95-budget") analyticsBudgetMs = Number(args[++i]);
+    if (args[i] === "--cpu-throttle") cpuThrottle = Number(args[++i]);
   }
 
   if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
@@ -584,12 +694,25 @@ async function run() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
+    if (cpuThrottle > 1) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
+    }
     page.on("pageerror", (err) => console.error("[PAGEERROR]", err.stack || err.message));
     page.on("console", (msg) => {
       if (msg.type() === "error") console.error("[CONSOLE]", msg.text());
     });
     await installApiMocks(page, fixtures);
 
+    await page.addInitScript(() => {
+      window.__mockReads = new Set();
+      const originalFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await originalFetch(...args);
+        try { window.__mockReads.add(new URL(String(args[0]), window.location.href).pathname); } catch {}
+        return response;
+      };
+    });
     await page.goto(url, { waitUntil: "domcontentloaded" });
     try {
       await page.getByRole("navigation", { name: "Pages" }).waitFor({ state: "visible", timeout: 5000 });
@@ -598,6 +721,28 @@ async function run() {
       throw err;
     }
     await waitDoubleRaf(page);
+
+    // -----------------------------------------------------------------------
+    // 0. Cached rail navigation to Analytics (20 samples)
+    // -----------------------------------------------------------------------
+    await waitForCachedPages(page);
+    const firstAnalyticsOpen = await measureAnalyticsNavigation(page);
+    await waitDoubleRaf(page);
+    const todayNav = page.locator('nav[aria-label="Pages"] button[aria-label="Today"]');
+    const todayReady = page.getByRole("heading", { level: 1, name: "Today", exact: true });
+    await todayNav.click();
+    await todayReady.waitFor({ state: "visible", timeout: 10_000 });
+    await waitDoubleRaf(page);
+    const analyticsNavSamples = [];
+    for (let sample = 0; sample < 20; sample += 1) {
+      analyticsNavSamples.push(await measureAnalyticsNavigation(page));
+      await waitDoubleRaf(page);
+      await todayNav.click();
+      await todayReady.waitFor({ state: "visible", timeout: 10_000 });
+      await waitDoubleRaf(page);
+    }
+    const analyticsNavTotals = analyticsNavSamples.map((sample) => sample.total);
+    const analyticsNavTabs = analyticsNavSamples.map((sample) => sample.tabs);
 
     // -----------------------------------------------------------------------
     // 1. AnalyticsPage -> Inventory analytics tab
@@ -688,6 +833,12 @@ async function run() {
     }
 
     const report = {
+      analytics_first_open_ms: round2(firstAnalyticsOpen.total),
+      analytics_cached_nav_p50_ms: round2(percentile(analyticsNavTotals, 50)),
+      analytics_cached_nav_p95_ms: round2(percentile(analyticsNavTotals, 95)),
+      analytics_cached_nav_tabs_p50_ms: round2(percentile(analyticsNavTabs, 50)),
+      analytics_cached_nav_tabs_p95_ms: round2(percentile(analyticsNavTabs, 95)),
+      analytics_cached_nav_samples_ms: analyticsNavTotals.map(round2),
       analytics_mount_dom_nodes: analyticsDomNodes,
       analytics_tab_click_to_paint_ms: analyticsClickToPaintMs,
       analytics_breakdown_search_p50_ms: round2(percentile(searchTimings, 50)),
@@ -701,6 +852,11 @@ async function run() {
 
     console.log(JSON.stringify(report, null, 2));
 
+    if (analyticsBudgetMs > 0 && report.analytics_cached_nav_p95_ms > analyticsBudgetMs) {
+      console.error(`Analytics cached navigation p95 ${report.analytics_cached_nav_p95_ms} ms exceeds ${analyticsBudgetMs} ms`);
+      process.exitCode = 1;
+    }
+
     if (savePath) {
       fs.writeFileSync(savePath, JSON.stringify(report, null, 2) + "\n");
       console.error(`Saved web baseline to ${savePath}`);
@@ -710,6 +866,7 @@ async function run() {
       const before = JSON.parse(fs.readFileSync(verifyPath, "utf8"));
       console.log("\n=== WEB BEFORE vs AFTER ===");
       for (const [k, afterVal] of Object.entries(report)) {
+        if (typeof afterVal !== "number" || typeof before[k] !== "number") continue;
         const beforeVal = before[k];
         const ratio = afterVal > 0 ? round2(beforeVal / afterVal) : "inf";
         console.log(`${k.padEnd(36)} | before=${String(beforeVal).padStart(8)} | after=${String(afterVal).padStart(8)} | ${ratio}x`);

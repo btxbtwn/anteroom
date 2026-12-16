@@ -1,0 +1,1 @@
+- Keep Analytics open quickly when switching back to it from another page, keeping your selected view and filters.
