@@ -39,6 +39,7 @@ def _add_item(
     scheduled_status: str | None = None,
     validation_status: str | None = None,
     validation_errors: list | None = None,
+    draft_hold_reason: str | None = None,
     revision_id: str | None = None,
 ) -> str:
     conv_id = conv_id
@@ -69,8 +70,13 @@ def _add_item(
             scheduled_status=scheduled_status,
             validation_status=validation_status,
             validation_errors=validation_errors,
+            draft_hold_reason=draft_hold_reason,
         ))
-    elif scheduled_status is not None or validation_status is not None:
+    elif (
+        scheduled_status is not None
+        or validation_status is not None
+        or draft_hold_reason is not None
+    ):
         db.add(Listing(
             conversation_id=conv_id,
             user_id=owner,
@@ -78,6 +84,7 @@ def _add_item(
             scheduled_status=scheduled_status,
             validation_status=validation_status,
             validation_errors=validation_errors,
+            draft_hold_reason=draft_hold_reason,
         ))
     for marketplace, state in (live or {}).items():
         db.add(MarketplaceListing(
@@ -182,6 +189,7 @@ def test_search_inventory_status_text_pagination_and_order_are_sql_side(migrated
         missing = _search(db, query="purple missing")["items"][0]
         assert missing["title"] == "Purple Missing Listing"
         assert missing["photo_count"] == 0 and missing["price"] is None and missing["labels"] == []
+        assert missing["draft_hold_reason"] is None
 
         # SQL count/pagination keeps exact total while loading only the requested page.
         page1 = _search(db, limit=2, offset=0)
@@ -350,3 +358,63 @@ def test_search_inventory_isolates_sellers_on_postgres(migrated_engine):  # noqa
         assert _search(seller_db, query="Bob Secret")["total"] == 0
         assert _search(seller_db, marketplace="ebay")["total"] == 1
         assert _search(seller_db, query="private note")["total"] == 0
+
+
+def test_search_inventory_text_casefold_and_revision_label_punctuation_match_python(migrated_engine):  # noqa: F811
+    engine = migrated_engine
+    schema_migrations.ensure_schema(engine)
+    owner = _owner(engine)
+    with Session(engine) as db:
+        _add_item(db, "umlaut-title", owner=owner, title="Straße Jacket", status="draft")
+        _add_item(
+            db, "umlaut-notes", owner=owner, title="Plain Jacket", status="draft",
+            notes={"sellerNotes": "Fits Straße sizing"},
+        )
+        _add_item(db, "ascii-title", owner=owner, title="STRASSE Plain Tee", status="draft")
+        _add_item(
+            db, "punct-labels", owner=owner, title="Plain Label Item", status="draft",
+            listing={"title": "Plain Label Item", "labels": ["A,B", "[Odd]"]},
+        )
+        db.commit()
+
+        def ids(query: str) -> list[str]:
+            return [item["conversation_id"] for item in _search(db, query=query)["items"]]
+
+        expected = ["umlaut-notes", "ascii-title", "umlaut-title"]
+        assert set(ids("Straße")) == set(expected)
+        assert set(ids("STRASSE")) == set(expected)
+        assert set(ids("strasse")) == set(expected)
+        # Revision-only array labels preserve their punctuation, as item_labels does.
+        assert ids("a,b") == ["punct-labels"]
+        assert ids("[odd]") == ["punct-labels"]
+        assert ids("a b") == []
+        assert _search(db, query="strasse")["total"] == 3
+
+
+def test_search_inventory_includes_draft_hold_reason_on_sql_and_fallback_rows(migrated_engine):  # noqa: F811
+    engine = migrated_engine
+    schema_migrations.ensure_schema(engine)
+    owner = _owner(engine)
+    with Session(engine) as db:
+        _add_item(
+            db, "held-sql", owner=owner, title="Held SQL Coat", status="active",
+            live={"ebay": "published"}, draft_hold_reason="Needs model photo",
+        )
+        _add_item(
+            db, "held-fallback", owner=owner, title="Held Fallback Coat", status="active",
+            notes={"vendooStatus": "active", "marketplaceMarks": {"ebay": {"state": "listed"}}},
+            draft_hold_reason="Fallback hold",
+        )
+        _add_item(db, "not-held", owner=owner, title="Not On Hold Coat", status="active",
+                  live={"ebay": "published"})
+        db.commit()
+
+        by_id = {item["conversation_id"]: item for item in _search(db, status="active", query="Held")["items"]}
+        assert set(by_id) == {"held-sql", "held-fallback"}
+        assert by_id["held-sql"]["draft_hold_reason"] == "Needs model photo"
+        assert by_id["held-fallback"]["draft_hold_reason"] == "Fallback hold"
+        # The SQL page path and fallback path both emit the field for an ordinary read too.
+        everything = {item["conversation_id"]: item for item in _search(db, query="Coat")["items"]}
+        assert everything["held-sql"]["draft_hold_reason"] == "Needs model photo"
+        assert everything["held-fallback"]["draft_hold_reason"] == "Fallback hold"
+        assert everything["not-held"]["draft_hold_reason"] is None

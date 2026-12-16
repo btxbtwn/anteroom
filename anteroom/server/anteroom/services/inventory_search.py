@@ -21,7 +21,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import Text, and_, case, cast, exists, func, literal, or_, select
+from sqlalchemy import LargeBinary, Text, and_, case, cast, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, aliased
 
@@ -125,13 +125,11 @@ def _normalized_text(expr):
     return func.trim(value)
 
 
-def _normalized_revision_labels(expr):
-    value = func.coalesce(cast(expr, Text), literal(""))
-    for char in ("[", "]", '"', ",", "\n", "\r", "\t"):
-        value = func.replace(value, char, " ")
-    for _ in range(4):
-        value = func.replace(value, "  ", " ")
-    return func.trim(value)
+def _has_non_ascii(expr, *, postgres: bool):
+    """True when ``expr`` contains any non-ASCII character (where only Python casefold is exact)."""
+    if postgres:
+        return func.octet_length(expr) != func.char_length(expr)
+    return func.length(expr) != func.length(cast(expr, LargeBinary))
 
 
 def _status_expressions(json_sql: _JsonSql):
@@ -266,22 +264,18 @@ def _fallback_ids(
     return set(db.scalars(query).all())
 
 
-def _text_match_expression(json_sql: _JsonSql, listing_joined: bool):
+def _text_expressions(json_sql: _JsonSql, listing_joined: bool):
     if listing_joined:
         inv = ListingRevision.inventory_fields
         doc_title = inv["title"].as_string()
         doc_sku = inv["sku"].as_string()
         doc_brand = inv["brand"].as_string()
-        revision_labels_raw = ListingRevision.listing_json["labels"].as_string()
-        revision_labels = case(
-            (revision_labels_raw.like("[%"), _normalized_revision_labels(revision_labels_raw)),
-            else_=literal(""),
-        )
+        revision_labels = ListingRevision.listing_json["labels"].as_string()
     else:
         doc_title = literal(None, type_=Text)
         doc_sku = literal(None, type_=Text)
         doc_brand = literal(None, type_=Text)
-        revision_labels = literal("", type_=Text)
+        revision_labels = literal(None, type_=Text)
     title = func.coalesce(
         func.nullif(doc_title, ""),
         func.nullif(Conversation.title, ""),
@@ -293,19 +287,70 @@ def _text_match_expression(json_sql: _JsonSql, listing_joined: bool):
         literal(""),
     )
     brand = func.coalesce(func.nullif(doc_brand, ""), literal(""))
+    notes_has_labels = json_sql.has_key(Conversation.notes, "vendooLabels")
     notes_labels = json_sql.text(Conversation.notes, "vendooLabels")
     labels = case(
         (
-            json_sql.has_key(Conversation.notes, "vendooLabels"),
+            notes_has_labels,
             _normalized_text(notes_labels),
         ),
-        else_=revision_labels,
+        else_=literal(""),
     )
+    if listing_joined:
+        # Revision-only labels are delegated to the exact Python item_labels matcher;
+        # this preserves punctuation like "A,B" and "[Odd]" instead of stripping JSON syntax.
+        revision_label_fallback = func.coalesce(
+            case(
+                (func.coalesce(notes_has_labels, False), literal(False)),
+                else_=and_(
+                    revision_labels.isnot(None),
+                    revision_labels.not_in(("", "[]", "null")),
+                ),
+            ),
+            False,
+        )
+    else:
+        revision_label_fallback = literal(False)
     seller_notes = func.coalesce(json_sql.text(Conversation.notes, "sellerNotes"), literal(""))
     haystack = cast(title, Text)
     for part in (sku, brand, labels, seller_notes):
         haystack = haystack + literal(" ") + cast(part, Text)
-    return func.lower(haystack)
+    return haystack, _has_non_ascii(haystack, postgres=json_sql.postgres), revision_label_fallback
+
+
+def _text_fallback_ids(
+    db: Session,
+    json_sql: _JsonSql,
+    *,
+    favorites_only: bool,
+    unscheduled_only: bool,
+    unsent_ids: set[str] | None,
+) -> set[str]:
+    """Rows with non-ASCII text: SQL lower cannot reproduce Python casefold expansions."""
+    _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql, True)
+    query = (
+        select(Conversation.id)
+        .select_from(Conversation)
+        .outerjoin(Listing, and_(
+            Listing.conversation_id == Conversation.id,
+            Listing.user_id == Conversation.user_id,
+        ))
+        .outerjoin(ListingRevision, and_(
+            ListingRevision.id == Listing.current_revision_id,
+            ListingRevision.user_id == Conversation.user_id,
+        ))
+        .where(or_(func.coalesce(non_ascii, False), revision_label_fallback))
+    )
+    if favorites_only:
+        query = query.where(Conversation.favorite.is_(True))
+    if unscheduled_only:
+        query = query.where(or_(
+            Listing.scheduled_status.is_(None),
+            Listing.scheduled_status.not_in(_SCHEDULED_STATUSES),
+        ))
+    if unsent_ids is not None:
+        query = query.where(Conversation.id.in_(unsent_ids))
+    return set(db.scalars(query).all())
 
 
 def _marketplace_live_expression(json_sql: _JsonSql, marketplace: str):
@@ -443,10 +488,11 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
     if not conv_ids:
         return {
             "revisions": {}, "fields": {}, "readiness": {}, "direct": {},
-            "notes": {}, "statuses": {}, "unsent": set(), "photos": {},
+            "notes": {}, "statuses": {}, "unsent": set(), "photos": {}, "holds": {},
         }
     revisions_by_conv: dict[str, str] = {}
     fields_by_conv: dict[str, dict[str, Any]] = {}
+    holds_by_conv: dict[str, str] = {}
     readiness_by_conv: dict[str, tuple[bool, str | None, Any, str | None, int | None]] = {}
     if conv_ids:
         listing_rows = db.execute(
@@ -461,6 +507,7 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
                 ListingRevision.inventory_fields,
                 json_value(ListingRevision.listing_json, "condition"),
                 json_value(ListingRevision.listing_json, "labels"),
+                Listing.draft_hold_reason,
             )
             .select_from(Conversation)
             .outerjoin(Listing, and_(
@@ -486,9 +533,12 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
         inv_fields,
         condition,
         doc_labels,
+        hold,
     ) in listing_rows:
         if rev_id:
             revisions_by_conv[conv_id] = rev_id
+        if hold:
+            holds_by_conv[conv_id] = hold
         if isinstance(val_errors, list):
             err_count: int | None = sum(
                 1 for item in val_errors
@@ -533,6 +583,7 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
         "statuses": own_statuses,
         "unsent": unsent_ids,
         "photos": photo_counts,
+        "holds": holds_by_conv,
     }
 
 
@@ -589,6 +640,7 @@ def _item_and_haystack(conv: Conversation, context: dict[str, Any]):
         "live_marketplaces": live_markets,
         "sold_marketplaces": sold_markets,
         "unsent_edits": has_unsent,
+        "draft_hold_reason": context["holds"].get(conv.id),
         "ready_to_list": ready_to_list,
         "scheduled_status": sched_status,
         "scheduled_publish_at": sched_at.isoformat() if sched_at else None,
@@ -629,12 +681,9 @@ def search(
     offset: int,
 ) -> dict[str, Any]:
     json_sql = _JsonSql(db)
-    if (json_sql.postgres and not json_sql.can_guard) or (
-        query_text and not json_sql.postgres and any(ord(char) > 127 for char in query_text)
-    ):
+    if json_sql.postgres and not json_sql.can_guard:
         # pg_input_is_valid arrived in Postgres 16; the hosted database and CI use 16.
-        # SQLite's LOWER is ASCII-only; keep exact casefold semantics for non-ASCII
-        # text queries by using the Python matcher for that rare case.
+        # Keep the old full-scan semantics rather than risk an invalid notes cast.
         return _legacy_search(
             db,
             query_text=query_text,
@@ -657,7 +706,7 @@ def search(
         if not unsent_ids:
             return {"total": 0, "offset": offset, "limit": limit, "items": []}
 
-    needs_fallback = bool(status_filter or marketplace_filter)
+    structural_fallback = bool(status_filter or marketplace_filter)
     fallback_ids = (
         _fallback_ids(
             db,
@@ -666,10 +715,29 @@ def search(
             unsent_ids=unsent_ids,
             include_marketplace=bool(marketplace_filter),
         )
-        if needs_fallback else set()
+        if structural_fallback else set()
     )
-    if needs_fallback and len(fallback_ids) > 800:
-        main_fallback_filter = ~or_(*_fallback_conditions(include_marketplace=bool(marketplace_filter)))
+    if query_text:
+        fallback_ids |= _text_fallback_ids(
+            db,
+            json_sql,
+            favorites_only=favorites_only,
+            unscheduled_only=unscheduled_only,
+            unsent_ids=unsent_ids,
+        )
+
+    def _fallback_predicates():
+        predicates = []
+        if structural_fallback:
+            predicates.extend(_fallback_conditions(include_marketplace=bool(marketplace_filter)))
+        if query_text:
+            _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql, True)
+            predicates.append(func.coalesce(non_ascii, False))
+            predicates.append(revision_label_fallback)
+        return predicates
+
+    if len(fallback_ids) > 800:
+        main_fallback_filter = ~or_(*_fallback_predicates())
     elif fallback_ids:
         main_fallback_filter = Conversation.id.not_in(list(fallback_ids))
     else:
@@ -693,8 +761,10 @@ def search(
     if marketplace_filter:
         filters.append(_marketplace_live_expression(json_sql, marketplace_filter))
     if query_text:
+        haystack, non_ascii, _revision_label_fallback = _text_expressions(json_sql, listing_joined)
+        filters.append(~func.coalesce(non_ascii, False))
         filters.append(
-            _text_match_expression(json_sql, listing_joined).contains(query_text, autoescape=True)
+            func.lower(haystack).contains(query_text, autoescape=True)
         )
 
     def _base_query(columns):
@@ -723,7 +793,16 @@ def search(
             fallback_query = select(Conversation).select_from(Conversation).outerjoin(
                 Listing,
                 and_(Listing.conversation_id == Conversation.id, Listing.user_id == Conversation.user_id),
-            ).where(or_(*_fallback_conditions(include_marketplace=bool(marketplace_filter))))
+            )
+            if query_text:
+                fallback_query = fallback_query.outerjoin(
+                    ListingRevision,
+                    and_(
+                        ListingRevision.id == Listing.current_revision_id,
+                        ListingRevision.user_id == Conversation.user_id,
+                    ),
+                )
+            fallback_query = fallback_query.where(or_(*_fallback_predicates()))
             if favorites_only:
                 fallback_query = fallback_query.where(Conversation.favorite.is_(True))
             if unscheduled_only:
@@ -751,12 +830,12 @@ def search(
                 fallback_rows.append((item, conv.updated_at, conv.id))
             fallback_matches = len(fallback_rows)
 
-    total_main = int(db.scalar(_base_query([func.count()])) or 0)
     ordered = _base_query([Conversation.id, Conversation.updated_at]).order_by(
         Conversation.updated_at.desc(), Conversation.id.desc(),
     )
     postgres = json_sql.postgres
     if fallback_matches:
+        total_main = int(db.scalar(_base_query([func.count()])) or 0)
         main_rows = db.execute(ordered.limit(offset + limit)).all()
         merged = [
             ({"__row_id": row[0]}, row[1], row[0]) for row in main_rows
@@ -765,9 +844,20 @@ def search(
         page_entries = merged[offset : offset + limit]
         total = total_main + fallback_matches
     else:
-        main_rows = db.execute(ordered.offset(offset).limit(limit)).all()
-        page_entries = [({"__row_id": row[0]}, row[1], row[0]) for row in main_rows]
-        total = total_main
+        page_query = _base_query([
+            Conversation.id,
+            Conversation.updated_at,
+            func.count().over().label("total"),
+        ]).order_by(
+            Conversation.updated_at.desc(), Conversation.id.desc(),
+        ).offset(offset).limit(limit)
+        rows = db.execute(page_query).all()
+        if rows:
+            total = int(rows[0][2])
+            page_entries = [({"__row_id": row[0]}, row[1], row[0]) for row in rows]
+        else:
+            total = int(db.scalar(_base_query([func.count()])) or 0)
+            page_entries = []
 
     if not page_entries:
         return {"total": total, "offset": offset, "limit": limit, "items": []}
