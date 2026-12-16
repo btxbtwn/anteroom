@@ -260,7 +260,7 @@ def test_unsettled_listing_blocks_bundling_and_scheduling_respects_bundle_guards
         }).json()["conversation_id"]
         with pytest.raises(draft_scheduling.SchedulePublishError) as err:
             draft_scheduling._validate_ready(db, "item-0", marketplaces=["ebay"])
-        assert err.value.status == 409 and "part of a bundle" in str(err.value)
+        assert err.value.status_code == 409 and "part of a bundle" in str(err.value)
         assert bundle_id
     finally:
         client.close()

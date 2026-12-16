@@ -365,7 +365,7 @@ def read_analytics_inputs(
 # Every table _read_analytics_inputs reads. test_inventory_analytics pins this
 # list to the statements it runs, so a new read cannot go stale unnoticed.
 ANALYTICS_INPUT_TABLES = (
-    "business_expenses", "conversations", "listings", "listing_revisions",
+    "bundle_components", "business_expenses", "conversations", "listings", "listing_revisions",
     "marketplace_listings", "marketplace_sales",
 )
 # The change-feed topics a write to any of those tables announces.

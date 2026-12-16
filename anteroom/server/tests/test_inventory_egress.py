@@ -97,7 +97,7 @@ def test_quantity_history_returns_one_row_per_requested_item(migrated_engine):  
         print(f'status reads: queries={len(reads)} rows={sum(r for r, _ in reads)} '
               f'python_repr_bytes={sum(b for _, b in reads)} elapsed_ms={status_seconds * 1000:.1f}')
         assert sum(rows for rows, _ in reads) == 4 * len(ids)
-        assert len(reads) == 8
+        assert len(reads) == 10
         # Hosted RLS must survive nested window queries, even if a caller passes
         # another seller's ID. SQLite's explicit-ID scoping was checked above.
         if engine.dialect.name == 'postgresql':

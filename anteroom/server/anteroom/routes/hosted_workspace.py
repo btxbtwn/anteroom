@@ -241,12 +241,14 @@ def inventory_response(db):
 
     with snapshot_step(db, 'unsent'):
         unsent = pending_edit_ids(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
+    from anteroom.services import bundles
     from anteroom.services.price_consistency import DriftReader
     from anteroom.services.price_floor import PriceFloorReader
 
     with snapshot_step(db, 'prices'):
         drift = DriftReader(db)
         floor_hits = PriceFloorReader(db)
+        bundle_info = bundles.bundle_summaries(db, {row.id for row in rows})
     # Ledger validation, cost allocation and hashing are CPU work over loaded
     # values. Keep scarce connections available while that work runs.
     db.close()
@@ -257,9 +259,6 @@ def inventory_response(db):
         financials_cache: dict[str, tuple[dict | None, bool]] = {}
         analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
         missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
-        from anteroom.services import bundles
-
-        bundle_info = bundles.bundle_summaries(db, {row.id for row in rows})
         summaries = []
         for row in rows:
             sold = analytics.statuses.get(row.id)
