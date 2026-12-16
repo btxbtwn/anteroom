@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1547 — 2026-12-16
+
+- Keep operator error alerts delivering after the error-email storage transition window.
+
 ## 0.1.1546 — 2026-12-15
 
 - Add the read-only `get_sourcing_lot_photos` MCP tool so connected agents can visually inspect wholesale sourcing lot photos and optional walkthrough video keyframes as resized images.
