@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import uuid
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,8 +29,10 @@ from anteroom.models.job import Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 from anteroom.models.listing_promotion import ListingPromotion
+from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
+from anteroom.models.marketplace_sale_check import MarketplaceSaleCheck
 from anteroom.models.promotion_automation import PromotionAutomation
 from anteroom.routes.api_contract import GoalChangeResult, HomeSummary
 from anteroom.services import home_dashboard, marketplace_accounts, sales_ledger
@@ -61,6 +65,7 @@ def _clean_home_tables():
             PromotionAutomation,
             Job,
             MarketplaceSale,
+            MarketplaceSaleCheck,
             MarketplaceListing,
             ListingCorrection,
             SaleSnapshot,
@@ -571,6 +576,122 @@ def test_optional_query_failure_leaves_home_transaction_usable(monkeypatch):
         monkeypatch.setattr(sale_delist_followup, "still_listed", failed_read)
         result = home_dashboard.home_summary(db)
         assert any(i["key"] == "session:poshmark" for i in result["needs_attention"])
+
+
+def test_stale_sale_check_alert_appears_and_clears_after_a_successful_check(monkeypatch):
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-mercari-stale", title="Denim Jacket", status="active")
+        db.add(conv)
+        db.flush()
+        rev = _add_listing(db, conv, {"title": "Denim Jacket", "price": 45.0})
+        db.add(MarketplaceListing(
+            conversation_id=conv.id, marketplace="mercari", state="published",
+            listing_id="m12345678901", revision_id=rev,
+            listed_at=now - timedelta(days=1),
+        ))
+        db.add(MarketplaceSaleCheck(marketplace="mercari", last_success_at=now - timedelta(hours=2)))
+        db.commit()
+
+    body = client.get("/api/home?timezone=UTC").json()
+    alert = next(i for i in body["needs_attention"] if i["key"] == "sale-check:mercari")
+    assert alert["kind"] == "sale_check_stale"
+    assert alert["title"] == "Mercari sales not checked since 2 hours ago"
+    assert "1 live Mercari item at risk" in alert["detail"]
+    assert "Reconnect Mercari in Settings → Connections" in alert["detail"]
+    assert alert["target"]["view"] == "settings"
+    assert alert["target"]["settings_section"] == "connections"
+    assert alert["occurred_at"]
+
+    from anteroom.services import browser_bridge, order_history
+
+    monkeypatch.setattr(order_history, "bridge_can_read", lambda: True)
+    monkeypatch.setattr(browser_bridge, "request", AsyncMock(return_value={"ok": True, "orders": []}))
+    assert asyncio.run(order_history.sync("mercari"))["ok"] is True
+
+    after = client.get("/api/home?timezone=UTC").json()
+    assert not any(i["key"] == "sale-check:mercari" for i in after["needs_attention"])
+    with SessionLocal() as db:
+        row = db.query(MarketplaceSaleCheck).filter_by(marketplace="mercari").one()
+        assert row.last_success_at is not None
+
+
+def test_stale_sale_check_counts_live_items_and_waits_for_the_threshold():
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        for index, age in enumerate((timedelta(hours=2), timedelta(minutes=1))):
+            conv = Conversation(id=f"conv-mercari-{index}", title=f"Coat {index}", status="active")
+            db.add(conv)
+            db.flush()
+            rev = _add_listing(db, conv, {"title": conv.title, "price": 30.0 + index})
+            db.add(MarketplaceListing(
+                conversation_id=conv.id, marketplace="mercari", state="published",
+                listing_id=f"m1234567890{index}", revision_id=rev, listed_at=now - age,
+            ))
+        imported = Conversation(
+            id="conv-mercari-imported", title="Imported Coat", status="active",
+            notes=json.dumps({
+                "vendooStatus": "active",
+                "vendooMarketplaces": ["mercari"],
+                "vendooDates": {"listed": (now - timedelta(hours=3)).isoformat()},
+            }),
+        )
+        db.add(imported)
+        db.commit()
+
+    body = client.get("/api/home?timezone=UTC").json()
+    alert = next(i for i in body["needs_attention"] if i["key"] == "sale-check:mercari")
+    assert alert["title"] == "Mercari sales not checked since 3 hours ago"
+    assert "No successful check on record." in alert["detail"]
+    assert "3 live Mercari items at risk" in alert["detail"]
+
+    with SessionLocal() as db:
+        db.add(MarketplaceSaleCheck(marketplace="mercari", last_success_at=now - timedelta(minutes=30)))
+        db.commit()
+    fresh = client.get("/api/home?timezone=UTC").json()
+    assert not any(i["key"] == "sale-check:mercari" for i in fresh["needs_attention"])
+
+
+def test_stale_sale_check_ignores_sold_items_and_prefers_the_live_row():
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        sold = Conversation(id="conv-mercari-sold", title="Sold Jacket", status="active")
+        db.add(sold)
+        db.flush()
+        sold_rev = _add_listing(db, sold, {"title": "Sold Jacket", "price": 40.0})
+        db.add(MarketplaceListing(
+            conversation_id=sold.id, marketplace="mercari", state="published",
+            listing_id="m-sold", revision_id=sold_rev, listed_at=now - timedelta(days=1),
+        ))
+        db.add(MarketplaceSale(
+            conversation_id=sold.id, marketplace="mercari", order_id="ord-sold", line_id="line-sold",
+            listing_id="m-sold", quantity=1, order_status="paid", source="marketplace",
+            state="new", sold_at=now - timedelta(hours=3), received_at=now - timedelta(hours=3),
+        ))
+        live = Conversation(id="conv-mercari-live", title="Live Coat", status="active")
+        db.add(live)
+        db.flush()
+        live_rev = _add_listing(db, live, {"title": "Live Coat", "price": 55.0})
+        db.add(MarketplaceListing(
+            conversation_id=live.id, marketplace="mercari", state="published", connection_id=None,
+            listing_id="m-live", revision_id=live_rev, listed_at=now - timedelta(days=1),
+        ))
+        connection = MarketplaceConnection(marketplace="mercari", account_id="acct-old", status="active")
+        db.add(connection)
+        db.flush()
+        db.add(MarketplaceListing(
+            conversation_id=live.id, marketplace="mercari", state="failed", connection_id=connection.id,
+            listing_id=None, revision_id=live_rev, listed_at=None,
+        ))
+        db.add(MarketplaceSaleCheck(marketplace="mercari", last_success_at=now - timedelta(hours=2)))
+        db.commit()
+
+    body = client.get("/api/home?timezone=UTC").json()
+    alert = next(i for i in body["needs_attention"] if i["key"] == "sale-check:mercari")
+    assert "1 live Mercari item at risk" in alert["detail"]
 
 
 def test_saved_delete_succeeds_if_dashboard_refresh_fails(monkeypatch):
@@ -1479,5 +1600,3 @@ def test_attention_hidden_kinds_rejects_unknown_kind():
     client = TestClient(app)
     res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["not_a_kind"]})
     assert res.status_code == 422
-
-

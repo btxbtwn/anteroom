@@ -95,6 +95,7 @@ type AttentionTab = (typeof ATTENTION_TABS)[number];
 const KIND_LABELS: Record<AttentionKind, string> = {
   still_listed: "Still listed",
   expired_session: "Session",
+  sale_check_stale: "Sales check",
   failed_job: "Publish error",
   unsent_edits: "Unsent edits",
   pending_approval: "Approval",
@@ -106,6 +107,7 @@ const KIND_LABELS: Record<AttentionKind, string> = {
 const KIND_MENU_LABELS: Record<AttentionKind, string> = {
   still_listed: "Sold item still listed",
   expired_session: "Expired sessions",
+  sale_check_stale: "Stale sales checks",
   failed_job: "Publish errors",
   unsent_edits: "Unsent edits",
   pending_approval: "Approvals",

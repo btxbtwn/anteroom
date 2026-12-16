@@ -14,6 +14,7 @@ enum AttentionText {
         switch kind {
         case "still_listed": "Still listed"
         case "expired_session": "Session"
+        case "sale_check_stale": "Sales check"
         case "failed_job": "Publish error"
         case "unsent_edits": "Unsent edits"
         case "pending_approval": "Approval"

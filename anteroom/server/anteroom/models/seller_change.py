@@ -62,6 +62,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "assistant_messages": "assistant",
     "assistant_memories": "assistant",
     "marketplace_sales": "sales",
+    "marketplace_sale_checks": "sales",
     "sale_returns": "sales",
     "bundle_components": "listings",
     "sale_sync_events": "sales",
@@ -129,4 +130,6 @@ UNANNOUNCED: dict[str, dict[str, tuple[str, ...] | None]] = {
     # Every order-history read notes when it saw each open order, and the
     # order's amounts note when and against which reading they were saved.
     "marketplace_sales": {"order_observed_at": None, "financials": ("updated_at", "order_basis", "fee_parser_version")},
+    # Every timed sale check records its success; that stamp is not a listing change.
+    "marketplace_sale_checks": {"last_success_at": None, "updated_at": None},
 }

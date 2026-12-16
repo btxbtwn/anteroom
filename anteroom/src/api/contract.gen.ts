@@ -34,14 +34,14 @@ export interface AttentionInbox {
   /** Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes. */
   resolved: AttentionItem[];
   /** Alert categories the seller chose to hide from Today → Needs attention. */
-  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
+  hidden_kinds?: ("still_listed" | "expired_session" | "sale_check_stale" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
   counts: AttentionCounts;
 }
 
 /** One Needs Attention alert. Snoozing or resolving it only hides it in Anteroom. */
 export interface AttentionItem {
   key: string;
-  kind: "still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review";
+  kind: "still_listed" | "expired_session" | "sale_check_stale" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review";
   priority: "high" | "medium" | "low";
   title: string;
   detail: string;
@@ -61,12 +61,12 @@ export interface AttentionItem {
 
 export interface AttentionPreferencesInput {
   /** Alert categories to hide from Today → Needs attention. */
-  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
+  hidden_kinds?: ("still_listed" | "expired_session" | "sale_check_stale" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
 }
 
 export interface AttentionPreferencesResult {
   ok: boolean;
-  hidden_kinds: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
+  hidden_kinds: ("still_listed" | "expired_session" | "sale_check_stale" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
   inbox: AttentionInbox;
 }
 
@@ -582,7 +582,7 @@ export interface HomeSummary {
   /** Resolved items. A duplicate pair stays resolved; anything else shows again when its state changes. */
   resolved: AttentionItem[];
   /** Alert categories the seller chose to hide from Today → Needs attention. */
-  hidden_kinds?: ("still_listed" | "expired_session" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
+  hidden_kinds?: ("still_listed" | "expired_session" | "sale_check_stale" | "failed_job" | "unsent_edits" | "pending_approval" | "relist_gap" | "duplicate_listing" | "return_review")[];
   counts: AttentionCounts;
   today: HomeToday;
   goals: GoalProgress[];

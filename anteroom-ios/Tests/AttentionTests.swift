@@ -14,6 +14,7 @@ struct AttentionTests {
         precondition(inbox.items(.active).count == 2)
         precondition(AttentionText.resolve("duplicate_listing") == "Not duplicates")
         precondition(AttentionText.resolve("still_listed") == "Resolve")
+        precondition(AttentionText.kind("sale_check_stale") == "Sales check")
 
         var moved = inbox
         moved.snooze(inbox.needsAttention[0])
