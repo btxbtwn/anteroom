@@ -200,6 +200,7 @@ def test_chat_patch_editing_general_description_updates_unlocked_marketplace_cop
     with _db(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(locks=["poshmark_specifics.description"])
+        previous["poshmark_specifics"]["description"] = "Seller's own Poshmark copy"
         listing_persistence.save_revision(db, conv.id, previous, "user_form")
         reply = "```json\n" + json.dumps([
             {"op": "replace", "path": "/description", "value": GENERAL},
@@ -212,7 +213,7 @@ def test_chat_patch_editing_general_description_updates_unlocked_marketplace_cop
         for market in MARKETS:
             value = seller_overrides.marketplace_text(latest, market, "description")
             if market == "poshmark":
-                assert value == STALE, market
+                assert value == "Seller's own Poshmark copy", market
                 assert seller_overrides.field_locked(latest, market, "description")
             else:
                 assert value == GENERAL, market
@@ -254,3 +255,112 @@ def test_copy_general_action_makes_marketplace_description_follow_again():
     assert seller_overrides.marketplace_text(following, "ebay", "description") == (
         "General description after another edit"
     )
+
+
+def test_copy_general_action_leaves_marketplace_description_unlocked(migrated_engine):
+    with _db(migrated_engine) as db:
+        conv = ConversationRepo(db).create(title="RedHead L")
+        previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
+        previous["poshmark_specifics"]["description"] = "Poshmark's own copy B"
+        revision = listing_persistence.save_revision(db, conv.id, previous, "user_form", verbatim=True)
+        submitted = copy.deepcopy(previous)
+        submitted["description"] = "General copy A"
+        submitted["poshmark_specifics"]["description"] = "General copy A"
+
+        copied = listing_editor.save_listing_edit(
+            conv.id, submitted, db, expected_revision_id=revision.id,
+        )["listing"]
+
+        assert not seller_overrides.field_locked(copied, "poshmark", "description")
+        assert seller_overrides.marketplace_text(copied, "poshmark", "description") == "General copy A"
+        assert "description" not in (copied.get("poshmark_specifics") or {})
+
+        result = automations.apply_local(
+            db, conv.id,
+            [{"type": "update_fields", "fields": {"description": "General copy C"}}],
+            dry_run=False,
+        )
+        assert result["ok"] and result["changed"]
+        latest = ListingRepo(db).get_revisions(conv.id)[0].listing_json
+        assert seller_overrides.marketplace_text(latest, "poshmark", "description") == "General copy C"
+        assert not seller_overrides.field_locked(latest, "poshmark", "description")
+
+
+def test_copy_general_action_follows_regeneration(migrated_engine):
+    with _db(migrated_engine) as db:
+        conv = ConversationRepo(db).create(title="RedHead L")
+        previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
+        previous["poshmark_specifics"]["description"] = "Poshmark's own copy B"
+        revision = listing_persistence.save_revision(db, conv.id, previous, "user_form", verbatim=True)
+        submitted = copy.deepcopy(previous)
+        submitted["description"] = "General copy A"
+        submitted["poshmark_specifics"]["description"] = "General copy A"
+        copied = listing_editor.save_listing_edit(
+            conv.id, submitted, db, expected_revision_id=revision.id,
+        )["listing"]
+        assert not seller_overrides.field_locked(copied, "poshmark", "description")
+        generated = {
+            "title": "RedHead L Utility Work Shirt Black",
+            "description": "General copy C",
+            "brand": "RedHead",
+            "condition": "Pre-Owned - Good",
+            "size": "L",
+            "price": 20,
+            "direct_category_ids": {market: "cat" for market in MARKETS},
+            "poshmark_specifics": {"description": "General copy A"},
+        }
+
+        saved = listing_generate.persist_generated_listing(
+            db, conv.id, "", parsed=generated, announce=False,
+        )
+
+        assert saved is not None
+        assert saved["description"].startswith("General copy C")
+        assert seller_overrides.marketplace_text(saved, "poshmark", "description") == saved["description"]
+        assert not seller_overrides.field_locked(saved, "poshmark", "description")
+
+
+def test_automation_releases_locked_description_matching_old_general(migrated_engine):
+    with _db(migrated_engine) as db:
+        conv = ConversationRepo(db).create(title="RedHead L")
+        previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
+        previous["poshmark_specifics"]["description"] = "General copy A"
+        listing_persistence.save_revision(db, conv.id, previous, "user_form", verbatim=True)
+
+        result = automations.apply_local(
+            db, conv.id,
+            [{"type": "update_fields", "fields": {"description": "General copy C"}}],
+            dry_run=False,
+        )
+
+        assert result["ok"] and result["changed"]
+        latest = ListingRepo(db).get_revisions(conv.id)[0].listing_json
+        assert seller_overrides.marketplace_text(latest, "poshmark", "description") == "General copy C"
+        assert not seller_overrides.field_locked(latest, "poshmark", "description")
+
+
+def test_generation_releases_locked_description_matching_old_general(migrated_engine):
+    with _db(migrated_engine) as db:
+        conv = ConversationRepo(db).create(title="RedHead L")
+        previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
+        previous["poshmark_specifics"]["description"] = "General copy A"
+        listing_persistence.save_revision(db, conv.id, previous, "user_form", verbatim=True)
+        generated = {
+            "title": "RedHead L Utility Work Shirt Black",
+            "description": "General copy C",
+            "brand": "RedHead",
+            "condition": "Pre-Owned - Good",
+            "size": "L",
+            "price": 20,
+            "direct_category_ids": {market: "cat" for market in MARKETS},
+            "poshmark_specifics": {"description": "General copy A"},
+        }
+
+        saved = listing_generate.persist_generated_listing(
+            db, conv.id, "", parsed=generated, announce=False,
+        )
+
+        assert saved is not None
+        assert saved["description"].startswith("General copy C")
+        assert seller_overrides.marketplace_text(saved, "poshmark", "description") == saved["description"]
+        assert not seller_overrides.field_locked(saved, "poshmark", "description")

@@ -566,10 +566,21 @@ def lock_native_edits(previous: dict, submitted: dict, markets, *, edited: dict 
         return
     source = edited if isinstance(edited, dict) else submitted
     changed = _changed_paths(previous if isinstance(previous, dict) else {}, source)
-    locks = locked_paths(submitted) | {
+    locks = locked_paths(submitted)
+    followed_descriptions: set[str] = set()
+    for market in markets:
+        entry = followed_entry(submitted, market, "description")
+        if entry is None or not description_follows_general(submitted, entry[1]):
+            continue
+        # A description equal to General is not an independent edit; Copy
+        # General and a marketplace copy matching General stay following.
+        locks = _unlock_field(locks, market, "description")
+        followed_descriptions.add(f"{market}_specifics.{entry[0]}")
+    locks |= {
         path for path in changed
         if path.startswith(prefixes)
         and get_path(submitted, path) is not None
+        and path not in followed_descriptions
         and not is_price_path(path)
         and (edited is None or _stable(get_path(submitted, path)) == _stable(get_path(source, path)))
     }
@@ -611,6 +622,14 @@ def _same_followed(left: Any, right: Any) -> bool:
     return str(left).strip() == str(right).strip()
 
 
+def description_follows_general(listing: dict | None, value: Any) -> bool:
+    """True when a marketplace description equals the listing's General description."""
+    general = listing.get("description") if isinstance(listing, dict) else None
+    if general is None:
+        general = ""
+    return _same_followed(value, general)
+
+
 def marketplace_text(listing: dict | None, marketplace: str, field: str) -> str:
     """The marketplace override when the seller set one, otherwise the general value.
 
@@ -632,6 +651,42 @@ def _unlock_field(locks: set[str], marketplace: str, field: str) -> set[str]:
         item for item in locks
         if not (item.startswith(prefix) and fold_key(item.split(".")[-1]) == want)
     }
+
+
+def unlock_seller_field(listing: dict, marketplace: str, field: str) -> bool:
+    """Remove a seller lock on one marketplace field, case-insensitively."""
+    if not isinstance(listing, dict):
+        return False
+    locks = locked_paths(listing)
+    remaining = _unlock_field(locks, marketplace, field)
+    if remaining == locks:
+        return False
+    _write_locks(listing, remaining)
+    return True
+
+
+def drop_followed_description_locks(listing: dict, *generals: Any) -> dict:
+    """A copy with locks removed from marketplace descriptions matching any General text."""
+    if not isinstance(listing, dict):
+        return listing
+    locks = locked_paths(listing)
+    if not locks:
+        return listing
+    texts = ["" if value is None else str(value) for value in generals]
+    remaining = set(locks)
+    for marketplace in FORM_MARKETPLACES:
+        if not _field_lock_present(remaining, marketplace, "description"):
+            continue
+        entry = followed_entry(listing, marketplace, "description")
+        if entry is None:
+            continue
+        if any(_same_followed(entry[1], text) for text in texts):
+            remaining = _unlock_field(remaining, marketplace, "description")
+    if remaining == locks:
+        return listing
+    copied = copy.deepcopy(listing)
+    _write_locks(copied, remaining)
+    return copied
 
 
 def propagated_size(listing: dict | None, marketplace: str) -> str:
@@ -747,12 +802,16 @@ def follow_general_descriptions(
 ) -> bool:
     """Keep every marketplace description the seller never locked in step with General.
 
-    A locked description is the seller's own and is never touched. During
-    generation (``sync=True``) unlocked copies take the General description so
-    every marketplace shows the same final text. Other saves drop a stale
-    unlocked copy so the form follows General and later General edits keep
-    flowing through. A direct save that changed a marketplace description itself
-    keeps that value and locks it as the edit it represents.
+    A locked description that differs from General is the seller's own and is
+    never touched. During generation (``sync=True``) unlocked copies take the
+    General description so every marketplace shows the same final text. Other
+    saves drop a stale unlocked copy so the form follows General and later
+    General edits keep flowing through. A direct save that changed a marketplace
+    description itself keeps that value and locks it as the edit it represents.
+
+    A locked description equal to General (or to the previous General before a
+    General edit) is not an independent edit: its lock is released so it follows
+    General again. A locked description that differs from General stays as set.
     """
     if not isinstance(submitted, dict):
         return False
@@ -762,6 +821,9 @@ def follow_general_descriptions(
     general = submitted.get("description")
     if general is None:
         general = ""
+    previous_general = previous.get("description")
+    if previous_general is None:
+        previous_general = ""
     changed_blocks = False
     changed_locks = False
     for marketplace in FORM_MARKETPLACES:
@@ -773,8 +835,18 @@ def follow_general_descriptions(
             continue
         key, value = entry
         path = f"{marketplace}_specifics.{key}"
-        if _field_lock_present(locks, marketplace, "description"):
-            continue
+        locked = _field_lock_present(locks, marketplace, "description")
+        if locked:
+            if not (_same_followed(value, general) or _same_followed(value, previous_general)):
+                continue
+            # A locked copy equal to General (or the previous General fill) is
+            # following General, not an independent edit. Release the lock.
+            locks = _unlock_field(locks, marketplace, "description")
+            changed_locks = True
+            if not sync:
+                block.pop(key, None)
+                changed_blocks = True
+                continue
         if sync:
             if _same_followed(value, general):
                 continue
