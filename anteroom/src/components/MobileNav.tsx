@@ -62,7 +62,7 @@ export function MobileNav({
         className="max-w-80 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)]"
       >
         <div className="flex h-14 shrink-0 items-center gap-2 px-5">
-          <SheetTitle className="text-[17px] font-semibold tracking-tight">
+          <SheetTitle className="text-lg font-semibold tracking-tight">
             Anteroom
           </SheetTitle>
           <Badge variant="secondary" size="sm" className="font-normal text-muted-foreground">

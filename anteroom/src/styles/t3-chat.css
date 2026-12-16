@@ -40,21 +40,21 @@
 }
 
 :is(.chat-markdown, .composer-tiptap) h1 {
-  font-size: 1.25rem;
+  font-size: var(--text-xl);
 }
 
 :is(.chat-markdown, .composer-tiptap) h2 {
-  font-size: 1.125rem;
+  font-size: var(--text-lg);
 }
 
 :is(.chat-markdown, .composer-tiptap) h3 {
-  font-size: 1rem;
+  font-size: var(--text-base);
 }
 
 :is(.chat-markdown, .composer-tiptap) h4,
 :is(.chat-markdown, .composer-tiptap) h5,
 :is(.chat-markdown, .composer-tiptap) h6 {
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 :is(.chat-markdown, .composer-tiptap) h6 {
@@ -226,7 +226,7 @@
   border-top: 1px solid var(--contrast-border);
   padding-top: 0.75rem;
   color: var(--contrast-muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 
 .chat-markdown section[data-footnotes] ol {
@@ -245,7 +245,7 @@
   justify-content: center;
   border-radius: 0.25rem;
   text-decoration: none;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   font-weight: 600;
 }
 
@@ -257,7 +257,7 @@
   background: var(--muted);
   padding: 0.1rem 0.35rem;
   color: var(--contrast-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 
 .chat-markdown pre {
@@ -317,7 +317,7 @@
   border-collapse: collapse;
   overflow-wrap: normal;
   word-break: normal;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 
 .chat-markdown th,

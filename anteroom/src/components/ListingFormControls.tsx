@@ -58,7 +58,7 @@ export function SegmentedTabs<T extends string>({
 export function FieldLabel({ className, ...props }: React.ComponentProps<"label">) {
   return (
     <label
-      className={cn("mb-1.5 block font-medium text-foreground/75 text-[13px] leading-4", className)}
+      className={cn("mb-1.5 block font-medium text-foreground/75 text-xs leading-4", className)}
       {...props}
     />
   );
@@ -68,7 +68,7 @@ export function FieldLabel({ className, ...props }: React.ComponentProps<"label"
 export function SectionHeading({ className, ...props }: React.ComponentProps<"h3">) {
   return (
     <h3
-      className={cn("font-semibold text-[15px] text-foreground leading-5", className)}
+      className={cn("font-semibold text-sm text-foreground leading-5", className)}
       {...props}
     />
   );
@@ -108,7 +108,7 @@ export function InspectorSection({
           </CollapsibleTrigger>
         ) : title}
       </SectionHeading>
-      {meta ? <span className="min-w-0 truncate text-muted-foreground text-[13px]">{meta}</span> : null}
+      {meta ? <span className="min-w-0 truncate text-muted-foreground text-xs">{meta}</span> : null}
       {actions ? <div className="ms-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
     </div>
   );

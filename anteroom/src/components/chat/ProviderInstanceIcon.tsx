@@ -54,7 +54,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       {Icon ? (
         <Icon className={cn("size-5 shrink-0", props.iconClassName)} aria-hidden />
       ) : (
-        <span className={cn("text-3xs font-semibold leading-none", props.iconClassName)}>
+        <span className={cn("text-2xs font-semibold leading-none", props.iconClassName)}>
           {providerInitials(props.displayName)}
         </span>
       )}

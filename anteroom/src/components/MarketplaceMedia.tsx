@@ -451,11 +451,11 @@ function VideoTile({ video, label, problem, muted, onAdd, onRemove, removeLabel 
     <div className={cn("group/thumb relative size-16 shrink-0 overflow-hidden rounded-lg border bg-muted", (muted || problem) && "opacity-60")}
       title={problem || `${video.original_filename} · ${video.duration_seconds.toFixed(1)} seconds`}>
       <video src={source} preload="metadata" muted playsInline aria-label={label} className="size-full object-cover" />
-      <span className="pointer-events-none absolute bottom-0.5 left-0.5 flex items-center gap-0.5 rounded-sm bg-black/60 px-1 text-[9px] text-white/90 leading-3.5 tabular-nums">
+      <span className="pointer-events-none absolute bottom-0.5 left-0.5 flex items-center gap-0.5 rounded-sm bg-black/60 px-1 text-2xs text-white/90 leading-3.5 tabular-nums">
         <PlayIcon className="size-2" />
         {video.duration_seconds.toFixed(0)}s
       </span>
-      {problem && <span className="pointer-events-none absolute inset-x-0 top-0 bg-destructive/80 px-1 text-[9px] text-white leading-3.5">Not accepted</span>}
+      {problem && <span className="pointer-events-none absolute inset-x-0 top-0 bg-destructive/80 px-1 text-2xs text-white leading-3.5">Not accepted</span>}
       {onAdd && <Button variant="overlay" size="icon-micro" className="absolute right-0.5 bottom-0.5" aria-label={`Use ${label}`} title="Use this video" onClick={onAdd}>
         <PlusIcon />
       </Button>}
@@ -473,7 +473,7 @@ function SlotCaption({ caption, children }: { caption: string; children: React.R
   return (
     <div className="flex shrink-0 flex-col items-center gap-1">
       {children}
-      <span className="max-w-16 truncate text-[10px] text-muted-foreground">{caption}</span>
+      <span className="max-w-16 truncate text-2xs text-muted-foreground">{caption}</span>
     </div>
   );
 }

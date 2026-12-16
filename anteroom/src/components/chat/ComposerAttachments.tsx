@@ -121,7 +121,7 @@ export function ComposerImageChips({ images, onRemove }: { images: ComposerImage
             alt={image.file.name}
             className="h-full w-full object-cover"
             fallback={
-              <span className="flex h-full items-center justify-center px-1 text-center text-3xs text-secondary-label">
+              <span className="flex h-full items-center justify-center px-1 text-center text-2xs text-secondary-label">
                 {image.file.name}
               </span>
             }

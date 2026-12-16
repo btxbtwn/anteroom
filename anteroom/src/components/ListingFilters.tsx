@@ -438,7 +438,7 @@ export function ListingFilters({
             <ListFilterIcon />
             <span>Filters</span>
             {chosen ? (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs font-semibold text-primary-foreground tabular-nums">
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold text-primary-foreground tabular-nums">
                 {chosen}
               </span>
             ) : null}

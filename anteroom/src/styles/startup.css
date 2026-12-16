@@ -19,8 +19,8 @@
   text-align: center;
 }
 .startup-logo { width: 48px; height: 48px; border-radius: 10px; margin-bottom: 16px; }
-.startup-title { margin: 0 0 24px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.4; }
-.startup-status { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 48px; color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.startup-title { margin: 0 0 24px; font-size: var(--text-xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.4; }
+.startup-status { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 48px; color: var(--muted-foreground); font-size: var(--text-sm); line-height: 1.5; }
 .startup-status p { margin: 0; }
 .startup-spinner { flex: none; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--foreground); border-radius: 50%; }
 .startup-recovery { display: flex; justify-content: center; align-items: flex-end; min-height: 64px; }
