@@ -1,0 +1,2 @@
+- Show plan price, trial length, next renewal, refund terms and a one-step cancellation path in Settings and on iPhone before any checkout.
+- Add a Plan & usage screen to iPhone Settings with the current plan and Smart Credit and listing usage.

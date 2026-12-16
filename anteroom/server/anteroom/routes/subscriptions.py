@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from anteroom.routes.api_contract import SubscriptionSummary
 from anteroom.routes.operator_usage import _require_operator
 from anteroom.services import subscriptions
 from anteroom.services.hosted_database import get_seller_db
@@ -18,7 +19,7 @@ def _operator_db():
     return None
 
 
-@router.get("/subscription")
+@router.get("/subscription", response_model=SubscriptionSummary)
 def get_subscription(request: Request, db=Depends(get_seller_db, scope="function")):
     """Current seller's plan, monthly Smart Credit usage, listed-item count, and tier catalog."""
     seller = getattr(request.state, "seller", None)

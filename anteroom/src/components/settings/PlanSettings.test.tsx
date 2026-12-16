@@ -341,3 +341,159 @@ it("renders Unmetered status for internal Unlimited accounts without cap preview
   expect(html).toContain("42 · Unlimited");
   expect(html).not.toContain("Usage is tracked for preview.");
 });
+
+const PAID_TERMS: NonNullable<SubscriptionSummary["billing_terms"]> = {
+  billing_enabled: false,
+  price_summary: "$14.99 per month",
+  trial_days: 0,
+  trial_summary: "Paid plans have no free trial. You aren’t charged for your current plan while billing is off.",
+  next_renewal_at: null,
+  renewal_summary:
+    "Billing isn’t open yet, so there’s no payment method on file and nothing will renew or be charged.",
+  refund_summary:
+    "No plan charges are being taken, so there is nothing to refund. Failed AI and photo calls return their Smart Credits automatically.",
+  cancellation_summary:
+    "Plans are managed by the Anteroom team right now. Cancel in one step by emailing support@myanteroom.com from your account email; we’ll move you to the Free plan. No plan charge applies while billing is off.",
+  cancellation_self_serve: false,
+  cancellation_support_email: "support@myanteroom.com",
+};
+
+it("shows plan price, trial, next renewal, refund terms and one-step cancellation before any checkout", () => {
+  const html = renderWithSummary({
+    plan: {
+      id: "lister",
+      name: "Lister",
+      tagline: "Casual resellers with auto-delist and full native forms",
+      monthly_price_cents: 1499,
+      annual_price_cents: 14990,
+      monthly_credits: 50,
+      credits_one_time: false,
+      monthly_listed_items: null,
+      features: SYNC_FEATURES,
+      billing_interval: "monthly",
+      unlimited: false,
+    },
+    period: "2026-11",
+    resets_at: "2026-12-01T00:00:00Z",
+    limits_enforced: false,
+    credits: {
+      used: 12,
+      limit: 50,
+      remaining: 38,
+      one_time: false,
+      breakdown: {
+        ...ZERO_BREAKDOWN,
+        ai_listing: { count: 2, credits: 10 },
+        comps_refresh: { count: 1, credits: 2 },
+      },
+    },
+    listed_items: { used: 7, limit: null, remaining: null },
+    credit_weights: WEIGHTS,
+    plans: PUBLIC_PLANS,
+    billing_terms: PAID_TERMS,
+  });
+
+  expect(html).toContain("Plan terms");
+  expect(html).toContain("Price");
+  expect(html).toContain("$14.99 per month");
+  expect(html).toContain("Billing isn’t open yet. No payment method is on file and you won’t be charged for your plan.");
+  expect(html).toContain("Trial");
+  expect(html).toContain("No free trial");
+  expect(html).toContain("Paid plans have no free trial. You aren’t charged for your current plan while billing is off.");
+  expect(html).toContain("Next renewal");
+  expect(html).toContain("Not scheduled");
+  expect(html).toContain(
+    "Billing isn’t open yet, so there’s no payment method on file and nothing will renew or be charged.",
+  );
+  expect(html).toContain("Refund terms");
+  expect(html).toContain("No plan charges are being taken, so there is nothing to refund.");
+  expect(html).toContain("Failed AI and photo calls return their Smart Credits automatically.");
+  expect(html).toContain("Cancel plan");
+  expect(html).toContain("Cancel in one step");
+  expect(html).toContain("support@myanteroom.com");
+  expect(html).toContain("mailto:support@myanteroom.com?subject=Cancel%20my%20Anteroom%20plan");
+  expect(html).toContain("alice%40sandbox.test");
+});
+
+it("shows the annual price and next renewal date when billing supplies one", () => {
+  const html = renderWithSummary({
+    plan: {
+      id: "lister",
+      name: "Lister",
+      tagline: "Casual resellers with auto-delist and full native forms",
+      monthly_price_cents: 1499,
+      annual_price_cents: 14990,
+      monthly_credits: 50,
+      credits_one_time: false,
+      monthly_listed_items: null,
+      features: SYNC_FEATURES,
+      billing_interval: "annual",
+      unlimited: false,
+    },
+    period: "2026-11",
+    resets_at: "2026-12-01T00:00:00Z",
+    limits_enforced: true,
+    credits: {
+      used: 0,
+      limit: 50,
+      remaining: 50,
+      one_time: false,
+      breakdown: ZERO_BREAKDOWN,
+    },
+    listed_items: { used: 0, limit: null, remaining: null },
+    credit_weights: WEIGHTS,
+    plans: PUBLIC_PLANS,
+    billing_terms: {
+      ...PAID_TERMS,
+      billing_enabled: true,
+      price_summary: "$149.90 per year ($12.49 per month)",
+      next_renewal_at: "2026-12-01T00:00:00Z",
+    },
+  });
+
+  expect(html).toContain("$149.90 per year ($12.49 per month)");
+  expect(html).toContain("The price for your current plan.");
+  expect(html).toContain("Dec 1, 2026");
+});
+
+it("shows Free terms without a Cancel plan button", () => {
+  const html = renderWithSummary({
+    plan: {
+      id: "free",
+      name: "Free",
+      tagline: "Try Anteroom with real listings and 25 starter credits",
+      monthly_price_cents: 0,
+      annual_price_cents: 0,
+      monthly_credits: 25,
+      credits_one_time: true,
+      monthly_listed_items: 10,
+      features: FREE_FEATURES,
+      billing_interval: "monthly",
+      unlimited: false,
+    },
+    period: "2026-11",
+    resets_at: "2026-12-01T00:00:00Z",
+    limits_enforced: false,
+    credits: {
+      used: 0,
+      limit: 25,
+      remaining: 25,
+      one_time: true,
+      breakdown: ZERO_BREAKDOWN,
+    },
+    listed_items: { used: 0, limit: 10, remaining: 10 },
+    credit_weights: WEIGHTS,
+    plans: PUBLIC_PLANS,
+    billing_terms: {
+      ...PAID_TERMS,
+      price_summary: "Free — $0",
+      trial_summary: "The Free plan is free for as long as you use it.",
+      renewal_summary: "The Free plan has no charge and doesn’t renew.",
+      cancellation_summary: "You’re on the Free plan. There’s nothing to cancel.",
+    },
+  });
+
+  expect(html).toContain("Free — $0");
+  expect(html).toContain("You’re on the Free plan. There’s nothing to cancel.");
+  expect(html).not.toContain("Cancel plan");
+});

@@ -148,6 +148,39 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertEqual(query, [URLQueryItem(name: "q", value: "linen t-shirt")])
     }
 
+    func testSubscriptionLoadsPlanUsageAndTerms() async throws {
+        StubProtocol.answer(.init(status: 200, body: """
+        {"plan":{"id":"free","name":"Free","tagline":"Try Anteroom","monthly_price_cents":0,"annual_price_cents":0,
+          "monthly_credits":25,"credits_one_time":true,"monthly_listed_items":10,
+          "features":{"core_sync":false,"growth_automations":false,"plaid_expenses":false,"mcp_access":false},
+          "billing_interval":"monthly","unlimited":false},
+         "period":"2026-11","resets_at":"2026-12-01T00:00:00Z","limits_enforced":false,
+         "credits":{"used":0,"limit":25,"remaining":25,"one_time":true,
+           "breakdown":{"ai_listing":{"count":0,"credits":0},"ai_listing_refund":{"count":0,"credits":0},
+             "photo_cutout":{"count":0,"credits":0},"photo_studio":{"count":0,"credits":0},
+             "photo_refund":{"count":0,"credits":0},"measurement_read":{"count":0,"credits":0},
+             "measurement_refund":{"count":0,"credits":0},"comps_refresh":{"count":0,"credits":0},
+             "comps_refund":{"count":0,"credits":0}}},
+         "listed_items":{"used":0,"limit":10,"remaining":10},
+         "credit_weights":{"ai_listing":5,"photo_cutout":1,"photo_studio":5,"measurement_read":4,"comps_refresh":2,"manual_listing":0},
+         "plans":[],
+         "billing_terms":{"billing_enabled":false,"price_summary":"Free — $0","trial_days":0,
+           "trial_summary":"The Free plan is free for as long as you use it.","next_renewal_at":null,
+           "renewal_summary":"The Free plan has no charge and doesn’t renew.",
+           "refund_summary":"No plan charges are being taken, so there is nothing to refund.",
+           "cancellation_summary":"You’re on the Free plan. There’s nothing to cancel.",
+           "cancellation_self_serve":false,"cancellation_support_email":"support@myanteroom.com"}}
+        """))
+        let summary = try await api.subscription()
+        XCTAssertEqual(summary.plan.name, "Free")
+        XCTAssertEqual(summary.credits.used, 0)
+        XCTAssertEqual(summary.billingTerms?.trialDays, 0)
+        XCTAssertEqual(summary.billingTerms?.priceSummary, "Free — $0")
+        let sent = try XCTUnwrap(StubProtocol.requests.first)
+        XCTAssertEqual(sent.httpMethod, "GET")
+        XCTAssertEqual(sent.url?.path, "/api/settings/subscription")
+    }
+
     // MARK: Error mapping
 
     func testServerSentenceBecomesTheMessage() async {

@@ -571,7 +571,7 @@ Yardstick measurement reads meter 4 Smart Credits (only when a yardstick photo i
 1. **Working upgrade path:** Ship self-serve checkout/billing (or an explicitly approved upgrade flow) reachable directly from **Settings → Usage**, and ensure iPhone/API `402` guidance points sellers to a real path rather than a missing screen.
 2. **Rollout approval & existing-account assignments:** Get explicit owner approval on rollout timing and assign any comped/paid plans for existing hosted beta accounts before enabling enforcement.
 3. **Verified operator & owner rows:** Confirm `ANTEROOM_OPERATOR_USER_ID` is set on Fly and `GET /api/operator/plans` shows `plan_id = "unlimited"` rows in `seller_plans` for both approved owner UUIDs (so non-JWT paths such as MCP personal access tokens and background workers stay unlimited even if the migration's `auth.users` seed was skipped).
-4. **Dedicated release PR:** Flip `PLAN_LIMITS_ENFORCED = True` only in that approved release PR with updated Settings copy and end-to-end upgrade verification.
+4. **Dedicated release PR:** Flip `PLAN_LIMITS_ENFORCED = True` only in that approved release PR with updated Settings copy and end-to-end upgrade verification. Update the plan price, trial, next renewal, refund and cancellation terms (`docs/billing-terms.md`, `billing_terms()` in `services/subscriptions.py`, and the web/iPhone term tests) in the same release so sellers see real billing terms before any payment.
 
 Operators (`ANTEROOM_OPERATOR_USER_ID`) can inspect and assign plans:
 

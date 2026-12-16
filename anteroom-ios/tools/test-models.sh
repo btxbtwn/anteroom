@@ -151,3 +151,7 @@ xcrun swiftc Sources/Photos/CameraShots.swift Tests/CameraShotsTests.swift -o "$
 echo "Test opt-in listing formulas decoding"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Tests/ListingFormulasTests.swift -o "$RUNNER_TEMP/listing-formulas-tests"
 "$RUNNER_TEMP/listing-formulas-tests"
+
+echo "Test plan and usage terms"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Settings/PlanSettingsModels.swift Tests/PlanSettingsTests.swift -o "$RUNNER_TEMP/plan-settings-tests"
+"$RUNNER_TEMP/plan-settings-tests"

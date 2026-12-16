@@ -143,6 +143,69 @@ function PlanBreakdown({ data }: { data: SubscriptionSummary }) {
   return <SettingsNote>{parts.join(" · ")}</SettingsNote>;
 }
 
+function PlanTermsSection({ data, accountEmail }: { data: SubscriptionSummary; accountEmail?: string | null }) {
+  const terms = data.billing_terms;
+  if (!terms) {
+    return (
+      <SettingsSection id="subscription-terms" title="Plan terms">
+        <SettingsRow
+          title="Plan terms unavailable"
+          description="This server didn’t send the plan terms. Update Anteroom on the server to see trial, renewal, and refund terms before paying for a plan."
+        />
+      </SettingsSection>
+    );
+  }
+
+  const canCancel = !data.plan.unlimited && data.plan.monthly_price_cents > 0;
+  const trialValue =
+    terms.trial_days === 0 ? "No free trial" : `${terms.trial_days} ${terms.trial_days === 1 ? "day" : "days"}`;
+  const renewalValue = terms.next_renewal_at ? formatResetDate(terms.next_renewal_at) : "Not scheduled";
+  const body = accountEmail
+    ? `Please cancel the paid Anteroom plan for ${accountEmail} and move me to the Free plan.`
+    : "Please cancel my paid Anteroom plan and move me to the Free plan.";
+  const cancelHref = `mailto:${terms.cancellation_support_email}?subject=${encodeURIComponent("Cancel my Anteroom plan")}&body=${encodeURIComponent(body)}`;
+
+  return (
+    <SettingsSection id="subscription-terms" title="Plan terms">
+      <SettingsRow
+        title="Price"
+        description={
+          terms.billing_enabled
+            ? "The price for your current plan."
+            : "Billing isn’t open yet. No payment method is on file and you won’t be charged for your plan."
+        }
+        inlineControl
+        control={<strong className="text-sm font-medium tabular-nums">{terms.price_summary}</strong>}
+      />
+      <SettingsRow
+        title="Trial"
+        description={terms.trial_summary}
+        inlineControl
+        control={<span className="text-sm font-medium">{trialValue}</span>}
+      />
+      <SettingsRow
+        title="Next renewal"
+        description={terms.renewal_summary}
+        inlineControl
+        control={<span className="text-sm font-medium tabular-nums">{renewalValue}</span>}
+      />
+      <SettingsRow title="Refund terms" description={terms.refund_summary} />
+      <SettingsRow
+        title="Cancellation"
+        description={terms.cancellation_summary}
+        inlineControl
+        control={
+          canCancel ? (
+            <Button size="sm" variant="outline" render={<a href={cancelHref} />}>
+              Cancel plan
+            </Button>
+          ) : undefined
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function PlanSettings() {
   const { account } = useWorkspaceRuntime();
   const [selectedInterval, setSelectedInterval] = useState<"monthly" | "annual" | null>(null);
@@ -314,6 +377,8 @@ export function PlanSettings() {
           </>
         )}
       </SettingsSection>
+
+      {data && <PlanTermsSection data={data} accountEmail={account?.email} />}
 
       {data && (
         <SettingsSection

@@ -2014,6 +2014,221 @@ extension StudioOptions {
     }
 }
 
+/// Plain-language plan terms shown before any checkout or payment exists.
+///
+/// Billing is off while ``billing_enabled`` is false: no payment method is on
+/// file, no payment is taken, and ``next_renewal_at`` is None. Update this
+/// model and the service copy in the same release that enables checkout or
+/// plan limits (see docs/billing-terms.md).
+struct SubscriptionBillingTerms: Codable, Hashable, Sendable {
+    var billingEnabled: Bool
+    /// The current plan's price, written for the seller.
+    var priceSummary: String
+    /// Free-trial length. 0 means there is no free trial.
+    var trialDays: Int
+    var trialSummary: String
+    /// When the next plan charge is due, in UTC. None when no renewal is scheduled.
+    var nextRenewalAt: String?
+    var renewalSummary: String
+    var refundSummary: String
+    var cancellationSummary: String
+    /// True when the plan screen can cancel directly; false when support handles it.
+    var cancellationSelfServe: Bool
+    var cancellationSupportEmail: String
+
+    enum CodingKeys: String, CodingKey {
+        case billingEnabled = "billing_enabled"
+        case priceSummary = "price_summary"
+        case trialDays = "trial_days"
+        case trialSummary = "trial_summary"
+        case nextRenewalAt = "next_renewal_at"
+        case renewalSummary = "renewal_summary"
+        case refundSummary = "refund_summary"
+        case cancellationSummary = "cancellation_summary"
+        case cancellationSelfServe = "cancellation_self_serve"
+        case cancellationSupportEmail = "cancellation_support_email"
+    }
+}
+
+/// This period's uses and automatic refunds, by kind.
+struct SubscriptionCreditBreakdown: Codable, Hashable, Sendable {
+    var aiListing: SubscriptionCreditBreakdownEntry
+    var aiListingRefund: SubscriptionCreditBreakdownEntry
+    var photoCutout: SubscriptionCreditBreakdownEntry
+    var photoStudio: SubscriptionCreditBreakdownEntry
+    var photoRefund: SubscriptionCreditBreakdownEntry
+    var measurementRead: SubscriptionCreditBreakdownEntry
+    var measurementRefund: SubscriptionCreditBreakdownEntry
+    var compsRefresh: SubscriptionCreditBreakdownEntry
+    var compsRefund: SubscriptionCreditBreakdownEntry
+
+    enum CodingKeys: String, CodingKey {
+        case aiListing = "ai_listing"
+        case aiListingRefund = "ai_listing_refund"
+        case photoCutout = "photo_cutout"
+        case photoStudio = "photo_studio"
+        case photoRefund = "photo_refund"
+        case measurementRead = "measurement_read"
+        case measurementRefund = "measurement_refund"
+        case compsRefresh = "comps_refresh"
+        case compsRefund = "comps_refund"
+    }
+}
+
+/// Count and net Smart Credits for one kind of AI or photo call.
+struct SubscriptionCreditBreakdownEntry: Codable, Hashable, Sendable {
+    var count: Int
+    /// Positive for usage; negative for automatic refunds.
+    var credits: Int
+}
+
+/// Smart Credits charged per AI or photo action.
+struct SubscriptionCreditWeights: Codable, Hashable, Sendable {
+    var aiListing: Int
+    var photoCutout: Int
+    var photoStudio: Int
+    var measurementRead: Int
+    var compsRefresh: Int
+    /// Manual and bulk cross-listing never use Smart Credits.
+    var manualListing: Int
+
+    enum CodingKeys: String, CodingKey {
+        case aiListing = "ai_listing"
+        case photoCutout = "photo_cutout"
+        case photoStudio = "photo_studio"
+        case measurementRead = "measurement_read"
+        case compsRefresh = "comps_refresh"
+        case manualListing = "manual_listing"
+    }
+}
+
+/// Smart Credit balance and usage for the current allowance.
+struct SubscriptionCredits: Codable, Hashable, Sendable {
+    var used: Int
+    /// Allowance total. None is unlimited.
+    var limit: Int?
+    /// Clamped at 0. None is unlimited.
+    var remaining: Int?
+    /// True for the Free plan's one-time starter balance.
+    var oneTime: Bool
+    var breakdown: SubscriptionCreditBreakdown
+
+    enum CodingKeys: String, CodingKey {
+        case used, limit, remaining, breakdown
+        case oneTime = "one_time"
+    }
+}
+
+/// The seller's current plan, billing interval and unlimited flag.
+struct SubscriptionCurrentPlan: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var tagline: String
+    var monthlyPriceCents: Int
+    var annualPriceCents: Int
+    var monthlyCredits: Int?
+    var creditsOneTime: Bool
+    var monthlyListedItems: Int?
+    var features: SubscriptionPlanFeatures
+    /// One of: monthly, annual.
+    var billingInterval: String
+    /// True for internal unmetered accounts; no price, credits or item cap applies.
+    var unlimited: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, tagline, features, unlimited
+        case monthlyPriceCents = "monthly_price_cents"
+        case annualPriceCents = "annual_price_cents"
+        case monthlyCredits = "monthly_credits"
+        case creditsOneTime = "credits_one_time"
+        case monthlyListedItems = "monthly_listed_items"
+        case billingInterval = "billing_interval"
+    }
+}
+
+/// Distinct items listed this UTC month against the plan's monthly limit.
+struct SubscriptionListedItems: Codable, Hashable, Sendable {
+    var used: Int
+    /// Monthly limit. None is unlimited.
+    var limit: Int?
+    /// Clamped at 0. None is unlimited.
+    var remaining: Int?
+}
+
+/// Plan features included with a hosted subscription.
+struct SubscriptionPlanFeatures: Codable, Hashable, Sendable {
+    /// Auto-delist and quantity sync after a sale.
+    var coreSync: Bool
+    /// Marketplace sharing, offers, auto-relist and scheduled automations.
+    var growthAutomations: Bool
+    /// Plaid bank and card expense sync.
+    var plaidExpenses: Bool
+    /// MCP agent access.
+    var mcpAccess: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case coreSync = "core_sync"
+        case growthAutomations = "growth_automations"
+        case plaidExpenses = "plaid_expenses"
+        case mcpAccess = "mcp_access"
+    }
+}
+
+/// One public plan in the plan catalog, with its price and included usage.
+struct SubscriptionPlanOption: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var tagline: String
+    /// Monthly price in US cents. 0 for the Free plan.
+    var monthlyPriceCents: Int
+    /// Annual price in US cents, billed once a year.
+    var annualPriceCents: Int
+    /// Smart Credits allowed per month, or one-time starter credits. None is unlimited.
+    var monthlyCredits: Int?
+    /// True when the allowance is a one-time starter balance that does not reset.
+    var creditsOneTime: Bool
+    /// Distinct items that can be listed each month. None is unlimited.
+    var monthlyListedItems: Int?
+    var features: SubscriptionPlanFeatures
+    /// Marked Popular in the plan catalog.
+    var recommended: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, tagline, features, recommended
+        case monthlyPriceCents = "monthly_price_cents"
+        case annualPriceCents = "annual_price_cents"
+        case monthlyCredits = "monthly_credits"
+        case creditsOneTime = "credits_one_time"
+        case monthlyListedItems = "monthly_listed_items"
+    }
+}
+
+/// Current seller's plan, usage, plan catalog and billing terms (Settings → Plan).
+struct SubscriptionSummary: Codable, Hashable, Sendable {
+    var plan: SubscriptionCurrentPlan
+    /// Usage period key, YYYY-MM in UTC.
+    var period: String
+    /// When the monthly Smart Credit allowance resets, in UTC.
+    var resetsAt: String
+    /// Caps are off by default (PLAN_LIMITS_ENFORCED = False).
+    var limitsEnforced: Bool
+    var credits: SubscriptionCredits
+    var listedItems: SubscriptionListedItems
+    var creditWeights: SubscriptionCreditWeights
+    var plans: [SubscriptionPlanOption]
+    /// Terms that must be shown before any payment. None only from an older server.
+    var billingTerms: SubscriptionBillingTerms?
+
+    enum CodingKeys: String, CodingKey {
+        case plan, period, credits, plans
+        case resetsAt = "resets_at"
+        case limitsEnforced = "limits_enforced"
+        case listedItems = "listed_items"
+        case creditWeights = "credit_weights"
+        case billingTerms = "billing_terms"
+    }
+}
+
 struct ValidationError: Codable, Hashable, Sendable {
     var loc: [JSONValue]
     var msg: String
