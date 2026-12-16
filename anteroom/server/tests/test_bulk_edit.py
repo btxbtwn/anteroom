@@ -309,6 +309,16 @@ def test_price_change_validation_and_missing_price_are_explained(inventory):
     assert rows[0]["skip_reason"] == "This listing has no price to change. Set a price first."
 
 
+@pytest.mark.parametrize("price,change,expected", [(50, 10, 55), (100, 10, 110), (100, -93, 7)])
+def test_percent_price_change_uses_exact_arithmetic(inventory, price, change, expected):
+    listing_persistence.save_revision(inventory.db, "coat", {**current(inventory).listing_json, "price": price}, "user_form")
+    edits = {"price_change": {"mode": "percent", "value": change}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert next(change_row["new"] for change_row in rows[0]["changes"] if change_row["field"] == "price") == expected
+    assert apply(inventory, edits, rows).json()["applied"]
+    assert current(inventory).listing_json["price"] == expected
+
+
 def test_marketplace_specific_fields_set_and_clear_from_review(inventory):
     edits = {"fields": {
         "ebay_specifics.color": "Blue",
@@ -392,7 +402,8 @@ def test_all_marketplace_categories_are_verified_and_written_where_each_reads_th
     _leaf(inventory.db, "poshmark", "posh-1", "Men > Coats")
     _leaf(inventory.db, "mercari", "merc-1", "Women > Coats")
     _leaf(inventory.db, "etsy", "1001", "Clothing > Coats")
-    stale = {**current(inventory).listing_json, "poshmark_specifics": {"subcategory": "old", "sizeSetId": "9"},
+    stale = {**current(inventory).listing_json, "poshmark_specifics": {
+        "subcategory": "old", "sizeSetId": "9", "nativeSizeId": "6", "inventoryRows": [{"quantity": 2, "sku": "A"}]},
              "mercari_specifics": {"nativeSizeId": "7"}, "etsy_specifics": {"category_specifics": {"old": "x"}}}
     listing_persistence.save_revision(inventory.db, "coat", stale, "user_form")
     edits = {"category": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001"}}
@@ -405,6 +416,8 @@ def test_all_marketplace_categories_are_verified_and_written_where_each_reads_th
     assert saved["direct_category_ids"]["etsy"] == "1001"
     assert saved["direct_category_ids"]["etsy_path"] == "Clothing > Coats"
     assert "subcategory" not in saved["poshmark_specifics"] and "sizeSetId" not in saved["poshmark_specifics"]
+    assert "nativeSizeId" not in saved["poshmark_specifics"]
+    assert saved["poshmark_specifics"]["inventoryRows"] == []
     assert "nativeSizeId" not in saved["mercari_specifics"]
     assert "category_specifics" not in saved["etsy_specifics"]
     assert inventory.client.post("/api/listings/bulk-edit/preview", json={
@@ -434,3 +447,31 @@ def test_etsy_category_properties_are_checked_against_the_category_schema(invent
     assert not valid["skip_reason"], valid
     assert apply(inventory, {"fields": {"etsy_specifics.category_specifics.Primary color": "White"}}, [valid]).json()["applied"]
     assert current(inventory).listing_json["etsy_specifics"]["category_specifics"]["Primary color"] == "White"
+
+
+def test_unchanged_categories_keep_dependent_marketplace_fields(inventory):
+    _leaf(inventory.db, "poshmark", "posh-1", "Men > Coats")
+    _leaf(inventory.db, "mercari", "merc-1", "Women > Coats")
+    _leaf(inventory.db, "etsy", "1001", "Clothing > Coats")
+    saved_listing = {
+        **current(inventory).listing_json,
+        "direct_category_ids": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001", "etsy_path": "Clothing > Coats"},
+        "poshmark_specifics": {
+            "subcategory": "Coats", "sizeSetId": "9", "nativeSizeId": "6",
+            "inventoryRows": [{"quantity": 2, "sku": "A"}],
+        },
+        "mercari_specifics": {"nativeSizeId": "7"},
+        "etsy_specifics": {"category_specifics": {"Primary color": "White"}},
+    }
+    listing_persistence.save_revision(inventory.db, "coat", saved_listing, "user_form")
+    edits = {"values": {"brand": "Updated brand"}, "category": {"poshmark": "posh-1", "mercari": "merc-1", "etsy": "1001"}}
+    rows = preview(inventory, edits, ids=["coat"])
+    assert not rows[0]["skip_reason"], rows[0]
+    assert apply(inventory, edits, rows).json()["applied"]
+    saved = current(inventory).listing_json
+    assert saved["brand"] == "Updated brand"
+    assert saved["direct_category_ids"] == saved_listing["direct_category_ids"]
+    assert saved["poshmark_specifics"] == saved_listing["poshmark_specifics"]
+    # Prepared editor saves reconcile Mercari's shipping label from the packaged weight.
+    assert {key: value for key, value in saved["mercari_specifics"].items() if key != "shippingLabel"} == saved_listing["mercari_specifics"]
+    assert saved["etsy_specifics"] == saved_listing["etsy_specifics"]

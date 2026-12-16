@@ -103,6 +103,64 @@ def _token(action: str, marketplaces: list[str], basis: str) -> str:
     return hashlib.sha256(json.dumps([action, marketplaces, basis]).encode()).hexdigest()
 
 
+def _detail_marketplaces(detail, action: str) -> set[str]:
+    """The marketplaces a per-marketplace result confirms succeeded."""
+    names: set[str] = set()
+    if isinstance(detail, list):
+        for item in detail:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("marketplace") or item.get("name") or "").strip()
+            if name and item.get("ok") is not False:
+                names.add(name)
+        return names
+    if isinstance(detail, dict):
+        for name, item in detail.items():
+            if not isinstance(item, dict) or item.get("ok") is False:
+                continue
+            key = str(name).strip()
+            if not key:
+                continue
+            if action in {"delist", "relist"}:
+                if item.get("ok") is True or item.get("state") in {"deleted", "not_listed"}:
+                    names.add(key)
+            elif action == "not_listed":
+                if item.get("ok") is True or item.get("state") == "not_listed":
+                    names.add(key)
+            else:
+                names.add(key)
+    return names
+
+
+def _outcomes(action: str, marketplaces: list[str], result: dict) -> tuple[list[dict], dict, list[str]]:
+    """Each named marketplace's own outcome from its confirmed result, never the top-level ok."""
+    errors = result.get("errors") or {}
+    down = list(result.get("down") or [])
+    down_set = set(down)
+    detail = result.get("detail")
+    confirmed = _detail_marketplaces(detail, action)
+    has_detail = isinstance(detail, (list, dict))
+    has_partial = bool(down_set or errors)
+    success_state = result.get("state")
+    if success_state in {"down", "down, needs relist"}:
+        success_state = "done"
+    outcomes: list[dict] = []
+    for name in marketplaces:
+        if name in down_set:
+            message = errors.get(name) or "the marketplace did not confirm it is listed again"
+            outcomes.append({"marketplace": name, "ok": False, "state": "down",
+                             "error": f"Taken down and not relisted on {_name(name)}: {message}"})
+        elif name in errors:
+            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
+                             "error": str(errors[name])})
+        elif name in confirmed or result.get("ok") or (has_partial and not has_detail):
+            outcomes.append({"marketplace": name, "ok": True, "state": success_state or "done", "error": None})
+        else:
+            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
+                             "error": result.get("error") or f"{_name(name)} did not confirm this action."})
+    return outcomes, errors, down
+
+
 def _same_price(db: Session, marketplace: str, record: dict, revision_id: str | None) -> bool:
     from anteroom.services.seller_overrides import money, price_for
 
@@ -221,22 +279,7 @@ async def perform(body: PerformRequest) -> dict:
                 raise HTTPException(exc.status_code, exc.detail) from exc
     finally:
         _running.discard(key)
-    errors = result.get("errors") or {}
-    down = list(result.get("down") or [])
-    outcomes = []
-    for name in body.marketplaces:
-        if name in down:
-            detail = errors.get(name) or "the marketplace did not confirm it is listed again"
-            outcomes.append({"marketplace": name, "ok": False, "state": "down",
-                             "error": f"Taken down and not relisted on {_name(name)}: {detail}"})
-        elif name in errors:
-            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
-                             "error": str(errors[name])})
-        elif result.get("ok"):
-            outcomes.append({"marketplace": name, "ok": True, "state": result.get("state") or "done", "error": None})
-        else:
-            outcomes.append({"marketplace": name, "ok": False, "state": "failed",
-                             "error": result.get("error") or f"{_name(name)} did not confirm this action."})
+    outcomes, errors, down = _outcomes(body.action, list(body.marketplaces), result)
     error = result.get("error")
     if any(outcome["state"] == "down" for outcome in outcomes):
         error = "; ".join(outcome["error"] for outcome in outcomes if outcome["state"] == "down")
@@ -298,6 +341,8 @@ def _mark_not_listed(db: Session, conv_id: str, marketplaces: list[str]) -> dict
         except DelistError as exc:
             db.rollback()
             errors[name] = str(exc)
+    detail = [{"marketplace": name, "ok": True} for name in marketplaces if name not in errors]
     if errors:
-        return {"ok": False, "error": "; ".join(f"{_name(name)}: {error}" for name, error in errors.items()), "errors": errors}
-    return {"ok": True, "state": "not_listed"}
+        return {"ok": False, "error": "; ".join(f"{_name(name)}: {error}" for name, error in errors.items()),
+                "errors": errors, "detail": detail}
+    return {"ok": True, "state": "not_listed", "detail": detail}

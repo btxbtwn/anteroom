@@ -1,5 +1,6 @@
 import type { BulkMarketplaceOutcome, BulkMarketplacePerform, BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
 import type { MarketplaceTextResult, RuleMarketplace, TextMode } from "./api/listingRules";
+import type { DelistMarketplace } from "./api/marketplaceListings";
 
 const MARKET_NAMES: Record<string, string> = { ebay: "eBay", etsy: "Etsy", poshmark: "Poshmark", mercari: "Mercari", depop: "Depop" };
 const marketName = (name: string) => MARKET_NAMES[name] || name;
@@ -29,20 +30,56 @@ export function reviewedTasks(rows: readonly BulkMarketplaceRow[], unchecked: Re
   });
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The marketplaces a per-marketplace detail confirms succeeded, matching the server's result shapes. */
+export function detailMarketplaces(detail: unknown, action: BulkMarketplacePerform["action"]): Set<string> {
+  const names = new Set<string>();
+  if (Array.isArray(detail)) {
+    for (const item of detail) {
+      if (!isRecord(item)) continue;
+      const name = String(item.marketplace ?? item.name ?? "").trim();
+      if (name && item.ok !== false) names.add(name);
+    }
+    return names;
+  }
+  if (!isRecord(detail)) return names;
+  for (const [name, item] of Object.entries(detail)) {
+    if (!isRecord(item) || item.ok === false || !name.trim()) continue;
+    if (action === "delist" || action === "relist") {
+      if (item.ok === true || item.state === "deleted" || item.state === "not_listed") names.add(name);
+    } else if (action === "not_listed") {
+      if (item.ok === true || item.state === "not_listed") names.add(name);
+    } else {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
 export function marketplaceOutcomes(result: BulkMarketplaceResult, applied: readonly string[]): BulkMarketplaceOutcome[] {
   if (result.results?.length) return result.results;
-  const down = new Set(result.down || []);
+  const down = new Set<string>(result.down || []);
   const errors = result.errors || {};
-  return applied.map((name) => {
-    if (down.has(name as never)) {
-      return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "down",
-        error: `Taken down and not relisted on ${marketName(name)}${errors[name as never] ? `: ${errors[name as never]}` : "."}` };
+  const confirmed = detailMarketplaces(result.detail, result.action);
+  const hasDetail = Array.isArray(result.detail) || isRecord(result.detail);
+  const hasPartial = down.size > 0 || Object.keys(errors).length > 0;
+  const successState = result.state && !result.state.startsWith("down") ? result.state : "done";
+  return applied.map((raw) => {
+    const name = raw as DelistMarketplace;
+    if (down.has(raw)) {
+      return { marketplace: name, ok: false, state: "down",
+        error: `Taken down and not relisted on ${marketName(raw)}${errors[name] ? `: ${errors[name]}` : "."}` };
     }
-    if (errors[name as never]) {
-      return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "failed", error: String(errors[name as never]) };
+    if (errors[name]) {
+      return { marketplace: name, ok: false, state: "failed", error: String(errors[name]) };
     }
-    if (result.ok) return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: true, state: result.state || "done", error: null };
-    return { marketplace: name as BulkMarketplaceOutcome["marketplace"], ok: false, state: "failed",
+    if (confirmed.has(raw) || result.ok || (hasPartial && !hasDetail)) {
+      return { marketplace: name, ok: true, state: successState, error: null };
+    }
+    return { marketplace: name, ok: false, state: "failed",
       error: result.error || "The marketplace did not confirm this action." };
   });
 }

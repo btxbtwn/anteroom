@@ -13,6 +13,7 @@ import json
 import math
 import re
 from contextlib import nullcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -324,12 +325,18 @@ def _apply_categories(updated: dict, categories: dict) -> None:
     ebay = categories.get("ebay")
     if ebay:
         updated["direct_category_ids"] = {**_bucket(updated, "direct_category_ids"), "ebay": ebay["id"], "ebay_path": ebay["path"]}
-    direct = _bucket(updated, "direct_category_ids")
+    existing_direct = _bucket(updated, "direct_category_ids")
+    direct = dict(existing_direct)
     changed_direct = False
+    changed_markets: set[str] = set()
     for marketplace in ("etsy", "poshmark", "mercari", "depop"):
         chosen = categories.get(marketplace)
         if not chosen:
             continue
+        before_id = str(existing_direct.get(marketplace) or "").strip()
+        chosen_id = str(chosen["id"] or "").strip()
+        if before_id != chosen_id:
+            changed_markets.add(marketplace)
         direct[marketplace] = chosen["id"]
         if marketplace == "etsy":
             direct["etsy_path"] = chosen["path"]
@@ -338,17 +345,22 @@ def _apply_categories(updated: dict, categories: dict) -> None:
         updated["direct_category_ids"] = direct
     # The fields a previous category's form offered can no longer apply.
     clear_paths = {
-        "poshmark": ("subcategory", "sizeSetId", "nativeSizeId"),
+        "poshmark": ("subcategory", "sizeSetId", "nativeSizeId", "inventoryRows"),
         "mercari": ("nativeSizeId",),
         "etsy": ("category_specifics",),
     }
     for marketplace, keys in clear_paths.items():
-        if not categories.get(marketplace):
+        if marketplace not in changed_markets:
             continue
         block = updated.get(f"{marketplace}_specifics")
         if isinstance(block, dict):
             for key in keys:
-                block.pop(key, None)
+                if key not in block:
+                    continue
+                if key == "inventoryRows":
+                    block[key] = []
+                else:
+                    block.pop(key, None)
             updated[f"{marketplace}_specifics"] = block
 
 
@@ -485,7 +497,6 @@ def _apply_fields(updated: dict, fields: dict[str, object]) -> None:
 
 
 def _changed_price(listing: dict, change: PriceChange) -> int | None:
-    from anteroom.services.price_drop import floor_dollars
     from anteroom.services.seller_overrides import money
 
     current = money(listing.get("price"))
@@ -493,12 +504,13 @@ def _changed_price(listing: dict, change: PriceChange) -> int | None:
         return None
     if change.mode == "set":
         target = change.value
-    elif change.mode == "percent":
-        factor = 1.0 + change.value / 100.0
-        target = floor_dollars(float(current) * factor) if change.value < 0 else max(1, math.ceil(float(current) * factor))
     else:
-        raw = float(current) + change.value
-        target = max(1, math.floor(raw)) if change.value < 0 else max(1, math.ceil(raw))
+        if change.mode == "percent":
+            raw = current * Decimal(100 + change.value) / Decimal(100)
+        else:
+            raw = current + Decimal(change.value)
+        rounding = ROUND_FLOOR if change.value < 0 else ROUND_CEILING
+        target = max(1, int(raw.to_integral_value(rounding=rounding)))
     if target > 1_000_000:
         raise ValueError("The new price would be more than 1000000.")
     return max(1, target)
