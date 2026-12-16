@@ -1196,6 +1196,7 @@ export function StructuredEditor({
       const multi = tab !== "poshmark" || (multiField?.optionValues?.[multiShown] ?? multiShown) === "true";
       const sizeSystem = formFieldText(getListingEditorValue(listing, "poshmark_specifics.sizeSystem")) || "us";
       return <NativeInventoryEditor
+        convId={convId}
         value={rows}
         groups={f.inventoryGroups || []} disabled={locked} multi={multi} sizeSystem={sizeSystem}
         onSizeSystem={(system, next) => {

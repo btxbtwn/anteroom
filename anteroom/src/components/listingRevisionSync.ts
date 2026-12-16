@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { refreshListingQueries } from "./chat/liveChatStore";
+import { useHasDirtyFormDrafts } from "./formDraftGuard";
 
 /**
  * Keep the open listing on the revision the server reports in its activity
@@ -15,8 +16,10 @@ export function useListingRevisionSync(
   listingRevisionId: string | null,
   serverRevisionId: string | null | undefined,
 ): void {
+  const dirty = useHasDirtyFormDrafts(convId);
   useEffect(() => {
     if (!hasListing || !serverRevisionId || serverRevisionId === listingRevisionId) return;
+    if (dirty) return;
     void refreshListingQueries(queryClient, convId);
-  }, [queryClient, convId, hasListing, listingRevisionId, serverRevisionId]);
+  }, [queryClient, convId, hasListing, listingRevisionId, serverRevisionId, dirty]);
 }

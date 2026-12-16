@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { listingEdits } from "../../api/listingEdits";
 import { ApiRequestError } from "../../api/transport";
 import type { ConversationActivity, ListingDocument, ListingSaveResult } from "../../api/types";
+import { setFormDraftDirty } from "../formDraftGuard";
 import { refreshListingQueries } from "./liveChatStore";
 import { useChatServerState } from "./useChatServerState";
 
@@ -77,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setFormDraftDirty(CONV, "inventory-draft", false);
   if (root) act(() => root!.unmount());
   root = null;
   client?.clear();
@@ -143,6 +145,54 @@ describe("generation's background final save", () => {
     expect(update).toHaveBeenCalledWith(CONV, expect.objectContaining({ title: "Seller title" }), "final-rev");
     expect(edits.getSnapshot()).toEqual({ draft: null, saving: false, error: null });
     expect(queryClient.getQueryData<ListingDocument>(["listing", CONV])?.listing.title).toBe("Seller title");
+  });
+
+  it("waits for an unblurred form draft before refreshing the open listing", async () => {
+    let serverRevision = "ai-rev";
+    let serverListing: Record<string, unknown> = { title: "AI title", price: 25 };
+    let staleListingReads = 0;
+    const listingReads: string[] = [];
+    vi.spyOn(api.conversations, "activity").mockImplementation(async () => activityFor(serverRevision));
+    vi.spyOn(api.listings, "get").mockImplementation(async () => {
+      if (staleListingReads > 0) {
+        staleListingReads -= 1;
+        listingReads.push("ai-rev");
+        return documentFor("ai-rev", { title: "AI title", price: 25 });
+      }
+      listingReads.push(serverRevision);
+      return documentFor(serverRevision, serverListing);
+    });
+
+    const queryClient = mountServerState();
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(queryClient.getQueryData<ListingDocument>(["listing", CONV])?.current_revision_id).toBe("ai-rev");
+        expect(queryClient.getQueryData<ConversationActivity>(["activity", CONV])?.listing_revision_id).toBe("ai-rev");
+      });
+    });
+    await act(async () => { setFormDraftDirty(CONV, "inventory-draft", true); });
+
+    // The final save completes while the seller has an unblurred inventory draft.
+    staleListingReads = 1;
+    serverRevision = "final-rev";
+    serverListing = { title: "Final AI title", price: 25 };
+    await act(async () => {
+      await refreshListingQueries(queryClient, CONV);
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(queryClient.getQueryData<ConversationActivity>(["activity", CONV])?.listing_revision_id).toBe("final-rev");
+      });
+    });
+    expect(queryClient.getQueryData<ListingDocument>(["listing", CONV])?.current_revision_id).toBe("ai-rev");
+
+    await act(async () => { setFormDraftDirty(CONV, "inventory-draft", false); });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(queryClient.getQueryData<ListingDocument>(["listing", CONV])?.current_revision_id).toBe("final-rev");
+      });
+    });
+    expect(listingReads).toContain("final-rev");
   });
 
   it("still refuses an edit that conflicts with a save on another device", async () => {
