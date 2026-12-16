@@ -12,7 +12,6 @@ STILL_ON_THE_LOOP = {
     "services/extension_connection.py:_reconnect_work_after_settle",
     "services/extension_connection.py:extension_websocket",
     "services/hosted_automation_scheduler.py:run_owner",
-    "services/marketplace_accounts.py:autodelist_for_sales",
 }
 
 
@@ -574,3 +573,61 @@ def test_cancelled_job_joins_mutations_before_releasing(monkeypatch, phase, work
     assert events.index(phase) < events.index("released")
     if phase != "finalizer":
         assert events.index(phase) < events.index("finalizer")
+
+
+def test_autodelist_for_sales_runs_db_steps_off_the_event_loop(monkeypatch):
+    """autodelist_for_sales must run every DB step on a worker thread, never on the event loop."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from anteroom.database import Base, load_models
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.repositories.queries import ConversationRepo
+    from anteroom.services import cloud_sessions, mac_workspace, marketplace_accounts, marketplace_delist, user_settings
+    from worker_sessions import memory_engine, worker_sessions
+
+    load_models()
+    engine = memory_engine()
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as db:
+        conv_id = ConversationRepo(db).create(title="Vintage jacket").id
+        db.add(MarketplaceListing(
+            conversation_id=conv_id, marketplace="poshmark", listing_id="pm-live-1", state="published",
+        ))
+        sale = MarketplaceSale(
+            conversation_id=conv_id, marketplace="ebay", order_id="ord-1", line_id="line-1",
+            listing_id="eb-1", source="marketplace", order_status="paid",
+        )
+        db.add(sale)
+        db.commit()
+        sale_id = sale.id
+
+    on_the_loop: list[bool] = []
+
+    def checkout(*_args):
+        on_the_loop.append(asyncio._get_running_loop() is not None)
+
+    monkeypatch.setattr(user_settings, "autodelist_enabled", lambda: True)
+    monkeypatch.setattr(user_settings, "auto_adjust_quantity_enabled", lambda: False)
+    monkeypatch.setattr(mac_workspace, "account_shown", lambda: False)
+    monkeypatch.setattr(cloud_sessions, "has_active_session", lambda _m, _db=None: False)
+    monkeypatch.setattr(
+        marketplace_delist,
+        "delist",
+        AsyncMock(return_value={"poshmark": {"state": "deleted"}}),
+    )
+    event.listen(engine, "checkout", checkout)
+    try:
+        with worker_sessions(engine):
+            notes = asyncio.run(marketplace_accounts.autodelist_for_sales([sale_id], session_factory=factory))
+    finally:
+        event.remove(engine, "checkout", checkout)
+        engine.dispose()
+
+    assert sale_id in notes
+    assert on_the_loop and not any(on_the_loop)

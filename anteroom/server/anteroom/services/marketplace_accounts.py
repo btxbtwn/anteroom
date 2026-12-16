@@ -640,6 +640,19 @@ def _delist_sentence(done: list[str], failed: dict[str, str], stopped: list[str]
     return f"Couldn't delist it elsewhere: {detail} You can delist it from the item."
 
 
+def _run_in_session(session_factory, work, *args):
+    with session_factory() as db:
+        return work(db, *args)
+
+
+async def _autodelist_db_step(session_factory, work, *args):
+    from anteroom.database import in_worker_session, run_worker_db_step
+
+    if session_factory is None:
+        return await in_worker_session(work, *args)
+    return await run_worker_db_step(_run_in_session, session_factory, work, *args)
+
+
 async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> dict[str, str]:
     """Delist sold-out items or adjust multi-quantity stock after a sale when the seller opted in.
 
@@ -658,45 +671,44 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
     # While the Mac's window shows the account, the account acts on its own copy of the sale.
     if not sale_ids or not do_delist or account_shown():
         return {}
-    if session_factory is None:
-        from anteroom.database import SessionLocal
-
-        session_factory = SessionLocal
     from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services.marketplace_delist import DelistError, delist
     from anteroom.services.sale_delist_followup import pin_first_delist
 
-    notes: dict[str, str] = {}
-    groups: dict[str, list[str]] = {}
-    order: list[str] = []
-    adjust_targets: list[tuple[str, int]] = []
-    with session_factory() as db:
+    def _classify_sales(db):
+        notes_local: dict[str, str] = {}
+        groups_local: dict[str, list[str]] = {}
+        order_local: list[str] = []
+        adjust_local: list[tuple[str, int]] = []
         sales = db.query(MarketplaceSale).filter(MarketplaceSale.id.in_(sale_ids)).all()
         for sale in sales:
             if sale.order_status not in {"paid", "partially_refunded"}:
-                notes[sale.id] = "The order is cancelled, refunded, or awaiting cancellation review. Nothing was delisted."
+                notes_local[sale.id] = "The order is cancelled, refunded, or awaiting cancellation review. Nothing was delisted."
                 continue
             if not sale.conversation_id:
-                notes[sale.id] = "Anteroom doesn't have this listing, so nothing else was delisted."
+                notes_local[sale.id] = "Anteroom doesn't have this listing, so nothing else was delisted."
                 continue
             from anteroom.services.sale_inventory import stock_after_sale
 
             stock = stock_after_sale(db, sale.conversation_id, sale.marketplace, sale.listing_id)
             if stock["status"] == "remaining" and type(stock.get("remaining")) is int and stock["remaining"] > 0:
                 if do_adjust:
-                    adjust_targets.append((sale.id, int(stock["remaining"])))
+                    adjust_local.append((sale.id, int(stock["remaining"])))
                 else:
-                    notes[sale.id] = "Stock remains or could not be verified. Review quantities before delisting elsewhere."
+                    notes_local[sale.id] = "Stock remains or could not be verified. Review quantities before delisting elsewhere."
                 continue
             if stock["status"] != "sold_out":
-                notes[sale.id] = "Stock remains or could not be verified. Review quantities before delisting elsewhere."
+                notes_local[sale.id] = "Stock remains or could not be verified. Review quantities before delisting elsewhere."
                 continue
             if not do_delist:
                 continue
-            if sale.conversation_id not in groups:
-                groups[sale.conversation_id] = []
-                order.append(sale.conversation_id)
-            groups[sale.conversation_id].append(sale.id)
+            if sale.conversation_id not in groups_local:
+                groups_local[sale.conversation_id] = []
+                order_local.append(sale.conversation_id)
+            groups_local[sale.conversation_id].append(sale.id)
+        return notes_local, groups_local, order_local, adjust_local
+
+    notes, groups, order, adjust_targets = await _autodelist_db_step(session_factory, _classify_sales)
 
     for sale_id, remaining in adjust_targets:
         try:
@@ -710,13 +722,21 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
             log.exception("could not adjust quantity after sale %s", sale_id)
             notes[sale_id] = "Couldn't adjust quantity on other marketplaces. Retry from the 60-day sale tracker."
 
+    def _record_outcomes(db, sale_ids_group: list[str], conv_id_arg: str, live_targets_arg: dict, result_arg: dict) -> None:
+        sale_quantity_sync.record_delist_outcomes(
+            db,
+            sale_ids=sale_ids_group,
+            conv_id=conv_id_arg,
+            live_targets=live_targets_arg,
+            result=result_arg,
+        )
+
     for conv_id in order:
         # The first delist runs the follow-up's guards: only the listings pinned for this sale,
         # and it stops when the sale changes or the seller turns the setting off.
         sale_id = groups[conv_id][0]
         try:
-            with session_factory() as db:
-                live, targets = pin_first_delist(db, conv_id, groups[conv_id])
+            live, targets = await _autodelist_db_step(session_factory, pin_first_delist, conv_id, groups[conv_id])
         except DelistError as exc:
             text = f"Couldn't delist it elsewhere: {exc}. You can delist it from the item."
         else:
@@ -728,14 +748,13 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
                 from anteroom.services import cloud_sessions
                 from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
 
-                def _cloud_ready(target_names: tuple[str, ...] = tuple(targets)) -> set[str]:
-                    with session_factory() as db:
-                        return {
-                            name for name in target_names
-                            if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name, db)
-                        }
+                def _cloud_ready(db, target_names: tuple[str, ...]) -> set[str]:
+                    return {
+                        name for name in target_names
+                        if name in BROWSER_MARKETPLACES and cloud_sessions.has_active_session(name, db)
+                    }
 
-                cloud_ready = await asyncio.to_thread(_cloud_ready)
+                cloud_ready = await _autodelist_db_step(session_factory, _cloud_ready, tuple(targets))
                 server_side = {
                     name: item for name, item in targets.items()
                     if name not in BROWSER_MARKETPLACES or name in cloud_ready
@@ -756,24 +775,14 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
                     except DelistError as exc:
                         last_error = str(exc)
                         failed_map = {name: {"state": "failed", "error": str(exc)} for name in group_names}
-                        with session_factory() as db:
-                            sale_quantity_sync.record_delist_outcomes(
-                                db,
-                                sale_ids=groups[conv_id],
-                                conv_id=conv_id,
-                                live_targets=dict(group),
-                                result=failed_map,
-                            )
+                        await _autodelist_db_step(
+                            session_factory, _record_outcomes, groups[conv_id], conv_id, dict(group), failed_map,
+                        )
                         combined_result.update(failed_map)
                     else:
-                        with session_factory() as db:
-                            sale_quantity_sync.record_delist_outcomes(
-                                db,
-                                sale_ids=groups[conv_id],
-                                conv_id=conv_id,
-                                live_targets=dict(group),
-                                result=group_res,
-                            )
+                        await _autodelist_db_step(
+                            session_factory, _record_outcomes, groups[conv_id], conv_id, dict(group), group_res,
+                        )
                         for name in group_names:
                             if name in group_res:
                                 combined_result[name] = group_res[name]

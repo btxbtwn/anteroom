@@ -81,6 +81,12 @@ def _wants_sse_only(accept_header: str) -> bool:
     return "text/event-stream" in lowered and "application/json" not in lowered and "*/*" not in lowered
 
 
+def _is_json_content_type(content_type: str | None) -> bool:
+    if not content_type:
+        return False
+    return content_type.split(";", 1)[0].strip().lower() == "application/json"
+
+
 def _run_mcp_call(
     db,
     payload: Any,
@@ -168,6 +174,13 @@ async def mcp_post(request: Request):
             {"detail": "Too many failed authentication attempts. Try again shortly."},
             status_code=429,
             headers={"Retry-After": "60", "Cache-Control": "no-store"},
+        )
+
+    if not _is_json_content_type(request.headers.get("content-type")):
+        return JSONResponse(
+            {"detail": "Content-Type must be application/json."},
+            status_code=415,
+            headers={"Cache-Control": "no-store"},
         )
 
     raw_body = await read_bounded_body(

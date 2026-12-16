@@ -110,7 +110,7 @@ Source, age, style, material, and occasion on the live form **do not match** the
 - **Body fit:** Maternity, Petite, Plus size, Tall
 - **Material (33):** Acrylic … Wool (includes Cotton - Organic/Recycled, Elastane / Lycra / Spandex; no Satin)
 - **Occasion:** Casual, Festival, Gifting, Going out, Outdoors, Party, Relaxation, School, Ski, Special Occasion, Summer, Vacation, Winter, Work, Workout
-- **Shipping:** Depop Shipping (USPS), Other
+- **Shipping:** Depop Shipping (USPS)
 - **Parcel size:** Extra extra small (under 4oz $1.99) … Extra large (under 10lb $5.99)
 
 Material, occasion, and body fit appear after **Show Optional Fields**.

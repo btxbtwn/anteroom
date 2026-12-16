@@ -128,7 +128,7 @@ test('between full walks, Depop stops at the first page of settled orders', asyn
   const { c, calls } = depopTwoPages();
   rememberingStorage(c, { orderHistoryFullWalks: { depop: Date.now() - 60 * 1000 } });
   const result = await read(c, 'depop', ['1']);
-  assert.deepEqual([result.ok, result.orders.length, result.more], [true, 0, false]);
+  assert.deepEqual([result.ok, result.orders.length, result.more, result.partial], [true, 0, false, true]);
   assert.equal(calls.filter(call => call.url.includes('role=seller')).length, 1);
 });
 
@@ -136,7 +136,9 @@ test('a due full walk reads every page and records when it finished', async () =
   const { c, calls } = depopTwoPages();
   const store = rememberingStorage(c, { orderHistoryFullWalks: { depop: Date.now() - 7 * 60 * 60 * 1000, poshmark: 5 } });
   const before = Date.now();
-  assert.equal((await read(c, 'depop', ['1'])).orders.length, 1);
+  const result = await read(c, 'depop', ['1']);
+  assert.equal(result.orders.length, 1);
+  assert.equal(result.partial, false);
   assert.equal(calls.filter(call => call.url.includes('role=seller')).length, 2);
   assert.ok(store.orderHistoryFullWalks.depop >= before);
   assert.equal(store.orderHistoryFullWalks.poshmark, 5);
