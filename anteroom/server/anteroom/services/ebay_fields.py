@@ -15,6 +15,11 @@ from anteroom.models.listing_values import (
 )
 from anteroom.models.sizes import letter_size
 from anteroom.services.bottoms_sizes import WOMENS_NUMERIC
+from anteroom.services.garment_fields import (
+    apply_category_field_guard,
+    is_bottoms_listing,
+    is_top_only_field_key,
+)
 
 # Size Type is only some categories' aspect; the live schema says where eBay needs it.
 REQUIRED_EBAY_KEYS = ("type", "department", "size", "brand")
@@ -548,6 +553,8 @@ def ebay_optional_blank(value: Any) -> bool:
 
 def _infer_ebay_sleeve_length(listing: dict | None, ebay: dict | None) -> str:
     """The sleeve the listing's words name, or empty."""
+    if is_bottoms_listing(listing):
+        return ""
     hay = ebay_season_haystack(listing, ebay)
     if re.search(r"\b(?:sleeveless|tank|cami|halter|strapless)\b", hay):
         return "Sleeveless"
@@ -614,10 +621,13 @@ def ensure_ebay_category_optionals(listing: dict) -> bool:
     if not isinstance(listing, dict):
         return False
     changed = flatten_ebay_specifics(listing)
+    if apply_category_field_guard(listing):
+        changed = True
     raw = listing.get("ebay_specifics")
     if not isinstance(raw, dict):
         return changed
     ebay = dict(raw)
+    bottoms = is_bottoms_listing(listing)
 
     def set_key(key: str, value: Any) -> None:
         nonlocal changed
@@ -638,6 +648,8 @@ def ensure_ebay_category_optionals(listing: dict) -> bool:
         "features": ("Features", "features"),
     }
     for key in EBAY_OPTIONAL_INFERRED:
+        if bottoms and is_top_only_field_key(key):
+            continue
         if not ebay_optional_blank(ebay_optional_raw(ebay, key)):
             continue
         if key == "occasion":
@@ -667,7 +679,7 @@ def ensure_ebay_category_optionals(listing: dict) -> bool:
             ebay.pop("Season", None)
             changed = True
 
-    if ebay_optional_blank(ebay_optional_raw(ebay, "sleeveLength")):
+    if not bottoms and ebay_optional_blank(ebay_optional_raw(ebay, "sleeveLength")):
         set_key("sleeveLength", _infer_ebay_sleeve_length(listing, ebay))
 
     fabric = _infer_ebay_fabric_type(listing, ebay)

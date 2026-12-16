@@ -82,6 +82,11 @@ from anteroom.services.marketplaces import (
     MARKETPLACE_CATALOG,
     get_selected_marketplaces,
 )
+from anteroom.services.garment_fields import (
+    apply_category_field_guard,
+    is_bottoms_listing,
+    is_top_only_field_key,
+)
 
 TITLE_STOPWORDS = frozenset({
     "a", "an", "the", "and", "or", "of", "with", "for", "in", "on", "to",
@@ -479,6 +484,8 @@ def normalize_listing_dropdowns(listing: dict) -> bool:
                 changed = True
 
     if ensure_ebay_category_optionals(listing):
+        changed = True
+    if apply_category_field_guard(listing):
         changed = True
     if ensure_depop_category_optionals(listing):
         changed = True
@@ -947,6 +954,9 @@ def validate_listing(
 ) -> ValidationResult:
     result = ValidationResult(valid=True)
     payload = data if isinstance(data, dict) else {}
+    flatten_ebay_specifics(payload)
+    apply_category_field_guard(payload)
+    bottoms = is_bottoms_listing(payload)
     raw_size_specifics = {
         market: copy.deepcopy(block)
         for market, _label in _CROSS_SIZE_MARKETPLACES
@@ -1063,7 +1073,7 @@ def validate_listing(
                 "eBay Season must be Spring, Summer, Fall, and/or Winter",
             )
         for key in EBAY_CATEGORY_OPTIONAL_KEYS:
-            if key == "season":
+            if key == "season" or (bottoms and is_top_only_field_key(key)):
                 continue
             value = ebay_optional_raw(ebay, key)
             if ebay_optional_blank(value):
