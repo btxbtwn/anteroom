@@ -302,7 +302,7 @@ def _title_similarity_precomputed(
 
 
 def find_similar(
-    db: Session, *, compute_fingerprints: bool = True, limit: int = MAX_PAIRS,
+    db: Session, *, compute_fingerprints: bool = True, limit: int | None = None,
     include_beyond_limit: Callable[[str, str], bool] | None = None,
     preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
     preloaded_conversations: list[tuple[str, Any, Any, Any]] | None = None,
@@ -311,6 +311,9 @@ def find_similar(
     """Pairs worth a look, most alike first. Reads and optionally fingerprints photos; changes no item."""
     from anteroom.models.conversation import Photo
     from anteroom.services.photos import cover_thumb_url
+
+    if limit is None:
+        limit = MAX_PAIRS
 
     items = _load(
         db,
