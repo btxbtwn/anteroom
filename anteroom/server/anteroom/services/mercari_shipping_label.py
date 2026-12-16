@@ -31,7 +31,7 @@ def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _label_id(value) -> str:
+def label_id(value) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return ""
     text = str(value).strip()
@@ -47,11 +47,11 @@ def needs_label(snapshot: dict) -> bool:
 
 def label_answer(snapshot: dict) -> LabelAnswer:
     specifics = _dict(snapshot.get("mercari_specifics"))
-    own = _label_id(specifics.get(PATH.rsplit(".", 1)[-1]))
+    own = label_id(specifics.get(PATH.rsplit(".", 1)[-1]))
     if own:
         return LabelAnswer("listing", own)
     form = _dict(snapshot.get("form"))
-    resolved = _label_id(_dict(_dict(form.get("specifics")).get("shipping")).get("carrierId"))
+    resolved = label_id(_dict(_dict(form.get("specifics")).get("shipping")).get("carrierId"))
     if resolved:
         return LabelAnswer("form", resolved)
     # Trimmed, as the extension matches it against Mercari's carrier names.

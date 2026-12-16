@@ -184,6 +184,25 @@ class NativeEditorTest(unittest.TestCase):
             self.assertEqual(again.json()["revision_id"], answer.json()["revision_id"])
         self.bridge.assert_not_called()
 
+    def test_mercari_form_refresh_saves_the_resolved_offered_label(self):
+        listing = {**self.listing, "weight_lb": 1, "weight_oz": 2, "package_dimensions_in": "11x8x2",
+                   "mercari_specifics": {"shippingMethod": "MERCARI", "shippingClassId": "2551",
+                                         "package": {"fitsShoebox": "yes", "pounds": 1, "ounces": 2}}}
+        rev = listing_persistence.save_revision(self.db, self.conv.id, listing, "test")
+        refreshed = {
+            "marketplace": "mercari", "native": True, "known": True, "page_labels": True, "category_id": "275",
+            "fields": [{"path": "mercari_specifics.shippingClassId", "label": "Shipping label",
+                        "value": "2552", "required": True, "options": ["USPS Ground Advantage"],
+                        "option_values": {"USPS Ground Advantage": "2552"},
+                        "help": "Shipping label: USPS Ground Advantage has a different rate for this package; using its offered label."}],
+            "notes": ["Shipping label: USPS Ground Advantage has a different rate for this package; using its offered label."],
+            "shipping_label_notice": "Shipping label: USPS Ground Advantage has a different rate for this package; using its offered label.",
+        }
+        result = native_editor.save_refreshed_form(self.db, self.conv.id, "mercari", rev.id, refreshed)
+        saved = ListingRepo(self.db).get_revision(result["revision_id"]).listing_json
+        self.assertEqual(saved["mercari_specifics"]["shippingClassId"], "2552")
+        self.assertIn("has a different rate", saved["form"]["mercari_shipping_label_notice"])
+
     def test_reload_does_not_replace_an_edit_made_while_fields_load(self):
         import asyncio
 

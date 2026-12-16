@@ -217,10 +217,32 @@ def save_refreshed_form(db: Session, conv_id: str, marketplace: str, revision_id
     from anteroom.services import choice_lists
 
     listing = native_contract.copy_listing(revision.listing_json)
+    shipping_label_changed = False
+    notice_changed = False
+    if marketplace == "mercari":
+        label_row = next((row for row in form.get("fields") or []
+                          if str(row.get("path") or row.get("key") or "") == "mercari_specifics.shippingClassId"), None)
+        offered = {str(value) for value in (label_row.get("option_values") or {}).values()} if label_row else set()
+        current_label = str((listing.get("mercari_specifics") or {}).get("shippingClassId") or "")
+        resolved = str((label_row or {}).get("value") or "")
+        form_block = dict(listing.get("form") or {}) if isinstance(listing.get("form"), dict) else {}
+        had_notice = bool(str(form_block.pop("mercari_shipping_label_notice", "") or "").strip())
+        notice = str(form.get("shipping_label_notice") or "").strip()
+        if offered and current_label and current_label not in offered and resolved in offered:
+            specifics = listing.setdefault("mercari_specifics", {})
+            if isinstance(specifics, dict):
+                specifics["shippingClassId"] = resolved
+                shipping_label_changed = True
+        if notice:
+            form_block["mercari_shipping_label_notice"] = notice
+        notice_changed = had_notice or bool(notice)
+        if notice_changed:
+            listing["form"] = form_block
     existing_contracts = listing.get(native_contract.KEY) or {}
     compacted_existing = choice_lists.compact_contracts(existing_contracts)
     captured = native_contract.capture(listing, {marketplace: form}, [marketplace])
-    if compacted_existing is not existing_contracts or captured.get(marketplace) != compacted_existing.get(marketplace):
+    if (shipping_label_changed or notice_changed
+            or compacted_existing is not existing_contracts or captured.get(marketplace) != compacted_existing.get(marketplace)):
         listing[native_contract.KEY] = {**compacted_existing, **captured}
         try:
             revision = listing_persistence.save_revision(

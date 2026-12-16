@@ -378,13 +378,52 @@ def form(listing: dict, shipping_classes: list[dict] | None = None, *, notes: li
     fields["mercari_specifics.shippingMethod"]["value"] = specifics.get("shippingMethod") or "MERCARI"
     fields["mercari_specifics.shippingPayerId"]["value"] = 2 if own_shipping else specifics.get("shippingPayerId", 1)
     fields["mercari_specifics.package.fitsShoebox"]["required"] = not own_shipping
+    notes = list(notes or [])
     classes = shipping_classes or []
     selected = str(specifics.get("shippingClassId") or "")
     saved_label = (listing.get("form") or {}).get("mercari_shipping_label") or {}
-    default = next((row for row in classes if row["carrierDisplayName"] == saved_label.get("label")), None)
-    default = default or next((row for row in classes if row["carrierDisplayName"] == "USPS Ground Advantage"), None)
-    if not selected and default:
-        selected = str(default["id"])
+    saved_name = str(saved_label.get("label") or "").strip()
+    persisted_notice = str((listing.get("form") or {}).get("mercari_shipping_label_notice") or "").strip()
+    label_note = ""
+
+    def offered_for(name: str):
+        return next((row for row in classes if row["carrierDisplayName"] == name), None) if name else None
+
+    if classes:
+        offered_ids = {str(row["id"]) for row in classes}
+        if selected and selected not in offered_ids:
+            from anteroom.services.mercari_shipping_label import label_id
+
+            old_id = label_id(selected)
+            old_carrier = str(_shipping_labels_by_id().get(int(old_id), {}).get("carrierDisplayName") or "") if old_id.isdigit() else ""
+            replacement = offered_for(old_carrier)
+            if replacement is not None:
+                selected = str(replacement["id"])
+                label_note = f"Shipping label: {old_carrier} has a different rate for this package; using its offered label."
+            else:
+                fallback = offered_for(saved_name) or offered_for("USPS Ground Advantage") or classes[0]
+                selected = str(fallback["id"])
+                label = old_carrier or "Your chosen label"
+                label_note = (f"Shipping label: {label} isn't offered for this package. "
+                              f"Using {fallback['carrierDisplayName']} unless you choose another label.")
+        elif not selected:
+            default = offered_for(saved_name) or offered_for("USPS Ground Advantage")
+            if default is not None:
+                selected = str(default["id"])
+            if saved_name and offered_for(saved_name) is None and offered_for("USPS Ground Advantage"):
+                from anteroom.services.mercari_shipping_label import automatic_instead_message
+
+                label_note = automatic_instead_message(saved_name)
+    else:
+        default = None
+        if not selected:
+            default = offered_for(saved_name) or offered_for("USPS Ground Advantage")
+            if default:
+                selected = str(default["id"])
+    if not label_note and persisted_notice:
+        label_note = persisted_notice
+    if label_note:
+        notes.append(label_note)
 
     def label_help(row):
         before = max(row.get("standardFee", 0), row.get("nonPromotionalFee", 0))
@@ -401,10 +440,11 @@ def form(listing: dict, shipping_classes: list[dict] | None = None, *, notes: li
         payer = "You pay" if fields["mercari_specifics.shippingPayerId"]["value"] in (2, "2") else "Buyer pays"
         summary = "Recommended: " + " | ".join(part for part in (
             f"Up to {weight}", selected_class.get("etaForSeller", ""), f"{payer} ${selected_class['fee'] / 100:.2f}") if part)
+    help_text = " ".join(part for part in (summary, label_note) if part)
     fields["mercari_specifics.shippingClassId"].update(
         value=selected, required=not own_shipping, options=[row["carrierDisplayName"] for row in classes],
         option_values={row["carrierDisplayName"]: str(row["id"]) for row in classes},
-        option_help={row["carrierDisplayName"]: label_help(row) for row in classes}, help=summary)
+        option_help={row["carrierDisplayName"]: label_help(row) for row in classes}, help=help_text)
     fields["mercari_specifics.shipsFrom"]["value"] = next((str(value).strip() for value in (
         specifics.get("shipsFrom"), get_path(listing, "form.ships_from_zip"), listing.get("zipCode"),
         get_path(listing, "form.specifics.shipping.location")) if re.fullmatch(r"\d{5}", str(value or "").strip())), "")
@@ -423,11 +463,11 @@ def form(listing: dict, shipping_classes: list[dict] | None = None, *, notes: li
     fields["mercari_specifics.smartPricing.enabled"]["value"] = enabled
     fields["mercari_specifics.smartPricing.minimumPrice"].update(
         value="" if minimum is None else minimum, required=enabled)
-    notes = list(notes or [])
     if category_id and not category:
         notes.append("This Mercari category is not in the native catalog. Reload the catalog before choosing its fields.")
     return {"marketplace": "mercari", "native": True, "known": not category_id or category is not None,
-            "page_labels": True, "category_id": category_id if category else "", "fields": rows, "notes": notes}
+            "page_labels": True, "category_id": category_id if category else "", "fields": rows, "notes": notes,
+            "shipping_label_notice": label_note}
 
 
 async def _cached_shipping_quotes(

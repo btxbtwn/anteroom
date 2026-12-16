@@ -183,6 +183,40 @@ class MercariFormTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result['notes'])
             self.assertTrue(result['reload_recommended'])
 
+    async def test_a_changed_package_keeps_the_chosen_label_or_picks_the_closest_offered(self):
+        # Old id 2551 = USPS Ground Advantage; new package offers the same carrier at 2552.
+        new = {'id': 2552, 'fee': 799, 'etaForSeller': '1 - 7 days', 'weightRange': {'min': 13, 'max': 16},
+               'carrierDisplayName': 'USPS Ground Advantage'}
+        listing = {'direct_category_ids': {'mercari': '275'}, 'weight_lb': 1, 'weight_oz': 2,
+                   'mercari_specifics': {'package': {'fitsShoebox': 'yes'}, 'shippingClassId': '2551'}}
+        field = next(row for row in mercari_form.form(listing, [new])['fields']
+                     if row['path'] == 'mercari_specifics.shippingClassId')
+        self.assertEqual(field['value'], '2552')
+        self.assertIn('USPS Ground Advantage has a different rate', field['help'])
+
+        # The saved carrier is no longer offered: use the automatic label and tell the seller.
+        ups = {'id': 2288, 'fee': 699, 'weightRange': {'max': 16}, 'carrierDisplayName': 'UPS Ground'}
+        listing['mercari_specifics']['shippingClassId'] = '999999'
+        result = mercari_form.form(listing, [new, ups])
+        field = next(row for row in result['fields'] if row['path'] == 'mercari_specifics.shippingClassId')
+        self.assertEqual(field['value'], '2552')
+        self.assertIn("isn't offered for this package", field['help'])
+        self.assertIn("isn't offered for this package", ' '.join(result['notes']))
+
+        # When the chosen id is still offered, keep it without a note.
+        listing['mercari_specifics']['shippingClassId'] = '2552'
+        result = mercari_form.form(listing, [new, ups])
+        field = next(row for row in result['fields'] if row['path'] == 'mercari_specifics.shippingClassId')
+        self.assertEqual(field['value'], '2552')
+        self.assertNotIn('Shipping label:', field['help'])
+
+        # The notice saved by form refresh stays visible on the next form load.
+        listing['form'] = {'mercari_shipping_label_notice': 'Shipping label: package changed; using the offered rate.'}
+        result = mercari_form.form(listing, [new, ups])
+        field = next(row for row in result['fields'] if row['path'] == 'mercari_specifics.shippingClassId')
+        self.assertIn('package changed; using the offered rate.', field['help'])
+        self.assertIn('package changed; using the offered rate.', ' '.join(result['notes']))
+
     async def test_a_capitalized_shoebox_answer_still_loads_the_labels(self):
         # Generation saved the radio's label ("Yes") rather than its value ("yes").
         listing = {'direct_category_ids': {'mercari': '165'}, 'weight_oz': 12,
