@@ -34,7 +34,7 @@ const mercariListing = { title: 'Test jacket', description: 'Private description
   direct_category_ids: { mercari: '303' }, zipCode: '70125', weight_lb: 0, weight_oz: 10,
   form: { specifics: { shipping: { payerId: 1, carrierId: '2509' } } } };
 
-function mercari({ item = mercariItem(), keep = true, edit } = {}) {
+function mercari({ item = mercariItem(), keep = true, edit, quote } = {}) {
   const c = loadWorker();
   journaled(c);
   c.mercariPreparedListing = async value => value;
@@ -49,6 +49,10 @@ function mercari({ item = mercariItem(), keep = true, edit } = {}) {
       return reply(400, { errors: [{ message: 'Variable "$itemId" of type "String" used in position expecting type "String!".' }] });
     }
     if (body.operationName === 'sellFetchItemsDetails') return reply(200, { data: { item: live } });
+    if (body.operationName === 'smartSalesFeeQuery') {
+      return reply(200, quote || { data: { smartSalesFee: { version: 1, minPrice: 0, maxPrice: 2000,
+        fees: [{ calculatedFee: 250, message: 'Selling fee' }] } } });
+    }
     if (body.operationName === 'editListing') {
       if (edit) return edit(body);
       const input = body.variables.input;
@@ -68,15 +72,65 @@ test('a Mercari update sends one editListing with the live photos and values, ch
   const { c, requests, ops } = mercari();
   const result = plain(await c.runMercariNative(mercariUpdate()));
   assert.deepEqual(result, { ok: true, state: 'published', listing_url: 'https://www.mercari.com/us/item/m12345678/', observedAccountId: '7' });
-  assert.deepEqual(ops(), ['sellFetchItemsDetails', 'editListing', 'sellFetchItemsDetails']);
-  const edit = requests[1];
+  assert.deepEqual(ops(), ['sellFetchItemsDetails', 'smartSalesFeeQuery', 'editListing', 'sellFetchItemsDetails']);
+  const quote = requests[1];
+  assert.deepEqual(quote.variables, { input: {
+    itemId: 'm12345678',
+    sellItem: { id: 'm12345678', photoIds: MERCARI_PHOTOS.map(photo => photo.imageUrl),
+      price: 2500, categoryId: 303, conditionId: 3, brandId: 55, zipCode: '70125', shippingPayerId: 1,
+      shippingClassIds: [2509], shippingPackageWeight: 10, shippingWeightUnit: 'OUNCE',
+      sizeId: 9, shippingDeliveryType: 'MERCARI' },
+  } });
+  const edit = requests[2];
   assert.equal(edit.extensions.persistedQuery.sha256Hash, '53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d');
   assert.equal(edit.query, undefined);
   assert.deepEqual(edit.variables.input, {
     id: 'm12345678', photoIds: MERCARI_PHOTOS.map(photo => photo.imageUrl), name: 'Test jacket', description: 'Private description',
     price: 2500, categoryId: 303, conditionId: 3, brandId: 55, sizeId: 9, zipCode: '70125', shippingPayerId: 1,
-    shippingClassIds: [2509], shippingPackageWeight: 10, shippingWeightUnit: 'OUNCE',
+    shippingClassIds: [2509], shippingPackageWeight: 10, shippingWeightUnit: 'OUNCE', salesFee: 250,
   });
+});
+
+test('a Mercari update sums every fee in the smartSalesFee quote into salesFee, including a zero fee', async () => {
+  const summed = mercari({ quote: { data: { smartSalesFee: { fees: [
+    { calculatedFee: 225, message: 'Selling fee' },
+    { calculatedFee: null, message: 'No promotion' },
+    { calculatedFee: 25, message: 'Fee adjustment' },
+  ] } } } });
+  const first = plain(await summed.c.runMercariNative(mercariUpdate()));
+  assert.equal(first.ok, true);
+  assert.equal(summed.requests.find(body => body.operationName === 'editListing').variables.input.salesFee, 250);
+
+  const free = mercari({ quote: { data: { smartSalesFee: { fees: [] } } } });
+  const second = plain(await free.c.runMercariNative(mercariUpdate()));
+  assert.equal(second.ok, true);
+  assert.equal(free.requests.find(body => body.operationName === 'editListing').variables.input.salesFee, 0);
+});
+
+test('a missing Mercari sales fee quote stops the update before editListing and is safe to retry', async () => {
+  const { c, ops } = mercari({ quote: { data: { smartSalesFee: null } } });
+  const result = plain(await c.runMercariNative(mercariUpdate()));
+  assert.equal(result.ok, false);
+  assert.equal(result.safe_to_retry, true);
+  assert.ok(!ops().includes('editListing'));
+});
+
+test('a Mercari update with empty shipping classes quotes the fee as ship-on-your-own', async () => {
+  const { c, requests, ops } = mercari({
+    item: { ...mercariItem(), name: 'Old jacket', shippingPayer: { id: 2 }, shippingClasses: [] },
+  });
+  const result = plain(await c.runMercariNative(mercariUpdate({
+    listing: { ...mercariListing, title: 'New jacket', form: { specifics: { shipping: { payerId: 2 } } } },
+  })));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(ops(), ['sellFetchItemsDetails', 'smartSalesFeeQuery', 'editListing', 'sellFetchItemsDetails']);
+  const quote = requests.find(body => body.operationName === 'smartSalesFeeQuery').variables.input;
+  assert.equal(quote.sellItem.isShippingSoyo, true);
+  assert.equal('shippingClassIds' in quote.sellItem, false);
+  assert.equal(quote.sellItem.shippingDeliveryType, 'SOYO');
+  const edit = requests.find(body => body.operationName === 'editListing').variables.input;
+  assert.equal(edit.isShippingSoyo, true);
+  assert.equal('shippingClassIds' in edit, false);
 });
 
 test('a Mercari listing that already matches is not written', async () => {
