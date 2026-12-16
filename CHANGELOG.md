@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1582 — 2026-12-16
+
+- Keep an open listing in sync with Anteroom's last save after generation finishes, so your first edit saves instead of asking you to reload.
+
 ## 0.1.1581 — 2026-12-16
 
 - Draft generation saves no longer hold the draft task's row lock while they finish their non-lease work, so lease renewals and concurrent saves don't wait on each other during bulk generation.
