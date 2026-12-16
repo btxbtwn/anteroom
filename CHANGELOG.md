@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1565 — 2026-12-16
+
+- Read measurements now flags a value far outside the usual range for the garment and its tagged size (for example, a pit-to-pit under about 14" on a women's size 8 or M) as "Check by hand" with the read value and the reason, instead of filling it in silently.
+
 ## 0.1.1564 — 2026-12-16
 
 - Combine two or more inventory items into one local bundle draft with linked components, combined measurements and cost shares, marketplace compatibility checks, bundle sale reconciliation, and confirmed unbundling.

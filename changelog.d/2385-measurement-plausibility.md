@@ -1,1 +1,0 @@
-- Read measurements now flags a value far outside the usual range for the garment and its tagged size (for example, a pit-to-pit under about 14" on a women's size 8 or M) as "Check by hand" with the read value and the reason, instead of filling it in silently.
