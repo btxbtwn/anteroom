@@ -661,6 +661,7 @@ def constrain_generated(
     use_saved_defaults: bool = False,
 ) -> dict:
     """Discard model-invented paths and invalid answers; preserve server-owned contracts."""
+    from anteroom.services.garment_fields import apply_category_field_guard
     from anteroom.services.user_settings import apply_etsy_listing_field_defaults, clear_mercari_answers_with_defaults
 
     contracts = seed.get(KEY)
@@ -674,6 +675,7 @@ def constrain_generated(
         listing.pop(EVIDENCE_KEY, None)
         if use_saved_defaults:
             clear_mercari_answers_with_defaults(listing, seed)
+        apply_category_field_guard(listing)
         return listing
     from anteroom.services import choice_lists
 
@@ -769,6 +771,7 @@ def constrain_generated(
         # These are supplied by the form from Settings, so clear any unlocked
         # answers after constraints have had a chance to restore them.
         clear_mercari_answers_with_defaults(listing, seed)
+    apply_category_field_guard(listing)
     return listing
 
 
