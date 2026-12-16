@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1592 — 2026-12-16
+
+- Bulk edit now covers every field in the listing editor: department, package weight and dimensions, inventory location, each marketplace’s category, and marketplace item specifics, with per-listing explanations when a field or value does not apply.
+- Change prices in bulk with a fixed price or a percentage or dollar change, and apply a shipping preset from the sidebar.
+- List, delist, relist, update and mark items not listed in bulk from the sidebar on hosted web as well as the Mac app, with explicit marketplace selection, seller confirmation, and per-item and per-marketplace results. Closing a running batch keeps it going, and a failed relist says when a listing was taken down and could not be put back up.
+- Promotions and offers are easier to find in the bulk actions menu.
+
 ## 0.1.1591 — 2026-12-16
 
 - The inventory table and listings sidebar now remember the status tab, filters, sort, search and scroll position after opening an item, hiding the sidebar or reloading.
