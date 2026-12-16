@@ -5,6 +5,7 @@ import {
   commitNativeField,
   independentFieldKey,
   isInheritedGeneralLock,
+  marketplaceDescriptionDiffers,
   optionLabelForValue,
   type CommitFieldSpec,
 } from "./nativeFieldCommit";
@@ -123,5 +124,14 @@ describe("nativeFieldCommit", () => {
   it("reverse-maps stored option IDs to display labels", () => {
     expect(optionLabelForValue("used_good", { "Used - Good": "used_good" })).toBe("Used - Good");
     expect(optionLabelForValue("unknown", { "Used - Good": "used_good" })).toBe("unknown");
+  });
+
+  it("spots a marketplace description that differs from General", () => {
+    const listing: ListingData = { description: "General copy", mercari_specifics: { description: "Mercari copy" } };
+    expect(marketplaceDescriptionDiffers(listing, "mercari_specifics.description", "Mercari copy")).toBe(true);
+    expect(marketplaceDescriptionDiffers(listing, "mercari_specifics.description", "General copy")).toBe(false);
+    expect(marketplaceDescriptionDiffers(listing, "mercari_specifics.description", "General copy\n")).toBe(false);
+    expect(marketplaceDescriptionDiffers(listing, "mercari_specifics.title", "Mercari title")).toBe(false);
+    expect(marketplaceDescriptionDiffers(listing, "description", "Other copy")).toBe(false);
   });
 });

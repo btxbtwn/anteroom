@@ -44,6 +44,11 @@ def prepare_listing_snapshot(
     category_path = snapshot.get("category_path")
     registry.preload({category_path} if category_path else set())
     _apply_registry(snapshot, listing_json, notes, registry, selected_fillable_platforms())
+    from anteroom.services.seller_overrides import follow_general_descriptions
+
+    # List/Update and every preview send the General description for an
+    # unlocked marketplace copy, even on revisions saved before that rule.
+    follow_general_descriptions({}, snapshot, sync=True)
     return stock_locations.apply(db, conv, snapshot)
 
 
@@ -74,6 +79,10 @@ def prepare_listing_snapshots(db: Session, items: list[tuple[Conversation, dict]
         snapshots[conv.id] = stock_locations.apply_location(
             snapshot, locations.get(conv.stock_location_id or ""), required=len(locations) >= 2,
         )
+    from anteroom.services.seller_overrides import follow_general_descriptions
+
+    for snapshot in snapshots.values():
+        follow_general_descriptions({}, snapshot, sync=True)
     return snapshots
 
 

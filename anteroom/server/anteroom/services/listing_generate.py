@@ -1329,21 +1329,12 @@ def dedupe_title_words(title: str, brand: str = "") -> str:
 
 
 def _sync_marketplace_copy(listing: dict, seed: dict) -> bool:
-    """Propagate cleaned titles, deduplicated flaws, and concrete measurements to unlocked marketplace copy."""
-    from anteroom.services.listing_carryover import (
-        _measurements_from_description,
-        description_block,
-        list_flaws_in_description,
-        set_description_block,
-    )
-    from anteroom.services.seller_overrides import is_locked
-    from anteroom.services.skill_formulas import description_has_section, description_lists_flaws
+    """Propagate the General description and cleaned titles to unlocked marketplace copy."""
+    from anteroom.services.seller_overrides import field_locked, is_locked
 
     changed = False
     brand = str(listing.get("brand") or "")
-    general_measurements = _measurements_from_description(listing.get("description"))
-    measurements_label = "Measurements" if description_has_section("Measurements") else "Measurement"
-    lists_flaws = description_lists_flaws()
+    general_description = str(listing.get("description") or "")
 
     for market in ("ebay", "poshmark", "mercari", "depop", "etsy"):
         key = f"{market}_specifics"
@@ -1359,16 +1350,15 @@ def _sync_marketplace_copy(listing: dict, seed: dict) -> bool:
                 updated_block["title"] = cleaned_title
                 block_changed = True
         raw_desc = updated_block.get("description")
-        if isinstance(raw_desc, str) and raw_desc.strip() and not is_locked(seed, f"{key}.description"):
-            cleaned_desc = raw_desc
-            if lists_flaws:
-                cleaned_desc = list_flaws_in_description(cleaned_desc)
-            if general_measurements and description_block(cleaned_desc, "measurements?") and not _measurements_from_description(cleaned_desc):
-                cleaned_desc = set_description_block(
-                    cleaned_desc, "measurements?", f"{measurements_label}: {general_measurements}",
-                )
-            if cleaned_desc != raw_desc:
-                updated_block["description"] = cleaned_desc
+        if (isinstance(raw_desc, str)
+                and not is_locked(seed, f"{key}.description")
+                and not field_locked(seed, market, "description")):
+            if general_description:
+                if raw_desc != general_description:
+                    updated_block["description"] = general_description
+                    block_changed = True
+            elif raw_desc:
+                updated_block.pop("description", None)
                 block_changed = True
         if block_changed:
             listing[key] = updated_block

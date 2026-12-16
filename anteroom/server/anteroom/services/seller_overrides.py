@@ -714,7 +714,11 @@ def reconcile_followed_fields(previous: dict | None, submitted: dict) -> None:
             follows = (
                 _same_followed(value, submitted.get(field))
                 or (general_changed and _same_followed(value, previous.get(field)))
-                or (general_changed and not owned_lock and path not in changed)
+                or (
+                    not owned_lock
+                    and path not in changed
+                    and (general_changed or field == "description")
+                )
             )
             if follows:
                 # Still the general value, the previous fill, or an unlocked
@@ -724,6 +728,73 @@ def reconcile_followed_fields(previous: dict | None, submitted: dict) -> None:
             elif path in changed or owned_lock:
                 locks.add(path)
     _write_locks(submitted, locks)
+
+
+def _field_lock_present(locks: set[str], marketplace: str, field: str) -> bool:
+    prefix = f"{marketplace}_specifics."
+    want = fold_key(field)
+    return any(
+        item.startswith(prefix) and fold_key(item.split(".")[-1]) == want
+        for item in locks
+    )
+
+
+def follow_general_descriptions(
+    previous: dict | None,
+    submitted: dict,
+    *,
+    sync: bool = False,
+) -> bool:
+    """Keep every marketplace description the seller never locked in step with General.
+
+    A locked description is the seller's own and is never touched. During
+    generation (``sync=True``) unlocked copies take the General description so
+    every marketplace shows the same final text. Other saves drop a stale
+    unlocked copy so the form follows General and later General edits keep
+    flowing through. A direct save that changed a marketplace description itself
+    keeps that value and locks it as the edit it represents.
+    """
+    if not isinstance(submitted, dict):
+        return False
+    previous = previous if isinstance(previous, dict) else {}
+    locks = locked_paths(submitted)
+    changed = _changed_paths(previous, submitted)
+    general = submitted.get("description")
+    if general is None:
+        general = ""
+    changed_blocks = False
+    changed_locks = False
+    for marketplace in FORM_MARKETPLACES:
+        block = _specifics_block(submitted, marketplace)
+        if block is None:
+            continue
+        entry = followed_entry(submitted, marketplace, "description")
+        if entry is None:
+            continue
+        key, value = entry
+        path = f"{marketplace}_specifics.{key}"
+        if _field_lock_present(locks, marketplace, "description"):
+            continue
+        if sync:
+            if _same_followed(value, general):
+                continue
+            if general == "":
+                block.pop(key, None)
+            else:
+                block[key] = copy.deepcopy(general)
+            changed_blocks = True
+            continue
+        if path in changed:
+            if not _same_followed(value, general):
+                locks.add(path)
+                changed_locks = True
+            continue
+        if not _same_followed(value, general):
+            block.pop(key, None)
+            changed_blocks = True
+    if changed_locks:
+        _write_locks(submitted, locks)
+    return changed_blocks or changed_locks
 
 
 def reconcile_size_fields(previous: dict | None, submitted: dict) -> None:
