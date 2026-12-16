@@ -249,7 +249,13 @@ def edit_values(listing: dict, edits: Edits, categories: dict | None = None, ext
     return updated
 
 
-def edited(listing: dict, edits: Edits, categories: dict | None = None, extras: dict | None = None) -> dict:
+def edited(
+    listing: dict, edits: Edits, categories: dict | None = None, extras: dict | None = None,
+    *, db: Session | None = None,
+) -> dict:
+    from anteroom.services.agent_categories import map_general_category
+    from anteroom.services.poshmark_form import follow_general_quantity
+
     updated = edit_values(listing, edits, categories, extras)
     if updated == listing:
         return updated
@@ -272,8 +278,13 @@ def edited(listing: dict, edits: Edits, categories: dict | None = None, extras: 
             }
             result = prepared_listing(previous, submitted)
             result.pop("_native_forms", None)
-            return result
-    return prepared_listing(listing, updated)
+        else:
+            result = prepared_listing(listing, updated)
+    else:
+        result = prepared_listing(listing, updated)
+    if db is not None:
+        map_general_category(db, listing, result)
+    return follow_general_quantity(listing, result)
 
 
 def _read(db: Session, conv_id: str):
@@ -307,7 +318,7 @@ def preview(db: Session, body: PreviewRequest) -> dict:
         try:
             conv, revision = _read(db, conv_id)
             row["title"] = conv.title or "Untitled"
-            updated = edited(revision.listing_json, body.edits, categories, extras)
+            updated = edited(revision.listing_json, body.edits, categories, extras, db=db)
             row.update(expected_revision_id=revision.id, expected_basis=basis(conv, revision.id), expected_result=digest(updated),
                        changes=_changes(revision.listing_json, updated))
             if not row["changes"]:
@@ -341,7 +352,7 @@ def apply(db: Session, body: ApplyRequest) -> dict:
                 conv, revision = _read(db, conv_id)
                 if revision.id != reviewed.expected_revision_id or basis(conv, revision.id) != reviewed.expected_basis:
                     raise ValueError(CHANGED)
-                updated = edited(revision.listing_json, body.edits, categories, extras)
+                updated = edited(revision.listing_json, body.edits, categories, extras, db=db)
                 if digest(updated) != reviewed.expected_result:
                     raise ValueError("The proposed changes differ from the review. Review them again")
                 if updated == revision.listing_json:
