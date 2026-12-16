@@ -1,7 +1,7 @@
 """Revoke Supabase client roles from hosted application tables.
 
 Revision ID: c8f4a2e9d613
-Revises: d4a8e2f1c7b9
+Revises: 8f2c4a7d91e6
 Create Date: 2026-12-16 00:00:00.000000
 
 Supabase's security advisor found default ``anon`` and ``authenticated`` grants
@@ -26,7 +26,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "c8f4a2e9d613"
-down_revision = "d4a8e2f1c7b9"
+down_revision = "8f2c4a7d91e6"
 branch_labels = None
 depends_on = None
 
@@ -46,6 +46,7 @@ APPLICATION_TABLES = (
     "automations",
     "background_task_events",
     "background_tasks",
+    "bundle_components",
     "business_expenses",
     "category_field_schemas",
     "category_nodes",

@@ -8,7 +8,7 @@ from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.database import Base, load_models
 from anteroom.services import schema_migrations
 
-PREVIOUS_GRANT_REVISION = "d4a8e2f1c7b9"
+PREVIOUS_GRANT_REVISION = "e5b8c3d1f2a7"
 CLIENT_ROLES = ("anon", "authenticated")
 FORBIDDEN_TABLE_PRIVILEGES = (
     "SELECT",
@@ -54,6 +54,26 @@ def _grant_broad_existing_privileges(engine) -> None:
             connection.execute(text(
                 f'GRANT ALL PRIVILEGES ON SEQUENCE public."{sequence}" TO PUBLIC, anon, authenticated'
             ))
+
+
+def _grant_broad_default_privileges(engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC, anon, authenticated"
+        ))
+        connection.execute(text(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO PUBLIC, anon, authenticated"
+        ))
+
+
+def _clear_default_privileges(engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated"
+        ))
+        connection.execute(text(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated"
+        ))
 
 
 def _public_tables(connection) -> set[str]:
@@ -118,6 +138,17 @@ def _assert_no_client_grants(engine, *, realtime_read: bool) -> None:
                     )
         if realtime_read:
             assert _table_privilege(connection, "authenticated", REALTIME_TABLE, "SELECT")
+        # New tables created after the migration must not inherit broad
+        # client-role defaults in public.
+        connection.execute(text("CREATE TABLE public.client_grant_probe (id serial primary key)"))
+        try:
+            for role in (*CLIENT_ROLES, "public"):
+                assert not _table_privilege(connection, role, "client_grant_probe", "SELECT")
+                assert not _table_privilege(connection, role, "client_grant_probe", "TRUNCATE")
+                assert not _sequence_privilege(connection, role, "client_grant_probe_id_seq", "USAGE")
+        finally:
+            connection.execute(text("DROP TABLE public.client_grant_probe"))
+            connection.commit()
 
 
 def test_fresh_database_revokes_supabase_client_grants(migration_engine):  # noqa: F811
@@ -125,25 +156,28 @@ def test_fresh_database_revokes_supabase_client_grants(migration_engine):  # noq
     if engine.dialect.name != "postgresql":
         pytest.skip("Postgres role privileges")
     _ensure_client_roles(engine)
-    assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
-    _assert_no_client_grants(engine, realtime_read=True)
+    try:
+        _grant_broad_default_privileges(engine)
+        assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
+        _assert_no_client_grants(engine, realtime_read=True)
+    finally:
+        _clear_default_privileges(engine)
 
 
-def test_upgrade_revokes_existing_client_table_and_sequence_grants(engine_at_revision):
+def test_upgrade_revokes_existing_and_inherited_client_grants(engine_at_revision):
     engine = engine_at_revision(PREVIOUS_GRANT_REVISION)
     if engine.dialect.name != "postgresql":
         pytest.skip("Postgres role privileges")
     _ensure_client_roles(engine)
-    _grant_broad_existing_privileges(engine)
-    with engine.connect() as connection:
-        assert _table_privilege(connection, "anon", "conversations", "TRUNCATE")
-        assert _table_privilege(connection, "authenticated", "conversations", "INSERT")
-    assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
-    _assert_no_client_grants(engine, realtime_read=True)
-
-
-def test_head_has_no_direct_client_table_or_sequence_grants(migrated_engine):
-    if migrated_engine.dialect.name != "postgresql":
-        pytest.skip("Postgres role privileges")
-    _ensure_client_roles(migrated_engine)
-    _assert_no_client_grants(migrated_engine, realtime_read=False)
+    try:
+        _grant_broad_existing_privileges(engine)
+        _grant_broad_default_privileges(engine)
+        with engine.connect() as connection:
+            assert "bundle_components" in _public_tables(connection)
+            assert _table_privilege(connection, "anon", "conversations", "TRUNCATE")
+            assert _table_privilege(connection, "anon", "bundle_components", "TRUNCATE")
+            assert _table_privilege(connection, "authenticated", "bundle_components", "INSERT")
+        assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
+        _assert_no_client_grants(engine, realtime_read=True)
+    finally:
+        _clear_default_privileges(engine)
