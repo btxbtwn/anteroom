@@ -68,7 +68,7 @@ def _unsettle(conv: Conversation, when) -> bool:
     return True
 
 
-def _sync_settlement(conv: Conversation, status: str | None, *, backfill: bool = False) -> bool:
+def sync_settlement(conv: Conversation, status: str | None, *, backfill: bool = False) -> bool:
     now = utcnow()
     if status in BUSY_LISTING_STATUSES:
         return _unsettle(conv, now)
@@ -235,7 +235,7 @@ class ConversationRepo:
         conv.status = status
         if touch_updated_at:
             conv.updated_at = utcnow()
-        _sync_settlement(conv, status)
+        sync_settlement(conv, status)
         self.db.commit()
         self.db.refresh(conv)
         return conv
@@ -302,7 +302,7 @@ class ConversationRepo:
             if conv.status == "in_progress" and (
                 active_generation(conv.id) is not None or activity.running(conv.id)
             ):
-                if _sync_settlement(conv, conv.status):
+                if sync_settlement(conv, conv.status):
                     changed = True
                 continue
             item_status = own[conv.id].status
@@ -320,7 +320,7 @@ class ConversationRepo:
                     reopen_ids.add(conv.id)
                 conv.status = item_status
                 changed = True
-            if _sync_settlement(conv, conv.status, backfill=True):
+            if sync_settlement(conv, conv.status, backfill=True):
                 changed = True
         if reopen_ids:
             self.db.flush()

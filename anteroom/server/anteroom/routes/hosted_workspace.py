@@ -241,12 +241,14 @@ def inventory_response(db):
 
     with snapshot_step(db, 'unsent'):
         unsent = pending_edit_ids(db, rows, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
+    from anteroom.services import bundles
     from anteroom.services.price_consistency import DriftReader
     from anteroom.services.price_floor import PriceFloorReader
 
     with snapshot_step(db, 'prices'):
         drift = DriftReader(db)
         floor_hits = PriceFloorReader(db)
+        bundle_info = bundles.bundle_summaries(db, {row.id for row in rows})
     # Ledger validation, cost allocation and hashing are CPU work over loaded
     # values. Keep scarce connections available while that work runs.
     db.close()
@@ -270,6 +272,8 @@ def inventory_response(db):
                                             scheduled_publish_at=scheduled.get(row.id),
                                             is_etsy_eligible=etsy_ok.get(row.id, True))
             summary['unsent_edits'] = row.id in unsent
+            if row.id in bundle_info:
+                summary.update(bundle_info[row.id])
             if row.id in covers:
                 from anteroom.services.photos import cover_thumb_url
                 summary['cover_photo_url'] = cover_thumb_url(*covers[row.id])
@@ -306,13 +310,18 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
     floor_hits = PriceFloorReader(db, identity)
     direct = MarketplaceListingRepo(db).summaries(identity).get(identity, {})
     sold = status_for(db, identity, parse_notes(row.notes))
-    return conversation_response(row, listing=listing_data, direct=direct, missing_sale_data=missing_by_conversation(db, identity).get(identity, []),
-                                 sold=sold,
-                                 price_drift=drift.drift(identity, direct),
-                                 price_floor_hits=floor_hits.hits(
-                                     identity, direct, sold_marketplaces=sold.sold_on if sold else (),
-                                 ),
-                                 scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity))
+    from anteroom.services import bundles
+
+    payload = conversation_response(row, listing=listing_data, direct=direct, missing_sale_data=missing_by_conversation(db, identity).get(identity, []),
+                                    sold=sold,
+                                    price_drift=drift.drift(identity, direct),
+                                    price_floor_hits=floor_hits.hits(
+                                        identity, direct, sold_marketplaces=sold.sold_on if sold else (),
+                                    ),
+                                    scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity))
+    if info := bundles.bundle_summaries(db, {identity}).get(identity):
+        payload.update(info)
+    return payload
 
 
 @router.patch('/conversations/{identity}', response_model=contract.Conversation, responses={**REFUSED, **NOT_FOUND, **CONFLICT})

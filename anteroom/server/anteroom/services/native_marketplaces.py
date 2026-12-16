@@ -484,6 +484,10 @@ def _preflight(db: Session, conv_id: str, marketplace: str, body: ListRequest) -
     from anteroom.services.streaming import active_generation
 
     conv = _conversation(db, conv_id)
+    from anteroom.services import bundles
+
+    if blocked := bundles.bundle_marketplace_block(db, conv_id, marketplace):
+        raise NativeMarketplaceError(409, blocked)
     listing = ListingRepo(db).get_current(conv_id)
     if not listing or listing.current_revision_id != body.revision_id:
         raise NativeMarketplaceError(409, "The listing changed. Refresh it before continuing.")
@@ -2173,4 +2177,3 @@ def listing_package(snapshot: dict) -> dict | None:
 
 
 POSHMARK_CONDITIONS = ["New With Tags (NWT)", "Like New", "Good", "Fair"]
-

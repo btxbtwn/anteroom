@@ -207,6 +207,14 @@ export interface Conversation {
   missing_sale_data?: string[];
   /** Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was. */
   favorite?: boolean;
+  /** Bundle conversation ID when this item is linked as a component of a bundle. */
+  bundle_id?: string | null;
+  /** Title of the bundle containing this component item. */
+  bundle_title?: string | null;
+  /** True when this listing is a bundle linked to multiple component items. */
+  is_bundle?: boolean;
+  /** Number of linked component items when ``is_bundle`` is True. */
+  bundle_component_count?: number;
   notes: string | null;
 }
 
@@ -298,6 +306,14 @@ export interface ConversationSummary {
   missing_sale_data?: string[];
   /** Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was. */
   favorite?: boolean;
+  /** Bundle conversation ID when this item is linked as a component of a bundle. */
+  bundle_id?: string | null;
+  /** Title of the bundle containing this component item. */
+  bundle_title?: string | null;
+  /** True when this listing is a bundle linked to multiple component items. */
+  is_bundle?: boolean;
+  /** Number of linked component items when ``is_bundle`` is True. */
+  bundle_component_count?: number;
 }
 
 /** A crop as fractions of the turned and straightened photo. */

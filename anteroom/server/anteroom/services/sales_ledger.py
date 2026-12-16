@@ -393,6 +393,10 @@ def record_seller_sale(db: Session, conv_id: str, body: SellerSale) -> dict:
 
     if body.marketplace not in SALE_MARKETPLACES:
         raise LedgerError("Choose where the item sold.")
+    from anteroom.services import bundles
+
+    if blocked := bundles.bundle_block(db, conv_id):
+        raise LedgerError(blocked, 409)
     today = datetime.now(UTC).date()
     if body.sold_on > today or body.sold_on < date(1970, 1, 1):
         raise LedgerError("Choose the day it sold, today or earlier.")
@@ -427,6 +431,8 @@ def record_seller_sale(db: Session, conv_id: str, body: SellerSale) -> dict:
             from anteroom.services.draft_scheduling import unschedule_on_sale
 
             db.add(sale)
+            db.flush()
+            bundles.reconcile_bundle_sale(db, conv_id, sale)
             unschedule_on_sale(db, conv_id)
             db.commit()
             existing = sale
@@ -455,7 +461,7 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
     """
     from anteroom.models.business_expense import BusinessExpense
     from anteroom.models.sale_return import SaleReturn
-    from anteroom.repositories.queries import LISTING_STATUSES, _sync_settlement
+    from anteroom.repositories.queries import LISTING_STATUSES, sync_settlement
     from anteroom.services import marketplace_delist
     from anteroom.services.item_status import status_for
     from anteroom.services.vendoo_import import parse_notes
@@ -503,7 +509,11 @@ def delete_seller_sale(db: Session, sale_id: str, expected_revision: int) -> dic
                     # must still be able to settle the item again.
                     conv.settled_at = None
                 conv.status = status
-                _sync_settlement(conv, status, backfill=True)
+                sync_settlement(conv, status, backfill=True)
+            if conv is not None:
+                from anteroom.services import bundles
+
+                bundles.sync_bundle_components_after_sale_delete(db, conv.id)
             # The sale, its mark and inventory projection change together.
             db.commit()
         except BaseException:

@@ -722,6 +722,13 @@ def _validate_ready(
         raise SchedulePublishError("Listing not found.", 404)
     if _is_sold_or_has_sale(db, conv):
         raise SchedulePublishError("Sold items cannot be scheduled for publishing.", 409)
+    from anteroom.services import bundles
+
+    if blocked := bundles.bundle_block(db, conv_id):
+        raise SchedulePublishError(blocked, 409)
+    for market in marketplaces or ():
+        if blocked := bundles.bundle_marketplace_block(db, conv_id, market):
+            raise SchedulePublishError(blocked, 409)
     listing = db.query(Listing).filter(Listing.conversation_id == conv_id).first()
     if listing is None or not listing.current_revision_id:
         raise SchedulePublishError("Save a complete draft before marking it Ready to list.")

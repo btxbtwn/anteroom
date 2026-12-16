@@ -48,11 +48,14 @@ it("disables every bulk action until a listing is selected, and says how many ar
   const empty = bar(false, false, []);
   expect(empty).toContain("0 selected");
   const buttons = actionButtons(empty);
-  expect(buttons.map((button) => button.label)).toEqual(["Marketplaces", "Edit fields", "Mark down", "Copy items", "More"]);
+  expect(buttons.map((button) => button.label)).toEqual(["Marketplaces", "Edit fields", "Mark down", "Copy items", "Bundle", "More"]);
   expect(buttons.every((button) => button.disabled)).toBe(true);
   const one = bar(false, false, ["coat"]);
   expect(one).toContain("1 selected");
-  expect(actionButtons(one).every((button) => !button.disabled)).toBe(true);
+  expect(actionButtons(one).filter((button) => button.label !== "Bundle").every((button) => !button.disabled)).toBe(true);
+  expect(actionButtons(one).find((button) => button.label === "Bundle")?.disabled).toBe(true);
+  const two = bar(false, false, ["coat", "tote"]);
+  expect(actionButtons(two).find((button) => button.label === "Bundle")?.disabled).toBe(false);
 });
 
 it("styles nothing in the bar as destructive", () => {

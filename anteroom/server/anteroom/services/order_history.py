@@ -366,6 +366,10 @@ def save_orders(
                 # A restamp alone announces nothing (#2496), but this one turns
                 # them into amounts to review, so open screens must hear of it.
                 note_changes(db, MarketplaceSale.__tablename__)
+            if conversation_id and order.status not in {"cancelled", "refunded"}:
+                from anteroom.services import bundles
+
+                bundles.reconcile_bundle_sale(db, conversation_id, sale)
             counts["recorded" if fresh else "updated"] += 1
             if fresh and sale.state == "new":
                 announce.append(sale.id)

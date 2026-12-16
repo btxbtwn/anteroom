@@ -250,8 +250,10 @@ def record_sale(
         db.flush()
         replace_stand_in(db, sale)
         if conv is not None:
+            from anteroom.services import bundles
             from anteroom.services.draft_scheduling import unschedule_on_sale
 
+            bundles.reconcile_bundle_sale(db, conv.id, sale)
             unschedule_on_sale(db, conv.id)
         db.commit()
     except IntegrityError:

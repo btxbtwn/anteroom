@@ -71,6 +71,11 @@ def review_row(db: Session, conv_id: str, *, hosted: bool = False) -> dict:
     if db.query(Job.id).filter(Job.conversation_id == conv_id, Job.status.in_(ACTIVE_JOB_STATUSES)).first():
         row["skip_reason"] = "A job is running on this item. Wait for it to finish."
         return row
+    from anteroom.services import bundles
+
+    if blocked := bundles.bundle_delete_block(db, conv_id):
+        row["skip_reason"] = blocked
+        return row
     notes = parse_notes(conv.notes)
     paid_sales = [
         sale_id

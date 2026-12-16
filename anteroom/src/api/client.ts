@@ -7,6 +7,13 @@ import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studi
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
 import type { CopyPreview, CopyListingRequest, BatchCopyPreviewRow } from "./listingCopy";
+import type {
+  BundleComponentsUpdateInput,
+  BundleCreateInput,
+  BundleCreateResponse,
+  BundlePreviewResponse,
+  BundleView,
+} from "./bundles";
 import type { ListingVideo, ListingVideoLibrary, MarketplaceMediaRules } from "./listingVideos";
 import type { BulkEdits, BulkReviewRow, BulkReviewToken, BulkEditResult } from "./bulkEdit";
 import type {
@@ -1129,6 +1136,18 @@ export const api = {
     get: (id: string) => read<{ revision_id: string; feedback: GenerationRating | null } | null>(`/conversations/${seg(id)}/generation-feedback`),
     save: (id: string, revisionId: string, feedback: GenerationRating) => putJson<GenerationRating>(`/conversations/${seg(id)}/generation-feedback`, { revision_id: revisionId, ...feedback }),
     summary: () => read<{ up: number; down: number; issues: Record<string, number> }>("/generation-feedback"),
+  },
+  bundles: {
+    preview: (componentIds: string[]) =>
+      postJson<BundlePreviewResponse>("/bundles/preview", { component_ids: componentIds }),
+    create: (body: BundleCreateInput) =>
+      postJson<BundleCreateResponse>("/bundles", body),
+    get: (bundleId: string) =>
+      read<BundleView>(`/bundles/${seg(bundleId)}`),
+    updateComponents: (bundleId: string, body: BundleComponentsUpdateInput) =>
+      patchJson<BundleView>(`/bundles/${seg(bundleId)}/components`, body),
+    unbundle: (bundleId: string, confirm: boolean) =>
+      postJson<{ released: string[] }>(`/bundles/${seg(bundleId)}/unbundle`, { confirm }),
   },
   conversations: {
     copyBatchPreview: (ids: string[]) => postJson<{ rows: BatchCopyPreviewRow[] }>("/listings/copies/preview", { conversation_ids: ids }),

@@ -291,17 +291,20 @@ export type MarketplaceConnectionState =
   | { connected: false; actionLabel: string; targetId: string };
 
 /** A marketplace's card in List everywhere's picker. */
-export function listChoice(marketplace: NativeMarketplace, { status, canAct, listable, retryIn, soldSomewhere, check, connection }: {
+export function listChoice(marketplace: NativeMarketplace, { status, canAct, listable, retryIn, soldSomewhere, check, connection, bundleReason }: {
   status: Status; canAct: boolean; listable: boolean; retryIn: number; soldSomewhere: boolean;
   /** The saved listing's field check, or null while it is unknown. */
   check: PreflightCheck | null;
   /** Live connection status for this marketplace, when known. */
   connection?: MarketplaceConnectionState;
+  /** Reason this item or bundle cannot be listed on this marketplace. */
+  bundleReason?: string | null;
 }): ListChoice {
   const choice = (label: string, tone: ListChoice["tone"], selectable = false, missing?: ListChoice["missing"]): ListChoice =>
     ({ marketplace, label, tone, selectable, ...(missing?.length ? { missing } : {}) });
   if (status.tone === "sold") return choice("Sold", "sold");
   if (status.tone === "live" && status.label === "Listed") return choice("Listed", "listed");
+  if (bundleReason) return choice(bundleReason, "muted");
   if (!canAct) return choice("Not available here", "muted");
   if (soldSomewhere) return choice("Not listed", "muted");
   if (connection && !connection.connected) {
@@ -342,6 +345,8 @@ const MANAGED = new Set<string>(ORDER);
 type MarketplaceProps = {
   convId: string; revisionId: string | null; title: string; disabled: boolean; etsyEligible: boolean;
   savedListing?: Record<string, unknown>;
+  bundleBlock?: string | null;
+  bundleSupport?: Record<string, { supported: boolean; reason: string | null }> | null;
   /** Send a prompt to the listing's chat; absent while chat is busy. */
   onAskChat?: (text: string) => void;
   /**
@@ -366,6 +371,7 @@ export function useReportFixTargets(marketplace: string, fields: readonly FixTar
 
 export function MarketplacesLayout({
   convId, revisionId, title, disabled, etsyEligible, onAskChat, onEditField, onOpenConnections, savedListing,
+  bundleBlock, bundleSupport,
   ids, selected, onSelect, onPrepare, railActions, railFavorite, railMenuItems, railStatus, railInventory, children,
 }: MarketplaceProps & {
   ids: readonly string[];
@@ -1260,11 +1266,18 @@ export function MarketplacesLayout({
     && listable(marketplace, statusById.get(marketplace)!));
   // A listing still loading keeps List everywhere in place, disabled, so the rail does not shift.
   const readyToList = unlisted.filter((marketplace) => retryIn(marketplace) === 0) as NativeMarketplace[];
+  const bundleReasonFor = (marketplace: string): string | null => {
+    if (bundleBlock) return bundleBlock;
+    const support = bundleSupport?.[marketplace];
+    if (support && !support.supported) return support.reason || "Not supported for this bundle";
+    return null;
+  };
   const choices = ORDER.filter((marketplace) => ids.includes(marketplace)).map((marketplace) => listChoice(marketplace, {
     status: statusById.get(marketplace)!, canAct: canAct(marketplace), retryIn: retryIn(marketplace), soldSomewhere,
     listable: listable(marketplace, statusById.get(marketplace)!) && !running(marketplace) && !startingOn(marketplace),
     check: preflightCheck(marketplace),
     connection: connectionFor(marketplace),
+    bundleReason: bundleReasonFor(marketplace),
   }));
   const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined =>
     isEbayInventoryLocationEdit(field)

@@ -245,6 +245,24 @@ def statuses(
             result.update(statuses(db, conversations[start:start + 500], preloaded_lines=preloaded_lines))
         return result
     lines = preloaded_lines if preloaded_lines is not None else paid_lines(db, None if whole_shop else ids)
+    from anteroom.models.bundle import BundleComponent
+
+    bundle_links: dict[str, tuple[str, int]] = {}
+    bc_stmt = select(
+        BundleComponent.component_conversation_id,
+        BundleComponent.bundle_conversation_id,
+        BundleComponent.quantity,
+    )
+    if not whole_shop:
+        bc_stmt = bc_stmt.where(BundleComponent.component_conversation_id.in_(ids))
+    for comp_id, bundle_id, comp_qty in db.execute(bc_stmt):
+        bundle_links[comp_id] = (bundle_id, _units(comp_qty))
+    bundle_ids = {bundle_id for bundle_id, _qty in bundle_links.values()}
+    bundle_lines = (
+        {bid: lines.get(bid, []) for bid in bundle_ids}
+        if preloaded_lines is not None and whole_shop
+        else (paid_lines(db, bundle_ids) if bundle_ids else {})
+    )
     first_sales = {}
     for conv_id, notes in conversations:
         own_lines = lines.get(conv_id, [])
@@ -320,6 +338,13 @@ def statuses(
         quantity = max(1, quantities.get(conv_id, 1))
         own = lines.get(conv_id, [])
         units = sum(_units(line.quantity) for line in own)
+        bundle_moments: list[datetime | None] = []
+        if conv_id in bundle_links:
+            b_id, comp_qty = bundle_links[conv_id]
+            b_own = bundle_lines.get(b_id, [])
+            if b_own:
+                units += sum(_units(line.quantity) for line in b_own) * comp_qty
+                bundle_moments.extend(sale_moment(line) for line in b_own)
         marks = notes.get("marketplaceMarks")
         if not isinstance(marks, dict):
             marks = {}
@@ -334,7 +359,7 @@ def statuses(
         if vendoo == "sold" or units >= quantity or sold_out:
             # The latest sale Analytics counts, so the Sold tab orders sales as Analytics lists them.
             counted = counted_sales(own, quantity)
-            moments = [sale_moment(line) for line in counted] if own else mark_moments
+            moments = [*(sale_moment(line) for line in counted), *bundle_moments] if (own or bundle_moments) else mark_moments
             # Only the sales Analytics counts: a cleanup report from clearing
             # another listing after the sale did not sell the item there.
             sold_on = {line.marketplace for line in counted} | {

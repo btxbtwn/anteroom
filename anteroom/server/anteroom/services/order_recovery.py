@@ -316,8 +316,10 @@ def _save(
             db.flush()
             replace_stand_in(db, sale)
             if owner is not None and line.status not in {"cancelled", "refunded"}:
+                from anteroom.services import bundles
                 from anteroom.services.draft_scheduling import unschedule_on_sale
 
+                bundles.reconcile_bundle_sale(db, owner.id, sale)
                 unschedule_on_sale(db, owner.id)
             counts["recorded"] += 1
             continue

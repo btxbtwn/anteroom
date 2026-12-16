@@ -1,0 +1,1 @@
+- Combine two or more inventory items into one local bundle draft with linked components, combined measurements and cost shares, marketplace compatibility checks, bundle sale reconciliation, and confirmed unbundling.
