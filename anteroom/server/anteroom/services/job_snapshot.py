@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
-from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
 
 if TYPE_CHECKING:
     from anteroom.services.depop_category import DepopLeaves
@@ -196,12 +195,9 @@ def ensure_listing_defaults(listing_snapshot: dict) -> None:
     if mapped_category:
         listing_snapshot["category_path"] = mapped_category
 
-    mercari = listing_snapshot.get("mercari_specifics") or {}
-    if not isinstance(mercari, dict):
-        mercari = {}
-    label = str(mercari.get("shippingLabel") or "").strip()
-    mercari["shippingLabel"] = label or DEFAULT_SHIPPING_LABEL
-    listing_snapshot["mercari_specifics"] = mercari
+    from anteroom.services.mercari_shipping_label import reconcile_shipping_label
+
+    reconcile_shipping_label(listing_snapshot, create=True)
 
     from anteroom.services.validation import normalize_listing_dropdowns
     from anteroom.services.listing_generate import align_size_fields

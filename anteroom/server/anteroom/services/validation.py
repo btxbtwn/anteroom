@@ -52,7 +52,6 @@ from anteroom.services.etsy_fields import (
     resolve_etsy_when,
     etsy_when_unclear_note,
 )
-from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
 from anteroom.models.sizes import SizeSpec, parse_size, size_subsumes_both, sizes_compatible, title_names_size
 from anteroom.models.listing_values import (
     DNA_VALUE,
@@ -269,17 +268,9 @@ def ensure_poshmark_style_tags(listing: dict) -> bool:
 
 
 def ensure_mercari_shipping_label(listing: dict) -> bool:
-    if not isinstance(listing, dict):
-        return False
-    raw = listing.get("mercari_specifics")
-    if not isinstance(raw, dict):
-        return False
-    if text_value(raw.get("shippingLabel") or raw.get("shipping_label")):
-        return False
-    mercari = dict(raw)
-    mercari["shippingLabel"] = DEFAULT_SHIPPING_LABEL
-    listing["mercari_specifics"] = mercari
-    return True
+    from anteroom.services.mercari_shipping_label import reconcile_shipping_label
+
+    return reconcile_shipping_label(listing, create=False, force=False)
 
 
 # Containers keep their own names — only leaf value keys are canonicalized.
@@ -968,6 +959,9 @@ def validate_listing(
     normalize_listing_dropdowns(payload)
     for market, block in native_blocks.items():
         payload[f"{market}_specifics"] = block
+    from anteroom.services.mercari_shipping_label import reconcile_shipping_label
+
+    reconcile_shipping_label(payload)
     selected = list(selected_marketplaces) if selected_marketplaces is not None else get_selected_marketplaces()
     selected_set = {item.lower() for item in selected}
     digital_listing = is_etsy_digital_listing(payload)

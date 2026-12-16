@@ -1448,11 +1448,14 @@ def apply_send_readiness_fixes(listing: dict) -> bool:
 
 
 def _validation_blockers(listing: dict) -> list[dict]:
+    import copy
+
     from anteroom.services.validation import validate_listing
     from anteroom.services.marketplaces import get_selected_marketplaces
 
+    # Reading blockers must not normalize the saved snapshot after its commit.
     result = validate_listing(
-        listing,
+        copy.deepcopy(listing),
         require_photos=False,
         selected_marketplaces=get_selected_marketplaces(),
     )
@@ -2207,6 +2210,9 @@ def persist_generated_listing(
 
         restore_locked(listing, capture_locked(revisions[0].listing_json))
         materialize_prices(listing)
+    from anteroom.services.generation_defaults import apply_generation_defaults
+
+    apply_generation_defaults(listing, shipping_preset=shipping_preset)
     from anteroom.services.sku_guard import keep_trusted_skus
 
     listing = keep_trusted_skus(listing, trusted_skus)
@@ -2306,6 +2312,9 @@ async def persist_generated_listing_with_repair(
             from anteroom.services.sku_guard import keep_trusted_skus
 
             updated = keep_trusted_skus(updated, listing)
+            from anteroom.services.generation_defaults import apply_generation_defaults
+
+            apply_generation_defaults(updated, preserve_shipping_payer=True)
             def finalize(db):
                 _check_photos(db, conv_id, expected_photo_fingerprint)
                 return listing_persistence.save_revision(

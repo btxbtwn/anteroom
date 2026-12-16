@@ -422,7 +422,10 @@ def form(listing: dict, shipping_classes: list[dict] | None = None, *, notes: li
         fields[f"mercari_specifics.package.{key}"]["value"] = value
     own_shipping = specifics.get("shippingMethod") == "SOYO"
     fields["mercari_specifics.shippingMethod"]["value"] = specifics.get("shippingMethod") or "MERCARI"
-    fields["mercari_specifics.shippingPayerId"]["value"] = 2 if own_shipping else specifics.get("shippingPayerId", 1)
+    from anteroom.services.mercari_shipping_label import shipping_payer_id
+
+    payer = 2 if own_shipping else (shipping_payer_id(specifics.get("shippingPayerId")) or 1)
+    fields["mercari_specifics.shippingPayerId"]["value"] = payer
     fields["mercari_specifics.package.fitsShoebox"]["required"] = not own_shipping
     notes = list(notes or [])
     classes = shipping_classes or []

@@ -531,6 +531,9 @@ def _market_of(path: str, rows: dict[str, dict]) -> str:
 # for: styles are unconfirmed on the current page (etsy-native-form.json,
 # not_offered), so no captured form can check them. Keep the model's answer.
 _ETSY_SENT_WITHOUT_ROW = frozenset({"etsy_specifics.styles", "etsy_specifics.style"})
+# Mercari's shippingLabel text is derived server-side from shippingClassId and
+# package weight; the native form carries the class id, not this legacy text.
+_MERCARI_SENT_WITHOUT_ROW = frozenset({"mercari_specifics.shippingLabel"})
 
 _ETSY_FIELD_ALIASES = {
     "whomade": "etsy_specifics.whoMade",
@@ -663,6 +666,19 @@ def _form_unavailable(contract: object) -> bool:
     return not isinstance(contract, dict) or bool(contract.get("unavailable")) or not contract.get("fields")
 
 
+def _normalize_mercari_shipping_payer(listing: dict) -> None:
+    """Store Mercari's shipping payer as int 1/2, including a seller-locked label spelling."""
+    specifics = listing.get("mercari_specifics")
+    if not isinstance(specifics, dict) or "shippingPayerId" not in specifics:
+        return
+    from anteroom.services.mercari_shipping_label import shipping_payer_id
+
+    payer = shipping_payer_id(specifics.get("shippingPayerId"))
+    current = specifics.get("shippingPayerId")
+    if payer is not None and not (type(current) is int and current == payer):
+        specifics["shippingPayerId"] = payer
+
+
 def constrain_generated(
     listing: dict, seed: dict, *, freeze_categories: bool = True, keep_evidence: bool = False,
     use_saved_defaults: bool = False,
@@ -685,6 +701,7 @@ def constrain_generated(
         listing.pop(EVIDENCE_KEY, None)
         if use_saved_defaults:
             clear_mercari_answers_with_defaults(listing, seed)
+        _normalize_mercari_shipping_payer(listing)
         apply_category_field_guard(listing, locked=locked_paths(seed))
         clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
         return listing
@@ -771,6 +788,8 @@ def constrain_generated(
                 set_path(listing, path, copy.deepcopy(get_path(seed, path)))
             elif market == "etsy" and path in _ETSY_SENT_WITHOUT_ROW and path not in rows:
                 continue
+            elif market == "mercari" and path in _MERCARI_SENT_WITHOUT_ROW and path not in rows:
+                continue
             elif path not in rows or value_error({**applicable_row(rows[path], listing, list(rows.values())), "required": False}, value):
                 _remove(listing, path)
         if market == "depop" and not block.get("parcelSize") and not is_locked(seed, "depop_specifics.parcelSize"):
@@ -789,6 +808,7 @@ def constrain_generated(
         # These are supplied by the form from Settings, so clear any unlocked
         # answers after constraints have had a chance to restore them.
         clear_mercari_answers_with_defaults(listing, seed)
+    _normalize_mercari_shipping_payer(listing)
     apply_category_field_guard(listing, locked=locked_paths(seed))
     clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
     return listing
