@@ -1,1 +1,0 @@
-- Keep seller-only and assistant notes out of buyer-visible listing fields such as Poshmark's Other Info, and flag them before a listing can be scheduled.

@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1570 — 2026-12-16
+
+- Keep seller-only and assistant notes out of buyer-visible listing fields such as Poshmark's Other Info, and flag them before a listing can be scheduled.
+
 ## 0.1.1569 — 2026-12-16
 
 - Apps you connect to Anteroom (Claude, ChatGPT, Gemini) must now be approved on the connect page or in Settings → Agents before they can read your listings or analytics.
