@@ -1,1 +1,0 @@
-- Scoped hosted Vault secrets, actor email lookups, account deletion, and device routes to the authenticated actor (`actor_id`) in preparation for multi-seller workspaces.

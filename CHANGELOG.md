@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1558 — 2026-12-16
+
+- Scoped hosted Vault secrets, actor email lookups, account deletion, and device routes to the authenticated actor (`actor_id`) in preparation for multi-seller workspaces.
+
 ## 0.1.1557 — 2026-12-16
 
 - Men's dress shirts no longer show a false "sizes do not match" error when their neck size matches the marketplace's letter size.
