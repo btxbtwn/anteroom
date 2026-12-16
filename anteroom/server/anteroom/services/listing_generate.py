@@ -14,6 +14,7 @@ from anteroom.services import listing_persistence
 from anteroom.models.registry import FieldRegistry  # noqa: F401
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services.registry import RegistryService
+from anteroom.services.rn_lookup import apply_rn_brand
 
 log = logging.getLogger("anteroom.listing_generate")
 
@@ -298,6 +299,10 @@ def require_photo_analysis(result: Any) -> tuple[dict, str]:
     if result.get("error"):
         raise photo_analysis_failure(result["error"])
     evidence = normalize_evidence(result.get("evidence", {}) or {})
+    # A care tag's RN# names the brand when no brand label is in the photos.
+    # It goes into the reading itself, so the listing writer, categories,
+    # comps and a reused reading all see the same brand and its source.
+    apply_rn_brand(evidence)
     analysis_text = format_photo_analysis(evidence)
     if not photo_analysis_usable(analysis_text):
         # The reply is the only clue to why: a model that cannot see images

@@ -1,0 +1,6 @@
+{
+  "about": "FTC Registered Identification Numbers (RN#) printed on care and content tags, and the consumer brand each one names. Anteroom reads it offline when a garment shows an RN# but no brand label. Add an RN only after checking its registrant in the FTC RN database (https://rn.ftc.gov) or on the item's own branded tags, and list every consumer brand the registrant sells under it. An RN that covers more than one brand, or an importer or manufacturer that makes for others (empty brands), is never used to name a brand.",
+  "rn": {
+    "98516": {"registrant": "Coldwater Creek", "brands": ["Coldwater Creek"]}
+  }
+}
