@@ -1,7 +1,7 @@
 """Bundle component links.
 
 Revision ID: e5b8c3d1f2a7
-Revises: c9f1d2e3a4b5
+Revises: c7e4a9b2f105
 Create Date: 2026-12-15 05:00:00.000000
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "e5b8c3d1f2a7"
-down_revision = "c9f1d2e3a4b5"
+down_revision = "c7e4a9b2f105"
 branch_labels = None
 depends_on = None
 
