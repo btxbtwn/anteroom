@@ -186,7 +186,7 @@ html.desktop-app .sidebar {
 .sidebar-update-progress-pct {
   position: relative;
   z-index: 1;
-  font-size: 9px;
+  font-size: var(--text-2xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -219,7 +219,7 @@ html.desktop-app .sidebar {
   background: var(--color-text);
   color: var(--color-surface);
   box-shadow: 0 0 0 2px var(--color-ink-raised);
-  font-size: 8px;
+  font-size: var(--text-2xs);
   font-weight: 800;
   line-height: 1;
 }

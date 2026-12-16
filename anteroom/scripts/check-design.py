@@ -78,9 +78,12 @@ RULES: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
         (".tsx",),
     ),
     "arbitrary-text-size": (
-        "an arbitrary text size; use the type scale (text-2xs, text-xs, text-sm, …)",
-        re.compile(r"(?<![\w-])text-\[\d+(?:\.\d+)?px\]"),
-        (".tsx",),
+        "an arbitrary text size; use the type scale (text-2xs, text-xs, text-sm, …) or var(--text-*)",
+        re.compile(
+            r"(?<![\w-])text-\[(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem)\]"
+            r"|(?<![\w-])font-size\s*:(?!\s*(?:var\(|inherit\b|initial\b|unset\b|revert\b|revert-layer\b))\s*[^;}\n]+"
+        ),
+        (".css", ".tsx"),
     ),
     "ui-emoji": (
         "an emoji in UI markup; use lucide-react icons at 16px instead",

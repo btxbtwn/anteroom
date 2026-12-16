@@ -272,7 +272,7 @@ function AgentMemberRow({ agent }: { agent: LiveAgent }) {
         <span className="flex items-baseline gap-2">
           <span className="min-w-0 truncate text-xs font-medium text-foreground">{agent.label}</span>
           {agent.detail !== null && agent.status !== "done" ? (
-            <span className={cn("shrink-0 text-3xs", failed ? "text-destructive-foreground" : "text-muted-foreground")}>
+            <span className={cn("shrink-0 text-2xs", failed ? "text-destructive-foreground" : "text-muted-foreground")}>
               {statusLabel}
             </span>
           ) : null}
@@ -312,7 +312,7 @@ export const SubagentGroup = memo(function SubagentGroup({ agents }: { agents: L
             <AgentAvatar key={agent.id} status={agents.length === 1 ? agent.status : undefined} />
           ))}
           {agents.length > 3 ? (
-            <span className="relative inline-flex size-6 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
+            <span className="relative inline-flex size-6 items-center justify-center rounded-full bg-muted text-2xs font-medium text-muted-foreground ring-2 ring-background">
               +{agents.length - 3}
             </span>
           ) : null}
@@ -323,7 +323,7 @@ export const SubagentGroup = memo(function SubagentGroup({ agents }: { agents: L
           </span>
           <span
             className={cn(
-              "block truncate text-3xs text-muted-foreground",
+              "block truncate text-2xs text-muted-foreground",
               spawn.tone === "working" ? "text-info" : spawn.tone === "failed" && "text-destructive-foreground",
             )}
           >

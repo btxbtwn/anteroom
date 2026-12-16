@@ -278,7 +278,7 @@ export function ListingEditor({
       <div className="flex shrink-0 flex-col gap-2 px-3 pt-2.5">
         {/* Desktop's tab and titlebar already name the listing. */}
         <h2
-          className="pywebview-drag-region hidden min-w-0 truncate font-semibold text-[15px] text-foreground max-[900px]:block"
+          className="pywebview-drag-region hidden min-w-0 truncate font-semibold text-sm text-foreground max-[900px]:block"
           title={listingTitle}
         >
           {listingTitle}

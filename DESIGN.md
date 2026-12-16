@@ -313,9 +313,10 @@ whether or not it shows marketplace logos.
 
 `scripts/check-design.py` (run by `./check.sh` and CI) fails on a new hard-coded
 color, blue or purple accent, uppercase label, weight above 600, gradient,
-native select or checkbox, arbitrary text size, UI emoji, or marketing hype
-word. `design_baseline.json` records the cases that were already there; it only
-shrinks. The rest of this list needs a person's eye.
+native select or checkbox, arbitrary text size (Tailwind bracket or literal CSS
+`font-size`), UI emoji, or marketing hype word. `design_baseline.json` records
+the cases that were already there; it only shrinks. The rest of this list needs
+a person's eye.
 
 
 - [ ] Uses the shared components above; no one-off page, tab or card styles, and

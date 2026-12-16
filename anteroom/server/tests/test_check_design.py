@@ -47,7 +47,16 @@ def test_native_controls_and_arbitrary_sizes():
     assert matches("native-control", '<input type="checkbox" />') == 1
     assert matches("native-control", "<Select value={x}>") == 0
     assert matches("arbitrary-text-size", 'className="text-[13px]"') == 1
+    assert matches("arbitrary-text-size", 'className="text-[0.8125rem]"') == 1
+    assert matches("arbitrary-text-size", 'className="text-[.625rem]"') == 1
+    assert matches("arbitrary-text-size", "font-size: 13px;") == 1
+    assert matches("arbitrary-text-size", "font-size: 18px !important;") == 1
+    assert matches("arbitrary-text-size", "font-size: clamp(12px, 1vw, 16px);") == 1
     assert matches("arbitrary-text-size", 'className="text-xs"') == 0
+    assert matches("arbitrary-text-size", "font-size: var(--text-sm);") == 0
+    assert matches("arbitrary-text-size", "font-size: inherit;") == 0
+    assert matches("arbitrary-text-size", "--text-3xs: 0.625rem;") == 0
+    assert matches("arbitrary-text-size", "--diffs-font-size: 12px;") == 0
 
 
 def test_gradients_are_flagged():
@@ -78,5 +87,4 @@ def test_hype_copy_is_flagged_but_plain_copy_passes():
     assert matches("hype-copy", "<p>Supercharge your reselling workflow</p>") == 1
     assert matches("hype-copy", "<p>It's your command center to streamline listings</p>") == 2
     assert matches("hype-copy", "<p>List once across eBay, Poshmark, and Depop.</p>") == 0
-
 

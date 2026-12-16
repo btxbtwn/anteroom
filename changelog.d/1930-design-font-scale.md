@@ -1,0 +1,1 @@
+- Use one consistent set of text sizes across screens so labels, counters, photo badges and empty states match.
