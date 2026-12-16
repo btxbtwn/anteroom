@@ -74,7 +74,8 @@ def apply_rn_brand(evidence: dict) -> bool:
     """
     brand = evidence.get("brand")
     current = _text(brand.get("value") if isinstance(brand, dict) else brand)
-    tags = evidence.get("tag_text") if isinstance(evidence.get("tag_text"), dict) else {}
+    raw_tags = evidence.get("tag_text")
+    tags: dict[str, Any] = raw_tags if isinstance(raw_tags, dict) else {}
     if current.casefold() not in _NO_BRAND or _text(tags.get("brand_label")):
         return False
     numbers: list[str] = []
