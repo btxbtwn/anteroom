@@ -1366,8 +1366,6 @@ export function StructuredEditor({
             {/* Pair short fields when the editor itself has room, including beside a sidebar. */}
             <div className={cn("grid min-w-0 grid-cols-1 gap-x-4 gap-y-3", nativeTab ? "@xl:grid-cols-12" : "@xl:grid-cols-2")}>
               {pageLayout && section.fields[0]?.sectionHelp && <p className="col-span-full text-muted-foreground text-xs">{section.fields[0].sectionHelp}</p>}
-              {inventoryLabels && !visible.some((field) => field.key === "sku")
-                && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
               {visible.map((f, index) => {
                 const badge = section.fields.find((row) => row.type === "badge" && (f.key === "price" || f.key === "poshmark_specifics.poshmarkPrice"));
                 const badgeOn = badge ? formFieldText(local[badge.key] ?? badge.defaultValue) === "true" : false;
@@ -1462,10 +1460,11 @@ export function StructuredEditor({
                     </p>
                   )}
                 </fieldset>
-                {f.key === "sku" && inventoryLabels && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
                 </React.Fragment>
                 );
               })}
+              {/* The seller's labels sit once, directly under the inventory rows (SKU, cost, quantity). */}
+              {inventoryLabels && <div className="col-span-full min-w-0">{inventoryLabels}</div>}
             </div>
             {revealButtons(section.title, section.fields, (name) => !name.startsWith("See "))}
           </>

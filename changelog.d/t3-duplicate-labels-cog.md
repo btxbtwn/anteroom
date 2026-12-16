@@ -1,0 +1,1 @@
+- Show Labels once in the listing's inventory details, under Cost of goods, instead of twice.
