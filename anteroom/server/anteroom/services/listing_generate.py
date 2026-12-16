@@ -1398,21 +1398,17 @@ def dedupe_title_words(title: str, brand: str = "") -> str:
 
 
 def _sync_marketplace_copy(listing: dict, seed: dict) -> bool:
-    """Propagate cleaned titles, deduplicated flaws, and concrete measurements to unlocked marketplace copy."""
-    from anteroom.services.listing_carryover import (
-        _measurements_from_description,
-        description_block,
-        list_flaws_in_description,
-        set_description_block,
+    """Propagate the General description and cleaned titles to unlocked marketplace copy."""
+    from anteroom.services.seller_overrides import (
+        description_follows_general,
+        field_locked,
+        is_locked,
+        unlock_seller_field,
     )
-    from anteroom.services.seller_overrides import is_locked
-    from anteroom.services.skill_formulas import description_has_section, description_lists_flaws
 
     changed = False
     brand = str(listing.get("brand") or "")
-    general_measurements = _measurements_from_description(listing.get("description"))
-    measurements_label = "Measurements" if description_has_section("Measurements") else "Measurement"
-    lists_flaws = description_lists_flaws()
+    general_description = str(listing.get("description") or "")
 
     for market in ("ebay", "poshmark", "mercari", "depop", "etsy"):
         key = f"{market}_specifics"
@@ -1428,16 +1424,20 @@ def _sync_marketplace_copy(listing: dict, seed: dict) -> bool:
                 updated_block["title"] = cleaned_title
                 block_changed = True
         raw_desc = updated_block.get("description")
-        if isinstance(raw_desc, str) and raw_desc.strip() and not is_locked(seed, f"{key}.description"):
-            cleaned_desc = raw_desc
-            if lists_flaws:
-                cleaned_desc = list_flaws_in_description(cleaned_desc)
-            if general_measurements and description_block(cleaned_desc, "measurements?") and not _measurements_from_description(cleaned_desc):
-                cleaned_desc = set_description_block(
-                    cleaned_desc, "measurements?", f"{measurements_label}: {general_measurements}",
-                )
-            if cleaned_desc != raw_desc:
-                updated_block["description"] = cleaned_desc
+        locked = is_locked(seed, f"{key}.description") or field_locked(seed, market, "description")
+        if isinstance(raw_desc, str) and (
+            not locked
+            or description_follows_general(seed, raw_desc)
+            or description_follows_general(listing, raw_desc)
+        ):
+            if locked and unlock_seller_field(listing, market, "description"):
+                block_changed = True
+            if general_description:
+                if raw_desc != general_description:
+                    updated_block["description"] = general_description
+                    block_changed = True
+            elif raw_desc:
+                updated_block.pop("description", None)
                 block_changed = True
         if block_changed:
             listing[key] = updated_block
@@ -2263,6 +2263,13 @@ def persist_generated_listing(
         _drop_unformed_size_ids(listing, seed)
     if measured_size:
         _apply_measured_generation_size(listing, seed, measured_size, size_source, raw_generated_size)
+    from anteroom.services.seller_overrides import drop_followed_description_locks
+
+    # A locked marketplace description equal to the old or new General text
+    # follows General instead of pinning the old copy through regeneration.
+    seed = drop_followed_description_locks(
+        seed, seed.get("description"), listing.get("description"),
+    )
     _sync_marketplace_copy(listing, seed)
     constrain_generated(listing, seed)
     from anteroom.services.generation_schema import clear_placeholder_titles
@@ -2283,7 +2290,7 @@ def persist_generated_listing(
     if revisions:
         from anteroom.services.seller_overrides import capture_locked, restore_locked, materialize_prices
 
-        restore_locked(listing, capture_locked(revisions[0].listing_json))
+        restore_locked(listing, capture_locked(seed))
         materialize_prices(listing)
     from anteroom.services.generation_defaults import apply_generation_defaults
 

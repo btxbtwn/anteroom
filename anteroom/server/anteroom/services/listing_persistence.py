@@ -370,6 +370,17 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         if compacted is not listing_json[native_contract.KEY]:
             listing_json = native_contract.copy_listing(listing_json)
             listing_json[native_contract.KEY] = compacted
+    if not verbatim:
+        from anteroom.services.seller_overrides import follow_general_descriptions
+
+        # Every writer honors the same rule: a marketplace description the
+        # seller never locked follows General. Generation syncs its copies after
+        # capping the General description; other saves drop stale unlocked copy.
+        follow_general_descriptions(
+            before,
+            listing_json,
+            sync=use_saved_defaults or source in {"model", "generation_finalize"},
+        )
     if depop_notes is not None:
         from anteroom.services.depop_measurements import sync_depop_measurements
         from anteroom.services.general_measurements import is_garment_measurement_path

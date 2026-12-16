@@ -1,6 +1,6 @@
 import editorFields from "../../../skills/list-this/references/listing-editor-fields.json";
 import type { ListingData } from "../api/types";
-import { cloneListing, setListingEditorValue } from "../listingPaths";
+import { cloneListing, formFieldText, setListingEditorValue } from "../listingPaths";
 import { agentFieldLocked } from "./agentFieldLocks";
 
 /** Per-marketplace price paths (`depop_specifics.price`, `poshmark_specifics.poshmarkPrice`, etc.). */
@@ -20,6 +20,19 @@ export function independentFieldKey(tab: string, key: string): string {
 /** True when a native form row is marked locked only because it inherits from General. */
 export function isInheritedGeneralLock(locked: boolean | undefined, help: string | undefined): boolean {
   return Boolean(locked && /change it there/i.test(help || ""));
+}
+
+/** True when a marketplace description control currently differs from General. */
+export function marketplaceDescriptionDiffers(
+  listing: ListingData | undefined,
+  key: string,
+  shown: unknown,
+): boolean {
+  const parts = key.split(".");
+  if (parts.length !== 2 || !parts[0].endsWith("_specifics") || parts[1].toLowerCase() !== "description") {
+    return false;
+  }
+  return formFieldText(shown).trim() !== formFieldText(listing?.description).trim();
 }
 
 /** Minimal field metadata required to commit a marketplace or general field edit. */

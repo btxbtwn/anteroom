@@ -131,3 +131,37 @@ describe("field validation when leaving a field", () => {
     expect(fieldValueError({ key: "price", type: "number", minValue: 1 }, "")).toBeUndefined();
   });
 });
+
+describe("marketplace description follows General", () => {
+  it("flags a different marketplace description and copies General in one click", async () => {
+    state.fields = [field("mercari_specifics.description", {
+      label: "Description", input_type: "textarea", value: "Mercari only copy",
+    })];
+    const saved: ListingData[] = [];
+    const { host } = await render(<Harness
+      initial={{ description: "General copy", mercari_specifics: { description: "Mercari only copy" } }}
+      tab="mercari"
+      onSave={(listing) => saved.push(listing)}
+    />);
+
+    expect(host.textContent).toContain("Differs from General description.");
+    const copy = host.querySelector<HTMLButtonElement>('button[aria-label="Copy General description into Description"]');
+    expect(copy).not.toBeNull();
+    await act(async () => { copy!.click(); });
+
+    expect((saved[saved.length - 1]?.mercari_specifics as Record<string, unknown>)?.description).toBe("General copy");
+    expect(host.textContent).not.toContain("Differs from General description.");
+  });
+
+  it("shows no difference when the marketplace description matches General", async () => {
+    state.fields = [field("poshmark_specifics.description", {
+      label: "Description", input_type: "textarea", value: "Same copy",
+    })];
+    const { host } = await render(<Harness
+      initial={{ description: "Same copy", poshmark_specifics: { description: "Same copy" } }}
+      tab="poshmark"
+    />);
+    expect(host.textContent).not.toContain("Differs from General description.");
+    expect(host.querySelector('[data-description-diff]')).toBeNull();
+  });
+});

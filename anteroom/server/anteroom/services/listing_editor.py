@@ -68,7 +68,15 @@ def prepared_listing(
     from anteroom.services.bottoms_sizes import apply_bottoms_sizes, has_structured_bottoms_size
     from anteroom.services.listing_generate import align_size_fields, sanitize_listing_sizes
     from anteroom.services.mercari_form import preserve_smart_pricing_toggle
-    from anteroom.services.seller_overrides import field_locked, fold_key, is_price_path, lock_native_edits, prepare_user_listing, preserving_locks
+    from anteroom.services.seller_overrides import (
+        description_follows_general,
+        field_locked,
+        fold_key,
+        is_price_path,
+        lock_native_edits,
+        prepare_user_listing,
+        preserving_locks,
+    )
 
     unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
     previous_for_prepare = _without_locks(previous, unlock)
@@ -95,6 +103,17 @@ def prepared_listing(
         # that reconciliation removed because General changed.
         for field, value in original.items():
             name = fold_key(field)
+            if (
+                name == "description"
+                and description_follows_general(listing, value)
+                and (field not in prior or value != prior[field])
+            ):
+                # Copy General (or typing the same text) is not an independent
+                # marketplace edit; leave the form following General instead of
+                # restoring and locking the copy that preparation dropped.
+                reconciled.pop(field, None)
+                (updated.get(key) or {}).pop(field, None)
+                continue
             independent_inventory = name == "inventoryrows" and isinstance(value, list) and (
                 len(value) > 1 or any(isinstance(row, dict) and (
                     row.get("sku") or row.get("quantity") not in (None, previous.get("quantity", 1))

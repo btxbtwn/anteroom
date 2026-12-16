@@ -73,6 +73,7 @@ import {
   independentFieldKey,
   isInheritedGeneralLock,
   MARKETPLACE_PRICE_KEYS,
+  marketplaceDescriptionDiffers,
 } from "./nativeFieldCommit";
 
 interface Props {
@@ -1049,6 +1050,22 @@ export function StructuredEditor({
     if (updated) emitChange(updated);
   };
 
+  /** Copy General's description onto this marketplace and clear any typed draft. */
+  const copyGeneralDescription = (key: string) => {
+    if (editingDisabled.current || agentFieldLocked(key, agentLocks)) return;
+    if (fields.find((field) => field.key === key)?.locked) return;
+    setDrafts((current) => {
+      const draftKey = `${tab}|${key}`;
+      if (!(draftKey in current)) return current;
+      const next = { ...current };
+      delete next[draftKey];
+      return next;
+    });
+    const updated = cloneListing(listing);
+    setListingEditorValue(updated, key, formFieldText(listing.description));
+    emitChange(updated);
+  };
+
   const setFieldDraft = (key: string, value: string) => {
     if (editingDisabled.current || agentFieldLocked(key, agentLocks) || fields.find((field) => field.key === key)?.locked) return;
     setDrafts((current) => ({ ...current, [`${tab}|${key}`]: value }));
@@ -1417,6 +1434,7 @@ export function StructuredEditor({
             <div className={cn("grid min-w-0 grid-cols-1 gap-x-4 gap-y-3", nativeTab ? "@xl:grid-cols-12" : "@xl:grid-cols-2")}>
               {pageLayout && section.fields[0]?.sectionHelp && <p className="col-span-full text-muted-foreground text-xs">{section.fields[0].sectionHelp}</p>}
               {visible.map((f, index) => {
+                const descriptionDiffers = tab !== "general" && marketplaceDescriptionDiffers(listing, f.key, local[f.key]);
                 const badge = section.fields.find((row) => row.type === "badge" && (f.key === "price" || f.key === "poshmark_specifics.poshmarkPrice"));
                 const badgeOn = badge ? formFieldText(local[badge.key] ?? badge.defaultValue) === "true" : false;
                 const ask = onAskChat && !f.locked && !f.key.startsWith("ebay_specifics.promotion.") ? () => onAskChat(
@@ -1473,6 +1491,12 @@ export function StructuredEditor({
                     </div>
                   ))}
                   <div data-listing-control className={cn(f.controlWidth === "half" && "@xl:w-1/2")}>{control(f, tools)}</div>
+                  {descriptionDiffers && <p role="status" data-description-diff className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
+                    <span>Differs from General description.</span>
+                    {!disabled && !f.locked && !agentFieldLocked(f.key, agentLocks) && <InlineButton type="button" className="text-xs"
+                      aria-label={`Copy General description into ${fieldName(f.label)}`}
+                      onClick={() => copyGeneralDescription(f.key)}>Copy General description</InlineButton>}
+                  </p>}
                   {fieldErrors[`${tab}|${convId}|${f.key}`] && <p id={`${fieldIdPrefix}-${f.key}-error`} role="alert" className="mt-1 text-xs text-destructive-foreground">{fieldErrors[`${tab}|${convId}|${f.key}`]}</p>}
                   {suggestedCategory(listing, tab, f.key) && <p role="status" className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
                     <span>{EDITOR_COPY.noExactMatch(marketplaceName(tab))}</span>
