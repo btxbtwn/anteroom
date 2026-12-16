@@ -426,7 +426,8 @@ def test_mcp_tools_list_and_read_write_lifecycle_respects_safety_invariant():
     # Safety invariant: delete_draft_listing MUST refuse live listings AND require confirm=True
     refuse_live, err = _call_tool(client, "delete_draft_listing", {"conversation_id": "conv-live", "confirm": True})
     assert err is True
-    assert "unsent Anteroom drafts" in refuse_live["error"]
+    assert "sales:" in refuse_live["error"]
+    assert "recorded sales" in refuse_live["error"]
 
     refuse_unconfirmed, err = _call_tool(client, "delete_draft_listing", {"conversation_id": draft_id, "confirm": False})
     assert err is True
@@ -469,6 +470,68 @@ def test_desktop_mcp_draft_delete_removes_original_video(tmp_path, monkeypatch):
     with SessionLocal() as db:
         assert db.get(ListingVideo, video_id) is None
     assert not original.exists()
+
+
+def test_desktop_mcp_draft_delete_allows_inactive_history_and_names_blockers():
+    client = TestClient(app)
+    with SessionLocal() as db:
+        draft = Conversation(id="conv-history-draft", title="Draft with history", status="draft")
+        db.add(draft)
+        db.flush()
+        db.add(Job(
+            id="job-history-1", conversation_id=draft.id, approved_revision_id="rev-1",
+            listing_snapshot={"title": "Draft with history"}, status="failed",
+        ))
+        db.add(MarketplaceListing(conversation_id=draft.id, marketplace="ebay", state="draft"))
+
+        live = Conversation(id="conv-live-only", title="Live only", status="draft")
+        db.add(live)
+        db.flush()
+        db.add(MarketplaceListing(
+            conversation_id=live.id, marketplace="ebay", state="published",
+            listing_id="123456789012", listing_url="https://www.ebay.com/itm/123456789012",
+        ))
+
+        running = Conversation(id="conv-running-job", title="Running job", status="draft")
+        db.add(running)
+        db.flush()
+        db.add(Job(
+            id="job-running-1", conversation_id=running.id, approved_revision_id="rev-2",
+            listing_snapshot={"title": "Running job"}, status="dispatched",
+        ))
+
+        legacy = Conversation(id="conv-legacy-listed", title="Legacy listed", status="active")
+        db.add(legacy)
+        db.commit()
+
+    deleted, err = _call_tool(
+        client, "delete_draft_listing", {"conversation_id": "conv-history-draft", "confirm": True},
+    )
+    assert not err, deleted
+    assert deleted["deleted"] is True
+    assert deleted["cleared_history"] == {"inactive_jobs": 1, "unlisted_marketplace_records": 1}
+
+    refused, err = _call_tool(
+        client, "delete_draft_listing", {"conversation_id": "conv-live-only", "confirm": True},
+    )
+    assert err is True
+    assert "live_listing:" in refused["error"] and "eBay" in refused["error"]
+
+    running_refused, err = _call_tool(
+        client, "delete_draft_listing", {"conversation_id": "conv-running-job", "confirm": True},
+    )
+    assert err is True
+    assert "running_job:" in running_refused["error"]
+
+    legacy_refused, err = _call_tool(
+        client, "delete_draft_listing", {"conversation_id": "conv-legacy-listed", "confirm": True},
+    )
+    assert err is True
+    assert "live_listing:" in legacy_refused["error"]
+
+    with SessionLocal() as db:
+        assert db.get(Conversation, "conv-live-only") is not None
+        assert db.get(Conversation, "conv-running-job") is not None
 
 
 def test_desktop_mcp_token_crud_and_optional_bearer_validation():
