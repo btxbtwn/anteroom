@@ -20,7 +20,7 @@ test("the pinned validation summary takes a delisted Depop draft to Size", async
 
     const summary = page.getByRole("region", { name: "Depop validation" });
     const disclosure = summary.getByRole("button", { name: /to review/ });
-    const fix = summary.getByRole("button", { name: "Fix Size", exact: true });
+    const fix = summary.getByRole("button", { name: "Fix Garment size", exact: true });
     const fixWithAnt = summary.getByRole("button", { name: "Fix with Ant", exact: true });
     const fixAllWithAnt = summary.getByRole("button", { name: "Fix all with Ant", exact: true });
     const message = "Choose a clothing size for this Depop category.";
@@ -66,7 +66,7 @@ test("the pinned validation summary takes a delisted Depop draft to Size", async
       fixWithAnt.click(),
     ]);
     expect(reply.ok()).toBe(true);
-    expect(reply.request().postDataJSON().text).toContain("Depop needs a parcel size.");
+    expect(reply.request().postDataJSON().text).toContain("Depop needs a package size.");
     const assistant = phone ? page.getByRole("tab", { name: "Ant", exact: true })
       : page.getByRole("region", { name: "Listing chat" });
     if (phone) await expect(assistant).toHaveAttribute("aria-selected", "true");
@@ -103,7 +103,7 @@ test("Edit on a marketplace refusal focuses that field's input", async ({ page, 
     });
     await openListing(page, phone, title);
     await openForm(page, phone, "Poshmark");
-    await page.getByRole("button", { name: "Edit Title", exact: true }).first().click();
+    await page.getByRole("button", { name: "Fix Title", exact: true }).first().click();
     await expect(page.getByRole("textbox", { name: "Title *", exact: true })).toBeFocused();
   } finally {
     await request.delete(`/api/conversations/${id}`);
@@ -146,7 +146,7 @@ test("a refusal matching a review issue appears only in the upper header with Fi
     await expect(summary.getByText(gapMessage, { exact: true })).toBeVisible();
     await expect(summary.getByText(`Depop said: ${depopReply}`, { exact: true })).toBeVisible();
     const issueRow = summary.locator("li").first();
-    await expect(issueRow.getByRole("button")).toHaveText(["Fix Size", "Fix with Ant"]);
+    await expect(issueRow.getByRole("button")).toHaveText(["Fix Garment size", "Fix with Ant"]);
 
     await expect(pane.getByText(/Depop said:/)).toHaveCount(0);
     await expect(pane.getByRole("button", { name: "Edit Size", exact: true })).toHaveCount(0);

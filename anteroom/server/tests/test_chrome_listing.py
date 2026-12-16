@@ -89,7 +89,10 @@ class ChromePreflightTest(unittest.TestCase):
 
     def test_a_missing_parcel_or_a_parent_category_holds_list_off(self):
         depop = depop_requirements({"direct_category_ids": {"depop": "menswear_tshirts"}}, Context())
-        self.assertTrue(any(gap["field"] == "depop_specifics.parcelSize" and gap["blocking"] for gap in depop))
+        missing = next(gap for gap in depop if gap["field"] == "depop_specifics.parcelSize")
+        self.assertTrue(missing["blocking"])
+        self.assertIn("Medium (Under 1lb)", missing["message"])
+        self.assertEqual(missing["label"], "Package size")
         titled = depop_requirements({
             "depop_specifics": {"parcelSize": "Under 1lb"},
             "direct_category_ids": {"depop": "menswear_tshirts"},
@@ -125,6 +128,39 @@ class ChromePreflightTest(unittest.TestCase):
             "direct_category_ids": {"mercari": "1885"},
         }, Context())
         self.assertTrue(any(gap["blocking"] and "subcategories" in gap["message"] for gap in mercari))
+
+    def test_depop_parcel_errors_use_offered_labels_and_weight_limits_not_wire_ids(self):
+        listing = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "depop_specifics": {"parcelSize": "under_1lb"},
+            "_native_forms": {"depop": {"fields": [{
+                "path": "depop_specifics.parcelSize",
+                "options": ["Large", "Extra large"],
+                "option_values": {"Large": "medium", "Extra large": "large"},
+                "option_help": {"Large": "Under 2lb", "Extra large": "Under 10lb"},
+            }]}},
+        }
+        parcel = next(
+            gap for gap in depop_requirements(listing, Context())
+            if gap["field"] == "depop_specifics.parcelSize"
+        )
+        self.assertEqual(parcel["label"], "Package size")
+        self.assertNotIn("under_1lb", parcel["message"])
+        self.assertIn("Medium (Under 1lb)", parcel["message"])
+        self.assertIn("Large (Under 2lb)", parcel["message"])
+        self.assertIn("Extra large (Under 10lb)", parcel["message"])
+        self.assertIn("Choose one Depop offers", parcel["message"])
+
+        # No matching choice: ask for a valid one instead of guessing a replacement.
+        listing["depop_specifics"]["parcelSize"] = "spaceship"
+        parcel = next(
+            gap for gap in depop_requirements(listing, Context())
+            if gap["field"] == "depop_specifics.parcelSize"
+        )
+        self.assertNotIn("spaceship", parcel["message"])
+        self.assertIn("does not offer the saved package size", parcel["message"])
+        self.assertIn("Choose one Depop offers", parcel["message"])
+        self.assertEqual(listing["depop_specifics"]["parcelSize"], "spaceship")
 
     def test_validation_and_snapshot_preserve_depop_native_parcel_ids(self):
         from anteroom.services.validation import normalize_listing_dropdowns, validate_listing

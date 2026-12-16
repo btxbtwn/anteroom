@@ -342,19 +342,20 @@ def depop_requirements(snapshot: dict, context: Context) -> list[dict]:
         found.append(gap("depop_specifics.sku", "Depop SKUs are at most 50 characters."))
     label = str(specifics.get("parcelSize") or specifics.get("parcel_size") or "").strip()
     if not label:
-        found.append(gap("depop_specifics.parcelSize", "Depop needs a parcel size."))
-    else:
-        from anteroom.services.chrome_catalog import KNOWN_PARCEL_IDS, KNOWN_PARCELS, parcel_key
+        from anteroom.services.depop_form import parcel_choices, parcel_size_message
 
-        contract_fields = ((snapshot.get("_native_forms") or {}).get("depop") or {}).get("fields") or []
-        contract_row = next((row for row in contract_fields if row.get("path") == "depop_specifics.parcelSize"), None)
-        contract_allowed = (
-            {str(item) for item in contract_row.get("options") or []}
-            | {str(item) for item in (contract_row.get("option_values") or {}).values()}
-            if isinstance(contract_row, dict) else set()
-        )
-        if label not in KNOWN_PARCEL_IDS and label not in contract_allowed and parcel_key(label) not in KNOWN_PARCELS:
-            found.append(gap("depop_specifics.parcelSize", f'Depop does not offer "{label}" as a parcel size.'))
+        choices = parcel_choices(snapshot)
+        found.append(gap("depop_specifics.parcelSize", parcel_size_message(snapshot, label, missing=True, choices=choices), label="Package size"))
+    else:
+        from anteroom.services.depop_form import parcel_choice_matches, parcel_choices, parcel_size_message
+
+        choices = parcel_choices(snapshot)
+        if not parcel_choice_matches(label, choices):
+            found.append(gap(
+                "depop_specifics.parcelSize",
+                parcel_size_message(snapshot, label, choices=choices),
+                label="Package size",
+            ))
     if not _category_id(snapshot, "depop"):
         found.append(gap("direct_category_ids.depop", "Depop needs a category from its own list."))
     from anteroom.services.depop_fields import invalid_depop_size

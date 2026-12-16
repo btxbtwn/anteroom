@@ -782,7 +782,7 @@ def invalid_depop_size(listing: dict) -> dict[str, str] | None:
     if "size" in specifics:
         wanted = _depop_size_key(specifics.get("size"))
         if not wanted:
-            return {"field": "depop_specifics.size", "label": "Size", "message": "Depop needs a size."}
+            return {"field": "depop_specifics.size", "label": "Garment size", "message": "Depop needs a garment size."}
         if _depop_region_country(listing) != "US":
             return None
         exact = [opt for opt in options if _depop_size_key(opt) == wanted]
@@ -793,8 +793,8 @@ def invalid_depop_size(listing: dict) -> dict[str, str] | None:
         shown = str(specifics.get("size") or "").strip()
         return {
             "field": "depop_specifics.size",
-            "label": "Size",
-            "message": f"Depop does not offer size “{shown}” for this category. Choose a size Depop offers.",
+            "label": "Garment size",
+            "message": f"Depop does not offer garment size “{shown}” for this category. Choose a size Depop offers.",
         }
     if "nativeSizeId" in specifics and str(specifics.get("nativeSizeId") or "").strip():
         return None
@@ -813,6 +813,6 @@ def invalid_depop_size(listing: dict) -> dict[str, str] | None:
             return None
     return {
         "field": "depop_specifics.size",
-        "label": "Size",
-        "message": f"Depop does not offer size “{tag}” for this category. Choose a size Depop offers.",
+        "label": "Garment size",
+        "message": f"Depop does not offer garment size “{tag}” for this category. Choose a size Depop offers.",
     }

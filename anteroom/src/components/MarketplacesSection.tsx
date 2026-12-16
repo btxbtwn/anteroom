@@ -35,6 +35,7 @@ import {
   delistErrorKind,
   humanizeMarketplaceDetail,
   humanizeMarketplaceError,
+  humanizeMarketplaceFieldMessage,
   inferSettingsTarget,
   isDeletedDraftError,
   isDepopAccountAddressError,
@@ -906,12 +907,16 @@ export function MarketplacesLayout({
       fromRefusal: boolean;
     };
     const resolveTarget = (field: string): FixTarget | undefined => resolveTargetFor(marketplace, field, targets);
-    const issueKeyFor = (field: string, fallbackMessage: string): string =>
-      reviewKeyFor(marketplace, field, targets) || `message:${fallbackMessage}`;
+    const issueKeyFor = (field: string, fallbackMessage: string): string => {
+      const reviewKey = reviewKeyFor(marketplace, field, targets);
+      if (reviewKey) return reviewKey;
+      const canonical = canonicalFieldKey(marketplace, field);
+      return canonical ? `field:${canonical}` : `message:${fallbackMessage}`;
+    };
 
     const issues = new Map<string, ReviewIssue>();
     for (const gap of gaps) {
-      const message = gap.message.trim();
+      const message = humanizeMarketplaceFieldMessage(marketplace, gap.field, gap.message.trim());
       if (!message) continue;
       const target = resolveTarget(gap.field);
       const key = issueKeyFor(gap.field, message);
@@ -939,7 +944,7 @@ export function MarketplacesLayout({
       const draftCanFix = chatCanFix(draft, marketplace);
       for (const item of draftFields) {
         if (settingsTargetForField(item.field, marketplace) && !isEbayInventoryLocationEdit(item.field)) continue;
-        const itemMessage = item.message.trim();
+        const itemMessage = humanizeMarketplaceFieldMessage(marketplace, item.field, item.message.trim());
         const key = issueKeyFor(item.field, itemMessage || absorbed.detail || marketplaceFieldLabel(item.field));
         const existing = issues.get(key);
         if (existing) {
@@ -949,8 +954,21 @@ export function MarketplacesLayout({
           if (shipping && item.field === "depop_specifics.parcelSize" && !existing.details.includes(shipping)) {
             existing.details.push(shipping);
           }
-          matchedKeys.add(key);
+        } else {
+          const target = resolveTarget(item.field);
+          const issue: ReviewIssue = {
+            target,
+            messages: itemMessage ? [itemMessage] : [],
+            details: [],
+            gaps: [],
+            errorFields: [item],
+            canFixWithAnt: draftCanFix && !settingsTargetForField(item.field, marketplace),
+            fromRefusal: true,
+          };
+          if (shipping && item.field === "depop_specifics.parcelSize") issue.details.push(shipping);
+          issues.set(key, issue);
         }
+        matchedKeys.add(key);
       }
       if (matchedKeys.size === 1) {
         const [onlyKey] = [...matchedKeys];
@@ -1279,10 +1297,18 @@ export function MarketplacesLayout({
     connection: connectionFor(marketplace),
     bundleReason: bundleReasonFor(marketplace),
   }));
-  const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined =>
-    isEbayInventoryLocationEdit(field)
+  const resolveTargetFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): FixTarget | undefined => {
+    const target = isEbayInventoryLocationEdit(field)
       ? { key: field, label: marketplaceFieldLabel(field) }
       : targets.find((fieldItem) => fieldItem.key === rowForField(marketplace, field, targets));
+    if (!target) return undefined;
+    const canonical = canonicalFieldKey(marketplace, field);
+    if (marketplace === "depop"
+      && (canonical === "depop_specifics.size" || target.key === "depop_specifics.size")) {
+      return { ...target, label: "Garment size" };
+    }
+    return target;
+  };
   const reviewKeyFor = (marketplace: Marketplace, field: string, targets: readonly FixTarget[]): string => {
     const target = resolveTargetFor(marketplace, field, targets);
     if (target) return target.key;
@@ -1322,20 +1348,22 @@ export function MarketplacesLayout({
   const selectedEditableDraftFields = selectedMarketplace
     ? selectedDraftFields.filter((item) => !settingsTargetForField(item.field, selectedMarketplace) || isEbayInventoryLocationEdit(item.field))
     : [];
-  const allDraftFieldsInPreflight = selectedMarketplace !== null && (
-    (selectedEditableDraftFields.length > 0 && selectedEditableDraftFields.every((item) => {
-      const target = resolveTargetFor(selectedMarketplace, item.field, selectedTargets);
-      return Boolean(target && preflightFieldKeys.has(target.key));
-    }))
+  const hasListingDraftFields = selectedMarketplace
+    ? selectedEditableDraftFields.some((item) => !settingsTargetForField(item.field, selectedMarketplace))
+    : false;
+  const allDraftFieldsHaveTargets = selectedMarketplace !== null && (
+    (selectedEditableDraftFields.length > 0 && selectedEditableDraftFields.every((item) => (
+      Boolean(resolveTargetFor(selectedMarketplace, item.field, selectedTargets))
+    )) && (selectedGaps.length > 0 || hasListingDraftFields))
     || (selectedDraftFields.length === 0 && !rawDetail && selectedGaps.length === 1)
   );
-  // When the upper review header already covers every field in a listing-field
-  // refusal, absorb that refusal into the upper header so it never shows twice.
+  // Absorb a listing-field refusal into the upper review header, including a
+  // field preflight did not catch, so every blocker and its Fix button sits
+  // together instead of leaving one warning off the count.
   const absorbDraftError = Boolean(
     selectedMarketplace
     && selectedStatus
-    && selectedGaps.length > 0
-    && allDraftFieldsInPreflight
+    && allDraftFieldsHaveTargets
     && !updatable(selectedMarketplace, selectedStatus)
     && canAct(selectedMarketplace)
     && selectedDraft?.error

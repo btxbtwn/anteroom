@@ -122,16 +122,93 @@ def _field_value(listing: dict, marketplace: str, field: str):
     return value
 
 
+_DEPOP_FIELD_ALIASES = {
+    "national_shipping": "depop_specifics.parcelSize",
+    "national_shipping_cost": "depop_specifics.parcelSize",
+    "shipping": "depop_specifics.parcelSize",
+    "shipping_methods": "depop_specifics.parcelSize",
+    "parcel_size": "depop_specifics.parcelSize",
+    "depop_specifics.parcel_size": "depop_specifics.parcelSize",
+    "size": "depop_specifics.size",
+    "variants": "depop_specifics.size",
+}
+
+
+def _canonical_field(marketplace: str, field: str) -> str:
+    return _DEPOP_FIELD_ALIASES.get(field, field) if marketplace == "depop" else field
+
+
+def _field_values(listing: dict, marketplace: str, field: str) -> tuple:
+    """Every copy a marketplace reads for one field, including legacy Depop aliases."""
+    canonical = _canonical_field(marketplace, field)
+    values = [_field_value(listing, marketplace, canonical)]
+    specialized = (listing.get("depop_specifics") if marketplace == "depop"
+                   and isinstance(listing.get("depop_specifics"), dict) else None)
+    if canonical == "depop_specifics.size":
+        values.append(listing.get("size"))
+        if specialized is not None:
+            values.append(specialized.get("nativeSizeId"))
+    elif canonical == "depop_specifics.parcelSize" and specialized is not None:
+        values.extend(specialized.get(key) for key in ("parcel_size", "national_shipping", "shipping_methods"))
+    return tuple(values)
+
+
 def _field_unchanged(item, marketplace: str, before: dict, after: dict) -> bool:
     field = str(item.get("field") or "") if isinstance(item, dict) else ""
     # Settings live outside the listing; only a new List can tell they are fixed.
     if not field or field.startswith("settings."):
         return True
-    return _field_value(before, marketplace, field) == _field_value(after, marketplace, field)
+    return _field_values(before, marketplace, field) == _field_values(after, marketplace, field)
+
+
+def _depop_size_still_invalid(field: str, listing: dict) -> bool:
+    """Whether a Depop package or garment size is still unusable after a save."""
+    depop = listing.get("depop_specifics")
+    depop = depop if isinstance(depop, dict) else {}
+    if field == "depop_specifics.parcelSize":
+        from anteroom.services.depop_form import parcel_choices
+
+        value = str(depop.get("parcelSize") or depop.get("parcel_size") or "").strip()
+        if not value:
+            return True
+        choices = parcel_choices(listing)
+        allowed = {choice["label"] for choice in choices} | {choice["value"] for choice in choices}
+        return value not in allowed
+    if field == "depop_specifics.size":
+        native_forms = listing.get("_native_forms")
+        fields = ((native_forms or {}).get("depop") or {}).get("fields") if isinstance(native_forms, dict) else None
+        row = next(
+            (item for item in fields if isinstance(item, dict)
+             and item.get("path") in {"depop_specifics.size", "depop_specifics.nativeSizeId"}),
+            None,
+        ) if isinstance(fields, list) else None
+        if isinstance(row, dict):
+            if row.get("path") == "depop_specifics.nativeSizeId":
+                raw = depop.get("nativeSizeId")
+            else:
+                raw = depop.get("size") if "size" in depop else listing.get("size")
+            value = str(raw or "").strip()
+            if not value:
+                return bool(row.get("required"))
+            allowed = {str(item) for item in row.get("options") or []}
+            allowed.update(str(item) for item in (row.get("option_values") or {}).values())
+            return bool(allowed) and value not in allowed
+        from anteroom.services.depop_fields import invalid_depop_size
+
+        issue = invalid_depop_size(listing)
+        return bool(issue and issue.get("field") == "depop_specifics.size")
+    return False
+
+
+def _still_invalid_after_save(marketplace: str, item, after: dict) -> bool:
+    field = str(item.get("field") or "") if isinstance(item, dict) else ""
+    if marketplace != "depop" or not field:
+        return False
+    return _depop_size_still_invalid(_canonical_field(marketplace, field), after)
 
 
 def _drop_fixed_marketplace_errors(db: Session, conv_id: str, before: dict, after: dict) -> None:
-    """Clear a marketplace's "needs these fields" error once a save changes those fields.
+    """Clear a marketplace's field-specific error once a save changes those fields.
 
     A List that stopped for missing fields keeps its error until the next List,
     so a category fixed in the editor or by chat would still show as missing.
@@ -143,19 +220,31 @@ def _drop_fixed_marketplace_errors(db: Session, conv_id: str, before: dict, afte
     )
 
     rows = db.query(MarketplaceListing).filter(
-        MarketplaceListing.conversation_id == conv_id, MarketplaceListing.error_code == "missing_fields",
+        MarketplaceListing.conversation_id == conv_id,
+        MarketplaceListing.error.isnot(None),
+        MarketplaceListing.error_fields.isnot(None),
     ).all()
     for row in rows:
-        if row.state in UNSETTLED_STATES or not isinstance(row.error_fields, list):
+        if row.state in UNSETTLED_STATES or not isinstance(row.error_fields, list) or not row.error_fields:
             continue
-        left = [item for item in row.error_fields if _field_unchanged(item, row.marketplace, before, after)]
+        left = [
+            item for item in row.error_fields
+            if _field_unchanged(item, row.marketplace, before, after)
+            or _still_invalid_after_save(row.marketplace, item, after)
+        ]
         if len(left) == len(row.error_fields):
             continue
         if left:
             row.error_fields = left
-            row.error = " ".join(f"{str(item.get('message') or '').rstrip('.')}." for item in left if isinstance(item, dict))
+            row.error = (
+                " ".join(f"{str(item.get('message') or '').rstrip('.')}."
+                         for item in left if isinstance(item, dict) and str(item.get("message") or "").strip())
+                or "The marketplace still needs changes to these fields."
+            )
+            # The old marketplace wording may describe the fixed field too.
+            row.marketplace_message = None
         else:
-            row.error = row.error_code = row.error_fields = row.marketplace_message = None
+            row.error = row.error_code = row.error_fields = row.marketplace_message = row.retry_after = None
 
 
 def revision_matches(

@@ -298,16 +298,34 @@ def _resting_state(marketplace: str, record: dict) -> str:
     return "not_saved"
 
 
-def _contract(result: dict) -> dict:
+_DEPOP_PARCEL_FIELDS = frozenset({
+    "depop_specifics.parcelSize", "depop_specifics.parcel_size", "parcel_size", "national_shipping",
+    "national_shipping_cost", "shipping", "shipping_methods",
+})
+
+
+def _contract(result: dict, marketplace: str | None = None) -> dict:
     """The error half of the result contract, as the record keeps it."""
     code = result.get("error_code")
     fields = result.get("fields")
     retry = result.get("retry_after_s")
+    error_fields = None
+    if isinstance(fields, list):
+        error_fields = []
+        for item in fields:
+            if not isinstance(item, dict) or not item.get("field"):
+                continue
+            field = str(item.get("field"))[:200]
+            message = str(item.get("message") or "")
+            if marketplace == "depop" and field in _DEPOP_PARCEL_FIELDS:
+                from anteroom.services.depop_form import humanize_parcel_error
+
+                message = humanize_parcel_error(message)
+            error_fields.append({"field": field, "message": message[:300]})
+        error_fields = error_fields[:20]
     return {
         "error_code": code if code in ERROR_CODES else None,
-        "error_fields": [{"field": str(item.get("field") or "")[:200], "message": str(item.get("message") or "")[:300]}
-                         for item in fields if isinstance(item, dict) and item.get("field")][:20]
-        if isinstance(fields, list) else None,
+        "error_fields": error_fields,
         "retry_after": datetime.now(UTC) + timedelta(seconds=int(retry)) if isinstance(retry, (int, float)) and 0 < retry <= 86400 else None,
         "marketplace_message": scrub(result.get("marketplace_message")),
     }
@@ -326,6 +344,10 @@ def _draft_gone(result: dict) -> bool:
 def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
     """The record's new fields for one step's result."""
     reason = str(result.get("error") or "").strip()
+    if marketplace == "depop" and reason:
+        from anteroom.services.depop_form import humanize_parcel_error
+
+        reason = humanize_parcel_error(reason)
     if result.get("ok") is True:
         url = None
         # eBay's saved draft is an unpublished offer, which has no page to link.
@@ -371,7 +393,7 @@ def _outcome(marketplace: str, action: str, record: dict, result: dict) -> dict:
                 else:
                     raise NativeMarketplaceError(502, "The marketplace answered for a different listing. The live one was not replaced.")
         return values
-    contract = _contract(result)
+    contract = _contract(result, marketplace)
     if result.get("safe_to_retry") is True:
         if action == "update":
             # A refused update leaves the live listing in place. Another Update is the seller's choice.

@@ -36,6 +36,14 @@ describe("direct List gaps on the form", () => {
     expect(rowForField("ebay", "ebay_specifics.category_specifics.Size", [{ key: "ebay_specifics.Size" }]))
       .toBe("ebay_specifics.Size");
   });
+  it("maps Depop's variants and legacy parcel fields onto their native rows", () => {
+    const rows = [{ key: "depop_specifics.size" }, { key: "depop_specifics.parcelSize" }];
+    expect(rowForField("depop", "variants", rows)).toBe("depop_specifics.size");
+    expect(rowForField("depop", "variant_set", rows)).toBe("depop_specifics.size");
+    expect(rowForField("depop", "depop_specifics.parcel_size", rows)).toBe("depop_specifics.parcelSize");
+    expect(rowForField("depop", "shipping", rows)).toBe("depop_specifics.parcelSize");
+    expect(rowForField("depop", "national_shipping_cost", rows)).toBe("depop_specifics.parcelSize");
+  });
   it("keeps category warnings off the marketplace photo row", () => {
     const rows = [{ key: "marketplace_photos.mercari" }, { key: "direct_category_ids.mercari" }];
     const gap = { field: "direct_category_ids.mercari", message: "Reload the form.", blocking: true };
