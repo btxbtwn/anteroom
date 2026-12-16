@@ -65,6 +65,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
       queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
       // The sidebar thumbnail comes from the conversation list's cover photo.
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
@@ -81,6 +82,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     queryClient.setQueryData<ListingPhoto[]>(["photos", convId], (current) =>
       current?.map((photo) => (photo.id === changed.id ? changed : photo)),
     );
+    void queryClient.invalidateQueries({ queryKey: ["listing", convId] });
     refreshInventory(queryClient);
   };
 
@@ -130,6 +132,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
       queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
@@ -213,6 +216,7 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     } finally {
       await queryClient.invalidateQueries({ queryKey: ["photos", convId] });
       queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       setUploading(false);
       resetInputs();

@@ -1,0 +1,1 @@
+- Warn in the editor and in MCP validation when a draft has no photo of the whole item and its cover is a measurement or tag photo, and suggest a later whole-item photo as the cover. Nothing is blocked or published.

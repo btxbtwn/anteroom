@@ -160,6 +160,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       if (ids.includes(photo.id)) savePick(withPick(listing, marketplace, ids.filter((id) => id !== photo.id), item));
       await queryClient.invalidateQueries({ queryKey: ownKey });
       void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+      void queryClient.invalidateQueries({ queryKey: ["listing", convId] });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The photo could not be deleted.");
     } finally {
@@ -186,6 +187,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
     );
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+    void queryClient.invalidateQueries({ queryKey: ["listing", convId] });
   };
 
   const photoRotate = useOptimisticPhotoRotate({

@@ -174,7 +174,11 @@ def save_listing_edit(
         raise RevisionConflict("This listing changed since you reviewed it")
     expected_revision_id = current_id
 
-    photo_count = len(conv_repo.get_photos(conv_id))
+    photos = conv_repo.get_photos(conv_id)
+    photo_count = len(photos)
+    from anteroom.services.photo_roles import roles_for_conversation
+
+    photo_roles = roles_for_conversation(db, conv_id, photos)
     reject_corrupt_listing(listing_data)
     from anteroom.services.listing_evidence import clear_corrections, explicit_changes, prune_changes, record_correction
 
@@ -209,7 +213,8 @@ def save_listing_edit(
     notes = parse_notes(conv.notes) if depop_notes is None else None
     if verbatim:
         listing_data = copy.deepcopy(listing_data)
-        validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True)
+        validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True,
+                                      photo_roles=photo_roles)
     else:
         listing_data = prepared_listing(previous_json, listing_data, notes=notes, unlock_fields=unlock)
         from anteroom.services.agent_categories import map_general_category
@@ -219,7 +224,8 @@ def save_listing_edit(
 
         # Validation rewrites dropdown keys. A value the seller owns is put back.
         locked = capture_locked(listing_data)
-        validation = validate_listing(listing_data, photo_count, require_photos=True)
+        validation = validate_listing(listing_data, photo_count, require_photos=True,
+                                      photo_roles=photo_roles)
         restore_locked(listing_data, locked)
     from anteroom.services.vendoo_marketplace_fields import best_offer_error
 

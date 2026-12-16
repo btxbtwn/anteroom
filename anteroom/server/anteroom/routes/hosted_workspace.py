@@ -17,6 +17,7 @@ from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES
+from anteroom.services.photo_roles import roles_for_conversation
 from anteroom.services.validation import etsy_eligible, validate_listing
 from anteroom.repositories import hosted_drafts
 from anteroom.repositories.queries import ConversationRepo, ListingRepo, scheduled_publish_at_column
@@ -101,16 +102,20 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
     return result
 
 
-def listing_response(db, identity, *, conv=None, photo_count=None):
+def listing_response(db, identity, *, conv=None, photo_count=None, photos=None):
     revision = hosted_drafts.current_fields_revision(db, identity)
     raw = revision.listing_json if revision and isinstance(revision.listing_json, dict) else {}
     payload = stored_listing_fields(raw)
     if 'title' not in payload:
         payload['title'] = (conv.title if conv is not None else conversation(db, identity).title) or ''
-    count = (photo_count if photo_count is not None
-             else db.scalar(select(func.count()).select_from(Photo).where(Photo.conversation_id == identity)))
+    if photos is None:
+        photos = list(db.scalars(
+            select(Photo).where(Photo.conversation_id == identity).order_by(Photo.display_order, Photo.id)
+        ))
+    count = photo_count if photo_count is not None else len(photos)
     import copy
-    validation = validate_listing(copy.deepcopy(payload), count, require_photos=True)
+    validation = validate_listing(copy.deepcopy(payload), count, require_photos=True,
+                                  photo_roles=roles_for_conversation(db, identity, photos))
     return {'conversation_id': identity, 'current_revision_id': revision.id if revision else None,
             'listing': payload, 'revision_count': db.scalar(select(func.count()).select_from(ListingRevision)
                 .where(ListingRevision.conversation_id == identity)), 'can_send': validation.can_send,
@@ -373,7 +378,7 @@ def listing_screen(identity: str, db=Depends(get_seller_db, scope="function")):
     ).all()
     general_photos = [photo_response(photo) for photo in all_photos if photo.marketplace is None]
     loaded_messages = messages(identity, db)
-    listing_doc = listing_response(db, identity, conv=row, photo_count=len(all_photos))
+    listing_doc = listing_response(db, identity, conv=row, photo_count=len(all_photos), photos=all_photos)
     native_records = MarketplaceListingRepo(db).for_conversation(identity)
     mp_listings = marketplace_delist.listings(db, identity, conv=row, native=native_records)
     native_status = native_marketplaces.status(identity, db, conv=row, records=copy.deepcopy(native_records))
@@ -494,11 +499,14 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
         updated_at=datetime.now(UTC).replace(tzinfo=None)))
     # Compute validation inside this transaction so saving never opens a second
     # transaction (BEGIN + set_config + revision reload + counts) after commit.
-    photo_count = db.scalar(select(func.count()).select_from(Photo).where(Photo.conversation_id == identity))
+    photos = list(db.scalars(
+        select(Photo).where(Photo.conversation_id == identity).order_by(Photo.display_order, Photo.id)
+    ))
     stored = stored_listing_fields(payload)
     if 'title' not in stored:
         stored['title'] = title or ''
-    validation = validate_listing(copy.deepcopy(stored), photo_count, require_photos=True)
+    validation = validate_listing(copy.deepcopy(stored), len(photos), require_photos=True,
+                                  photo_roles=roles_for_conversation(db, identity, photos))
     revision_id = revision.id
     if revision is not before:
         # A reused revision saved nothing new, so there is nothing to record.

@@ -116,8 +116,11 @@ def apply_price_drop(
     propagate_general_size(updated)
     normalize_listing_dropdowns(updated)
 
-    photo_count = len(ConversationRepo(db).get_photos(conv_id))
-    validation = validate_listing(updated, photo_count, require_photos=True)
+    from anteroom.services.photo_roles import roles_for_conversation
+
+    photos = ConversationRepo(db).get_photos(conv_id)
+    validation = validate_listing(updated, len(photos), require_photos=True,
+                                  photo_roles=roles_for_conversation(db, conv_id, photos))
     try:
         revision = listing_persistence.save_revision(listing_repo.db,
             conv_id=conv_id,

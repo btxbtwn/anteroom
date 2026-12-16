@@ -20,12 +20,14 @@ import { Button } from "./ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
 
 /** The warning lines this listing shows, in the order the seller reads them. */
-export function guardrailWarnings({ listing, drift, warnMissingSku, inactive, floorHits = [] }: {
+export function guardrailWarnings({ listing, drift, warnMissingSku, inactive, floorHits = [], validationWarnings = [] }: {
   listing: ListingData;
   drift: readonly PriceDrift[];
   warnMissingSku: boolean;
   inactive: readonly string[];
   floorHits?: readonly PriceFloorHit[];
+  /** Validation's non-blocking warnings, such as a cover that is a measurement photo. */
+  validationWarnings?: readonly Record<string, string>[];
 }): { id: string; text: string }[] {
   const warnings: { id: string; text: string }[] = [];
   if (drift.length) {
@@ -47,10 +49,15 @@ export function guardrailWarnings({ listing, drift, warnMissingSku, inactive, fl
   if (inactive.length) {
     warnings.push({ id: "inactive", text: `Inactive on ${inactive.map(marketplaceName).join(", ")}: still up there, but not for sale.` });
   }
+  validationWarnings.forEach((issue, index) => {
+    const text = String(issue?.message || "").trim();
+    if (issue?.field !== "photos" || !text || warnings.some((warning) => warning.text === text)) return;
+    warnings.push({ id: `photos-${index}`, text });
+  });
   return warnings;
 }
 
-export function ListingGuardrails({ convId, listing, drift = [], floorHits = [], inactive = [], disabled, onChange }: {
+export function ListingGuardrails({ convId, listing, drift = [], floorHits = [], inactive = [], disabled, onChange, validationWarnings = [] }: {
   convId?: string;
   listing: ListingData;
   drift?: readonly PriceDrift[];
@@ -59,6 +66,7 @@ export function ListingGuardrails({ convId, listing, drift = [], floorHits = [],
   disabled: boolean;
   /** The editor's save: the same path as any field edit, with stale-edit protection. */
   onChange: (before: ListingData, after: ListingData, kind: "pricing" | "shipping") => void;
+  validationWarnings?: readonly Record<string, string>[];
 }) {
   const runtime = useWorkspaceRuntime();
   const [relistOpen, setRelistOpen] = useState(false);
@@ -73,7 +81,9 @@ export function ListingGuardrails({ convId, listing, drift = [], floorHits = [],
     mutationFn: ({ id, before }: { id: string; before: ListingData }) => api.settings.applyShippingPreset(id, before),
     onSuccess: (result, { before }) => onChange(before, result.listing, "shipping"),
   });
-  const warnings = guardrailWarnings({ listing, drift, warnMissingSku: Boolean(warningSettings?.missing_sku), inactive, floorHits });
+  const warnings = guardrailWarnings({
+    listing, drift, warnMissingSku: Boolean(warningSettings?.missing_sku), inactive, floorHits, validationWarnings,
+  });
   const relistMarketplaces = floorHits
     .map((hit) => hit.marketplace)
     .filter((market): market is DelistMarketplace => (BULK_MARKETPLACES as readonly string[]).includes(market));

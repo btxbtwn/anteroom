@@ -951,6 +951,7 @@ def validate_listing(
     *,
     require_photos: bool = True,
     selected_marketplaces: list[str] | None = None,
+    photo_roles: list[str] | None = None,
 ) -> ValidationResult:
     result = ValidationResult(valid=True)
     payload = data if isinstance(data, dict) else {}
@@ -1051,6 +1052,12 @@ def validate_listing(
 
     if require_photos and required_photo_count is not None and required_photo_count == 0:
         add_issue(result, "photos", "At least one product photo is required")
+    if require_photos and photo_roles:
+        from anteroom.services.photo_roles import warning_for_roles
+
+        if photo_warning := warning_for_roles(photo_roles):
+            # A cover that is a measurement or tag shot loses clicks; warn, never block.
+            add_issue(result, "photos", photo_warning, warning=True)
 
     ebay = as_mapping(payload.get("ebay_specifics"))
     if payload.get("ebay_specifics") is not None and ebay is None:
