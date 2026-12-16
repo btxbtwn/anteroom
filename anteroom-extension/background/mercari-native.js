@@ -1110,11 +1110,12 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
 }
 
 // Editing a listed item the way Mercari's /sell/edit/[itemId] page does
-// (build r-v3.104.70): it reads the item with sellFetchItemsDetails and sends
-// the whole form as one editListing. The form drops empty values, so a field
-// left out is cleared: every value starts from the live item and only what
-// this revision changes replaces it. photoIds are the item's own image URLs,
-// which keeps the photos already on the listing.
+// (build r-v3.106.77): it reads the item with sellFetchItemsDetails, asks
+// smartSalesFeeQuery for the selling fee on the item it is about to send, and
+// sends the whole form as one editListing. The form drops empty values, so a
+// field left out is cleared: every value starts from the live item and only
+// what this revision changes replaces it. photoIds are the item's own image
+// URLs, which keeps the photos already on the listing.
 const MERCARI_LIVE_ITEM_QUERY = `query sellFetchItemsDetails($itemId: String!) {
   item(id: $itemId) {
     itemId: id
@@ -1134,6 +1135,22 @@ const MERCARI_LIVE_ITEM_QUERY = `query sellFetchItemsDetails($itemId: String!) {
     seller { id zipCode }
     isAutoPriceDrop
     minPriceForAutoPriceDrop
+  }
+}`;
+const MERCARI_SMART_SALES_FEE_QUERY = `query smartSalesFeeQuery($input: SalesFeeInput) {
+  smartSalesFee(input: $input) {
+    version
+    minPrice
+    maxPrice
+    promotionBannerText
+    fees {
+      message
+      extraMessage
+      calculatedFee
+      faqId
+      rate
+      preDiscountRate
+    }
   }
 }`;
 const MERCARI_LIVE_READ_WAITS_MS = [0, 1500, 3000];
@@ -1239,6 +1256,31 @@ function mercariEditInput(form, changed) {
   return input;
 }
 
+// The input Mercari's edit page sends to smartSalesFeeQuery for the item it is
+// about to update. Text fields stay out of the quote.
+function mercariLiveFeeInput(itemId, input) {
+  const { name, description, salesFee, ...sellItem } = input;
+  return {
+    input: {
+      itemId,
+      sellItem: {
+        ...sellItem,
+        shippingDeliveryType: input.shippingClassIds?.[0] === 0 ? 'SOYO' : 'MERCARI',
+      },
+    },
+  };
+}
+
+// Mercari's edit form puts the sum of its quoted fees into salesFee (cents).
+function mercariSalesFee(data) {
+  const quote = data?.smartSalesFee;
+  if (!quote || typeof quote !== 'object' || Array.isArray(quote)) {
+    throw marketplaceError('Mercari did not return its selling fee.', { code: 'schema_drift' });
+  }
+  const fees = quote.fees ?? [];
+  if (!Array.isArray(fees)) throw marketplaceError('Mercari did not return its selling fee.', { code: 'schema_drift' });
+  return fees.reduce((sum, row) => sum + (Number(row?.calculatedFee) || 0), 0);
+}
 
 // Seller-confirmed only, sent at most once. A lost reply is answered by
 // reading the item, never by sending the edit again.
@@ -1275,6 +1317,12 @@ async function updateMercariItem(payload, recovery) {
     const changed = mercariLiveChanges(form, wanted);
     if (!Object.keys(changed).length) return { ok: true, state: 'published', listing_url: listingUrl, observedAccountId };
     const input = mercariEditInput(form, changed);
+    const fees = await mercariRequest({
+      operationName: 'smartSalesFeeQuery',
+      variables: mercariLiveFeeInput(id, input),
+      query: MERCARI_SMART_SALES_FEE_QUERY,
+    }, { deadline: payload.deadline, retry: true });
+    input.salesFee = mercariSalesFee(fees);
     stage = 'writing';
     await mercariRequest(mercariOperation('editListing', { input }), { deadline: payload.deadline });
     stage = 'written';
