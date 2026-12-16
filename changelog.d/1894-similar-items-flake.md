@@ -1,1 +1,0 @@
-- Keep duplicate-item suggestions reliable when a catalog has many similar pairs.

@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1559 — 2026-12-16
+
+- Keep duplicate-item suggestions reliable when a catalog has many similar pairs.
+
 ## 0.1.1558 — 2026-12-16
 
 - Scoped hosted Vault secrets, actor email lookups, account deletion, and device routes to the authenticated actor (`actor_id`) in preparation for multi-seller workspaces.
