@@ -1,7 +1,7 @@
 """Key hosted Vault secrets, actor email, and account deletion by actor_id (#2561).
 
 Revision ID: d4a8e2f1c7b9
-Revises: c9f1d2e3a4b5
+Revises: 7d3f9a1c5e2b
 Create Date: 2026-12-15 14:40:00.000000
 
 Adds ``anteroom_private.actor_id()`` (reads ``request.jwt.claims.actor``,
@@ -25,7 +25,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = 'd4a8e2f1c7b9'
-down_revision = 'c9f1d2e3a4b5'
+down_revision = '7d3f9a1c5e2b'
 branch_labels = None
 depends_on = None
 
