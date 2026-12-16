@@ -1,1 +1,0 @@
-- Marketplace descriptions the seller has not edited now follow the General description when saving, updating, or generating, while an edited marketplace description stays and shows a Copy General description action when it differs.

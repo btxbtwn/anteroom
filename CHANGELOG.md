@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1589 — 2026-12-16
+
+- Marketplace descriptions the seller has not edited now follow the General description when saving, updating, or generating, while an edited marketplace description stays and shows a Copy General description action when it differs.
+
 ## 0.1.1588 — 2026-12-16
 
 - Keep photo uploads and AI Studio Apply from reporting photo storage as temporarily unavailable when a dropped connection is retried after the photo was already saved.
