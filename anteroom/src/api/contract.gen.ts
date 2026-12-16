@@ -377,6 +377,8 @@ export interface DirectRecord {
   fields?: number;
   /** The live listing's price on this marketplace, when Anteroom knows it. */
   price?: number | null;
+  /** The live listing's quantity on this marketplace, when Anteroom knows it. */
+  quantity?: number | null;
   /** When Anteroom's last confirmed List put this listing up. */
   listed_at?: string | null;
   /**

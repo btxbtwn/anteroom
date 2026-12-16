@@ -110,6 +110,7 @@ def test_observation_contains_only_public_inventory_fields(etsy_imported):
     assert set(saved) == {"listing_id", "checked_at", "state", "quantity", "price"}
     # The verified read is the price the marketplace has now.
     assert saved["price"] is not None and record["listed_price"] == saved["price"]
+    assert record["listed_quantity"] == saved["quantity"]
     assert "fixture-token" not in str(saved)
     assert saved["checked_at"] <= utcnow().isoformat() + "+00:00"
 

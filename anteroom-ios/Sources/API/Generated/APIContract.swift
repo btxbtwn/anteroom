@@ -697,6 +697,8 @@ struct DirectRecord: Codable, Hashable, Sendable {
     var fields: Int = 0
     /// The live listing's price on this marketplace, when Anteroom knows it.
     var price: Double?
+    /// The live listing's quantity on this marketplace, when Anteroom knows it.
+    var quantity: Int?
     /// When Anteroom's last confirmed List put this listing up.
     var listedAt: String?
     /// Still on the marketplace but not for sale (deactivated, expired, Not For Sale), from
@@ -704,7 +706,7 @@ struct DirectRecord: Codable, Hashable, Sendable {
     var inactive: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case state, failed, fields, price, inactive
+        case state, failed, fields, price, quantity, inactive
         case listingURL = "listing_url"
         case listedAt = "listed_at"
     }
@@ -718,6 +720,7 @@ extension DirectRecord {
         failed = try values.decodeIfPresent(Bool.self, forKey: .failed) ?? false
         fields = try values.decodeIfPresent(Int.self, forKey: .fields) ?? 0
         price = try values.decodeIfPresent(Double.self, forKey: .price)
+        quantity = try values.decodeIfPresent(Int.self, forKey: .quantity)
         listedAt = try values.decodeIfPresent(String.self, forKey: .listedAt)
         inactive = try values.decodeIfPresent(Bool.self, forKey: .inactive) ?? false
     }

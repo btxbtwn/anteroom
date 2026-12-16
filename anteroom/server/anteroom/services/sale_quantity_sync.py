@@ -851,6 +851,10 @@ async def adjust_quantities_for_sale(
                 e=err,
             ):
                 with factory() as db:
+                    if is_ok:
+                        listing = MarketplaceListingRepo(db).row(conv_id, m)
+                        if listing is not None:
+                            listing.listed_quantity = tq
                     status = "succeeded" if is_ok else ("pending" if is_timeout else "failed")
                     row = record_sync_event(
                         db,
@@ -1310,6 +1314,10 @@ async def retry_sync_event(
                     new_listing_url=new_listing_url,
                     now=_now(),
                 )
+            if action == "adjust_quantity" and ok:
+                listing = MarketplaceListingRepo(db).row(conv_id, market)
+                if listing is not None:
+                    listing.listed_quantity = int(info["new_quantity"])
             row = record_sync_event(
                 db,
                 sale_id=info["sale_id"],

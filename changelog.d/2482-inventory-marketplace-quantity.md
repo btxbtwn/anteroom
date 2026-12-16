@@ -1,0 +1,1 @@
+- Show each marketplace's quantity in the inventory table when it differs from the item's quantity.

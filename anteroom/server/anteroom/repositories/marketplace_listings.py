@@ -263,8 +263,8 @@ class MarketplaceListingRepo:
 
         One small query over every record (or only the items named): its state,
         live link, whether the last action failed, how many fields the
-        marketplace sent back, the live listing's price when it is known, and
-        when Anteroom listed it.
+        marketplace sent back, the live listing's price and quantity when they
+        are known, and when Anteroom listed it.
         """
         grouped, _live_revs = self.summaries_and_live_revisions(conv_ids)
         return grouped
@@ -277,7 +277,8 @@ class MarketplaceListingRepo:
                        MarketplaceListing.state, MarketplaceListing.listing_url,
                        MarketplaceListing.error, MarketplaceListing.error_code,
                        MarketplaceListing.error_fields, MarketplaceListing.listed_price,
-                       MarketplaceListing.listed_at, MarketplaceListing.listing_id,
+                       MarketplaceListing.listed_quantity, MarketplaceListing.listed_at,
+                       MarketplaceListing.listing_id,
                        MarketplaceListing.inventory_observation,
                        MarketplaceListing.revision_id).order_by(
                            _active_rank().asc(), MarketplaceListing.updated_at.asc(),
@@ -288,8 +289,8 @@ class MarketplaceListingRepo:
             query = query.where(MarketplaceListing.conversation_id.in_(list(conv_ids)))
         grouped: dict[str, dict[str, dict]] = {}
         live_revs: dict[str, set[str]] = {}
-        for (conversation_id, marketplace, state, url, error, error_code, fields, price, listed_at, listing_id,
-             observation, revision_id) in self.db.execute(query):
+        for (conversation_id, marketplace, state, url, error, error_code, fields, price, quantity, listed_at,
+             listing_id, observation, revision_id) in self.db.execute(query):
             effective_state = _read_state(marketplace, state, url)
             warning_only = state in LIVE_STATES and error_code in NON_FAILURE_WARNING_CODES
             record = grouped.setdefault(conversation_id, {})[marketplace] = {
@@ -298,6 +299,7 @@ class MarketplaceListingRepo:
                 "failed": (bool(error) and not warning_only) or effective_state != state,
                 "fields": len(fields) if isinstance(fields, list) else 0,
                 "price": price,
+                "quantity": quantity,
                 "listed_at": (listed_at if listed_at.tzinfo else listed_at.replace(tzinfo=UTC)).isoformat()
                 if listed_at else None,
             }

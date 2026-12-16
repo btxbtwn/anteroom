@@ -140,6 +140,9 @@ def _record(session_factory, conv_id: str, marketplace: str, listing_id: str, st
         if result["price"] is not None and not result.get("variations"):
             # A verified read of the live listing: the price the marketplace has now.
             values["listed_price"] = result["price"]
+        if result["quantity"] is not None:
+            # A verified read of the live listing: the quantity the marketplace has now.
+            values["listed_quantity"] = int(result["quantity"])
         MarketplaceListingRepo(db).save(conv_id, marketplace, values)
         return differences
 

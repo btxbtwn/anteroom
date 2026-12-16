@@ -240,6 +240,56 @@ def price_for(listing: dict | None, marketplace: str, *, rules: dict | None | bo
     return price_number(listing.get("price"))
 
 
+def _whole_quantity(value: Any) -> int | None:
+    if value is None or isinstance(value, (bool, dict, list)):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount <= 0 or amount != amount.to_integral_value():
+        return None
+    return int(amount)
+
+
+def quantity_for(listing: dict | None, marketplace: str) -> int | None:
+    """The units a marketplace is sent: the item's quantity with that marketplace's own rules.
+
+    Mercari sells one of each item. Poshmark's Single Item sends one and its Multi
+    Item sums the size rows. eBay's variations each carry stock and the listing's
+    quantity is their sum. Every other marketplace sends General's quantity.
+    """
+    if not isinstance(listing, dict):
+        return None
+    general = _whole_quantity(listing.get("quantity", 1))
+    if marketplace == "mercari":
+        return 1
+    if marketplace == "ebay":
+        details = listing.get("ebay_specifics")
+        variations = details.get("variations") if isinstance(details, dict) else None
+        rows = variations.get("rows") if isinstance(variations, dict) else None
+        if isinstance(rows, list) and rows:
+            total = sum((_whole_quantity(row.get("quantity")) or 0) for row in rows if isinstance(row, dict))
+            return total or general
+        return general
+    if marketplace == "poshmark":
+        specifics = listing.get("poshmark_specifics")
+        specifics = specifics if isinstance(specifics, dict) else {}
+        flag = specifics.get("multiItem")
+        if flag is False or flag == "false":
+            return 1
+        rows = specifics.get("inventoryRows")
+        if isinstance(rows, list) and rows:
+            total = sum((_whole_quantity(row.get("quantity")) or 0) for row in rows if isinstance(row, dict))
+            if total:
+                return total
+        return general
+    return general
+
+
 def capture_locked(listing: dict) -> dict[str, Any]:
     return {path: copy.deepcopy(get_path(listing, path)) for path in locked_paths(listing)}
 

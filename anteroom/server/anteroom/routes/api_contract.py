@@ -250,6 +250,8 @@ class DirectRecord(ContractModel):
     """Fields the marketplace rejected and the seller has not edited since."""
     price: float | None = None
     """The live listing's price on this marketplace, when Anteroom knows it."""
+    quantity: int | None = None
+    """The live listing's quantity on this marketplace, when Anteroom knows it."""
     listed_at: str | None = None
     """When Anteroom's last confirmed List put this listing up."""
     inactive: bool = False

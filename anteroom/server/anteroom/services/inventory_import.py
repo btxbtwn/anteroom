@@ -154,11 +154,13 @@ def _save(db: Session, marketplace: str, listing_id: str, snapshot: dict, urls: 
     with start_gate():
         if reused := _reused(db, marketplace, listing_id):
             return reused
+        from anteroom.services.seller_overrides import quantity_for
         from anteroom.services.unsent_edits import normalized_listing_hash
 
         conv = inventory_imports.create_import(
             db, marketplace, snapshot, listing_id, downloaded, binding,
             identity=target_id, normalized_hash=normalized_listing_hash(snapshot),
+            listed_quantity=quantity_for(snapshot, marketplace),
         )
         kept["photos"] = True
     # Imported as its own item: nothing about this listing is left to review.

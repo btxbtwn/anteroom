@@ -39,7 +39,7 @@ class ListingFacetsTest(unittest.TestCase):
         conv = self.convs.create(title="Nike tee")
         listing_persistence.save_revision(self.listings.db, conv.id, {"title": "Nike tee", "sku": "NIKE-TEE-M", "price": 24.5}, "test")
         facets = inventory_facets.listing_facets(self.convs.db)
-        expected = {"sku": "NIKE-TEE-M", "price": 24.5, "etsy_eligible": False, "scheduled_publish_at": None}
+        expected = {"sku": "NIKE-TEE-M", "price": 24.5, "quantity": None, "etsy_eligible": False, "scheduled_publish_at": None}
         self.assertEqual(facets[conv.id], expected)
         self.assertEqual(inventory_facets.listing_facet(self.convs.db, conv.id), expected)
 
@@ -47,7 +47,9 @@ class ListingFacetsTest(unittest.TestCase):
         conv = self.convs.create(title="Bare draft")
         self.assertNotIn(conv.id, inventory_facets.listing_facets(self.convs.db))
         # Nothing known about the item: no reason to hide Etsy.
-        self.assertEqual(inventory_facets.listing_facet(self.convs.db, conv.id), {"sku": None, "price": None, "etsy_eligible": True, "scheduled_publish_at": None})
+        self.assertEqual(inventory_facets.listing_facet(self.convs.db, conv.id), {
+            "sku": None, "price": None, "quantity": None, "etsy_eligible": True, "scheduled_publish_at": None,
+        })
 
     def test_facets_read_etsy_eligibility_from_the_listing(self):
         modern = self.convs.create(title="Modern tee")
@@ -85,10 +87,11 @@ class ListingFacetsTest(unittest.TestCase):
             "vendooMarketplaces": ["ebay", "etsy"],
         })
         self.db.commit()
-        listing_persistence.save_revision(self.listings.db, conv.id, {"title": "Nike tee", "sku": "NIKE-TEE-M", "price": 24.5}, "test")
+        listing_persistence.save_revision(self.listings.db, conv.id, {"title": "Nike tee", "sku": "NIKE-TEE-M", "price": 24.5, "quantity": 3}, "test")
         response = _conv_response(conv, _extras(None, inventory_facets.listing_facet(self.convs.db, conv.id)))
         self.assertEqual(response.sku, "NIKE-TEE-M")
         self.assertEqual(response.price, 24.5)
+        self.assertEqual(response.quantity, 3)
         self.assertEqual(response.vendoo_labels, ["A19", "To List"])
         self.assertEqual(response.vendoo_marketplaces, ["ebay", "etsy"])
         self.assertEqual(response.direct_marketplaces, [])
@@ -137,7 +140,8 @@ class ListingFacetsTest(unittest.TestCase):
         conv = self.convs.create(title="Levi's 501")
         other = self.convs.create(title="Untouched")
         records = MarketplaceListingRepo(self.db)
-        records.save(conv.id, "ebay", {"state": "published", "listing_url": "https://www.ebay.com/itm/1", "listed_price": 42.5})
+        records.save(conv.id, "ebay", {"state": "published", "listing_url": "https://www.ebay.com/itm/1",
+                                       "listed_price": 42.5, "listed_quantity": 2})
         records.save(conv.id, "poshmark", {"state": "not_saved", "error": "Fix 2 fields", "error_fields": [
             {"field": "size", "message": "Required"}, {"field": "brand", "message": "Required"}]})
         records.save(conv.id, "depop", {"state": "draft", "draft_url": "https://www.depop.com/drafts/1"})
@@ -147,10 +151,10 @@ class ListingFacetsTest(unittest.TestCase):
         response = _conv_response(conv, _extras(None, None, None, False, direct[conv.id]))
         self.assertEqual(response.direct_records["ebay"].model_dump(),
                          {"state": "published", "listing_url": "https://www.ebay.com/itm/1", "failed": False, "fields": 0,
-                          "price": 42.5, "listed_at": None, "inactive": False})
+                          "price": 42.5, "quantity": 2, "listed_at": None, "inactive": False})
         self.assertEqual(response.direct_records["poshmark"].model_dump(),
                          {"state": "not_saved", "listing_url": None, "failed": True, "fields": 2,
-                          "price": None, "listed_at": None, "inactive": False})
+                          "price": None, "quantity": None, "listed_at": None, "inactive": False})
         self.assertEqual(response.direct_records["depop"].state, "draft")
         self.assertEqual(response.direct_marketplaces, ["ebay"])
 

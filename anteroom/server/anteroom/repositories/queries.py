@@ -94,6 +94,7 @@ def _facet_columns() -> tuple:
         # The shared Etsy reader recognizes historical keys inside this block.
         json_value(doc, "ebay_specifics"),
         scheduled_publish_at_column,
+        ListingRevision.inventory_quantity,
     )
 
 
