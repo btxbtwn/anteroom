@@ -1,0 +1,1 @@
+- Merge dual Alembic heads (`b7e4c2d9a1f3` and `c7e4a9b2f105`) into a single migration head.
