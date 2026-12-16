@@ -663,6 +663,19 @@ def _form_unavailable(contract: object) -> bool:
     return not isinstance(contract, dict) or bool(contract.get("unavailable")) or not contract.get("fields")
 
 
+def _normalize_mercari_shipping_payer(listing: dict) -> None:
+    """Store Mercari's shipping payer as int 1/2, including a seller-locked label spelling."""
+    specifics = listing.get("mercari_specifics")
+    if not isinstance(specifics, dict) or "shippingPayerId" not in specifics:
+        return
+    from anteroom.services.mercari_shipping_label import shipping_payer_id
+
+    payer = shipping_payer_id(specifics.get("shippingPayerId"))
+    current = specifics.get("shippingPayerId")
+    if payer is not None and not (type(current) is int and current == payer):
+        specifics["shippingPayerId"] = payer
+
+
 def constrain_generated(
     listing: dict, seed: dict, *, freeze_categories: bool = True, keep_evidence: bool = False,
     use_saved_defaults: bool = False,
@@ -685,6 +698,7 @@ def constrain_generated(
         listing.pop(EVIDENCE_KEY, None)
         if use_saved_defaults:
             clear_mercari_answers_with_defaults(listing, seed)
+        _normalize_mercari_shipping_payer(listing)
         apply_category_field_guard(listing, locked=locked_paths(seed))
         clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
         return listing
@@ -789,6 +803,7 @@ def constrain_generated(
         # These are supplied by the form from Settings, so clear any unlocked
         # answers after constraints have had a chance to restore them.
         clear_mercari_answers_with_defaults(listing, seed)
+    _normalize_mercari_shipping_payer(listing)
     apply_category_field_guard(listing, locked=locked_paths(seed))
     clean_generated_buyer_text(listing, locked=set(locked_paths(seed)))
     return listing

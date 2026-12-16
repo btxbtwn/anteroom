@@ -52,7 +52,6 @@ from anteroom.services.etsy_fields import (
     resolve_etsy_when,
     etsy_when_unclear_note,
 )
-from anteroom.models.mercari_shipping import DEFAULT_SHIPPING_LABEL
 from anteroom.models.sizes import SizeSpec, parse_size, size_subsumes_both, sizes_compatible, title_names_size
 from anteroom.models.listing_values import (
     DNA_VALUE,
@@ -269,17 +268,9 @@ def ensure_poshmark_style_tags(listing: dict) -> bool:
 
 
 def ensure_mercari_shipping_label(listing: dict) -> bool:
-    if not isinstance(listing, dict):
-        return False
-    raw = listing.get("mercari_specifics")
-    if not isinstance(raw, dict):
-        return False
-    if text_value(raw.get("shippingLabel") or raw.get("shipping_label")):
-        return False
-    mercari = dict(raw)
-    mercari["shippingLabel"] = DEFAULT_SHIPPING_LABEL
-    listing["mercari_specifics"] = mercari
-    return True
+    from anteroom.services.mercari_shipping_label import reconcile_shipping_label
+
+    return reconcile_shipping_label(listing, create=False, force=False)
 
 
 # Containers keep their own names — only leaf value keys are canonicalized.
