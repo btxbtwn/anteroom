@@ -1,0 +1,61 @@
+name: Report hosted deploy blocker
+
+# Read-only early diagnostics for the release owner (#2344). On the first
+# blocking push-CI failure on main, or when the blocker changes, explain the
+# exact hosted deploy blocker using the same production..candidate span logic
+# as deploy-hosted.yml's gate, and open one deduplicated summary issue. It never
+# reruns CI, merges, deploys, exempts a blocker, or changes the gate.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+env:
+  HEALTH_URL: https://myanteroom.com/api/health
+
+jobs:
+  report:
+    name: Report hosted deploy blocker
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion != 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OWNER: ${{ vars.HOSTED_RELEASE_OWNER || github.repository_owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Report the exact hosted deploy blocker
+        run: |
+          python3 .github/scripts/deploy-blocker-report.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --head HEAD \
+            --health-url "$HEALTH_URL" \
+            --owner "$OWNER" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --markdown-out "$RUNNER_TEMP/deploy-blocker.md" \
+            --publish-issue
+          cat "$RUNNER_TEMP/deploy-blocker.md" >> "$GITHUB_STEP_SUMMARY"

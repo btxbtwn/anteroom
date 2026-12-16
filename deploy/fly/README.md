@@ -91,6 +91,9 @@ The repository owner owns routine hosted releases. To hand off, set the reposito
 The owner follows **Deploy hosted** through seller verification and the first 15 minutes
 of traffic. A failed deploy opens a GitHub issue mentioning that login with the candidate,
 failed step, run attempt and this runbook. Enable mention notifications for that account.
+An early main-CI blocker also opens one deduplicated read-only summary issue mentioning
+that login (`Report hosted deploy blocker`, see
+[docs/ci.md](../../docs/ci.md#hosted-deploy-blocker-report)).
 The release repair bot can investigate separately.
 
 **Before merge.** Keep routine releases automatic. For a migration that may block seller

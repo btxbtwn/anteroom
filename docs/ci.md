@@ -257,6 +257,49 @@ deploy and opens the alert issue. That alert comes from the next deploy run a
 passing CI starts (normally the failed merge's own release commit). A merge with no CI run at all still fails after ten minutes.
 A manual run waits up to 40 minutes, as before.
 
+## Hosted deploy blocker report
+
+`.github/workflows/deploy-blocker-report.yml` runs read-only diagnostics when a
+push `CI` run on `main` fails, and can be started by hand. It never reruns CI,
+merges, deploys, opens a hold, exempts a blocker, or changes the hosted deploy
+gate. The release owner is mentioned (`HOSTED_RELEASE_OWNER`, or the repository
+owner when unset) in **one** deduplicated GitHub summary issue for each blocking
+failure fingerprint, plus the run's job summary. Repeated runs with the same
+blocker fingerprint find the existing open issue and create no duplicate;
+a changed blocker gets a new summary.
+
+`.github/scripts/deploy-blocker-report.py` reuses the hosted gate's exact span
+logic through the shared `.github/scripts/deploy_span.py` helper extracted from
+`.github/scripts/wait-for-tested-code.py`: the same production..candidate
+first-parent span, release-commit filtering, production baseline, and latest
+push CI run selection. It reports:
+
+- the last verified deployed SHA/version and the candidate SHA;
+- the first blocking SHA/PR, the failed check/test, and the direct CI run link;
+- whether the gate stopped before build or migrations (with the latest
+  `Deploy hosted` attempt's failed step when known, otherwise the gate's
+  pre-build/pre-migration CI-check stop point);
+- whether CI is **pending** (not a failure; wait, do not retry it as one), a
+  **failed current candidate**, or a **failed ancestor** blocking a green
+  descendant.
+
+The next step is explicit: inspect the failed check/test first; use a normal CI
+retry only for a demonstrated transient failure; and for a real regression
+already fixed in a descendant, use the reviewed
+[Corrected-descendant verification](#corrected-descendant-verification-evidence-only)
+path (`.github/workflows/verify-corrected-descendant.yml`), which is evidence
+only and does not automatically exempt or deploy. Run the same check locally
+without publishing an issue:
+
+```bash
+python3 .github/scripts/deploy-blocker-report.py \
+  --repo btxbtwn/anteroom --head HEAD \
+  --health-url https://myanteroom.com/api/health
+```
+
+Its offline stdlib tests live in
+`.github/scripts/test_deploy_blocker_report.py` and run in `Repo checks`.
+
 ## Corrected-descendant verification (evidence only)
 
 `verify-corrected-descendant.yml` is a manual **Descendant verification**
@@ -566,8 +609,9 @@ The receipt is Linux evidence. Native iPhone checks, the Mac release build,
 backups and load are separate (see
 [Corrected-descendant verification](#corrected-descendant-verification-evidence-only)).
 The offline tests live in `.github/scripts/test-verification-evidence.py`,
-`test_wait_for_tested_code.py`, `test_recovery_evidence.py` and
-`test-browser-evidence.mjs`, and run in `Repo checks`. The earlier WebKit
+`test_wait_for_tested_code.py`, `test_recovery_evidence.py`,
+`test_deploy_blocker_report.py` and `test-browser-evidence.mjs`, and run in
+`Repo checks`. The earlier WebKit
 incident (`cc22db3f` / #2291, receipt run 46093755351) is spent; its schema-2
 receipt can still be inspected with `recovery_evidence.py`.
 
