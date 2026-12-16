@@ -270,9 +270,20 @@ def test_migration_blocks_legacy_source_box_writes_from_seller_role(migration_en
 
     # Downgrade restores INSERT/UPDATE privileges cleanly.
     command.downgrade(config, PREVIOUS)
-    with SellerDatabaseSession(user_id=SELLER_A, bind=migration_engine) as db:
-        db.add(SourceBox(id="restored", store="raghouse", title="Restored", price=10.0, shipping=0.0))
-        db.commit()
+    with migration_engine.begin() as connection:
+        connection.execute(sa.text("SET LOCAL ROLE anteroom_seller"))
+        connection.execute(
+            sa.text("SELECT set_config('request.jwt.claims', :claims, true)"),
+            {"claims": json.dumps({"sub": SELLER_A})},
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO source_boxes (id, user_id, store, title, price, shipping, bought_at) "
+                "VALUES ('restored', :owner, 'raghouse', 'Restored', 0, 0, CURRENT_TIMESTAMP)"
+            ),
+            {"owner": SELLER_A},
+        )
+        assert connection.execute(sa.text("SELECT id FROM source_boxes WHERE id = 'restored'")).scalar() == "restored"
 
 
 def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_path):
