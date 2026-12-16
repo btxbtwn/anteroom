@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1569 — 2026-12-16
+
+- Apps you connect to Anteroom (Claude, ChatGPT, Gemini) must now be approved on the connect page or in Settings → Agents before they can read your listings or analytics.
+
 ## 0.1.1568 — 2026-12-16
 
 - Keep your chosen Mercari shipping label when the package changes, or switch to the closest label Mercari offers and tell you; a missing label stays an error until chosen.
