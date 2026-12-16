@@ -42,14 +42,18 @@ def photo_analysis_messages(
     notes: str = "",
     listing_rules: str = "",
 ) -> list[dict]:
+    # Keep the system prompt strictly static across items so upstream prompt
+    # caches (implicit on Gemini/OpenAI/DeepSeek, explicit on Anthropic) hit
+    # even when per-item seller notes vary.
     system = PHOTO_ANALYSIS_SYSTEM
-    if notes:
-        system += f"\n\nUser notes: {notes}"
     if listing_rules:
         system += f"\n\nAdditional rules:\n{listing_rules}"
+    user_content = photo_analysis_content(encoded_images)
+    if notes:
+        user_content.append({"type": "text", "text": f"User notes: {notes}"})
     return [
         {"role": "system", "content": system},
-        {"role": "user", "content": photo_analysis_content(encoded_images)},
+        {"role": "user", "content": user_content},
     ]
 
 
