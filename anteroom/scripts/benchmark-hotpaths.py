@@ -578,6 +578,7 @@ def run_benchmark(
             home_dashboard,
             inventory_analytics,
             listing_sheet,
+            mcp_http,
             sales_ledger,
         )
         from anteroom.services.photo_store import LocalPhotoStore
@@ -706,6 +707,32 @@ def run_benchmark(
                 lambda db: sales_ledger.list_sales(
                     db, start_day, end_day, tz_name="UTC", release=True,
                 ),
+            ),
+            (
+                "MCP search_inventory (page 25)",
+                lambda db: mcp_http._tool_search_inventory(db, {"limit": 25, "offset": 0}),
+            ),
+            (
+                "MCP search_inventory (status=draft)",
+                lambda db: mcp_http._tool_search_inventory(db, {"status": "draft", "limit": 25}),
+            ),
+            (
+                "MCP search_inventory (status=sold)",
+                lambda db: mcp_http._tool_search_inventory(db, {"status": "sold", "limit": 25}),
+            ),
+            (
+                "MCP search_inventory (query=Carhartt)",
+                lambda db: mcp_http._tool_search_inventory(db, {"query": "Carhartt", "limit": 25}),
+            ),
+            (
+                "MCP search_inventory (active+query)",
+                lambda db: mcp_http._tool_search_inventory(
+                    db, {"status": "active", "query": "Patagonia", "limit": 25},
+                ),
+            ),
+            (
+                "MCP search_inventory (marketplace=ebay)",
+                lambda db: mcp_http._tool_search_inventory(db, {"marketplace": "ebay", "limit": 25}),
             ),
         ]
 

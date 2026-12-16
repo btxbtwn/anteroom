@@ -60,6 +60,46 @@ isolation and recovery; `src/components/AnalyticsHiddenQueries.test.tsx` pins
 paused polling/invalidation and refresh on return; Playwright
 (`e2e/analyticsNavigation.e2e.ts`) pins retained DOM nodes, hidden
 accessibility and preserved tab/period state across rail switches.
+## MCP inventory search SQL filtering (#1881), 2026-12-16
+
+`search_inventory` loaded every conversation, compact listing fields, marketplace
+summary, unsent-edit check and photo count before applying its filters and
+slicing to `limit`. On a stocked shop every agent search paid for the whole
+inventory, including item notes, and could approach the MCP route's deadline.
+Status, marketplace and text filters now run in the database with SQL-side
+count/order/pagination; only the returned page loads output data and narrow
+`condition`/`labels` fields, never the full listing JSON. Rows whose effective
+status or live/sold marketplace set depends on legacy marks, delists, bundles,
+multi-unit history or duplicate sale rows still use the exact existing Python
+helpers, but only those rows are selected for fallback evaluation. Rows with
+non-ASCII text (where SQL `lower()` differs from Python `casefold()`, e.g.
+`Straße`/`strasse`) or revision-only labels (where punctuation must be kept)
+also use the exact Python matcher. `draft_hold_reason` is included on both the
+SQL page and fallback rows. (The Box filter was retired in #2681, so
+`search_inventory` has no box argument on this branch.)
+
+Measured with the repeatable `anteroom/scripts/benchmark-hotpaths.py` (1,000-item
+synthetic shop: 500 active, 350 sold with ledger sales, 150 draft; local SQLite;
+10 runs; `--items 1000 --runs 10 --verify-baseline` against the latest main
+baseline). Every search scenario's canonical response SHA-256 matched the
+pre-change baseline exactly:
+
+| `search_inventory` scenario | Before p50 / p95 ms | After p50 / p95 ms | SQL statements before → after |
+| --- | --- | --- | --- |
+| Page 25 (no filter) | 88.24 / 147.43 | 4.55 / 4.75 | 9 → 10 |
+| `status=draft` | 112.98 / 188.28 | 7.75 / 8.07 | 9 → 11 |
+| `status=sold` | 78.09 / 150.92 | 8.58 / 8.97 | 9 → 11 |
+| `query=Carhartt` | 79.20 / 130.14 | 37.61 / 37.75 | 9 → 11 |
+| `status=active&query=Patagonia` | 77.71 / 127.74 | 33.64 / 34.29 | 9 → 12 |
+| `marketplace=ebay` | 128.15 / 265.91 | 9.23 / 10.09 | 9 → 11 |
+
+The statement count stays constant with inventory size; the extra statements
+are the fallback-row lookup and page-only output reads. The existing 1,400-item
+egress test reads 17,789 bytes / 100 rows / 10 queries (0.04% of its 48.1 MB
+full-`listing_json` baseline; previously 947 KB / 4,207 rows / 10 queries).
+These are local shared-machine observations, not a hosted production latency
+guarantee; the SQLite and Postgres 16 correctness tests cover the filters,
+pagination, ordering, missing rows/photos and seller isolation.
 
 ## Slowest API hotpaths & web page responsiveness (#2798), 2026-12-07
 

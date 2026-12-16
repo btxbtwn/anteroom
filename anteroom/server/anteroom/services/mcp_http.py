@@ -25,11 +25,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.config import MAX_PHOTO_COUNT
-from anteroom.database import json_value
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
-from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
@@ -38,7 +36,7 @@ from anteroom.services import (
     draft_scheduling,
     home_dashboard,
     inventory_labels,
-    item_status,
+    inventory_search,
     listing_editor,
     mcp_automation_tools,
     mcp_catalog_tools,
@@ -66,7 +64,6 @@ from anteroom.services.hosted_listing_contract import (
     stored_listing_fields,
 )
 from anteroom.services.inventory_analytics import inventory_analytics
-from anteroom.services.marketplace_delist import removed_marketplaces
 from anteroom.services.offer_analytics import offer_analytics, offer_log
 from anteroom.services.mcp_schema import (
     CONV_ID_SCHEMA as _CONV_ID_SCHEMA,
@@ -741,189 +738,17 @@ def _tool_search_inventory(db: Session, args: dict[str, Any], **_kw: Any) -> dic
     favorites_only = bool(args.get("favorites_only"))
     limit = _bounded_int(args.get("limit"), default=25, minimum=1, maximum=100)
     offset = _bounded_int(args.get("offset"), default=0, minimum=0, maximum=10000)
-
-    conv_query = select(Conversation).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
-    if favorites_only:
-        conv_query = conv_query.where(Conversation.favorite.is_(True))
-    convs = list(db.scalars(conv_query).all())
-    if not convs:
-        return {"total": 0, "offset": offset, "limit": limit, "items": []}
-
-    has_conv_filter = bool(favorites_only)
-    conv_ids = [c.id for c in convs]
-
-    # Read compact stored inventory_fields plus only the two extra keys search_inventory
-    # uses (condition and revision-only labels), avoiding ~35 KB full listing_json blobs.
-    revisions_by_conv: dict[str, str] = {}
-    fields_by_conv: dict[str, dict[str, Any]] = {}
-    holds_by_conv: dict[str, str] = {}
-    readiness_by_conv: dict[str, tuple[bool, str | None, Any, str | None, int | None]] = {}
-    listing_query = (
-        select(
-            Listing.conversation_id,
-            Listing.current_revision_id,
-            Listing.ready_to_list,
-            Listing.scheduled_status,
-            Listing.scheduled_publish_at,
-            Listing.validation_status,
-            Listing.validation_errors,
-            ListingRevision.inventory_fields,
-            json_value(ListingRevision.listing_json, "condition"),
-            json_value(ListingRevision.listing_json, "labels"),
-            Listing.draft_hold_reason,
-        )
-        .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+    return inventory_search.search(
+        db,
+        query_text=query_text,
+        status_filter=status_filter,
+        marketplace_filter=marketplace_filter,
+        unsent_only=unsent_only,
+        unscheduled_only=unscheduled_only,
+        favorites_only=favorites_only,
+        limit=limit,
+        offset=offset,
     )
-    if has_conv_filter:
-        listing_rows = []
-        for start in range(0, len(conv_ids), 500):
-            batch = conv_ids[start : start + 500]
-            listing_rows.extend(db.execute(listing_query.where(Listing.conversation_id.in_(batch))).all())
-    else:
-        listing_rows = db.execute(listing_query).all()
-    for (
-        conv_id,
-        rev_id,
-        ready_to_list,
-        sched_status,
-        sched_at,
-        val_status,
-        val_errors,
-        inv_fields,
-        condition,
-        doc_labels,
-        hold,
-    ) in listing_rows:
-        if rev_id:
-            revisions_by_conv[conv_id] = rev_id
-        if hold:
-            holds_by_conv[conv_id] = hold
-        if isinstance(val_errors, list):
-            err_count: int | None = sum(
-                1 for item in val_errors if not isinstance(item, dict) or item.get("severity") != "warning"
-            )
-        elif val_status == "valid":
-            err_count = 0
-        else:
-            err_count = None
-        readiness_by_conv[conv_id] = (bool(ready_to_list), sched_status, sched_at, val_status, err_count)
-        if isinstance(inv_fields, dict):
-            doc = dict(inv_fields)
-            if condition is not None:
-                doc["condition"] = condition
-            if doc_labels is not None:
-                doc["labels"] = doc_labels
-            fields_by_conv[conv_id] = doc
-
-    direct_summaries = MarketplaceListingRepo(db).summaries()
-    notes_by_conv = {conv.id: parse_notes(conv.notes) for conv in convs}
-    own_statuses = item_status.statuses(db, list(notes_by_conv.items()), whole_shop=not favorites_only)
-    unsent_ids = pending_edit_ids(db, convs, revisions_by_conv, commit_backfill=False)
-
-    photo_count_query = (
-        select(Photo.conversation_id, func.count(Photo.id))
-        .where(Photo.marketplace.is_(None))
-        .group_by(Photo.conversation_id)
-    )
-    photo_counts: dict[str, int] = {}
-    if has_conv_filter:
-        for start in range(0, len(conv_ids), 500):
-            batch = conv_ids[start : start + 500]
-            for conv_id, count in db.execute(photo_count_query.where(Photo.conversation_id.in_(batch))).all():
-                photo_counts[conv_id] = int(count)
-    else:
-        for conv_id, count in db.execute(photo_count_query).all():
-            photo_counts[conv_id] = int(count)
-
-    matched: list[dict[str, Any]] = []
-    for conv in convs:
-        doc = fields_by_conv.get(conv.id) or {}
-        notes = notes_by_conv[conv.id]
-        labels = inventory_labels.item_labels(notes, doc)
-        direct = direct_summaries.get(conv.id) or {}
-        sold = {m for m, rec in direct.items() if rec.get("state") == "sold"} | {
-            str(m).lower()
-            for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items()
-            if when
-        }
-        own_status = own_statuses.get(conv.id)
-        if own_status is not None:
-            sold.update(own_status.sold_on)
-        if own_status is not None and (
-            own_status.own
-            or notes.get("vendooStatus") in item_status.VENDOO_STATUSES
-            or conv.status not in item_status.VENDOO_STATUSES
-        ):
-            effective_status = own_status.status
-        else:
-            effective_status = conv.status
-        if status_filter and effective_status != status_filter:
-            continue
-        # As the web app reads it: the import's marketplaces less the ones Anteroom
-        # delisted or the seller marked not listed, plus Anteroom's own live
-        # listings, less the marketplaces the item sold on.
-        removed = set(removed_marketplaces(notes, {
-            m: str(rec["listing_url"]) for m, rec in direct.items() if rec.get("listing_url")}))
-        imported = {str(m).lower() for m in (notes.get("vendooMarketplaces") or []) if isinstance(m, str)}
-        live_markets = sorted(
-            ({m for m, rec in direct.items() if rec.get("state") in LIVE_STATES} | (imported - removed)) - sold
-        )
-        sold_markets = sorted(sold)
-        has_unsent = conv.id in unsent_ids
-
-        if marketplace_filter and marketplace_filter not in live_markets:
-            continue
-        if unsent_only and not has_unsent:
-            continue
-        ready_to_list, sched_status, sched_at, val_status, val_error_count = readiness_by_conv.get(
-            conv.id, (False, None, None, None, None)
-        )
-        if unscheduled_only and sched_status in {"scheduled", "publishing"}:
-            continue
-        val_valid = True if val_status == "valid" else False if val_status == "error" else None
-
-        title = str(doc.get("title") or conv.title or "Untitled")
-        sku = str(doc.get("sku") or notes.get("sku") or "")
-        brand = str(doc.get("brand") or "")
-        seller_notes = str(notes.get("sellerNotes") or "")
-        if query_text:
-            haystack = " ".join([title, sku, brand, " ".join(labels), seller_notes]).casefold()
-            if query_text not in haystack:
-                continue
-
-        matched.append({
-            "conversation_id": conv.id,
-            "title": title,
-            "status": effective_status,
-            "price": doc.get("price"),
-            "cost": doc.get("cost"),
-            "quantity": doc.get("quantity"),
-            "sku": sku or None,
-            "brand": brand or None,
-            "condition": doc.get("condition") or None,
-            "labels": labels,
-            "live_marketplaces": live_markets,
-            "sold_marketplaces": sold_markets,
-            "unsent_edits": has_unsent,
-            "draft_hold_reason": holds_by_conv.get(conv.id),
-            "ready_to_list": ready_to_list,
-            "scheduled_status": sched_status,
-            "scheduled_publish_at": sched_at.isoformat() if sched_at else None,
-            "validation_status": val_status,
-            "validation_valid": val_valid,
-            "validation_error_count": val_error_count,
-            "photo_count": photo_counts.get(conv.id, 0),
-            "favorite": bool(conv.favorite),
-            "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
-        })
-
-    page = matched[offset : offset + limit]
-    return {
-        "total": len(matched),
-        "offset": offset,
-        "limit": limit,
-        "items": page,
-    }
 
 
 def _checked_marketplaces(doc: dict[str, Any]) -> list[str]:
