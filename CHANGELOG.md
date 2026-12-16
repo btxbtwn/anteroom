@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1577 — 2026-12-16
+
+- Show plan price, trial length, next renewal, refund terms and a one-step cancellation path in Settings and on iPhone before any checkout.
+- Add a Plan & usage screen to iPhone Settings with the current plan and Smart Credit and listing usage.
+
 ## 0.1.1576 — 2026-12-16
 
 - Editing a listing's condition (or normalizing Depop condition labels) no longer forces a marketplace field reload on Depop, Poshmark, or Mercari.
