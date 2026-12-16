@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1578 — 2026-12-16
+
+- Isolated the wholesale sourcing backend test fixture so other tests cannot leave rows behind.
+
 ## 0.1.1577 — 2026-12-16
 
 - Show plan price, trial length, next renewal, refund terms and a one-step cancellation path in Settings and on iPhone before any checkout.
