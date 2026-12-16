@@ -18,9 +18,10 @@ from anteroom.models.listing_copy import ListingCopyReceipt
 from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
-from anteroom.services import listing_copy, listing_persistence, photos, photo_store
+from anteroom.services import listing_copy, listing_persistence, photos
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.etsy_fields import etsy_eligible
+from anteroom.services.photo_store import photo_store
 from anteroom.services.vendoo_import import parse_notes
 
 BUNDLE_MARKETPLACES = ("ebay", "etsy", "poshmark", "mercari", "depop")
