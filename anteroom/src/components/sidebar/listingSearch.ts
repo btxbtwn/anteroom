@@ -1,19 +1,24 @@
 import { useSyncExternalStore } from "react";
+import { inventoryViewStorageKey, onInventoryViewScopeChange } from "../../lib/inventoryViewStorage";
 
 const STORAGE_KEY = "anteroom.listingSearch.v1";
 
 function loadSearch(): string {
+  const key = inventoryViewStorageKey(STORAGE_KEY);
+  if (!key) return "";
   try {
-    return globalThis.sessionStorage?.getItem(STORAGE_KEY) ?? "";
+    return globalThis.sessionStorage?.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
 function persistSearch(value: string): void {
+  const key = inventoryViewStorageKey(STORAGE_KEY);
+  if (!key) return;
   try {
-    if (value) globalThis.sessionStorage?.setItem(STORAGE_KEY, value);
-    else globalThis.sessionStorage?.removeItem(STORAGE_KEY);
+    if (value) globalThis.sessionStorage?.setItem(key, value);
+    else globalThis.sessionStorage?.removeItem(key);
   } catch {
     // Storage blocked or full: search still works until reload.
   }
@@ -48,6 +53,11 @@ function subscribe(listener: () => void) {
 export function useListingSearch(): string {
   return useSyncExternalStore(subscribe, getListingSearch, getListingSearch);
 }
+
+onInventoryViewScopeChange(() => {
+  query = loadSearch();
+  listeners.forEach((listener) => listener());
+});
 
 export function reloadListingSearchForTest(): void {
   query = loadSearch();

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
+import { inventoryViewStorageKey } from "../../lib/inventoryViewStorage";
 import { getListingSearch, reloadListingSearchForTest, setListingSearch } from "./listingSearch";
 
 beforeEach(() => {
@@ -14,7 +15,7 @@ describe("listing search", () => {
     expect(getListingSearch()).toBe("rain jacket");
 
     setListingSearch("");
-    expect(sessionStorage.getItem("anteroom.listingSearch.v1")).toBeNull();
+    expect(sessionStorage.getItem(inventoryViewStorageKey("anteroom.listingSearch.v1")!)).toBeNull();
     reloadListingSearchForTest();
     expect(getListingSearch()).toBe("");
   });

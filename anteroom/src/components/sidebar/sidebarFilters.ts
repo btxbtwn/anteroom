@@ -9,6 +9,7 @@ import {
   type ListingStatusFilter,
 } from "../inventoryFilters";
 import type { Listing } from "./listingShelves";
+import { inventoryViewStorageKey, onInventoryViewScopeChange } from "../../lib/inventoryViewStorage";
 
 export interface FollowedListing {
   id: string;
@@ -79,8 +80,10 @@ function sanitizeFilters(value: unknown): ListingFilters {
 }
 
 function loadFilters(): ListingFilters | null {
+  const key = inventoryViewStorageKey(FILTERS_STORAGE_KEY);
+  if (!key) return null;
   try {
-    const raw = storage()?.getItem(FILTERS_STORAGE_KEY);
+    const raw = storage()?.getItem(key);
     if (!raw) return null;
     return sanitizeFilters(JSON.parse(raw));
   } catch {
@@ -89,8 +92,10 @@ function loadFilters(): ListingFilters | null {
 }
 
 function persistFilters(filters: ListingFilters): void {
+  const key = inventoryViewStorageKey(FILTERS_STORAGE_KEY);
+  if (!key) return;
   try {
-    storage()?.setItem(FILTERS_STORAGE_KEY, JSON.stringify(filters));
+    storage()?.setItem(key, JSON.stringify(filters));
   } catch {
     // Storage blocked or full: the sidebar still remembers filters until reload.
   }
@@ -162,9 +167,15 @@ export function useSidebarFilters(): SidebarFilterState {
 }
 
 
+onInventoryViewScopeChange(() => {
+  state = { filters: loadFilters() ?? DEFAULT_LISTING_FILTERS, followed: null };
+  listeners.forEach((listener) => listener());
+});
+
 export function resetSidebarFiltersForTest(): void {
+  const key = inventoryViewStorageKey(FILTERS_STORAGE_KEY);
   try {
-    storage()?.removeItem(FILTERS_STORAGE_KEY);
+    if (key) storage()?.removeItem(key);
   } catch {
     // Storage blocked or unavailable in tests.
   }

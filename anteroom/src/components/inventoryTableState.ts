@@ -8,6 +8,7 @@ import {
   type ListingStatusFilter,
 } from "./inventoryFilters";
 import { NO_TABLE_FILTERS, type TableFilters } from "./InventoryTableFilters";
+import { inventoryViewStorageKey, onInventoryViewScopeChange } from "../lib/inventoryViewStorage";
 
 export type InventoryTableTab = "overview" | NativeMarketplace;
 
@@ -39,7 +40,9 @@ function storage(): Storage | undefined {
   }
 }
 
-function readStored(key: string): string | null {
+function readStored(base: string): string | null {
+  const key = inventoryViewStorageKey(base);
+  if (!key) return null;
   try {
     return storage()?.getItem(key) ?? null;
   } catch {
@@ -47,7 +50,9 @@ function readStored(key: string): string | null {
   }
 }
 
-function writeStored(key: string, value: string | null): void {
+function writeStored(base: string, value: string | null): void {
+  const key = inventoryViewStorageKey(base);
+  if (!key) return;
   try {
     const store = storage();
     if (!store) return;
@@ -206,6 +211,18 @@ export function useInventoryTableView(initialTab: InventoryTableTab = "overview"
   initializeInventoryTableTab(initialTab);
   return useSyncExternalStore(subscribe, getInventoryTableView, getInventoryTableView);
 }
+
+onInventoryViewScopeChange(() => {
+  if (scrollTimer !== undefined) {
+    clearTimeout(scrollTimer);
+    scrollTimer = undefined;
+  }
+  const saved = loadView();
+  state = saved ?? DEFAULT_INVENTORY_TABLE_VIEW;
+  initialized = saved !== null;
+  scrollTop = loadScroll();
+  listeners.forEach((listener) => listener());
+});
 
 export function resetInventoryTableForTest(): void {
   if (scrollTimer !== undefined) {

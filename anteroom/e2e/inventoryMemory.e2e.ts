@@ -101,7 +101,7 @@ test("inventory table remembers status, filters, sort, search and scroll after o
 
     await table.evaluate((element) => { element.scrollTop = 300; });
     await expect.poll(() => tableScrollTop(page, phone)).toBeGreaterThan(200);
-    await expect.poll(() => page.evaluate(() => Number(sessionStorage.getItem("anteroom.inventoryTableScroll.v1") || 0))).toBeGreaterThan(200);
+    await expect.poll(() => page.evaluate(() => Number(sessionStorage.getItem("anteroom.inventoryTableScroll.v1:local") || 0))).toBeGreaterThan(200);
     const rememberedScroll = await tableScrollTop(page, phone);
 
     // Click a row already in view, so opening it does not move the table first.
@@ -190,13 +190,13 @@ test("listings sidebar remembers its tab, filters, sort, search and scroll when 
       await page.evaluate(() => window.scrollTo(0, 300));
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
       await expect.poll(() => page.evaluate(() =>
-        Number((JSON.parse(sessionStorage.getItem("anteroom.listingScroll.v1") || "{}") as { mobile?: number }).mobile || 0))).toBeGreaterThan(200);
+        Number((JSON.parse(sessionStorage.getItem("anteroom.listingScroll.v1:local") || "{}") as { mobile?: number }).mobile || 0))).toBeGreaterThan(200);
     } else {
       const scroll = listings.locator("xpath=..");
       await scroll.evaluate((element) => { element.scrollTop = 300; });
       await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
       await expect.poll(() => page.evaluate(() =>
-        Number((JSON.parse(sessionStorage.getItem("anteroom.listingScroll.v1") || "{}") as { desktop?: number }).desktop || 0))).toBeGreaterThan(200);
+        Number((JSON.parse(sessionStorage.getItem("anteroom.listingScroll.v1:local") || "{}") as { desktop?: number }).desktop || 0))).toBeGreaterThan(200);
     }
     const rememberedScroll = phone
       ? await page.evaluate(() => window.scrollY)

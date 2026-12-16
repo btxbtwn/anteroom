@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_LISTING_FILTERS } from "../inventoryFilters";
+import { inventoryViewStorageKey } from "../../lib/inventoryViewStorage";
 import {
   getSidebarFilters,
   reloadSidebarFiltersForTest,
@@ -58,7 +59,7 @@ describe("sidebar filters", () => {
   });
 
   it("falls back to defaults for corrupt or unknown saved values", () => {
-    sessionStorage.setItem("anteroom.listingFilters.v1", JSON.stringify({
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.listingFilters.v1")!, JSON.stringify({
       status: "archived",
       sort: "sideways",
       favorites: "yes",
@@ -77,7 +78,7 @@ describe("sidebar filters", () => {
   });
 
   it("survives unreadable JSON without losing defaults", () => {
-    sessionStorage.setItem("anteroom.listingFilters.v1", "{");
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.listingFilters.v1")!, "{");
     reloadSidebarFiltersForTest();
     expect(getSidebarFilters().filters).toEqual(DEFAULT_LISTING_FILTERS);
   });

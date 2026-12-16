@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
+import { inventoryViewStorageKey } from "../../lib/inventoryViewStorage";
 import {
   flushListingScroll,
   getListingScroll,
@@ -24,7 +25,7 @@ describe("listing sidebar scroll memory", () => {
   });
 
   it("falls back to the top for corrupt saved values", () => {
-    sessionStorage.setItem("anteroom.listingScroll.v1", JSON.stringify({ desktop: "far", mobile: -10 }));
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.listingScroll.v1")!, JSON.stringify({ desktop: "far", mobile: -10 }));
     reloadListingScrollForTest();
     expect(getListingScroll("desktop")).toBe(0);
     expect(getListingScroll("mobile")).toBe(0);

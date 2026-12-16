@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
+import { inventoryViewStorageKey } from "../lib/inventoryViewStorage";
 import {
   DEFAULT_INVENTORY_TABLE_VIEW,
   getInventoryTableView,
@@ -64,13 +65,13 @@ describe("inventory table state", () => {
   });
 
   it("falls back to defaults for corrupt or unknown saved values", () => {
-    sessionStorage.setItem("anteroom.inventoryTable.v1", JSON.stringify({
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.inventoryTable.v1")!, JSON.stringify({
       tab: "unknown",
       status: "archived",
       sort: "random",
       filters: { favorites: "yes", marketplaces: ["ebay", 4], labels: "outerwear", missingSku: true },
     }));
-    sessionStorage.setItem("anteroom.inventoryTableScroll.v1", "not-a-number");
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.inventoryTableScroll.v1")!, "not-a-number");
     reloadInventoryTableForTest();
 
     expect(getInventoryTableView()).toEqual({
@@ -85,8 +86,8 @@ describe("inventory table state", () => {
   });
 
   it("survives unreadable JSON without losing the defaults", () => {
-    sessionStorage.setItem("anteroom.inventoryTable.v1", "{");
-    sessionStorage.setItem("anteroom.inventoryTableScroll.v1", "{");
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.inventoryTable.v1")!, "{");
+    sessionStorage.setItem(inventoryViewStorageKey("anteroom.inventoryTableScroll.v1")!, "{");
     reloadInventoryTableForTest();
     expect(getInventoryTableView()).toEqual(DEFAULT_INVENTORY_TABLE_VIEW);
     expect(getInventoryTableScrollTop()).toBe(0);

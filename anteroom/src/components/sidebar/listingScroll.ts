@@ -1,3 +1,5 @@
+import { inventoryViewStorageKey, onInventoryViewScopeChange } from "../../lib/inventoryViewStorage";
+
 /** Where the listings sidebar was scrolled, kept across hide/show and reload. */
 export type ListingScrollMode = "desktop" | "mobile";
 
@@ -9,19 +11,23 @@ interface ScrollMemory {
 }
 
 function readStorage(): string | null {
+  const key = inventoryViewStorageKey(STORAGE_KEY);
+  if (!key) return null;
   try {
-    return globalThis.sessionStorage?.getItem(STORAGE_KEY) ?? null;
+    return globalThis.sessionStorage?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
 function writeStorage(value: ScrollMemory): void {
+  const key = inventoryViewStorageKey(STORAGE_KEY);
+  if (!key) return;
   try {
     if (value.desktop > 0 || value.mobile > 0) {
-      globalThis.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(value));
+      globalThis.sessionStorage?.setItem(key, JSON.stringify(value));
     } else {
-      globalThis.sessionStorage?.removeItem(STORAGE_KEY);
+      globalThis.sessionStorage?.removeItem(key);
     }
   } catch {
     // Storage blocked or full: the sidebar still remembers scroll until reload.
@@ -76,13 +82,22 @@ export function flushListingScroll(): void {
   persist();
 }
 
+onInventoryViewScopeChange(() => {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  memory = load();
+});
+
 export function resetListingScrollForTest(): void {
   if (timer !== undefined) {
     clearTimeout(timer);
     timer = undefined;
   }
+  const key = inventoryViewStorageKey(STORAGE_KEY);
   try {
-    globalThis.sessionStorage?.removeItem(STORAGE_KEY);
+    if (key) globalThis.sessionStorage?.removeItem(key);
   } catch {
     // Storage unavailable in tests.
   }
