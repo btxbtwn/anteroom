@@ -195,8 +195,16 @@ def _normalize_mercari_package(pkg: Any) -> Any:
 
 
 def _condition_inputs(value: dict, market: str, fields: list[dict]) -> dict:
-    """Compare equivalent marketplace input spellings (eBay condition IDs, Mercari zero weights)."""
+    """Compare equivalent marketplace input spellings (eBay condition IDs, Mercari zero weights).
+
+    Only eBay's native form has choices that depend on the item's condition
+    (its condition descriptors). Elsewhere condition is a plain form answer
+    that follows General, so editing it or an equivalent label/slug spelling
+    must not make the captured form stale.
+    """
     result = copy.deepcopy(value)
+    if market != "ebay":
+        result.pop("condition", None)
     if market == "ebay":
         condition = str(result.get("condition") or "").strip().casefold()
         for row in fields:

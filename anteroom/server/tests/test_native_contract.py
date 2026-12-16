@@ -363,6 +363,119 @@ class NativeContractTest(unittest.TestCase):
         self.assertIn("changed", contract.gaps(listing, "ebay")[0]["message"])
         self.assertIsNone(contract.editor_form(listing, "ebay"))
 
+    def test_condition_edits_do_not_make_depop_poshmark_or_mercari_forms_stale(self):
+        from anteroom.services import depop_form, mercari_form, poshmark_form
+        from anteroom.services.seller_overrides import set_path
+
+        cases = {
+            "depop": (depop_form.form, {
+                "direct_category_ids": {"depop": "menswear_tshirts"},
+                "condition": "Good",
+                "depop_specifics": {},
+            }),
+            "poshmark": (poshmark_form.form, {
+                "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Sweaters",
+                "condition": "Pre-Owned - Good",
+                "price": 20,
+            }),
+            "mercari": (mercari_form.form, {
+                "direct_category_ids": {"mercari": "303"},
+                "condition": "Good",
+                "price": 18,
+                "weight_oz": 8,
+                "mercari_specifics": {"package": {"pounds": 0, "ounces": 8}},
+            }),
+        }
+        edits = {
+            "depop": ("Pre-Owned - Fair", "used_fair"),
+            "poshmark": ("New With Tags/Box", "uf"),
+            "mercari": ("Poor (Major flaws)", "5"),
+        }
+        for market, (build, base) in cases.items():
+            with self.subTest(market=market):
+                listing = copy.deepcopy(base)
+                listing[contract.KEY] = contract.capture(listing, {market: build(listing)}, [market])
+                contract_inputs = listing[contract.KEY][market]["inputs"]
+                fields = listing[contract.KEY][market]["fields"]
+                self.assertIn("condition", contract_inputs)
+
+                general_condition, market_condition = edits[market]
+                for path, value in (("condition", general_condition),
+                                    (f"{market}_specifics.condition", market_condition)):
+                    edited = copy.deepcopy(listing)
+                    set_path(edited, path, value)
+                    self.assertTrue(
+                        contract.inputs_match(edited, market, fields, contract_inputs), path,
+                    )
+                    self.assertEqual(
+                        contract.changed_inputs(edited, market, fields, contract_inputs), set(), path,
+                    )
+                    self.assertFalse(
+                        any("dependent choices changed" in gap["message"]
+                            for gap in contract.gaps(edited, market)),
+                        contract.gaps(edited, market),
+                    )
+                    self.assertIsNotNone(contract.editor_form(edited, market), path)
+
+    def test_depop_condition_label_and_slug_spellings_match_the_saved_form(self):
+        from anteroom.services import depop_form
+
+        listing = {
+            "direct_category_ids": {"depop": "menswear_tshirts"},
+            "condition": "Good",
+            "depop_specifics": {"condition": "Used - Good"},
+        }
+        listing[contract.KEY] = contract.capture(listing, {"depop": depop_form.form(listing)}, ["depop"])
+        stored = listing[contract.KEY]["depop"]["inputs"]
+        fields = listing[contract.KEY]["depop"]["fields"]
+
+        normalized = copy.deepcopy(listing)
+        normalized["depop_specifics"]["condition"] = "used_good"
+        self.assertTrue(contract.inputs_match(normalized, "depop", fields, stored))
+        self.assertEqual(contract.changed_inputs(normalized, "depop", fields, stored), set())
+        self.assertFalse(any("dependent choices changed" in gap["message"]
+                             for gap in contract.gaps(normalized, "depop")))
+        self.assertIsNotNone(contract.editor_form(normalized, "depop"))
+
+        changed = copy.deepcopy(normalized)
+        changed["depop_specifics"]["condition"] = "used_fair"
+        self.assertTrue(contract.inputs_match(changed, "depop", fields, stored))
+
+    def test_ebay_condition_id_and_real_controlling_changes_are_still_enforced(self):
+        from anteroom.services import mercari_form
+
+        listing = ebay_tshirt()
+        fields = listing[contract.KEY]["ebay"]["fields"]
+        stored = listing[contract.KEY]["ebay"]["inputs"]
+        general = copy.deepcopy(listing)
+        general["ebay_specifics"].pop("condition")
+        general["condition"] = "Pre-Owned - Good"
+        self.assertTrue(contract.inputs_match(general, "ebay", fields, stored))
+        changed_condition = copy.deepcopy(general)
+        changed_condition["condition"] = "Pre-Owned - Excellent"
+        self.assertFalse(contract.inputs_match(changed_condition, "ebay", fields, stored))
+        self.assertIn("changed", contract.gaps(changed_condition, "ebay")[0]["message"])
+        self.assertIsNone(contract.editor_form(changed_condition, "ebay"))
+
+        raw = {
+            "condition": "Good",
+            "price": 18,
+            "weight_oz": 8,
+            "direct_category_ids": {"mercari": "303"},
+            "mercari_specifics": {"package": {"pounds": 0, "ounces": 8}},
+        }
+        form = mercari_form.form(raw)
+        stored = contract.capture(
+            raw, {"mercari": {"category_id": "303", "page_labels": True, "fields": form["fields"]}}, ["mercari"],
+        )["mercari"]["inputs"]
+        heavier = copy.deepcopy(raw)
+        heavier["weight_lb"] = 1
+        self.assertFalse(contract.inputs_match(heavier, "mercari", form["fields"], stored))
+        self.assertEqual(contract.changed_inputs(heavier, "mercari", form["fields"], stored), {"weight_lb"})
+        other_category = copy.deepcopy(raw)
+        other_category["direct_category_ids"]["mercari"] = "12"
+        self.assertFalse(contract.inputs_match(other_category, "mercari", form["fields"], stored))
+
     def test_preparing_the_shared_category_does_not_clear_its_answers(self):
         from anteroom.services.registry import map_vendoo_category_path
 

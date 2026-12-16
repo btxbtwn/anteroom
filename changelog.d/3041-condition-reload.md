@@ -1,0 +1,1 @@
+- Editing a listing's condition no longer asks you to reload Depop, Poshmark, or Mercari fields.
