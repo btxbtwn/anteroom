@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1563 — 2026-12-16
+
+- MCP drafts created with a folder or bin placeholder title (such as A7-1) no longer keep that placeholder through generation or copy it into marketplace titles.
+
 ## 0.1.1562 — 2026-12-16
 
 - Use one consistent set of text sizes across screens so labels, counters, photo badges and empty states match.

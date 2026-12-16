@@ -1,1 +1,0 @@
-- MCP drafts created with a folder or bin placeholder title (such as A7-1) no longer keep that placeholder through generation or copy it into marketplace titles.
