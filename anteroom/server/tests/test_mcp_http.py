@@ -1116,20 +1116,26 @@ def test_hosted_connected_app_permissions_are_seller_scoped_and_can_be_turned_of
     alice_app = {"Authorization": "Bearer " + session_token(signing_keys, client_id=app_id)}
     bob_app = {"Authorization": "Bearer " + session_token(signing_keys, sub=BOB, client_id=app_id)}
 
-    # Connected before Anteroom saw its approval: read-only until the seller chooses more.
-    assert _tool_names(client, alice_app) == READ_TOOLS | FEEDBACK_TOOLS
-    _, is_error = _call_tool(client, "create_draft_listing", {"title": "Blocked"}, extra_headers=alice_app)
-    assert is_error
+    # No explicit consent approval yet: fail closed, and no connection row is created.
+    refused = _rpc(client, "tools/list", extra_headers=alice_app)
+    assert refused.status_code == 403
+    assert "not approved" in refused.json()["detail"]
+    assert client.get("/api/settings/mcp-connections", headers=alice).json()["connections"] == []
+    assert _rpc(client, "tools/list", extra_headers=bob_app).status_code == 403
 
     approved = client.put(f"/api/settings/mcp-connections/{app_id}", headers=alice,
                           json={"client_name": "Claude", "permissions": {"listings": "write"}})
     assert approved.status_code == 200, approved.text
     assert approved.json()["client_name"] == "Claude"
+    assert _tool_names(client, alice_app) == READ_TOOLS | LISTING_WRITE_TOOLS | FEEDBACK_TOOLS
     draft, is_error = _call_tool(client, "create_draft_listing", {"title": "Allowed"}, extra_headers=alice_app)
     assert not is_error, draft
 
     # Bob's grant of the same app is his own; he cannot see or change Alice's.
-    assert _tool_names(client, bob_app) == READ_TOOLS | FEEDBACK_TOOLS
+    assert _rpc(client, "tools/list", extra_headers=bob_app).status_code == 403
+    assert client.put(f"/api/settings/mcp-connections/{app_id}", headers=bob,
+                      json={"permissions": {"listings": "write"}}).status_code == 200
+    assert _tool_names(client, bob_app) == READ_TOOLS | LISTING_WRITE_TOOLS | FEEDBACK_TOOLS
     assert [c["client_name"] for c in client.get("/api/settings/mcp-connections", headers=bob).json()["connections"]] == [None]
     assert client.get("/api/settings/mcp-connections", headers=alice).json()["connections"][0]["permissions"]["listings"] == "write"
 
@@ -1149,13 +1155,56 @@ def test_hosted_connected_app_permissions_are_seller_scoped_and_can_be_turned_of
     assert ended == [(alice["Authorization"], app_id)]
     refused = _rpc(client, "tools/list", extra_headers=alice_app)
     assert refused.status_code == 403
-    assert _tool_names(client, bob_app) == READ_TOOLS | FEEDBACK_TOOLS
+    assert _tool_names(client, bob_app) == READ_TOOLS | LISTING_WRITE_TOOLS | FEEDBACK_TOOLS
     # Saving its permissions on the approval page does not turn it back on; only
     # the approval Supabase accepted does.
     assert client.put(f"/api/settings/mcp-connections/{app_id}", headers=alice, json={}).status_code == 200
     assert _rpc(client, "tools/list", extra_headers=alice_app).status_code == 403
     assert client.put(f"/api/settings/mcp-connections/{app_id}", headers=alice, json={"enable": True}).status_code == 200
     assert _tool_names(client, alice_app) == READ_TOOLS | FEEDBACK_TOOLS
+
+
+def test_unapproved_oauth_app_cannot_read_inventory_or_analytics_before_consent_approval(cloud, signing_keys):  # noqa: F811
+    from test_seller_sessions import session_token
+
+    client, _ = cloud
+    alice = headers(signing_keys, USER_ID)
+    created = client.post("/api/drafts", headers=alice,
+                          json={"title": "Private Oak Chair", "notes": "Seller only"})
+    assert created.status_code == 201, created.text
+
+    app_id = str(uuid.uuid4())
+    app_bearer = {"Authorization": "Bearer " + session_token(signing_keys, client_id=app_id)}
+
+    # An OAuth token with an unknown client_id is refused before any tool runs,
+    # and repeated calls do not auto-provision read-only access.
+    for method, params in [
+        ("tools/list", None),
+        ("tools/call", {"name": "search_inventory", "arguments": {}}),
+        ("tools/call", {"name": "get_sales_analytics", "arguments": {"range": "30d"}}),
+    ]:
+        refused = _rpc(client, method, params, extra_headers=app_bearer)
+        assert refused.status_code == 403
+        assert "not approved" in refused.json()["detail"]
+        assert "Private Oak Chair" not in refused.text
+    assert client.get("/api/settings/mcp-connections", headers=alice).json()["connections"] == []
+
+    # The consent page records the seller's explicit approval before Supabase
+    # issues the app its token; after that the approved read access works.
+    approved = client.put(
+        f"/api/settings/mcp-connections/{app_id}", headers=alice,
+        json={"client_name": "Claude", "permissions": {
+            "listings": "read", "analytics": "read", "attention": "read", "marketplaces": "none",
+        }},
+    )
+    assert approved.status_code == 200, approved.text
+    assert _tool_names(client, app_bearer) == READ_TOOLS | FEEDBACK_TOOLS
+    inventory, is_error = _call_tool(client, "search_inventory", {}, extra_headers=app_bearer)
+    assert not is_error
+    assert any(item["title"] == "Private Oak Chair" for item in inventory["items"])
+    analytics, is_error = _call_tool(client, "get_sales_analytics", {"range": "30d"}, extra_headers=app_bearer)
+    assert not is_error
+    assert "sales" in analytics
 
 
 def test_existing_mcp_tokens_keep_full_access_after_migration(engine_at_revision):
@@ -1492,9 +1541,15 @@ def test_supabase_sign_out_of_a_connected_app_has_a_deadline(monkeypatch):
     assert asyncio.run(mcp_oauth.end_supabase_grant(None, "app")) is False
 
 
-def test_connected_app_starts_read_only_and_stays_off_once_turned_off():
+def test_unapproved_connected_app_is_refused_and_stays_off_once_turned_off():
     with SessionLocal() as db:
-        assert mcp_oauth.permissions_for(db, "app-1") == {"listings": "read", "analytics": "read", "attention": "read", "marketplaces": "none"}
+        assert mcp_oauth.permissions_for(db, "app-1") is None
+        assert db.query(McpOAuthConnection).filter_by(client_id="app-1").first() is None
+        approved = mcp_oauth.approve(db, "app-1", client_name="ChatGPT", permissions={})
+        assert approved["permissions"] == {
+            "listings": "read", "analytics": "read", "attention": "read", "marketplaces": "none",
+        }
+        assert mcp_oauth.permissions_for(db, "app-1") == approved["permissions"]
         mcp_oauth.revoke(db, "app-1")
         assert mcp_oauth.permissions_for(db, "app-1") is None
         assert mcp_oauth.mark_signed_out(db, "app-1")["signed_out_at"] is not None
@@ -1514,6 +1569,7 @@ def test_connected_app_calls_do_not_refresh_settings_on_every_device():
     from datetime import timedelta
 
     with SessionLocal() as db:
+        mcp_oauth.approve(db, "app-2", client_name="Claude", permissions={})
         mcp_oauth.permissions_for(db, "app-2")
         first = db.query(McpOAuthConnection).filter_by(client_id="app-2").one().last_used_at
         mcp_oauth.permissions_for(db, "app-2")

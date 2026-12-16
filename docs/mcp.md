@@ -2,6 +2,33 @@
 
 Anteroom exposes a Streamable HTTP MCP server at `/api/mcp` (`anteroom/server/anteroom/services/mcp_http.py` and `mcp_*_tools.py`). Follow these rules whenever adding or changing MCP tools.
 
+## Connected Apps and OAuth Consent
+
+Hosted apps that connect by signing in (Claude, ChatGPT, Gemini) receive a
+Supabase OAuth JWT carrying a `client_id` claim; the hosted API accepts those
+tokens on `/api/mcp` only (`anteroom/server/anteroom/hosted.py`). Access is
+fail-closed:
+
+- A `client_id` with no explicit consent approval row in
+  `mcp_oauth_connections` is refused with `403` on every `/api/mcp` request.
+  Anteroom never auto-provisions a connection or default read access.
+- The consent page (`anteroom/src/cloud/AppConsentPage.tsx`) records the
+  seller's chosen permissions through
+  `PUT /api/settings/mcp-connections/{client_id}` before Supabase authorizes
+  the app, so a legitimate first connection has its approval row before the
+  token is issued. Settings → Agents records the same explicit approval and
+  can change or turn access off.
+- Existing connections with a recorded `mcp_oauth_connections` row are
+  unaffected; a disconnected app (`revoked_at` set) is refused until the
+  seller approves it again.
+- **RFC 8707 resource indicators:** Supabase currently issues access tokens
+  with `aud: "authenticated"`, not an audience bound to Anteroom. Once its
+  OAuth server supports RFC 8707 resource indicators, validate the token's
+  audience/resource against `https://myanteroom.com/api/mcp` (the configured
+  public origin) in addition to the `client_id` approval-row check. Keep the
+  existing `oauth_client_id` restriction in `hosted.py` so such tokens can
+  only reach `/api/mcp` and never Settings, publishing or delisting.
+
 ## Hard Ceiling: ≤ 64 Tools
 
 **Total registered MCP tools (`len(mcp_http.tool_definitions())`) must stay at or below 64** (enforced by `test_mcp_tool_count_stays_within_client_cap` in `anteroom/server/tests/test_mcp_http.py`).

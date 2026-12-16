@@ -1,0 +1,1 @@
+- Apps you connect to Anteroom (Claude, ChatGPT, Gemini) must now be approved on the connect page or in Settings → Agents before they can read your listings or analytics.

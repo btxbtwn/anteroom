@@ -124,7 +124,11 @@ def _run_mcp_call(
         # An app connected by signing in: what the seller lets it reach, read fresh.
         permissions = mcp_oauth.permissions_for(db, oauth_client_id)
         if permissions is None:
-            raise HTTPException(403, "This app was disconnected in Anteroom Settings. Connect it again to use it.")
+            raise HTTPException(
+                403,
+                "This app is not approved in Anteroom or was disconnected in Settings. "
+                "Connect it again from the app to allow access.",
+            )
     else:
         permissions = mcp_tokens.permissions_for(db, token_id) if token_id is not None else None
     agent = mcp_marketplace_tools.agent_label(db, token_id=token_id, oauth_client_id=oauth_client_id)
