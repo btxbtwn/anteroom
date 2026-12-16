@@ -756,8 +756,13 @@ def _is_mens_shirt(payload: dict) -> bool:
     if not is_men:
         return False
     direct = as_mapping(payload.get("direct_category_ids")) or {}
+
+    def without_department_prefix(value) -> str:
+        # Saved legacy paths may glue the root directly to the next segment.
+        return text_value(value).casefold().removeprefix("clothing, shoes & accessories")
+
     haystack = " ".join(
-        text_value(v).casefold()
+        without_department_prefix(v)
         for v in (category, direct.get("ebay_path"), direct.get("depop"))
         if v
     )
@@ -1286,9 +1291,11 @@ def validate_listing(
             continue
         name = next((label for key, label, _fillable in MARKETPLACE_CATALOG if key == market), market)
         for item in native_form_gaps(payload, market):
-            if not any(error["field"] == item["field"] for error in result.errors):
+            blocking = item.get("blocking", True)
+            bucket = result.errors if blocking else result.warnings
+            if not any(existing["field"] == item["field"] for existing in bucket):
                 # General's checks cover every marketplace at once; say which form refused.
-                add_issue(result, item["field"], f"{name}: {item['message']}")
+                add_issue(result, item["field"], f"{name}: {item['message']}", warning=not blocking)
     from anteroom.services.user_settings import get_listing_warnings
 
     if not str(payload.get("sku") or "").strip() and get_listing_warnings()["missing_sku"]:
