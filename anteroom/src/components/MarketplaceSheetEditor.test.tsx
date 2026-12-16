@@ -189,6 +189,60 @@ describe("MarketplaceSheetEditor", () => {
     }
   });
 
+  it("marks a negative price invalid as soon as the seller leaves the field", async () => {
+    vi.spyOn(api.listings, "get").mockResolvedValue(SAMPLE_DOC);
+    vi.spyOn(api.conversations, "activity").mockResolvedValue(IDLE_ACTIVITY);
+    vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue({
+      ...DEPOP_FORM,
+      fields: DEPOP_FORM.fields.map((field) => field.key === "price"
+        ? { ...field, min_value: 1, step: 0.01 } : field),
+    });
+    const saveSpy = vi.spyOn(api.listings, "update").mockImplementation(async (_id, listing) => mockSaveResult(listing));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const anchor = document.createElement("button");
+    const container = document.createElement("div");
+    document.body.append(anchor, container);
+    const root = createRoot(container);
+    const priceCol = MARKETPLACE_SHEET_COLUMNS.depop.find((c) => c.key === "price")!;
+
+    try {
+      await act(() => root.render(
+        <QueryClientProvider client={client}>
+          <WorkspaceRuntimeProvider value={LOCAL_RUNTIME}>
+            <DesktopCellPopover
+              active={{ listing: LISTING_ROW, column: priceCol, anchor }}
+              marketplace="depop"
+              sheetRow={READY_SHEET_ROW}
+              onClose={vi.fn()}
+              onOpenListing={vi.fn()}
+            />
+          </WorkspaceRuntimeProvider>
+        </QueryClientProvider>,
+      ));
+      await flushMicrotasks();
+
+      const input = document.querySelector<HTMLInputElement>('input[data-listing-field="depop_specifics.price"]');
+      expect(input).not.toBeNull();
+      await act(() => {
+        input!.focus();
+        setInputValue(input!, "-5");
+        input!.blur();
+      });
+      await flushMicrotasks();
+
+      expect(input!.value).toBe("-5");
+      expect(input!.getAttribute("aria-invalid")).toBe("true");
+      const messageId = input!.getAttribute("aria-describedby");
+      expect(messageId).toBeTruthy();
+      expect(document.getElementById(messageId!)?.getAttribute("role")).toBe("alert");
+      expect(document.getElementById(messageId!)?.textContent).toBe("Use at least 1.");
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+
   it("never falls back to free-text input when native form errors or a select field is missing (B2)", async () => {
     vi.spyOn(api.listings, "get").mockResolvedValue(SAMPLE_DOC);
     vi.spyOn(api.conversations, "activity").mockResolvedValue(IDLE_ACTIVITY);

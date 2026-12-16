@@ -47,6 +47,7 @@ import {
   type CommitFieldSpec,
 } from "./nativeFieldCommit";
 import { resolvedEditorValue, type NativeFormRow } from "./nativeFormStability";
+import { fieldValueError } from "./fieldValidation";
 import { ListingThumb } from "./sidebar/ListingBits";
 import { displayCoverUrl } from "./sidebar/coverSrc";
 import type { Listing } from "./sidebar/listingShelves";
@@ -280,6 +281,7 @@ function SheetFieldControl({
   const controlDisabled = Boolean(formDisabled || field?.locked || isAgentLocked || staleChoices);
 
   const [draft, setDraft] = useState(text);
+  const [validationError, setValidationError] = useState<string | undefined>(undefined);
   const draftRef = useRef(draft);
   const textRef = useRef(text);
   const fieldKeyRef = useRef(fieldKey);
@@ -296,6 +298,7 @@ function SheetFieldControl({
     if (textRef.current !== text) {
       textRef.current = text;
       setDraft(text);
+      setValidationError(undefined);
     }
   }, [text]);
 
@@ -520,6 +523,11 @@ function SheetFieldControl({
   }
 
   const isNumber = column.kind === "number" || field?.type === "number";
+  const rule = field && field.type === "number" ? field : isNumber ? { key: fieldKey, type: "number" } : undefined;
+  const validate = (value: string) => {
+    setValidationError(rule ? fieldValueError(rule, value) : undefined);
+  };
+  const errorId = `${id}-error`;
   return (
     <div className="space-y-1">
       <Input
@@ -534,10 +542,16 @@ function SheetFieldControl({
         maxLength={field?.maxLength ?? undefined}
         placeholder={field?.placeholder || (isNumber ? "0.00" : `Enter ${column.label.toLowerCase()}`)}
         disabled={controlDisabled}
+        aria-invalid={validationError ? true : undefined}
+        aria-describedby={validationError ? errorId : undefined}
         className={phoneNativeSelect ? "h-11" : undefined}
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setValidationError(undefined);
+        }}
         onBlur={() => {
+          if (!controlDisabled) validate(draft);
           if (!controlDisabled && draft !== textRef.current) {
             textRef.current = draft;
             onCommit(fieldKey, draft);
@@ -546,6 +560,7 @@ function SheetFieldControl({
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
+            if (!controlDisabled) validate(draft);
             if (!controlDisabled && draft !== textRef.current) {
               textRef.current = draft;
               onCommit(fieldKey, draft);
@@ -554,6 +569,7 @@ function SheetFieldControl({
           }
         }}
       />
+      {validationError ? <p id={errorId} role="alert" className="text-xs text-destructive-foreground">{validationError}</p> : null}
       {lockNote ? <p className="text-2xs text-muted-foreground">{lockNote}</p> : null}
     </div>
   );
@@ -652,6 +668,7 @@ export function DesktopCellPopover({
               </p>
             ) : (
               <SheetFieldControl
+                key={`${listing.id}-${column.key}`}
                 field={field}
                 column={column}
                 listing={listing}
@@ -910,6 +927,7 @@ export function MarketplaceQuickEditSheet({
                           ) : null}
                         </div>
                         <SheetFieldControl
+                          key={`${docListing.id}-${column.key}`}
                           field={field}
                           column={column}
                           listing={docListing}
