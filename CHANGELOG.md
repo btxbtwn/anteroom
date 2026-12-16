@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1554 — 2026-12-16
+
+- Sales records now let you record a return with its reason, refund, return shipping cost, returned condition, and restock location or unsellable choice; restocked items return to active inventory, return shipping is recorded as an expense, refunded/cancelled orders reopen automatically and appear in Needs attention until reviewed.
+
 ## 0.1.1553 — 2026-12-16
 
 - Stop showing already-live or sold listings in Scheduled Drafts, and clear **Ready to list** when a draft is published manually.
