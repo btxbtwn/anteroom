@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1595 — 2026-12-16
+
+- Scheduled and direct marketplace listings now retry brief hosted photo-storage glitches when preserving approved photos, and say when photo storage is unavailable instead of telling you to review intact photos.
+
 ## 0.1.1594 — 2026-12-16
 
 - Tighten hosted database permissions so only the Anteroom API can read, change, or empty shop records.
