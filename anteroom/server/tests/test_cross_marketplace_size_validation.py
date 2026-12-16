@@ -221,6 +221,87 @@ def test_legacy_non_native_ebay_accepts_format_equivalents_and_flags_mismatches(
     assert "eBay is L" in errs[0]["message"]
 
 
+@pytest.mark.parametrize(
+    ("general", "mercari_id", "depop"),
+    [("16", "11", "L"), ("17", "12", "XL")],  # L (42-44), XL (46-48)
+)
+def test_mens_dress_shirt_neck_size_matches_letter_sizes(general, mercari_id, depop):
+    """The top-level 'Shoes' in Clothing, Shoes & Accessories must not hide men's shirt sizing."""
+    listing = _make_listing(
+        title=f"Stafford {general} 34/35 Business Dress Shirt",
+        brand="Stafford",
+        size=general,
+        department="Men",
+        category_path="Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > Dress Shirts",
+        ebay_specifics={"Size": general, "Department": "Men"},
+        poshmark_specifics={"size": f"Neck {general}"},
+        mercari_specifics={"nativeSizeId": mercari_id},
+        depop_specifics={"size": depop},
+        **{
+            native_contract.KEY: {
+                "ebay": {"fields": []},
+                "poshmark": {"fields": []},
+                "mercari": {"fields": []},
+                "depop": {"fields": []},
+            }
+        },
+    )
+
+    result = validate_listing(listing, 1, selected_marketplaces=["ebay", "poshmark", "mercari", "depop"])
+
+    assert not _size_mismatch_errors(result), result.errors
+
+
+def test_mens_dress_shirt_real_letter_mismatch_still_flagged():
+    listing = _make_listing(
+        title="Stafford 16 34/35 Business Dress Shirt",
+        brand="Stafford",
+        size="16",
+        department="Men",
+        category_path="Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > Dress Shirts",
+        ebay_specifics={"Size": "XL", "Department": "Men"},
+        poshmark_specifics={"size": "Neck 16"},
+        depop_specifics={"size": "L"},
+        **{
+            native_contract.KEY: {
+                "ebay": {"fields": []},
+                "poshmark": {"fields": []},
+                "depop": {"fields": []},
+            }
+        },
+    )
+
+    result = validate_listing(listing, 1, selected_marketplaces=["ebay", "poshmark", "depop"])
+
+    assert _size_mismatch_errors(result), result.errors
+
+
+def test_mens_dress_shirt_glued_legacy_category_path_accepts_letter_sizes():
+    listing = _make_listing(
+        title="Stafford 16 34/35 Business Dress Shirt",
+        brand="Stafford",
+        size="16",
+        department="Men",
+        category_path="Clothing, Shoes & AccessoriesMen's ClothingShirtsDress Shirts",
+        ebay_specifics={"Size": "16", "Department": "Men"},
+        poshmark_specifics={"size": "Neck 16"},
+        mercari_specifics={"nativeSizeId": "11"},
+        depop_specifics={"size": "L"},
+        **{
+            native_contract.KEY: {
+                "ebay": {"fields": []},
+                "poshmark": {"fields": []},
+                "mercari": {"fields": []},
+                "depop": {"fields": []},
+            }
+        },
+    )
+
+    result = validate_listing(listing, 1, selected_marketplaces=["ebay", "poshmark", "mercari", "depop"])
+
+    assert not _size_mismatch_errors(result), result.errors
+
+
 def test_unselected_marketplace_does_not_block_scheduling_matching_marketplace():
     listing = _make_listing(
         size="M",

@@ -1,0 +1,2 @@
+- Men's dress shirts no longer show a false "sizes do not match" error when their neck size matches the marketplace's letter size.
+- Older listings with leftover marketplace fields no longer show those fields as blocking validation errors; they are reported as warnings instead.
