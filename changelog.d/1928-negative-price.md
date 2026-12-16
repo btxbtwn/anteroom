@@ -1,0 +1,1 @@
+- Show an error under Price when you enter a negative price or a value outside the marketplace's price limits.

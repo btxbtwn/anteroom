@@ -52,6 +52,7 @@ import { CategoryTreeSelect, DependentSelectPair, EbayCategorySelect, FieldLabel
 import { GENERAL_FOLDED_SECTION, generalFormSections, groupFieldsIntoSections } from "./listingFieldSections";
 import { categorySpecificFieldsStale, marketplaceFormStatus, nativeFieldVisible, nativeFormCategoryKey, nativeFormNotes, presentNativeField, resolvedEditorValue } from "./nativeFormStability";
 import { gapsByField, rowForField } from "./nativeFieldWarnings";
+import { fieldValueError } from "./fieldValidation";
 import type { NativeMarketplace } from "../api/nativeMarketplaces";
 import { Button, InlineButton } from "./ui/button";
 import { GlassButton } from "./liquid-glass/glass-button";
@@ -748,6 +749,7 @@ export function StructuredEditor({
     [nativeTab, nativeQuery.data, forms, listing, tab, dropdownOptions?.forms, inventoryLocation?.location, packageDefault, savedDefaults?.defaults, inventoryOnly, inventoryInRail],
   );
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});
+  const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   // The seller's open or closed choice for "Show more" and "See … options". A saved value starts open.
   const [revealOverride, setRevealOverride] = React.useState<ReadonlyMap<string, boolean>>(new Map());
   const revealed = React.useMemo(() => {
@@ -856,8 +858,23 @@ export function StructuredEditor({
     return true;
   };
 
+  const validateField = (key: string, value: string) => {
+    const field = fields.find((entry) => entry.key === key);
+    if (!field || field.locked) return;
+    const id = `${tab}|${convId}|${key}`;
+    const message = fieldValueError(field, value);
+    setFieldErrors((current) => {
+      if (message) return current[id] === message ? current : { ...current, [id]: message };
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+
   const handleBlur = (key: string) => {
     if (editingDisabled.current || agentFieldLocked(key, agentLocks) || local[key] == null) return;
+    validateField(key, formFieldText(local[key]));
     setDrafts(current => {
       const next = { ...current };
       delete next[`${tab}|${key}`];
@@ -1013,6 +1030,13 @@ export function StructuredEditor({
   const setFieldDraft = (key: string, value: string) => {
     if (editingDisabled.current || agentFieldLocked(key, agentLocks) || fields.find((field) => field.key === key)?.locked) return;
     setDrafts((current) => ({ ...current, [`${tab}|${key}`]: value }));
+    const id = `${tab}|${convId}|${key}`;
+    setFieldErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   };
 
   // Rows, visibility and sections only change with the form, the listing or a typed value,
@@ -1268,6 +1292,7 @@ export function StructuredEditor({
     if (f.key === "poshmark_specifics.earnings") {
       return <Input nativeInput id={id} data-listing-field={f.key} readOnly value={formFieldText(f.defaultValue)} />;
     }
+    const validationError = fieldErrors[`${tab}|${convId}|${f.key}`];
     const inputProps = {
       nativeInput: true,
       id,
@@ -1276,6 +1301,8 @@ export function StructuredEditor({
       min: f.minValue,
       max: f.maxValue,
       step: f.type === "number" ? f.step ?? "any" : undefined,
+      "aria-invalid": validationError ? true : undefined,
+      "aria-describedby": validationError ? `${id}-error` : undefined,
       readOnly: f.locked,
       disabled: locked || (f.selectionOnly && !f.options?.length),
       maxLength: f.maxLength ?? undefined,
@@ -1423,6 +1450,7 @@ export function StructuredEditor({
                     </div>
                   ))}
                   <div data-listing-control className={cn(f.controlWidth === "half" && "@xl:w-1/2")}>{control(f, tools)}</div>
+                  {fieldErrors[`${tab}|${convId}|${f.key}`] && <p id={`${fieldIdPrefix}-${f.key}-error`} role="alert" className="mt-1 text-xs text-destructive-foreground">{fieldErrors[`${tab}|${convId}|${f.key}`]}</p>}
                   {suggestedCategory(listing, tab, f.key) && <p role="status" className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-warning-foreground">
                     <span>{EDITOR_COPY.noExactMatch(marketplaceName(tab))}</span>
                     {!disabled && !f.locked && <InlineButton type="button" className="text-xs" onClick={() => {
