@@ -109,7 +109,11 @@ final class AnteroomAPI: Sendable {
 
     /// Suggests an item's measurements from photos not uploaded yet, the way
     /// the web's bulk upload does. The server reads at most 20. Saves nothing.
-    func readMeasurements(jpegs: [Data], garment: SellerInputs.Garment) async throws -> MeasurementReading {
+    /// The item's tagged size and title let the server flag agreed readings that
+    /// are far outside the usual range for the garment.
+    func readMeasurements(
+        jpegs: [Data], garment: SellerInputs.Garment, size: String? = nil, title: String? = nil
+    ) async throws -> MeasurementReading {
         let boundary = "anteroom-\(UUID().uuidString)"
         var body = Data()
         for (index, jpeg) in jpegs.prefix(20).enumerated() {
@@ -117,7 +121,17 @@ final class AnteroomAPI: Sendable {
             body.append(jpeg)
             body.append(Data("\r\n".utf8))
         }
-        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"garment\"\r\n\r\n\(garment.rawValue)\r\n--\(boundary)--\r\n".utf8))
+        func appendField(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        appendField("garment", garment.rawValue)
+        if let size = size?.trimmingCharacters(in: .whitespacesAndNewlines), !size.isEmpty {
+            appendField("size", size)
+        }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            appendField("title", title)
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
         var upload = try await request("POST", "api/measurements/read")
         upload.request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         upload.request.httpBody = body

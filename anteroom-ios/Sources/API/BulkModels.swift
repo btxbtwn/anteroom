@@ -247,9 +247,17 @@ struct StockLocationChoice: Encodable {
 /// Measurements suggested from photos (POST /api/measurements/read). Nothing is saved.
 struct MeasurementReading: Decodable, Sendable {
     struct Read: Decodable, Sendable {
-        /// "accepted", "disagree" or "cannot_read".
+        /// "accepted", "check_by_hand", "disagree" or "cannot_read".
         let status: String
         let value: Double?
+        /// Why an agreed value needs checking by hand (for example, far outside the usual range).
+        let reason: String?
+
+        init(status: String, value: Double?, reason: String? = nil) {
+            self.status = status
+            self.value = value
+            self.reason = reason
+        }
     }
 
     let photosRead: Int

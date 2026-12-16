@@ -123,9 +123,11 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertTrue(StubProtocol.requests.last?.json?["stock_location_id"] is NSNull)
     }
 
-    func testReadMeasurementsSendsPhotosAndGarmentAsAForm() async throws {
+    func testReadMeasurementsSendsPhotosGarmentAndSizeAsAForm() async throws {
         StubProtocol.answer(.init(status: 200, body: #"{"photos_read":1,"measurements":{"waist":{"status":"accepted","value":16,"reads":[16,16]}}}"#))
-        let reading = try await api.readMeasurements(jpegs: [Data("one".utf8), Data("two".utf8)], garment: .pants)
+        let reading = try await api.readMeasurements(
+            jpegs: [Data("one".utf8), Data("two".utf8)], garment: .pants, size: " 8 ", title: "Women's jeans"
+        )
         XCTAssertEqual(reading.photosRead, 1)
         XCTAssertEqual(reading.measurements["waist"]?.value, 16)
         let sent = try XCTUnwrap(StubProtocol.requests.last)
@@ -134,6 +136,8 @@ final class AnteroomAPITests: XCTestCase {
         let body = String(decoding: try XCTUnwrap(sent.httpBody), as: UTF8.self)
         XCTAssertEqual(body.components(separatedBy: "name=\"files\"").count - 1, 2)
         XCTAssertTrue(body.contains("name=\"garment\"\r\n\r\npants\r\n"))
+        XCTAssertTrue(body.contains("name=\"size\"\r\n\r\n8\r\n"))
+        XCTAssertTrue(body.contains("name=\"title\"\r\n\r\nWomen's jeans\r\n"))
     }
 
     func testQueryItemsAreEncoded() async throws {

@@ -123,7 +123,7 @@ class ReadMeasurementsRouteTest(unittest.TestCase):
         pit = body["measurements"]["pitToPit"]
         self.assertEqual(pit["status"], "check_by_hand")
         self.assertEqual(pit["value"], 12.5)
-        self.assertEqual(pit["reads"], [12.5, 12.625])
+        self.assertEqual(sorted(pit["reads"]), [12.5, 12.625])
         self.assertIn("below the usual", pit["reason"])
         self.assertIn("women's size 8", pit["reason"])
         # A plausible measurement on the same photo is still accepted.
@@ -151,6 +151,33 @@ class ReadMeasurementsRouteTest(unittest.TestCase):
             provider, [_ruler_photo()], size="M", title="Girls graphic tee",
         ).json()
         self.assertEqual(body["measurements"]["pitToPit"]["status"], "accepted")
+
+    def test_womens_counted_plus_sizes_use_letter_ranges_not_numeric(self):
+        from anteroom.services import measure_read
+
+        for size in ("6X", "7X", "8X", "9X"):
+            with self.subTest(size=size):
+                self.assertIsNone(
+                    measure_read.implausible_reason(
+                        "top", "pit_to_pit", 30.0, size=size, title="Women's blouse",
+                    ),
+                )
+        reason = measure_read.implausible_reason(
+            "top", "pit_to_pit", 12.5, size="6X", title="Women's blouse",
+        )
+        self.assertIsNotNone(reason)
+        self.assertIn("women's 6X", reason)
+        self.assertNotIn("13.5–23", reason)
+
+        provider = FakeProvider([
+            {"pit_to_pit": 30.0, "length": 31.0},
+            {"pit_to_pit": 30.0, "length": 31.0},
+        ])
+        body = self.post(
+            provider, [_ruler_photo()], size="6X", title="Women's blouse",
+        ).json()
+        self.assertEqual(body["measurements"]["pitToPit"]["status"], "accepted")
+        self.assertEqual(body["measurements"]["pitToPit"]["value"], 30.0)
 
     def test_no_yardstick_photo_reads_nothing(self):
         provider = FakeProvider([])

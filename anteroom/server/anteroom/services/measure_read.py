@@ -60,6 +60,9 @@ _PIT_TO_PIT_WOMENS_LETTERS: dict[str, tuple[float, float]] = {
     "4XL": (19.0, 34.0),
     "5XL": (20.0, 36.0),
     "6XL": (21.0, 38.0),
+    "7XL": (22.0, 40.0),
+    "8XL": (23.0, 42.0),
+    "9XL": (24.0, 44.0),
 }
 _PIT_TO_PIT_MENS_LETTERS: dict[str, tuple[float, float]] = {
     "3XS": (14.5, 22.0),
@@ -74,12 +77,24 @@ _PIT_TO_PIT_MENS_LETTERS: dict[str, tuple[float, float]] = {
     "4XL": (23.0, 38.0),
     "5XL": (24.0, 40.0),
     "6XL": (25.0, 42.0),
+    "7XL": (26.0, 44.0),
+    "8XL": (27.0, 46.0),
+    "9XL": (28.0, 48.0),
 }
 _KIDS_TEXT_RE = re.compile(
     r"\b(?:kid|kids|child|children|youth|toddler|baby|infant|newborn|girls?|boys?)\b",
     re.I,
 )
 _BARE_NUMERIC_RANGE_RE = re.compile(r"\d(?:\.\d+)?\s*[-/]\s*\d")
+_SIZE_PREFIX_RE = re.compile(
+    r"^(?:(?:us|usa|size|sz|women'?s?|womens?|ladies'?|men'?s?|mens?|juniors?'?)\s+)+",
+    re.I,
+)
+_SIZE_SUFFIX_RE = re.compile(
+    r"(?:\s+(?:petites?|maternity|tall|big|big\s*&\s*tall|juniors?'?|women'?s?|mens?|plus(?:\s+size)?|regular|standard))+$",
+    re.I,
+)
+_COUNTED_PLUS_SIZE_RE = re.compile(r"^([1-9])\s*X$", re.I)
 
 
 def _womens_numeric_pit_to_pit(number: float) -> tuple[float, float]:
@@ -111,12 +126,7 @@ def _measurement_size_label(
     raw_size: str, *, has_letters: bool, department: str, assumed_womens_numeric: bool,
 ) -> str:
     size = re.sub(r"\s+", " ", raw_size).strip()
-    cleaned = re.sub(
-        r"^(?:(?:us|usa|size|sz|women'?s?|womens?|ladies'?|men'?s?|mens?|juniors?'?)\s+)+",
-        "",
-        size,
-        flags=re.I,
-    ).strip()
+    cleaned = _SIZE_PREFIX_RE.sub("", size).strip()
     size = cleaned or size
     if department == "women":
         return f"women's {size}" if has_letters else f"women's size {size}"
@@ -144,17 +154,29 @@ def _pit_to_pit_bounds(
     # A bare numeric range like 8/10 is children's sizing or an ambiguous dual size.
     if _BARE_NUMERIC_RANGE_RE.search(raw_size) and not re.search(r"[A-Za-z]", raw_size):
         return None
-    spec = parse_size(raw_size)
-    if (
-        spec is None
-        or spec.one_size
-        or spec.months is not None
-        or spec.years is not None
-        or spec.bra_band is not None
-        or spec.bra_cups
-        or spec.inseam is not None
-        or spec.system
-    ):
+    stripped_size = _SIZE_SUFFIX_RE.sub("", _SIZE_PREFIX_RE.sub("", raw_size).strip()).strip()
+    counted_plus = _COUNTED_PLUS_SIZE_RE.match(stripped_size)
+    if counted_plus:
+        number = counted_plus.group(1)
+        letters = frozenset({"XL" if number == "1" else f"{number}XL"})
+        numbers: tuple[tuple[float, float], ...] = ()
+    else:
+        spec = parse_size(raw_size)
+        if (
+            spec is None
+            or spec.one_size
+            or spec.months is not None
+            or spec.years is not None
+            or spec.bra_band is not None
+            or spec.bra_cups
+            or spec.inseam is not None
+            or spec.system
+        ):
+            return None
+        letters, numbers = spec.letters, spec.numbers
+    # A lettered size that parsed to numbers is not a women's numeric size: 6X is
+    # women's plus 6XL (or girls' 6X, skipped above), never numeric size 6.
+    if not letters and numbers and re.search(r"[A-Za-z]", raw_size):
         return None
     dept = category_lookup.category_department(text)
     if dept in {"girls", "boys"}:
@@ -164,21 +186,21 @@ def _pit_to_pit_bounds(
 
     bounds: tuple[float, float] | None = None
     assumed_womens_numeric = False
-    if spec.letters:
+    if letters:
         if dept == "women":
-            bounds = _letter_bounds(spec.letters, _PIT_TO_PIT_WOMENS_LETTERS)
+            bounds = _letter_bounds(letters, _PIT_TO_PIT_WOMENS_LETTERS)
         elif dept == "men":
-            bounds = _letter_bounds(spec.letters, _PIT_TO_PIT_MENS_LETTERS)
+            bounds = _letter_bounds(letters, _PIT_TO_PIT_MENS_LETTERS)
         else:
-            womens = _letter_bounds(spec.letters, _PIT_TO_PIT_WOMENS_LETTERS)
-            mens = _letter_bounds(spec.letters, _PIT_TO_PIT_MENS_LETTERS)
+            womens = _letter_bounds(letters, _PIT_TO_PIT_WOMENS_LETTERS)
+            mens = _letter_bounds(letters, _PIT_TO_PIT_MENS_LETTERS)
             if womens and mens:
                 bounds = (min(womens[0], mens[0]), max(womens[1], mens[1]))
             else:
                 bounds = womens or mens
-    if bounds is None and spec.numbers and not spec.letters:
+    if bounds is None and numbers and not letters:
         ranges: list[tuple[float, float]] = []
-        for low, high in spec.numbers:
+        for low, high in numbers:
             if dept == "men" and 30.0 <= low <= high <= 60.0:
                 ranges.append((low / 2.0 - 2.0, high / 2.0 + 3.0))
             elif dept in {"", "women"} and 0.0 <= low <= high <= 24.0:
@@ -190,7 +212,7 @@ def _pit_to_pit_bounds(
         return None
     low, high = bounds
     label = _measurement_size_label(
-        raw_size, has_letters=bool(spec.letters), department=dept, assumed_womens_numeric=assumed_womens_numeric,
+        raw_size, has_letters=bool(letters), department=dept, assumed_womens_numeric=assumed_womens_numeric,
     )
     return low, high, label
 

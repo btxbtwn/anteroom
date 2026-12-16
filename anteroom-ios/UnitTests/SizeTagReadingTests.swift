@@ -115,6 +115,15 @@ final class SizeTagReadingTests: XCTestCase {
         XCTAssertFalse(notes.contains("OpenRouter"))
     }
 
+    func testCheckByHandReadingDecodesValueAndReason() throws {
+        let raw = #"{"photos_read":1,"measurements":{"pitToPit":{"status":"check_by_hand","value":12.5,"reads":[12.5,12.625],"reason":"below the usual 14–24 in for a women's M top"}}}"#
+        let reading = try JSONDecoder().decode(MeasurementReading.self, from: Data(raw.utf8))
+        let pit = try XCTUnwrap(reading.measurements["pitToPit"])
+        XCTAssertEqual(pit.status, "check_by_hand")
+        XCTAssertEqual(pit.value, 12.5)
+        XCTAssertEqual(pit.reason, "below the usual 14–24 in for a women's M top")
+    }
+
     func testSecondSaveDoesNotResendSizeFromAnEarlierSave() throws {
         var inputs = SellerInputs(notes: #"{"size":"0","sellerNotes":"Estate sale"}"#)
         inputs.size = "M"

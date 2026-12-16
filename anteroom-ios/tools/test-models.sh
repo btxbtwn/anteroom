@@ -19,6 +19,10 @@ echo "Test seller input preservation"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Inputs/SellerInputs.swift Tests/SellerInputsTests.swift -o "$RUNNER_TEMP/seller-input-tests"
 "$RUNNER_TEMP/seller-input-tests"
 
+echo "Test bulk measurement reading checks"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/BulkModels.swift Sources/Inputs/SellerInputs.swift Sources/Bulk/BulkListingPlan.swift Tests/BulkMeasurementReadingTests.swift -o "$RUNNER_TEMP/bulk-measurement-reading-tests"
+"$RUNNER_TEMP/bulk-measurement-reading-tests"
+
 echo "Test inventory rules and lossless listing edits"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/API/MarketplaceReadiness.swift Sources/Inventory/InventoryFilters.swift Tests/InventoryTests.swift -o "$RUNNER_TEMP/inventory-tests"
 "$RUNNER_TEMP/inventory-tests"

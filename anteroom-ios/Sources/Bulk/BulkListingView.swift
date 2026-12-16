@@ -483,9 +483,12 @@ struct BulkListingView: View {
         guard let item = plan.items.first(where: { $0.id == id }) else { return }
         let garment = item.garment
         let photos = item.photos.compactMap { jpegs[$0] }
+        let size = item.sizeTag.trimmingCharacters(in: .whitespacesAndNewlines)
         plan.setReadNote("Reading the yardstick…", for: id)
         do {
-            let result = try await api.readMeasurements(jpegs: photos, garment: garment)
+            let result = try await api.readMeasurements(
+                jpegs: photos, garment: garment, size: size.isEmpty ? nil : size
+            )
             plan.apply(result, garment: garment, to: id)
         } catch {
             plan.setReadNote(error.localizedDescription, for: id)
