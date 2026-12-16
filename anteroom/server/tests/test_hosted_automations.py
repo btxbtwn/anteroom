@@ -195,6 +195,105 @@ def test_hosted_edit_unschedules_a_scheduled_draft(cloud, signing_keys):  # noqa
     assert after.ready_to_list is True
 
 
+def test_hosted_photo_mutations_unschedule_a_scheduled_draft(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """#2638: uploading, reordering, or deleting a photo (via either route, including
+    when remove_photo_selections writes a new revision) unschedules a hosted draft."""
+    import io
+    from PIL import Image
+    from anteroom.models.automation import ScheduledPublishLog
+    from anteroom.models.listing import Listing
+    from anteroom.routes.api_contract import DraftSchedule
+    from anteroom.services import hosted_photos
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    stored: dict[str, bytes] = {}
+
+    def fake_storage(method, key, _token, data=None, **_kwargs):
+        if method == 'POST':
+            stored[key] = data
+            return b''
+        if method == 'DELETE':
+            stored.pop(key, None)
+            return b''
+        return stored[key]
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', fake_storage)
+    monkeypatch.setattr(hosted_photos, 'store_thumbnails', lambda *_a, **_kw: None)
+
+    def jpeg_bytes(color):
+        buf = io.BytesIO()
+        Image.new('RGB', (40, 40), color).save(buf, format='JPEG')
+        return buf.getvalue()
+
+    coat = item(client, alice, 'Alice coat', 100)
+    sched_path = f'/api/conversations/{coat}/schedule'
+
+    def schedule_now():
+        with Session(engine) as db:
+            listing = db.get(Listing, coat)
+            listing.ready_to_list = True
+            listing.scheduled_publish_at = utcnow() + timedelta(days=1)
+            listing.scheduled_marketplaces = ['poshmark']
+            listing.scheduled_revision_id = listing.current_revision_id
+            listing.scheduled_confirmed_at = utcnow()
+            listing.scheduled_status = 'scheduled'
+            listing.scheduled_error = None
+            db.commit()
+
+    def assert_unscheduled_for_photos():
+        after = DraftSchedule.model_validate(client.get(sched_path, headers=alice).json())
+        assert after.scheduled_publish_at is None
+        assert after.scheduled_status is None
+        assert after.scheduled_marketplaces == []
+        assert after.ready_to_list is True
+        with Session(engine) as db:
+            log = (
+                db.query(ScheduledPublishLog)
+                .filter_by(conversation_id=coat, status='unscheduled')
+                .order_by(ScheduledPublishLog.created_at.desc())
+                .first()
+            )
+            assert log is not None
+            assert 'Photos changed after scheduling' in (log.error or '')
+
+    # Seed two photos first.
+    p1 = client.post(f'/api/drafts/{coat}/photos', headers=alice, content=jpeg_bytes('red')).json()['id']
+    p2 = client.post(f'/api/drafts/{coat}/photos', headers=alice, content=jpeg_bytes('blue')).json()['id']
+
+    # 1. Uploading a photo unschedules.
+    schedule_now()
+    up = client.post(f'/api/drafts/{coat}/photos', headers=alice, content=jpeg_bytes('green'))
+    assert up.status_code == 201, up.text
+    p3 = up.json()['id']
+    assert_unscheduled_for_photos()
+
+    # 2. Reordering photos unschedules.
+    schedule_now()
+    reordered = client.patch(f'/api/conversations/{coat}/photos/order', headers=alice, json=[p3, p1, p2])
+    assert reordered.status_code == 200, reordered.text
+    assert_unscheduled_for_photos()
+
+    # 3. Deleting a photo via /api/conversations/{id}/photos/{photo_id} (with marketplace_photos selection) unschedules.
+    rev_id = client.get(f'/api/conversations/{coat}/listing', headers=alice).json()['current_revision_id']
+    saved = client.put(
+        f'/api/conversations/{coat}/listing',
+        headers=alice,
+        json={'expected_revision_id': rev_id, 'listing': {'title': 'Alice coat', 'price': 100, 'marketplace_photos': {'poshmark': [p3, p1]}}},
+    )
+    assert saved.status_code == 200, saved.text
+    schedule_now()
+    del_ws = client.delete(f'/api/conversations/{coat}/photos/{p3}', headers=alice)
+    assert del_ws.status_code == 200, del_ws.text
+    assert_unscheduled_for_photos()
+
+    # 4. Deleting a photo via /api/drafts/{id}/photos/{photo_id} unschedules.
+    schedule_now()
+    del_draft = client.delete(f'/api/drafts/{coat}/photos/{p2}', headers=alice)
+    assert del_draft.status_code == 204, del_draft.text
+    assert_unscheduled_for_photos()
+
+
 def test_web_draft_schedule_cadence_is_seller_scoped(cloud, signing_keys):  # noqa: F811
     client, _engine = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)

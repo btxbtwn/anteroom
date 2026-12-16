@@ -15,7 +15,7 @@ from test_seller_ownership import migration_config, migration_engine  # noqa: F4
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.conversation import Conversation
-from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.listing import Listing
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import inventory_analytics, label_costs, profit_and_loss, schema_migrations
@@ -296,16 +296,28 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                 conv = Conversation(id=f"c-{idx}", title=f"Jacket {idx}", status="active", notes="", box_id="box-1")
                 db.add(conv)
                 db.flush()
-                rev = ListingRevision(conversation_id=conv.id, listing_json={"title": conv.title, "price": 80}, source="test")
-                db.add(rev)
-                db.flush()
-                db.add(Listing(conversation_id=conv.id, current_revision_id=rev.id))
+                rev_id = f"rev-{idx}"
+                db.execute(
+                    sa.text(
+                        "INSERT INTO listing_revisions "
+                        "(id, conversation_id, listing_json, source, created_at, user_id) "
+                        "VALUES (:id, :cid, :payload, 'test', :created_at, :uid)"
+                    ),
+                    {
+                        "id": rev_id,
+                        "cid": conv.id,
+                        "payload": json.dumps({"title": conv.title, "price": 80}),
+                        "created_at": datetime(2026, 3, 15, 12, 0, 0),
+                        "uid": "00000000-0000-0000-0000-000000000000",
+                    },
+                )
+                db.add(Listing(conversation_id=conv.id, current_revision_id=rev_id))
                 db.add(MarketplaceListing(
                     conversation_id=conv.id,
                     marketplace="ebay",
                     state="published",
                     listing_id=f"eb-{idx}",
-                    revision_id=rev.id,
+                    revision_id=rev_id,
                     listed_price=80,
                 ))
             db.commit()

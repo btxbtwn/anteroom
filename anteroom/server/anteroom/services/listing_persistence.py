@@ -319,12 +319,17 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         revision = previous
         listing_json = before
     else:
-        revision = repo.insert_revision(conv_id, listing_json, source, parent_revision_id, normalized_hash=digest)
+        from anteroom.services.etsy_fields import etsy_eligible
+
+        revision = repo.insert_revision(
+            conv_id, listing_json, source, parent_revision_id,
+            normalized_hash=digest, etsy_eligible=etsy_eligible(listing_json),
+        )
         repo.set_current_revision(conv_id, revision.id, expected_revision_id=expected_revision_id)
         from anteroom.services import listing_quality
 
         listing_quality.record_revision(db, previous, revision, restore=source == "restore")
-    if source not in {"native_schema", "auto_relist", "scheduled_publish", "sale_quantity_sync"}:
+    if revision is not previous and source not in {"native_schema", "auto_relist", "scheduled_publish", "sale_quantity_sync"}:
         from anteroom.services.draft_scheduling import unschedule_on_edit
 
         unschedule_on_edit(db, conv_id)

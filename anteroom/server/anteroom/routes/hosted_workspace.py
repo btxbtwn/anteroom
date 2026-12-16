@@ -65,7 +65,7 @@ def iso(value):
 
 
 def conversation_response(row, listing=None, direct=None, *, notes=None, include_notes=True, missing_sale_data=None, sold=None,
-                          price_drift=None, price_floor_hits=None, scheduled_publish_at=None):
+                          price_drift=None, price_floor_hits=None, scheduled_publish_at=None, is_etsy_eligible=None):
     """One inventory row. ``notes`` are the parsed notes when the caller deferred loading them.
 
     ``sold`` is the item's status from its sales: the Sold tab sorts by its
@@ -82,6 +82,11 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
             'created_at': iso(row.created_at) or '', 'updated_at': iso(row.updated_at) or '',
             'sku': (listing or {}).get('sku'), 'price': (listing or {}).get('price'),
             'quantity': (listing or {}).get('quantity'),
+            'etsy_eligible': (
+                bool(is_etsy_eligible)
+                if is_etsy_eligible is not None
+                else (etsy_eligible(listing) if listing is not None else True)
+            ),
             'direct_marketplaces': [market for market, record in (direct or {}).items() if record['state'] in LIVE_STATES],
             'direct_records': direct or {},
             'sold_marketplaces': list(sold.sold_on) if sold else [],
@@ -208,11 +213,12 @@ def inventory_response(db):
         current = {}
         revisions: dict[str, str] = {}
         scheduled: dict[str, datetime] = {}
+        etsy_ok: dict[str, bool] = {}
         fields = ListingRevision.inventory_fields
-        # Only the three fields a row shows, not the rest of the stored inventory fields.
-        for identity, revision_id, joined, sku, price, quantity, publish_at in db.execute(select(
+        # Only the small stored fields a row shows, never listing_json.
+        for identity, revision_id, joined, sku, price, quantity, eligible, publish_at in db.execute(select(
                 Listing.conversation_id, Listing.current_revision_id, ListingRevision.id,
-                fields['sku'], fields['price'], fields['quantity'],
+                fields['sku'], fields['price'], fields['quantity'], ListingRevision.etsy_eligible,
                 scheduled_publish_at_column).outerjoin(
                 ListingRevision, (ListingRevision.id == Listing.current_revision_id)
                 & (ListingRevision.conversation_id == Listing.conversation_id)
@@ -225,6 +231,8 @@ def inventory_response(db):
                 current[identity] = {'sku': sku,
                                      'price': float(price) if price is not None else None,
                                      'quantity': int(quantity) if quantity is not None else None}
+                if eligible is not None:
+                    etsy_ok[identity] = bool(eligible)
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
     with snapshot_step(db, 'direct'):
@@ -259,7 +267,8 @@ def inventory_response(db):
                                                 row.id, direct.get(row.id),
                                                 sold_marketplaces=sold.sold_on if sold else (),
                                             ),
-                                            scheduled_publish_at=scheduled.get(row.id))
+                                            scheduled_publish_at=scheduled.get(row.id),
+                                            is_etsy_eligible=etsy_ok.get(row.id, True))
             summary['unsent_edits'] = row.id in unsent
             if row.id in covers:
                 from anteroom.services.photos import cover_thumb_url
@@ -291,11 +300,13 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
     from anteroom.services.price_floor import PriceFloorReader
 
     row = conversation(db, identity)
+    revision = hosted_drafts.current_fields_revision(db, identity)
+    listing_data = revision.listing_json if revision and isinstance(revision.listing_json, dict) else None
     drift = DriftReader(db, identity)
     floor_hits = PriceFloorReader(db, identity)
     direct = MarketplaceListingRepo(db).summaries(identity).get(identity, {})
     sold = status_for(db, identity, parse_notes(row.notes))
-    return conversation_response(row, direct=direct, missing_sale_data=missing_by_conversation(db, identity).get(identity, []),
+    return conversation_response(row, listing=listing_data, direct=direct, missing_sale_data=missing_by_conversation(db, identity).get(identity, []),
                                  sold=sold,
                                  price_drift=drift.drift(identity, direct),
                                  price_floor_hits=floor_hits.hits(
@@ -363,7 +374,11 @@ def listing_screen(identity: str, db=Depends(get_seller_db, scope="function")):
     publish_at = ConversationRepo(db).scheduled_publish_at(identity)
     payload = {
         'conversation': contract.Conversation.model_validate(
-            conversation_response(row, scheduled_publish_at=publish_at)).model_dump(mode='json'),
+            conversation_response(
+                row,
+                listing=listing_doc['listing'] if listing_doc['current_revision_id'] else None,
+                scheduled_publish_at=publish_at,
+            )).model_dump(mode='json'),
         'listing': contract.ListingDocument.model_validate(listing_doc).model_dump(mode='json'),
         'photos': [contract.ListingPhoto.model_validate(photo).model_dump(mode='json') for photo in general_photos],
         'messages': loaded_messages,
@@ -449,8 +464,9 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
         revision = before
         payload = before.listing_json
     else:
-        revision = ListingRepo(db).insert_revision(identity, payload, 'user_form',
-            parent_revision_id=before.id if before else None, normalized_hash=digest)
+        revision = ListingRepo(db).insert_revision(identity, payload, 'restore' if restore else 'user_form',
+            parent_revision_id=before.id if before else None, normalized_hash=digest,
+            etsy_eligible=etsy_eligible(payload))
     if current is None:
         current = Listing(conversation_id=identity)
         db.add(current)
@@ -459,8 +475,10 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
     current.validation_errors = None
     # Scheduled Draft Publishing: an edit unschedules the draft in this same
     # save, so unreviewed changes never publish and nothing still reads scheduled.
-    from anteroom.services.draft_scheduling import unschedule_on_edit
-    unschedule_on_edit(db, identity)
+    # A no-op save that reused the current revision changed nothing.
+    if revision is not before:
+        from anteroom.services.draft_scheduling import unschedule_on_edit
+        unschedule_on_edit(db, identity)
     title = payload.get('title') or conv.title
     db.execute(update(Conversation).where(Conversation.id == identity).values(
         title=title,
@@ -704,6 +722,8 @@ def delete_photo(identity: str, photo_id: str, request: Request, db=Depends(get_
     from anteroom.services.hosted_listing_contract import remove_photo_selections
     remove_photo_selections(db, identity, photo_id)
     db.delete(row)
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, identity, reason="Photos changed after scheduling; review and reschedule before publishing.")
     db.commit()
     # The durable deletion wins. A temporary Storage outage may leave a private
     # orphan for cleanup; it cannot resurrect the photo or delete another owner.
@@ -727,6 +747,8 @@ def order_photos(identity: str, body: list[str], db=Depends(get_seller_db, scope
     positions = {photo_id: index for index, photo_id in enumerate(body)}
     for row in rows:
         row.display_order = positions[row.id]
+    from anteroom.services.draft_scheduling import unschedule_on_edit
+    unschedule_on_edit(db, identity, reason="Photos changed after scheduling; review and reschedule before publishing.")
     db.commit()
     return {'ok': True}
 

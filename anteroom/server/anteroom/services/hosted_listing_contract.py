@@ -174,11 +174,13 @@ def remove_photo_selections(db, conversation_id, photo_id):
             picks[market] = [value for value in identifiers if value != photo_id]
             changed = True
     if changed:
+        from anteroom.services.etsy_fields import etsy_eligible
         from anteroom.services.unsent_edits import normalized_listing_hash
 
         updated = ListingRevision(
             conversation_id=conversation_id, listing_json=payload,
             normalized_hash=normalized_listing_hash(payload),
+            etsy_eligible=etsy_eligible(payload),
             source='photo_removed', parent_revision_id=revision.id,
         )
         db.add(updated)
