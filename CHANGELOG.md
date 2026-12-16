@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1562 — 2026-12-16
+
+- Use one consistent set of text sizes across screens so labels, counters, photo badges and empty states match.
+
 ## 0.1.1561 — 2026-12-16
 
 - Delete drafts with only inactive jobs or unlisted marketplace history through MCP, with clear reasons when a live listing, sale, running job, or unconfirmed action blocks deletion.
