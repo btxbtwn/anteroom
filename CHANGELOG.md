@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1571 — 2026-12-16
+
+- Stop an AI agent's scheduled publish when its Marketplaces access is removed before the scheduled time.
+
 ## 0.1.1570 — 2026-12-16
 
 - Keep seller-only and assistant notes out of buyer-visible listing fields such as Poshmark's Other Info, and flag them before a listing can be scheduled.
