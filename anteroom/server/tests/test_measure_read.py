@@ -65,11 +65,11 @@ class FakeProvider:
 
 
 class ReadMeasurementsRouteTest(unittest.TestCase):
-    def post(self, provider, files, garment="top"):
+    def post(self, provider, files, garment="top", **data):
         with patch.object(route, "get_photo_provider", return_value=provider):
             return TestClient(app).post(
                 "/api/measurements/read",
-                data={"garment": garment},
+                data={"garment": garment, **data},
                 files=[("files", (f"{i}.jpg", body, "image/jpeg")) for i, body in enumerate(files)],
             )
 
@@ -110,6 +110,47 @@ class ReadMeasurementsRouteTest(unittest.TestCase):
         self.assertEqual(body["measurements"]["pitToPit"]["value"], 20.5)
         self.assertEqual(body["measurements"]["length"]["value"], 28.0)
         self.assertEqual(body["measurements"]["sleeve"]["value"], 8.5)
+
+    def test_agreed_but_implausible_pit_to_pit_is_flagged_for_size(self):
+        """Both reads can pick the same wrong tick; a 12.5" pit to pit is not a women's 8."""
+        provider = FakeProvider([
+            {"pit_to_pit": 12.5, "length": 27.0},
+            {"pit_to_pit": 12.625, "length": 27.0},
+        ])
+        body = self.post(
+            provider, [_ruler_photo()], size="8", title="Women's midi slip dress",
+        ).json()
+        pit = body["measurements"]["pitToPit"]
+        self.assertEqual(pit["status"], "check_by_hand")
+        self.assertEqual(pit["value"], 12.5)
+        self.assertEqual(pit["reads"], [12.5, 12.625])
+        self.assertIn("below the usual", pit["reason"])
+        self.assertIn("women's size 8", pit["reason"])
+        # A plausible measurement on the same photo is still accepted.
+        self.assertEqual(body["measurements"]["length"]["status"], "accepted")
+        self.assertEqual(body["measurements"]["length"]["value"], 27.0)
+
+    def test_plausible_pit_to_pit_for_tagged_size_is_accepted(self):
+        provider = FakeProvider([
+            {"pit_to_pit": 17.5, "length": 26.0},
+            {"pit_to_pit": 17.625, "length": 26.125},
+        ])
+        body = self.post(
+            provider, [_ruler_photo()], size="M", title="Women's racerback tank",
+        ).json()
+        self.assertEqual(body["measurements"]["pitToPit"]["status"], "accepted")
+        self.assertEqual(body["measurements"]["pitToPit"]["value"], 17.5)
+        self.assertNotIn("reason", body["measurements"]["pitToPit"])
+
+    def test_childrens_sizes_are_not_checked_against_adult_ranges(self):
+        provider = FakeProvider([
+            {"pit_to_pit": 11.5, "length": 20.0},
+            {"pit_to_pit": 11.5, "length": 20.0},
+        ])
+        body = self.post(
+            provider, [_ruler_photo()], size="M", title="Girls graphic tee",
+        ).json()
+        self.assertEqual(body["measurements"]["pitToPit"]["status"], "accepted")
 
     def test_no_yardstick_photo_reads_nothing(self):
         provider = FakeProvider([])
@@ -228,6 +269,19 @@ class ReadSavedMeasurementsRouteTest(unittest.TestCase):
         self.assertEqual(body["photos_read"], 1)
         self.assertEqual(body["measurements"]["pitToPit"]["value"], 19.5)
         self.assertEqual(body["measurements"]["length"]["value"], 26.0)
+
+    def test_item_details_size_makes_an_implausible_pit_to_pit_check_by_hand(self):
+        self.conv.notes = json.dumps({"size": "M"})
+        self.db.commit()
+        provider = FakeProvider([
+            {"pit_to_pit": 12.5, "length": 27.0},
+            {"pit_to_pit": 12.625, "length": 27.0},
+        ])
+        body = self.post(provider, self.conv.id).json()
+        pit = body["measurements"]["pitToPit"]
+        self.assertEqual(pit["status"], "check_by_hand")
+        self.assertEqual(pit["value"], 12.5)
+        self.assertIn("below the usual", pit["reason"])
 
     def test_unknown_listing(self):
         self.assertEqual(self.post(FakeProvider([]), "missing").status_code, 404)

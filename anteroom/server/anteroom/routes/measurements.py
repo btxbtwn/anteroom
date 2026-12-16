@@ -116,9 +116,23 @@ async def _explained(reading: Awaitable[dict], what: str, provider=None) -> dict
         raise HTTPException(500, f"{who} could not read the {what} in these photos.") from exc
 
 
-async def _read(provider, paths: list[Path], garment: str, *, conversation_id: str | None = None) -> dict:
+async def _read(
+    provider,
+    paths: list[Path],
+    garment: str,
+    *,
+    conversation_id: str | None = None,
+    size: str | None = None,
+    title: str | None = None,
+    category: str | None = None,
+) -> dict:
+    context = {
+        key: value.strip()
+        for key, value in (("size", size), ("title", title), ("category", category))
+        if value is not None and value.strip()
+    }
     return await _explained(
-        measure_read.read_measurements(provider, paths, garment, conversation_id=conversation_id),
+        measure_read.read_measurements(provider, paths, garment, conversation_id=conversation_id, **context),
         "measurements",
         provider,
     )
@@ -130,7 +144,14 @@ async def _read_size_tag(provider, paths: list[Path]) -> dict:
 
 @_upload_router.post("/api/measurements/read")
 @_hosted_upload_router.post("/api/measurements/read")
-async def read_measurements(request: Request, files: list[UploadFile] = File(...), garment: str = Form(...)):
+async def read_measurements(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    garment: str = Form(...),
+    size: str | None = Form(None),
+    title: str | None = Form(None),
+    category: str | None = Form(None),
+):
     """Suggest an item's measurements from photos not saved yet (bulk upload). Saves nothing."""
     limit_seller_submissions(request)
     provider = await run_worker_db_step(_provider, garment)
@@ -138,7 +159,7 @@ async def read_measurements(request: Request, files: list[UploadFile] = File(...
         paths = await _write_uploads(files, workdir)
         # Drop the upload slot once disk streaming finishes so slow vision LLM calls never hold it.
         await release_upload_slot(request)
-        return await _read(provider, paths, garment)
+        return await _read(provider, paths, garment, size=size, title=title, category=category)
 
 
 @_upload_router.post("/api/size-tags/read", response_model=SizeTagReadResult, responses=SIZE_TAG_READ_ERRORS)

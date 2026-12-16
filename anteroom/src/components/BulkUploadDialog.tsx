@@ -215,7 +215,7 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
     const todo = groups.map((_, index) => index).filter((index) => groups[index]!.files.length);
     setReading({ done: 0, total: todo.length });
     await readEach(todo, async (index) => {
-      const { garment, photoSet } = rows[index]!;
+      const { garment, photoSet, size } = rows[index]!;
       if ((photoSetRef.current[index] ?? 0) !== photoSet) {
         if (!dialogSignal?.aborted) setReading((current) => current && { ...current, done: current.done + 1 });
         return;
@@ -225,7 +225,10 @@ export function BulkUploadDialog({ groups: initialGroups, onCancel, onConfirm }:
       measureAbortsRef.current.set(index, controller);
       setRow(index, { readNote: READING_MEASUREMENTS_NOTE });
       try {
-        const result = await api.measurements.read(groups[index]!.files, garment, controller.signal);
+        const result = await api.measurements.read(groups[index]!.files, garment, controller.signal, {
+          size,
+          title: listingTitleForFolder(groups[index]!.folder),
+        });
         if (controller.signal.aborted || dialogSignal?.aborted) return;
         setRows((current) => current.map((row, i) => {
           if (i !== index || row.garment !== garment || row.photoSet !== photoSet) return row;

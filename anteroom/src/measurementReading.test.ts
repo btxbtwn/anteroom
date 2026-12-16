@@ -41,6 +41,29 @@ describe("applyReading", () => {
     expect(outcome.note).toBe("Filled from the photos. Check them. Measure by hand: Length, Sleeve.");
     expect(readingSuggestion("top", outcome)).not.toMatch(/openrouter|gemini|google/i);
   });
+
+  it("does not fill an agreed value that needs checking by hand, and names its value and reason", () => {
+    const outcome = applyReading("top", {}, {
+      photos_read: 1,
+      measurements: {
+        pitToPit: {
+          status: "check_by_hand",
+          value: 12.5,
+          reads: [12.5, 12.625],
+          reason: "below the usual 14–24 in for a size M top",
+        },
+        length: { status: "cannot_read", reads: ["cannot read", "cannot read"] },
+      },
+    });
+    expect(outcome.measurements).toEqual({});
+    expect(outcome.suggested).toEqual([]);
+    expect(outcome.note).toBe(
+      "Nothing was filled from the photos. "
+      + "Check by hand: Pit to Pit — read 12.5 in: below the usual 14–24 in for a size M top. "
+      + "Measure by hand: Length, Sleeve.",
+    );
+    expect(readingSuggestion("top", outcome)).toContain("Pit to Pit — read 12.5 in");
+  });
 });
 
 describe("readingSuggestion", () => {

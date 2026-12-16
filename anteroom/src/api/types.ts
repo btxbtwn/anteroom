@@ -860,9 +860,11 @@ export interface StockLocations {
 
 /** One measurement read from yardstick photos: a value only when two reads agree within 1/4 in. */
 export interface MeasurementRead {
-  status: "accepted" | "disagree" | "cannot_read";
+  status: "accepted" | "disagree" | "cannot_read" | "check_by_hand";
   value?: number;
   reads: (number | string | null)[];
+  /** Why an agreed value needs the seller to check it by hand (e.g. far outside the usual range). */
+  reason?: string;
 }
 
 export interface MeasurementReadResult {

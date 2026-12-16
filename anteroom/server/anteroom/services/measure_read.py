@@ -22,6 +22,8 @@ from pathlib import Path
 from types import ModuleType
 
 from anteroom.config import skills_dir
+from anteroom.models.sizes import parse_size
+from anteroom.services import category_lookup
 from anteroom.services import image_decode
 
 log = logging.getLogger(__name__)
@@ -39,6 +41,213 @@ _photo_searches = threading.BoundedSemaphore(PHOTO_SEARCHES_AT_ONCE)
 
 # Skill measurement keys -> the bulk upload's field keys (garmentMeasurements.ts).
 FIELD_KEYS = {"pit_to_pit": "pitToPit", "leg_opening": "legOpening"}
+
+# Plausibility bounds for flat pit-to-pit (inches) on adult tops. These are sanity
+# checks, not a size chart: each range is wider than the usual measurement for that
+# size so a garment cut small or oversized is still accepted, while a clear misread
+# (12.5" on a women's 8 or M) is flagged for the seller. Children's sizes and
+# one-size items are not checked: their usual ranges are much smaller and vary more.
+_PIT_TO_PIT_WOMENS_LETTERS: dict[str, tuple[float, float]] = {
+    "3XS": (12.0, 19.0),
+    "2XS": (12.5, 19.5),
+    "XS": (13.5, 21.0),
+    "S": (14.0, 22.0),
+    "M": (14.0, 24.0),
+    "L": (15.0, 26.0),
+    "XL": (16.0, 28.0),
+    "2XL": (17.0, 30.0),
+    "3XL": (18.0, 32.0),
+    "4XL": (19.0, 34.0),
+    "5XL": (20.0, 36.0),
+    "6XL": (21.0, 38.0),
+}
+_PIT_TO_PIT_MENS_LETTERS: dict[str, tuple[float, float]] = {
+    "3XS": (14.5, 22.0),
+    "2XS": (15.0, 23.0),
+    "XS": (16.0, 24.0),
+    "S": (17.0, 25.0),
+    "M": (18.0, 27.0),
+    "L": (19.0, 29.0),
+    "XL": (20.0, 31.0),
+    "2XL": (21.0, 33.0),
+    "3XL": (22.0, 36.0),
+    "4XL": (23.0, 38.0),
+    "5XL": (24.0, 40.0),
+    "6XL": (25.0, 42.0),
+}
+_KIDS_TEXT_RE = re.compile(
+    r"\b(?:kid|kids|child|children|youth|toddler|baby|infant|newborn|girls?|boys?)\b",
+    re.I,
+)
+_BARE_NUMERIC_RANGE_RE = re.compile(r"\d(?:\.\d+)?\s*[-/]\s*\d")
+
+
+def _womens_numeric_pit_to_pit(number: float) -> tuple[float, float]:
+    if number <= 2:
+        return 12.5, 21.0
+    if number <= 6:
+        return 13.5, 23.0
+    if number <= 10:
+        return 14.0, 25.0
+    if number <= 14:
+        return 15.0, 27.0
+    if number <= 18:
+        return 16.0, 29.0
+    if number <= 22:
+        return 17.0, 31.0
+    return 18.0, 33.0
+
+
+def _letter_bounds(
+    letters: frozenset[str], table: dict[str, tuple[float, float]],
+) -> tuple[float, float] | None:
+    found = [table[letter] for letter in letters if letter in table]
+    if not found:
+        return None
+    return min(low for low, _high in found), max(high for _low, high in found)
+
+
+def _measurement_size_label(
+    raw_size: str, *, has_letters: bool, department: str, assumed_womens_numeric: bool,
+) -> str:
+    size = re.sub(r"\s+", " ", raw_size).strip()
+    cleaned = re.sub(
+        r"^(?:(?:us|usa|size|sz|women'?s?|womens?|ladies'?|men'?s?|mens?|juniors?'?)\s+)+",
+        "",
+        size,
+        flags=re.I,
+    ).strip()
+    size = cleaned or size
+    if department == "women":
+        return f"women's {size}" if has_letters else f"women's size {size}"
+    if department == "men":
+        return f"men's {size}" if has_letters else f"men's size {size}"
+    if assumed_womens_numeric:
+        return f"women's size {size}"
+    return f"size {size}"
+
+
+def _pit_to_pit_bounds(
+    size: str | None,
+    *,
+    title: str | None = None,
+    category: str | None = None,
+    department: str | None = None,
+) -> tuple[float, float, str] | None:
+    """Usual adult pit-to-pit bounds and a seller-facing size label, or None to skip."""
+    raw_size = str(size or "").strip()
+    if not raw_size:
+        return None
+    text = " ".join(part for part in (raw_size, title or "", category or "", department or "") if part)
+    if _KIDS_TEXT_RE.search(text):
+        return None
+    # A bare numeric range like 8/10 is children's sizing or an ambiguous dual size.
+    if _BARE_NUMERIC_RANGE_RE.search(raw_size) and not re.search(r"[A-Za-z]", raw_size):
+        return None
+    spec = parse_size(raw_size)
+    if (
+        spec is None
+        or spec.one_size
+        or spec.months is not None
+        or spec.years is not None
+        or spec.bra_band is not None
+        or spec.bra_cups
+        or spec.inseam is not None
+        or spec.system
+    ):
+        return None
+    dept = category_lookup.category_department(text)
+    if dept in {"girls", "boys"}:
+        return None
+    if dept not in {"women", "men"}:
+        dept = ""
+
+    bounds: tuple[float, float] | None = None
+    assumed_womens_numeric = False
+    if spec.letters:
+        if dept == "women":
+            bounds = _letter_bounds(spec.letters, _PIT_TO_PIT_WOMENS_LETTERS)
+        elif dept == "men":
+            bounds = _letter_bounds(spec.letters, _PIT_TO_PIT_MENS_LETTERS)
+        else:
+            womens = _letter_bounds(spec.letters, _PIT_TO_PIT_WOMENS_LETTERS)
+            mens = _letter_bounds(spec.letters, _PIT_TO_PIT_MENS_LETTERS)
+            if womens and mens:
+                bounds = (min(womens[0], mens[0]), max(womens[1], mens[1]))
+            else:
+                bounds = womens or mens
+    if bounds is None and spec.numbers and not spec.letters:
+        ranges: list[tuple[float, float]] = []
+        for low, high in spec.numbers:
+            if dept == "men" and 30.0 <= low <= high <= 60.0:
+                ranges.append((low / 2.0 - 2.0, high / 2.0 + 3.0))
+            elif dept in {"", "women"} and 0.0 <= low <= high <= 24.0:
+                ranges.append((_womens_numeric_pit_to_pit(low)[0], _womens_numeric_pit_to_pit(high)[1]))
+                assumed_womens_numeric = dept == ""
+        if ranges:
+            bounds = (min(low for low, _high in ranges), max(high for _low, high in ranges))
+    if bounds is None:
+        return None
+    low, high = bounds
+    label = _measurement_size_label(
+        raw_size, has_letters=bool(spec.letters), department=dept, assumed_womens_numeric=assumed_womens_numeric,
+    )
+    return low, high, label
+
+
+def implausible_reason(
+    garment: str,
+    measure: str,
+    value: float,
+    *,
+    size: str | None = None,
+    title: str | None = None,
+    category: str | None = None,
+    department: str | None = None,
+) -> str | None:
+    """Why an agreed value is far outside the usual range for the garment and size, or None."""
+    if garment != "top" or measure != "pit_to_pit":
+        return None
+    bounds = _pit_to_pit_bounds(size, title=title, category=category, department=department)
+    if bounds is None:
+        return None
+    low, high, label = bounds
+    if low <= value <= high:
+        return None
+    side = "below" if value < low else "above"
+    return f"{side} the usual {low:g}–{high:g} in for a {label} top"
+
+
+def _stored_measurement_context(db, conversation_id: str) -> dict[str, str]:
+    """The listing's tagged size and wording for plausibility checks, from Item Details notes."""
+    from anteroom.models.conversation import Conversation
+    from anteroom.repositories.queries import ListingRepo
+    from anteroom.services.seller_overrides import is_locked
+    from anteroom.services.vendoo_import import parse_notes
+
+    conv = db.get(Conversation, conversation_id)
+    if conv is None:
+        return {}
+    repo = ListingRepo(db)
+    current = repo.get_current(conversation_id)
+    revision = repo.get_revision(current.current_revision_id) if current and current.current_revision_id else None
+    listing = revision.listing_json if revision is not None and isinstance(revision.listing_json, dict) else {}
+    notes = parse_notes(conv.notes)
+    size = str(notes.get("size") if notes.get("size") is not None else "").strip()
+    if not size and is_locked(listing, "size") and str(listing.get("size") or "").strip():
+        size = str(listing.get("size")).strip()
+    parts = [
+        listing.get("title"), listing.get("category_path"), listing.get("category"),
+        listing.get("department"), conv.title,
+    ]
+    categories = listing.get("marketplace_categories")
+    if isinstance(categories, dict):
+        parts.extend(categories.values())
+    return {
+        "size": size,
+        "title": str(listing.get("title") or conv.title or ""),
+        "category": " ".join(str(part) for part in parts if part),
+    }
 
 
 @lru_cache(maxsize=1)
@@ -265,6 +474,10 @@ async def read_measurements(
     garment: str,
     *,
     conversation_id: str | None = None,
+    size: str | None = None,
+    title: str | None = None,
+    category: str | None = None,
+    department: str | None = None,
 ) -> dict:
     """Suggested measurements for one item, keyed like the bulk upload's fields."""
     from anteroom.database import claim_in_worker_session, in_worker_session
@@ -272,11 +485,28 @@ async def read_measurements(
 
     module = ruler()
     measures = [key for key, _ in module.MEASURES[garment]]
+    context: dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="measure-") as workdir:
         photos = await asyncio.to_thread(_search_photos, paths, Path(workdir))
         if not photos:
             log.info("measurement read: no yardstick photo among %d (%s)", len(paths), reader_name(provider))
             return {"photos_read": 0, "measurements": {}}
+
+        explicit = {
+            key: str(value).strip()
+            for key, value in (
+                ("size", size), ("title", title), ("category", category), ("department", department),
+            )
+            if value is not None and str(value).strip()
+        }
+        context = explicit
+        if conversation_id and not explicit.get("size"):
+            try:
+                stored = await in_worker_session(_stored_measurement_context, conversation_id)
+            except Exception:
+                log.warning("measurement read: could not look up the size for %s", conversation_id, exc_info=True)
+                stored = {}
+            context = {**{key: value for key, value in stored.items() if value}, **explicit}
 
         async def _refund(claimed: subscriptions.CreditCharge | None) -> None:
             if claimed is None:
@@ -312,7 +542,20 @@ async def read_measurements(
         if measure in split:
             found = next(r for r in reads if module.parse_inches(r) is not None)
             reads = [found, third.get(measure, "cannot read")]
-        measurements[FIELD_KEYS.get(measure, measure)] = module.settle_one(*reads)
+        settled = module.settle_one(*reads)
+        if settled.get("status") == "accepted" and isinstance(settled.get("value"), (int, float)):
+            problem = implausible_reason(
+                garment,
+                measure,
+                float(settled["value"]),
+                size=context.get("size"),
+                title=context.get("title"),
+                category=context.get("category"),
+                department=context.get("department"),
+            )
+            if problem:
+                settled = {**settled, "status": "check_by_hand", "reason": problem}
+        measurements[FIELD_KEYS.get(measure, measure)] = settled
     accepted = sum(1 for read in measurements.values() if read.get("status") == "accepted")
     log.info("measurement read: %d of %d accepted from %d photos (%s)",
              accepted, len(measurements), len(photos), reader_name(provider))
