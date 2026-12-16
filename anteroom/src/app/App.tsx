@@ -1179,6 +1179,9 @@ export function App() {
                       <ListingSession active={activeView === "listings"}>
                         {isMobile ? (
                           <div className="chat-column">
+                            {mobilePane === "workspace" && activeView === "listings" && !mobileSidebarOpen
+                              ? <h1 className="sr-only">{workspaceTitle}</h1>
+                              : null}
                             {generation && <ListingChatPane listing={openListingState} actions={paneActions} />}
                           </div>
                         ) : (
@@ -1187,6 +1190,7 @@ export function App() {
                             actions={paneActions}
                             chatOpen={generation ? !chatMinimized : undefined}
                             onChatOpenChange={generation ? setChatOpen : undefined}
+                            hideHeading={activeView !== "listings"}
                           />
                         )}
                       </ListingSession>
@@ -1202,7 +1206,11 @@ export function App() {
               <aside id="listing-inspector" className="panel detail-panel" hidden={activeView !== "listings"}>
                 <div className="listing-session" key={`${openListingState.id}:${openListingState.nonce}`}>
                   <ListingSession active={activeView === "listings"}>
-                    <ListingEditorPane listing={openListingState} actions={paneActions} />
+                    <ListingEditorPane
+                      listing={openListingState}
+                      actions={paneActions}
+                      hideHeading={activeView !== "listings" || mobilePane !== "editor" || mobileSidebarOpen}
+                    />
                   </ListingSession>
                 </div>
               </aside>

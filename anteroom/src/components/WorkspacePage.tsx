@@ -13,8 +13,8 @@ import { Skeleton } from "./ui/skeleton";
 
 /**
  * The two page widths. `readable` is for forms, settings and lists you read
- * top to bottom (Settings, Automations); `expanded` is for pages
- * built around tables, calendars or charts (Analytics).
+ * top to bottom (Today, Settings, Automations); `expanded` is for pages
+ * built around tables, calendars or charts (Analytics, the inventory table).
  */
 export const PAGE_WIDTH = {
   readable: "max-w-4xl",
@@ -61,7 +61,7 @@ export function PageHeader({
       {title || actions ? (
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
           {title ? <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1> : null}
-          {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+          {actions ? <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div> : null}
         </div>
       ) : null}
       {description ? <p className="max-w-2xl text-sm text-muted-foreground">{description}</p> : null}

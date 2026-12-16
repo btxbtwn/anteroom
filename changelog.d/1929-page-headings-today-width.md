@@ -1,0 +1,1 @@
+- Give every page one page heading (Today, Automations and listings no longer repeat their name under the top bar), use the standard page width on Today, and show Today's phone metric cards two per row.

@@ -452,7 +452,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
 
   if (isPending && !data) {
     return (
-      <WorkspacePage width="expanded">
+      <WorkspacePage>
         <h1 className="sr-only">Today</h1>
         <PageSkeleton label="Loading Today…" />
       </WorkspacePage>
@@ -461,7 +461,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
 
   if (error && !data) {
     return (
-      <WorkspacePage width="expanded">
+      <WorkspacePage>
         <h1 className="sr-only">Today</h1>
         <PageError message={error.message} />
       </WorkspacePage>
@@ -521,7 +521,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     && (checklistReopened || (!onboardingLoading && !setupComplete));
 
   return (
-    <WorkspacePage width="expanded">
+    <WorkspacePage>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="sr-only">Today</h1>
         {today ? <p className="text-sm text-muted-foreground">{formatHeaderDate(today.date)}</p> : null}

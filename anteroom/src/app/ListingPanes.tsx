@@ -118,12 +118,15 @@ export const ListingEditorPane = memo(function ListingEditorPane({
   actions,
   chatOpen,
   onChatOpenChange,
+  hideHeading = false,
 }: {
   listing: OpenListing;
   actions: ListingPaneActions;
   /** Desktop with generation: whether the chat column is open. Absent on phones, where chat is its own pane. */
   chatOpen?: boolean;
   onChatOpenChange?: (open: boolean) => void;
+  /** The pane is behind another phone tab or a hidden workspace. */
+  hideHeading?: boolean;
 }) {
   const { id } = listing;
   const onReviewTabChange = useCallback(
@@ -147,6 +150,7 @@ export const ListingEditorPane = memo(function ListingEditorPane({
           onReviewTabChange={onReviewTabChange}
           editTab={listing.editTab}
           onEditTabChange={onEditTabChange}
+          hideHeading={hideHeading}
           onAskChat={onAskChat}
           onOpenChat={onChatOpenChange ? onOpenChat : undefined}
           onCleared={onCleared}

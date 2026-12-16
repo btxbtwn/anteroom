@@ -1044,4 +1044,19 @@ describe("HomePage", () => {
     expect(api.home.upsertGoal).not.toHaveBeenCalled();
   });
 
+  it("uses the readable page width, one sr-only h1, and two-column phone metric cards", async () => {
+    await renderHome();
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    const heading = container.querySelector("h1")!;
+    expect(heading.textContent).toBe("Today");
+    expect(heading.className).toContain("sr-only");
+    expect(container.querySelector(".max-w-4xl")).not.toBeNull();
+    expect(container.querySelector(".max-w-7xl")).toBeNull();
+
+    const summary = [...container.querySelectorAll("h2")].find((node) => node.textContent === "Today's summary")!;
+    const grid = summary.closest("section")!.querySelector(":scope > div.grid")!;
+    expect(grid.className).toContain("grid-cols-2");
+    expect(grid.className).toContain("@3xl/page:grid-cols-5");
+  });
+
 });

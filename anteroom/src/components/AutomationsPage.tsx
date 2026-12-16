@@ -323,8 +323,8 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
 
   return (
     <WorkspacePage>
+      <h1 className="sr-only">Automations</h1>
       <PageHeader
-        title="Automations"
         description="Schedule price drops, relists, offers, sharing and follows."
         actions={(
           <Button size="sm" onClick={() => openPanel({ kind: "pick" })}>
