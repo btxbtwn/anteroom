@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1586 — 2026-12-16
+
+- Dress-shirt and numeric sizes keep their title size once, eBay Chest Size stores the full chest measurement instead of a flat pit-to-pit value, blank marketplace sizes block sending, and men's neck sizes match their letter equivalents across marketplaces.
+
 ## 0.1.1585 — 2026-12-16
 
 - Keep Analytics open quickly when switching back to it from another page, keeping your selected view and filters.
