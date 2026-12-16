@@ -488,23 +488,53 @@ final class ListingEditorModel {
         }
     }
 
+    /// Per-marketplace price paths (`MARKETPLACE_PRICE_KEYS` in `listing-editor-fields.json`).
+    nonisolated static let marketplacePriceKeys: [String: String] = [
+        "ebay": "ebay_specifics.price",
+        "poshmark": "poshmark_specifics.poshmarkPrice",
+        "mercari": "mercari_specifics.price",
+        "depop": "depop_specifics.price",
+        "etsy": "etsy_specifics.price",
+    ]
+
+    nonisolated static func storagePath(for field: NativeField, marketplace: String?) -> String {
+        if field.path == "price", let marketplace, let key = marketplacePriceKeys[marketplace] {
+            return key
+        }
+        return field.path
+    }
+
+    private func isSellerLocked(_ path: String) -> Bool {
+        guard case .array(let fields)? = document["seller_fields"] else { return false }
+        return fields.contains { $0.text == path }
+    }
+
     /// What a marketplace control shows: an unsaved edit, else the saved
     /// listing value when it fits the field, else the form's own value.
-    func value(_ field: NativeField) -> JSONValue? {
+    func value(_ field: NativeField, marketplace: String? = nil) -> JSONValue? {
         if field.locked { return field.value }
         if field.path == "mercari_specifics.brand", current(at: "mercari_specifics.noBrand") == .bool(true) {
             return .string("")
         }
-        if let edit = pending[field.path] { return edit }
-        if let saved = document.value(at: field.path), saved != .null, saved != .string(""), fits(field, saved) {
+        let path = Self.storagePath(for: field, marketplace: marketplace)
+        if let edit = pending[path] { return edit }
+        let isMarketplacePrice = marketplace.flatMap { Self.marketplacePriceKeys[$0] } == path
+        if isMarketplacePrice, !isSellerLocked(path) {
+            if let generalPrice = document.value(at: "price"), generalPrice != .null, generalPrice != .string(""), fits(field, generalPrice) {
+                return generalPrice
+            }
+            return field.value
+        }
+        if let saved = document.value(at: path), saved != .null, saved != .string(""), fits(field, saved) {
             return saved
         }
         return field.value
     }
 
-    func setValue(_ value: JSONValue, for field: NativeField) {
+    func setValue(_ value: JSONValue, for field: NativeField, marketplace: String? = nil) {
         guard !field.locked else { return }
-        pending[field.path] = value
+        let path = Self.storagePath(for: field, marketplace: marketplace)
+        pending[path] = value
         // A new category or similar choice empties the fields that depend on it.
         let booleanPaths = Set(forms.values.flatMap(\.fields).filter { $0.inputType == "boolean" }.map(\.path))
         for dependent in field.clears {

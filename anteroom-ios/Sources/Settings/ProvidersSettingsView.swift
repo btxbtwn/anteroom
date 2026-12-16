@@ -50,7 +50,7 @@ struct ProvidersSettingsView: View {
                     } header: {
                         Text("Subscriptions on your computer")
                     } footer: {
-                        Text("In Anteroom on your computer, choose Account → This Mac’s Listings → Settings → Providers to sign into ChatGPT or Claude. Return to Account → My Account and sign into this Anteroom account. Keep the computer awake, online, and Anteroom running while generating. Subscription credentials stay on your computer. Pull to refresh connection status.")
+                        Text("Status reflects the last readiness check through this account’s Mac connection, not a completed AI request. Photo reading may use a different provider selected above. On your Mac, check the subscription in Settings → Providers, then open Account → My Account using the same Anteroom account. Keep the computer awake, online, and Anteroom open. No listing copy or import is needed to connect. Subscription credentials stay on your computer. Pull to refresh readiness status.")
                     }
                     Section {
                         NavigationLink {
@@ -110,7 +110,7 @@ struct ProvidersSettingsView: View {
         HStack {
             Text(title)
             Spacer()
-            Text(ready ? "Connected" : "Not connected")
+            Text(ready ? "Available via Mac" : "Not ready via Mac")
                 .font(.footnote)
                 .foregroundStyle(ready ? WorkspaceStyle.success : .secondary)
         }

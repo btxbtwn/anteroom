@@ -50,6 +50,17 @@ struct AnalyticsTests {
 """#.utf8))
         precondition(AnalyticsFormat.rankBreakdown(breakdown, by: "count").map(\.id) == ["etsy", "depop", "ebay"])
         precondition(AnalyticsFormat.rankBreakdown(breakdown, by: "revenue").map(\.id) == ["etsy", "ebay", "depop"])
+
+        // Sale records include Cost of goods (item_cost) alongside revenue, shipping and fees (#1475).
+        precondition(SalesLedgerRow.fields == ["item_revenue", "shipping_credit", "fees", "shipping_cost", "item_cost"])
+        precondition(SalesLedgerRow.labels["item_cost"] == "Cost of goods")
+        let row = try JSONDecoder().decode(SalesLedgerRow.self, from: Data(#"""
+{"id":"s1","marketplace":"ebay","order_id":"o1","line_id":"l1","quantity":1,"order_status":"paid",
+ "conversation_id":"c1","title":"Jacket","financials":{"currency":"USD","item_revenue":"40.00","item_cost":"12.50"},
+ "financials_stale":false,"financial_revision":1,"order_basis":"b1","profit":"20.00","sold_at":"2026-10-20T10:00:00Z",
+ "missing_sale_data":["Fees"]}
+"""#.utf8))
+        precondition((row.financials?["item_cost"] ?? nil) == "12.50")
         print("Analytics tests passed")
     }
 }
