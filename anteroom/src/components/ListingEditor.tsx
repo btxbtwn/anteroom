@@ -85,6 +85,8 @@ interface Props {
   /** "general" or a marketplace id; App keeps it so other pages can open a tab. */
   editTab: string;
   onEditTabChange: (tab: string) => void;
+  /** Phones hide the editor pane behind Ant, and hidden panes keep no page heading. */
+  hideHeading?: boolean;
   onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
   onEditInventoryLocation?: () => void;
   onOpenConnections?: (targetId?: string) => void;
@@ -170,6 +172,7 @@ export function ListingEditor({
   onReviewTabChange,
   editTab: requestedTab,
   onEditTabChange: setEditTab,
+  hideHeading = false,
   onBulkListingsCreated,
   onEditInventoryLocation,
   onOpenConnections,
@@ -274,7 +277,7 @@ export function ListingEditor({
   const askChat = runtime.features.has("generation") ? onAskChat : undefined;
 
   const listing = editState.draft ?? data?.listing ?? {};
-  const listingTitle = String(listing.title || "Listing");
+  const listingTitle = String(listing.title || conversation?.title || "Listing");
   const garmentCategory = String(listing.category_path || "");
   const garmentTitle = String(listing.title || "");
   const garmentHint = React.useMemo(() => ({ category: garmentCategory, title: garmentTitle }), [garmentCategory, garmentTitle]);
@@ -283,14 +286,9 @@ export function ListingEditor({
 
   return (
     <div className="listing-editor" ref={editorRef}>
+      {/* The top bar and the desktop breadcrumb already name the listing; the page keeps an sr-only h1. */}
+      {hideHeading ? null : <h1 className="sr-only">{listingTitle}</h1>}
       <div className="flex shrink-0 flex-col gap-2 px-3 pt-2.5">
-        {/* Desktop's tab and titlebar already name the listing. */}
-        <h2
-          className="pywebview-drag-region hidden min-w-0 truncate font-semibold text-sm text-foreground max-[900px]:block"
-          title={listingTitle}
-        >
-          {listingTitle}
-        </h2>
         {data?.current_revision_id && <GenerationFeedback id={convId} revision={data.current_revision_id} />}
       </div>
 

@@ -97,6 +97,7 @@ export function SettingsPage({
 
   return (
     <SettingsPageContainer className={section === "providers" ? "@container/providers" : undefined}>
+      <h1 className="sr-only">Settings</h1>
       {section === "general" ? <GeneralSettings onOpenSetupGuide={onOpenSetupGuide} onShowGettingStarted={onShowGettingStarted} /> : null}
       {section === "usage" ? (
         <>

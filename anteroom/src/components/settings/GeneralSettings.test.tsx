@@ -22,6 +22,8 @@ it("opens appearance and web release controls without starting the desktop updat
   expect(html).toContain("Listing currency GBP");
   expect(html).not.toContain("quit and reopen");
   expect(html).not.toContain("Use Vendoo");
+  expect(html).toContain('<h1 class="sr-only">Settings</h1>');
+  expect(html.match(/<h1/g)).toHaveLength(1);
   expect(client.getQueryCache().find({ queryKey: ["updates"] })).toBeUndefined();
   expect(client.getQueryCache().find({ queryKey: ["update-progress"] })).toBeUndefined();
 });

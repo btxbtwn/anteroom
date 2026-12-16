@@ -112,9 +112,10 @@ title, keep an `sr-only` `<h1>`.
 
 **Page width.** Every page uses one of two widths from `PAGE_WIDTH` in
 `WorkspacePage.tsx`. `readable` (896px, the default) is for forms, settings
-and lists read top to bottom: Settings, Automations. `expanded`
+and lists read top to bottom: Today, Settings, Automations. `expanded`
 (1280px) is only for pages built around a table, calendar or chart:
-Analytics. Do not add a third width or a page-local `max-w-*`.
+Analytics and the inventory table. Do not add a third width or a page-local
+`max-w-*`.
 
 **Navigation.** Every page link has a visible name or, where space forces an
 icon, a tooltip with its name. On desktop the pages sit in the navigation rail

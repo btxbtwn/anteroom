@@ -2,6 +2,7 @@ import { useWorkspaceRuntime } from "../app/runtime";
 import { useCallback, useDeferredValue, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { useMobileLayout } from "../lib/useMobileLayout";
 import type { SettingsSearchItem, SettingsSectionId } from "./settingsNav";
 import { ListingFilters } from "./ListingFilters";
 import { StillListedAlert } from "./StillListedAlert";
@@ -112,6 +113,7 @@ export function ListingSidebar({
   const runtime = useWorkspaceRuntime();
   const { filters, followed } = useSidebarFilters();
   const settingsMode = activeView === "settings";
+  const phone = useMobileLayout();
 
   const { data: uiPrefs } = useQuery({
     queryKey: ["settings-ui"],
@@ -258,7 +260,11 @@ export function ListingSidebar({
       {/* Phones only: the desktop sidebar has no header of its own. */}
       <div className="sidebar-header pywebview-drag-region">
         {onOpenMobileNav ? <MobileNavButton onClick={onOpenMobileNav} /> : null}
-        <h1 className="sidebar-mobile-title">{settingsMode ? "Settings" : "Inventory"}</h1>
+        {phone && !settingsMode && mobileOpen !== false ? (
+          <h1 className="sidebar-mobile-title">Inventory</h1>
+        ) : (
+          <div className="sidebar-mobile-title">{settingsMode ? "Settings" : "Inventory"}</div>
+        )}
         {!settingsMode ? (
           <button
             type="button"

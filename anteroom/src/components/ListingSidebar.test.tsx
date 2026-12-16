@@ -46,6 +46,30 @@ const base: ComponentProps<typeof ListingSidebar> = {
 async function render(overrides: Partial<typeof base>) {
   await act(() => root.render(<WorkspaceRuntimeProvider value={{ hosted: false, features: new Set(), views: new Set(["listings"]), marketplaceForms: new Set(), actionMarketplaces: new Set() }}><ListingSidebar {...base} {...overrides} /></WorkspaceRuntimeProvider>));
 }
+function mockMobileMedia(matches: boolean) {
+  const original = window.matchMedia;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query.includes("max-width: 900px") ? matches : false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  return () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
+  };
+}
 async function pick(status: string) {
   const button = [...container.querySelectorAll("button")].find(b => b.textContent?.startsWith(`${status}:`))!;
   await act(() => button.click());
@@ -76,6 +100,26 @@ it("never renders Suggestions or queries /api/suggestions", async () => {
   ));
   expect(container.textContent).not.toContain("Suggestions");
   expect(queriedKeys.some((key) => key[0] === "suggestions")).toBe(false);
+});
+it("keeps the sidebar title out of the h1 on desktop", async () => {
+  const restore = mockMobileMedia(false);
+  try {
+    await render({ conversations: [draft], selectedConvId: null });
+    expect(container.querySelector("h1")).toBeNull();
+    expect(container.querySelector(".sidebar-mobile-title")?.tagName).toBe("DIV");
+  } finally {
+    restore();
+  }
+});
+it("uses the sidebar title as the one h1 on the phone inventory list", async () => {
+  const restore = mockMobileMedia(true);
+  try {
+    await render({ conversations: [draft], selectedConvId: null, mobileOpen: true });
+    expect(container.querySelector("h1.sidebar-mobile-title")?.textContent).toBe("Inventory");
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+  } finally {
+    restore();
+  }
 });
 it("preserves select mode when hidden and reopened", async () => {
   await act(() => root.render(

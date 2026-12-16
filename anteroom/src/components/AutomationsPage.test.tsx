@@ -98,6 +98,15 @@ describe("AutomationsPage", () => {
     expect(html).not.toContain("Require approval before publishing");
   });
 
+  it("keeps the page name in the breadcrumb with one sr-only h1 and the readable width", () => {
+    const html = render();
+    expect(html).toContain('<h1 class="sr-only">Automations</h1>');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).not.toContain('text-xl font-semibold tracking-tight');
+    expect(html).toContain("max-w-4xl");
+    expect(html).not.toContain("max-w-7xl");
+  });
+
   it("says when nothing is set up yet", () => {
     expect(hosted(["inventory"])).toContain("No automations yet.");
   });
