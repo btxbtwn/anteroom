@@ -251,7 +251,29 @@ def edit_values(listing: dict, edits: Edits, categories: dict | None = None, ext
 
 def edited(listing: dict, edits: Edits, categories: dict | None = None, extras: dict | None = None) -> dict:
     updated = edit_values(listing, edits, categories, extras)
-    return prepared_listing(listing, updated) if updated != listing else updated
+    if updated == listing:
+        return updated
+    if not isinstance(listing.get("_native_forms"), dict):
+        # A hosted or older draft may have no captured native forms. Keep its
+        # saved marketplace blocks from being reconciled just because a bulk
+        # edit changed an unrelated General field.
+        markets = {
+            name: {}
+            for name in ("ebay", "etsy", "poshmark", "mercari", "depop")
+            if isinstance(listing.get(f"{name}_specifics"), dict)
+        }
+        if markets:
+            previous = {**listing, "_native_forms": markets}
+            submitted = {
+                **updated,
+                "_native_forms": {
+                    name: copy.deepcopy(updated.get(f"{name}_specifics") or {}) for name in markets
+                },
+            }
+            result = prepared_listing(previous, submitted)
+            result.pop("_native_forms", None)
+            return result
+    return prepared_listing(listing, updated)
 
 
 def _read(db: Session, conv_id: str):
@@ -324,7 +346,10 @@ def apply(db: Session, body: ApplyRequest) -> dict:
                     raise ValueError("The proposed changes differ from the review. Review them again")
                 if updated == revision.listing_json:
                     raise ValueError("Already has these values")
-                result = save_listing_edit(conv_id, edit_values(revision.listing_json, body.edits, categories, extras), db, source="bulk_edit", expected_revision_id=revision.id)
+                result = save_listing_edit(
+                    conv_id, updated, db,
+                    source="bulk_edit", expected_revision_id=revision.id, verbatim=True,
+                )
             applied.append({"conversation_id": conv_id, "revision_id": result["revision_id"], "valid": result["validation"]["valid"]})
         except (ValueError, HTTPException) as exc:
             db.rollback()

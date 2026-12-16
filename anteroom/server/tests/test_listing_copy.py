@@ -171,6 +171,68 @@ def test_repeating_an_approved_request_returns_the_same_copy_after_source_change
     assert source.db.query(Conversation).count() == 2
 
 
+def _reviewed_row(row):
+    return {key: row[key] for key in ("conversation_id", "expected_revision_id", "expected_basis", "expected_result")}
+
+
+def _quantity_bulk_edit(source, key, *, expect_specifics):
+    previewed = source.client.post("/api/listings/bulk-edit/preview", json={
+        "conversation_ids": [key], "edits": {"values": {"quantity": 3}},
+    })
+    assert previewed.status_code == 200, previewed.text
+    [row] = previewed.json()["rows"]
+    assert row["changes"] == [{"field": "quantity", "old": 2, "new": 3}], row
+    applied = source.client.post("/api/listings/bulk-edit/apply", json={
+        "edits": {"values": {"quantity": 3}}, "rows": [_reviewed_row(row)],
+    })
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["applied"], applied.json()
+    saved = ListingRepo(source.db).get_revisions(key)[0].listing_json
+    assert saved["quantity"] == 3
+    for field, expected in expect_specifics.items():
+        assert saved[field] == expected, (field, saved[field])
+
+
+def test_copy_keeps_native_forms_and_quantity_bulk_edit_lists_only_quantity(source):
+    forms = {market: {"fields": []} for market in ("ebay", "poshmark", "mercari", "depop")}
+    specific = {
+        "ebay_specifics": {"Brand": "Levi's", "Size": "M"},
+        "poshmark_specifics": {"brand": "Levi's", "description": "Blue cotton crew neck"},
+        "mercari_specifics": {"brand": "Levi's", "description": "Blue cotton crew neck",
+                              "shippingLabel": "USPS Ground Advantage"},
+        "depop_specifics": {"style": ["Casual"], "occasion": ["Casual"], "source": "Vintage", "age": "90s"},
+    }
+    listing_persistence.save_revision(source.db, "source", {
+        **source.data, "brand": "Levi's", "description": "Blue cotton crew neck", "condition": "Pre-Owned - Good",
+        "_native_forms": forms, **specific,
+    }, "user_form")
+    response = duplicate(source)
+    assert response.status_code == 200, response.text
+    key = response.json()["id"]
+    copied = ListingRepo(source.db).get_revisions(key)[0].listing_json
+    assert copied.get("_native_forms") == forms
+    _quantity_bulk_edit(source, key, expect_specifics=specific)
+
+
+def test_bulk_edit_quantity_on_draft_without_native_forms_lists_only_quantity(source):
+    specific = {
+        "ebay_specifics": {"Brand": "Levi's", "Size": "M"},
+        "poshmark_specifics": {"brand": "Levi's", "description": "Blue cotton crew neck", "originalPrice": 0},
+        "mercari_specifics": {"brand": "Levi's", "description": "Blue cotton crew neck",
+                              "shippingLabel": "USPS Ground Advantage"},
+        "depop_specifics": {"style": ["Casual"], "occasion": ["Casual"], "source": "Vintage", "age": "90s"},
+    }
+    listing_persistence.save_revision(source.db, "source", {
+        **source.data, "brand": "Levi's", "description": "Blue cotton crew neck", "condition": "Pre-Owned - Good",
+        **specific,
+    }, "user_form")
+    response = duplicate(source)
+    assert response.status_code == 200, response.text
+    key = response.json()["id"]
+    assert "_native_forms" not in ListingRepo(source.db).get_revisions(key)[0].listing_json
+    _quantity_bulk_edit(source, key, expect_specifics=specific)
+
+
 def test_removed_copy_is_not_recreated_by_replaying_its_request(source, monkeypatch):
 
     request_id = uuid4().hex
