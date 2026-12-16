@@ -19,6 +19,7 @@ class DepopFormTest(unittest.TestCase):
                          [("Waist", "14 in"), ("Inseam", ""), ("Outseam", "90 cm")])
         parcel = next(row for row in rows if row["label"] == "Package size")
         self.assertEqual(parcel["options"], ["Medium", "Large", "Extra large"])
+        self.assertEqual(parcel["option_help"], {"Medium": "Under 1lb", "Large": "Under 2lb", "Extra large": "Under 10lb"})
         self.assertIn("suggests Large", parcel["help"])
 
         from anteroom.services import native_contract
@@ -30,6 +31,16 @@ class DepopFormTest(unittest.TestCase):
         generated = {**listing, "depop_specifics": {"parcelSize": "Extra small"}}
         native_contract.constrain_generated(generated, seed)
         self.assertEqual(generated["depop_specifics"]["parcelSize"], "Large")
+
+    def test_parcel_choices_map_native_ids_to_labels_and_weight_limits(self):
+        choices = depop_form.parcel_choices({"direct_category_ids": {"depop": "womenswear_jeans"}})
+        self.assertEqual(
+            [choice["text"] for choice in choices],
+            ["Medium (Under 1lb)", "Large (Under 2lb)", "Extra large (Under 10lb)"],
+        )
+        self.assertEqual(depop_form.parcel_choice_display("under_1lb", choices), "Medium (Under 1lb)")
+        self.assertEqual(depop_form.parcel_choice_display("large", choices), "Extra large (Under 10lb)")
+        self.assertIsNone(depop_form.parcel_choice_display("spaceship", choices))
 
     def test_seller_package_choice_survives_weight_defaults(self):
         from anteroom.services.depop_fields import ensure_depop_category_optionals

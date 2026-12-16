@@ -30,8 +30,14 @@ Object.assign(ROW_ALIASES.poshmark, {
 Object.assign(ROW_ALIASES.depop, {
   sku: "depop_specifics.sku",
   size: "depop_specifics.size",
+  variants: "depop_specifics.size",
+  variant_set: "depop_specifics.size",
+  variant_set_id: "depop_specifics.size",
   parcel_size: "depop_specifics.parcelSize",
+  "depop_specifics.parcel_size": "depop_specifics.parcelSize",
   national_shipping: "depop_specifics.parcelSize",
+  national_shipping_cost: "depop_specifics.parcelSize",
+  shipping: "depop_specifics.parcelSize",
   shipping_methods: "depop_specifics.parcelSize",
   product_type: "direct_category_ids.depop",
 });

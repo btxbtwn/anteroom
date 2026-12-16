@@ -15,6 +15,7 @@ const DEPOP_SHIPPING_FIELDS = new Set([
   "shipping",
   "shipping_methods",
   "parcel_size",
+  "depop_specifics.parcel_size",
 ]);
 
 // Wire field names that marketplaces or older Bridge builds occasionally surface.
@@ -76,6 +77,97 @@ const WIRE_INLINE_REPLACEMENTS: readonly [RegExp, string][] = [
   [/\b(?:nativeSizeId|sizeId)\b/g, "size"],
   [/\bbrandId\b/g, "brand"],
 ];
+
+export interface DepopParcelChoice {
+  id: string;
+  label: string;
+  limit: string;
+  text: string;
+}
+
+// Depop's parcel labels, native IDs and weight limits, matching
+// skills/list-this/references/anteroom-dropdown-options.json. The native ID is
+// not the label's slug: "medium" is Large and "under_1lb" is Medium.
+const DEPOP_PARCEL_CHOICES: readonly DepopParcelChoice[] = [
+  { id: "under_4oz", label: "Extra extra small", limit: "under 4 oz" },
+  { id: "small", label: "Extra small", limit: "under 8 oz" },
+  { id: "under_12oz", label: "Small", limit: "under 12 oz" },
+  { id: "under_1lb", label: "Medium", limit: "under 1 lb" },
+  { id: "medium", label: "Large", limit: "under 2 lb" },
+  { id: "large", label: "Extra large", limit: "under 10 lb" },
+].map((choice) => ({ ...choice, text: `${choice.label} (${choice.limit})` }));
+
+const DEPOP_PARCEL_BY_ID = new Map(DEPOP_PARCEL_CHOICES.map((choice) => [choice.id, choice]));
+const DEPOP_PARCEL_BY_LABEL = new Map(DEPOP_PARCEL_CHOICES.map((choice) => [choice.label, choice]));
+
+/** A stored Depop package size as its choice label and weight limit, or null. */
+export function depopParcelChoice(value: string | null | undefined): DepopParcelChoice | null {
+  let raw = String(value || "").trim().replace(/^["“”']+|["“”']+$/g, "").trim();
+  if (!raw) return null;
+  const exactLabel = DEPOP_PARCEL_BY_LABEL.get(raw);
+  if (exactLabel) return exactLabel;
+  if (/^[a-z0-9_]+$/.test(raw)) {
+    const byId = DEPOP_PARCEL_BY_ID.get(raw);
+    if (byId) return byId;
+  }
+  const folded = raw.toLowerCase();
+  const byId = DEPOP_PARCEL_BY_ID.get(folded);
+  if (byId && !/^[A-Z]/.test(raw)) return byId;
+  const caseLabel = DEPOP_PARCEL_CHOICES.find((choice) => choice.label.toLowerCase() === folded);
+  if (caseLabel) return caseLabel;
+  const limitKey = folded.replace(/[^a-z0-9]+/g, "");
+  if (limitKey) {
+    const byLimit = DEPOP_PARCEL_CHOICES.find(
+      (choice) => choice.limit.toLowerCase().replace(/[^a-z0-9]+/g, "") === limitKey,
+    );
+    if (byLimit) return byLimit;
+  }
+  return null;
+}
+
+/**
+ * Replace raw Depop parcel codes (such as under_1lb) with human labels and
+ * weight limits. A value with no matching choice asks the seller to select a
+ * valid one instead of guessing a replacement.
+ */
+export function humanizeDepopParcelMessage(message: string): string {
+  let text = String(message || "");
+  if (!text) return text;
+  text = text.replace(/\(it does not offer\s+([^)]+)\)/gi, (_match, raw: string) => {
+    const choice = depopParcelChoice(raw);
+    return choice ? `(it does not offer ${choice.text})` : "; choose a valid package size";
+  });
+  text = text.replace(
+    /does not offer\s+["“]?([^"”.,;)]+)["”]?\s+as a (?:parcel|package) size/gi,
+    (_match, raw: string) => {
+      const choice = depopParcelChoice(raw);
+      return choice
+        ? `does not offer ${choice.text} as a package size`
+        : "does not offer a valid package size; choose one Depop offers";
+    },
+  );
+  text = text.replace(/["“](under_[a-z0-9]+|evri_[a-z0-9_]+)["”]/gi, (_match, raw: string) => {
+    const choice = depopParcelChoice(raw);
+    return choice ? `“${choice.text}”` : "a valid package size";
+  });
+  text = text.replace(/\b(under_[a-z0-9]+|evri_[a-z0-9_]+)\b/gi, (_match, raw: string) => {
+    const choice = depopParcelChoice(raw);
+    return choice ? choice.text : "the saved package size";
+  });
+  return text.replace(/\.\s*\./g, ".").replace(/\s+;/g, ";").replace(/;\s*;/g, ";").replace(/\s+/g, " ").trim();
+}
+
+/** Format one field-specific error for the seller's form label. */
+export function humanizeMarketplaceFieldMessage(
+  marketplace: ErrorMarketplace,
+  field: string,
+  message: string,
+): string {
+  if (marketplace !== "depop") return message;
+  return normalizeErrorFieldKey(marketplace, field) === "depop_specifics.parcelSize"
+    ? humanizeDepopParcelMessage(message)
+    : message;
+}
 
 // Keys that only appear in full product/draft JSON payloads, never small error envelopes.
 const PRODUCT_DUMP_KEYS = [
@@ -253,8 +345,9 @@ export function marketplaceFieldLabel(field: string): string {
   if (field === "settings.etsy.defaults") return "Etsy defaults";
   if (field === "settings.connections") return "Connections";
   if (field === "depop_specifics.parcelSize") return "Package size";
+  if (field === "depop_specifics.size") return "Garment size";
   if (field === "poshmark_specifics.smartSell.minimumPrice") return "Lowest Price";
-  if (field === "poshmark_specifics.inventoryRows" || field === "mercari_specifics.nativeSizeId" || field === "depop_specifics.size") return "Size";
+  if (field === "poshmark_specifics.inventoryRows" || field === "mercari_specifics.nativeSizeId") return "Size";
   if (field === "poshmark_specifics.poshmarkPrice" || field.endsWith(".price") || field === "price") return "Price";
   if (field === "poshmark_specifics.poshmarkSku" || field === "depop_specifics.sku" || field === "sku") return "SKU";
   if (field === "photos" || field.startsWith("marketplace_photos.")) return "Photos";
@@ -361,7 +454,8 @@ export function humanizeMarketplaceError(
     return "This Mercari listing isn't active right now, so it wasn't deleted.";
   }
   const clean = stripTechnicalNoise(raw).replace(/\s*\((?:ITEM_STATUS_)?[A-Z0-9_]{3,}\)/g, "");
-  return clean ? ensureSentence(clean) : `${name} didn't accept this listing.`;
+  const sentence = clean ? ensureSentence(clean) : `${name} didn't accept this listing.`;
+  return marketplace === "depop" ? humanizeDepopParcelMessage(sentence) : sentence;
 }
 
 /**
@@ -485,7 +579,8 @@ export function humanizeMarketplaceDetail(
     return null;
   }
 
-  return ensureSentence(candidate);
+  const sentence = ensureSentence(candidate);
+  return marketplace === "depop" ? humanizeDepopParcelMessage(sentence) : sentence;
 }
 
 /** True when the error means the marketplace deleted the saved draft so a fresh List will replace it. */
@@ -587,7 +682,11 @@ function descriptionFieldFor(marketplace: ErrorMarketplace): string {
 export function recoveryFields(marketplace: ErrorMarketplace, draft: NativeDraft): NativeErrorField[] {
   const rawFields = (draft.error_fields ?? []).map((item) => {
     const field = normalizeErrorFieldKey(marketplace, item.field);
-    const message = item.message?.trim() || marketplaceFieldHint(field, marketplace);
+    const message = humanizeMarketplaceFieldMessage(
+      marketplace,
+      field,
+      item.message?.trim() || marketplaceFieldHint(field, marketplace),
+    );
     return { ...item, field, message };
   });
   const explicit = rawFields.filter((item, index) => (

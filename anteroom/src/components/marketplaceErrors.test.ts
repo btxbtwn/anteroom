@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  depopParcelChoice,
   delistErrorKind,
+  humanizeDepopParcelMessage,
   humanizeMarketplaceDetail,
   humanizeMarketplaceError,
+  humanizeMarketplaceFieldMessage,
   inferSettingsTarget,
   isDeletedDraftError,
   marketplaceFieldLabel,
@@ -144,6 +147,7 @@ describe("marketplaceErrors", () => {
     expect(inferSettingsTarget("depop", "Open Chrome and connect Anteroom Bridge first.", "chrome_unavailable", []))
       .toEqual({ targetId: "connections", label: "Open Connections" });
     expect(marketplaceFieldLabel("depop_specifics.parcelSize")).toBe("Package size");
+    expect(marketplaceFieldLabel("depop_specifics.size")).toBe("Garment size");
     expect(marketplaceFieldLabel("poshmark_specifics.smartSell.minimumPrice")).toBe("Lowest Price");
     expect(delistErrorKind({ state: "failed", error_code: "signed_out", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("reconnect");
     expect(delistErrorKind({ state: "failed", error_code: "chrome_unavailable", url: null, listing_id: "1", source: "anteroom", sold_here: false })).toBe("connections");
@@ -157,7 +161,7 @@ describe("marketplaceErrors", () => {
         { field: "depop_specifics.parcelSize", message: "" },
         { field: "depop_specifics.size", message: "" },
       ],
-    })).toBe("Depop needs Package size, Size.");
+    })).toBe("Depop needs Package size, Garment size.");
 
     expect(humanizeMarketplaceError("missing_fields", "poshmark", {
       error_code: "missing_fields",
@@ -190,5 +194,29 @@ describe("marketplaceErrors", () => {
       { field: "direct_category_ids.depop", message: "Check the Depop category." },
       { field: "price", message: "Check or adjust the Depop price." },
     ]);
+  });
+
+  it("formats Depop package size errors with choice labels and weight limits instead of raw codes", () => {
+    expect(depopParcelChoice("under_1lb")).toMatchObject({ label: "Medium", limit: "under 1 lb" });
+    expect(depopParcelChoice("medium")).toMatchObject({ label: "Large", limit: "under 2 lb" });
+    expect(depopParcelChoice("Spaceship")).toBeNull();
+    const refusal = humanizeDepopParcelMessage("Depop needs a package size it offers for this item (it does not offer under_1lb).");
+    expect(refusal).not.toContain("under_1lb");
+    expect(refusal).toContain("Medium (under 1 lb)");
+    expect(humanizeDepopParcelMessage('Depop does not offer "under_1lb" as a parcel size.'))
+      .toBe("Depop does not offer Medium (under 1 lb) as a package size.");
+    const unmatched = humanizeDepopParcelMessage("Depop needs a package size it offers for this item (it does not offer spaceship).");
+    expect(unmatched).not.toContain("spaceship");
+    expect(unmatched).toContain("choose a valid package size");
+    expect(humanizeMarketplaceFieldMessage("depop", "depop_specifics.parcelSize", "Depop needs shipping (it does not offer under_1lb)."))
+      .toContain("Medium (under 1 lb)");
+    expect(humanizeMarketplaceFieldMessage("depop", "depop_specifics.size", "Choose a size."))
+      .toBe("Choose a size.");
+    const fields = recoveryFields("depop", {
+      state: "not_saved", error: "Depop needs a package size.", error_code: "missing_fields",
+      error_fields: [{ field: "depop_specifics.parcelSize", message: "Depop needs a package size it offers for this item (it does not offer under_1lb)" }],
+    });
+    expect(fields[0]?.message).toContain("Medium (under 1 lb)");
+    expect(fields[0]?.message).not.toContain("under_1lb");
   });
 });

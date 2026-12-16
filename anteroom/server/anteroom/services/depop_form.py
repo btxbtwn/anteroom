@@ -102,9 +102,221 @@ def catalog() -> dict:
 
 
 @lru_cache(maxsize=1)
+def _parcel_reference() -> dict[str, Any]:
+    """Depop's parcel choices: labels, native IDs, and the weight limit under each."""
+    shipping = json.loads(
+        (skills_dir() / "list-this/references/anteroom-dropdown-options.json").read_text()
+    )["forms"]["depop"]
+    labels = [str(label) for label in shipping.get("parcelSize") or []]
+    notes = shipping.get("parcelSizeNotes") or {}
+    limits = {}
+    for label in labels:
+        note = str(notes.get(label) or "").strip()
+        limits[label] = re.split(r"\s+[—–-]\s+", note, maxsplit=1)[0].strip() if note else ""
+    by_label = dict(catalog().get("us_parcel_ids") or {})
+    by_id = {str(value): str(label) for label, value in by_label.items()}
+    return {"labels": labels, "limits": limits, "by_label": by_label, "by_id": by_id}
+
+
+@lru_cache(maxsize=1)
 def fixed_options() -> dict:
-    shipping = json.loads((skills_dir() / "list-this/references/anteroom-dropdown-options.json").read_text())["forms"]["depop"]
-    return {**catalog()["fixed_options"], "parcelSize": shipping["parcelSize"]}
+    return {**catalog()["fixed_options"], "parcelSize": list(_parcel_reference()["labels"])}
+
+
+def parcel_choice_help() -> dict[str, str]:
+    """The weight limit Depop shows under each parcel size label."""
+    return dict(_parcel_reference()["limits"])
+
+
+def _parcel_choice_text(label: str, limit: str = "") -> str:
+    text = str(limit or "").strip()
+    if text and text.casefold() not in label.casefold():
+        return f"{label} ({text})"
+    return label
+
+
+def parcel_choices(listing: dict | None = None) -> list[dict[str, str]]:
+    """The parcel size choices this listing's form actually offers, with weight limits."""
+    from anteroom.services.seller_region import seller_region
+
+    reference = _parcel_reference()
+    listing = listing if isinstance(listing, dict) else {}
+    contract_fields = ((listing.get("_native_forms") or {}).get("depop") or {}).get("fields") or []
+    row = next(
+        (item for item in contract_fields if isinstance(item, dict) and item.get("path") == "depop_specifics.parcelSize"),
+        None,
+    )
+    if isinstance(row, dict) and (row.get("options") or row.get("option_values")):
+        raw_values = row.get("option_values")
+        raw_help = row.get("option_help")
+        option_values: dict[str, object] = raw_values if isinstance(raw_values, dict) else {}
+        option_help: dict[str, object] = raw_help if isinstance(raw_help, dict) else {}
+        labels = [str(label) for label in row.get("options") or []] or [str(label) for label in option_values]
+        choices = []
+        for label in labels:
+            limit = str(option_help.get(label) or "").strip() or reference["limits"].get(label, "")
+            choices.append({
+                "label": label,
+                "value": str(option_values.get(label, label)),
+                "limit": limit,
+                "text": _parcel_choice_text(label, limit),
+            })
+        if choices:
+            return choices
+    region = seller_region()
+    category_id = str((listing.get("direct_category_ids") or {}).get("depop") or "")
+    quote = (catalog().get("us_parcel_quotes") or {}).get(category_id, {}) if region.country == "US" else {}
+    choices = []
+    for label in quote.get("options") or reference["labels"]:
+        label = str(label)
+        limit = reference["limits"].get(label, "")
+        choices.append({
+            "label": label,
+            "value": str(reference["by_label"].get(label, label)),
+            "limit": limit,
+            "text": _parcel_choice_text(label, limit),
+        })
+    return choices
+
+
+def _reference_parcel_choices() -> list[dict[str, str]]:
+    reference = _parcel_reference()
+    return [
+        {
+            "label": label,
+            "value": str(reference["by_label"].get(label, label)),
+            "limit": reference["limits"].get(label, ""),
+            "text": _parcel_choice_text(label, reference["limits"].get(label, "")),
+        }
+        for label in reference["labels"]
+    ]
+
+
+def parcel_choice_display(value: Any, choices: list[dict[str, str]] | None = None) -> str | None:
+    """A stored parcel size as its Depop label and weight limit, or None when unmatched."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    reference = _parcel_reference()
+    offered = choices if choices is not None else parcel_choices()
+    for choice in offered:
+        if choice["label"] == raw:
+            return choice["text"]
+    for choice in offered:
+        if choice.get("value") == raw:
+            return choice["text"]
+    lowered = raw.casefold()
+    if lowered not in reference["by_id"]:
+        for choice in offered:
+            if choice["label"].casefold() == lowered:
+                return choice["text"]
+        for label in reference["labels"]:
+            if label.casefold() == lowered:
+                return _parcel_choice_text(label, reference["limits"].get(label, ""))
+    label = reference["by_id"].get(raw)
+    if label:
+        return _parcel_choice_text(label, reference["limits"].get(label, ""))
+    key = re.sub(r"[^a-z0-9]+", "", lowered)
+    for label in reference["labels"]:
+        limit = reference["limits"].get(label, "")
+        if key and key == re.sub(r"[^a-z0-9]+", "", limit.casefold()):
+            return _parcel_choice_text(label, limit)
+    return None
+
+
+def parcel_choices_text(choices: list[dict[str, str]]) -> str:
+    texts = [choice["text"] for choice in choices if choice.get("text")]
+    if len(texts) <= 1:
+        return "".join(texts)
+    return ", ".join(texts[:-1]) + f" or {texts[-1]}"
+
+
+def parcel_choice_matches(value: Any, choices: list[dict[str, str]]) -> bool:
+    """Whether a stored parcel value is one of the actual choices this form offers."""
+    raw = str(value or "").strip()
+    if not raw:
+        return False
+    if raw in {choice["label"] for choice in choices} or raw in {choice["value"] for choice in choices}:
+        return True
+    # A native ID must match the form's own IDs; its spelling may coincide with
+    # another choice's label ("medium" is Large, while Medium is "under_1lb").
+    if raw in _parcel_reference()["by_id"]:
+        return False
+    key = re.sub(r"[^a-z0-9]+", "", raw.casefold())
+    return bool(key) and any(
+        key == re.sub(r"[^a-z0-9]+", "", choice["label"].casefold()) for choice in choices
+    )
+
+
+def humanize_parcel_error(message: Any) -> str:
+    """Replace raw Depop parcel codes in a saved error with labels and weight limits."""
+    text = str(message or "")
+    if not text:
+        return text
+    choices = _reference_parcel_choices()
+
+    def shown(raw: str) -> str | None:
+        choice = parcel_choice_display(raw, choices)
+        return choice
+
+    text = re.sub(
+        r"\(it does not offer\s+([^)]+)\)",
+        lambda match: (
+            f"(it does not offer {shown(match.group(1))})"
+            if shown(match.group(1)) else "; choose a valid package size"
+        ),
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r'does not offer\s+["“]?([^"”.,;)]+)["”]?\s+as a (?:parcel|package) size',
+        lambda match: (
+            f"does not offer {shown(match.group(1))} as a package size"
+            if shown(match.group(1))
+            else "does not offer a valid package size; choose one Depop offers"
+        ),
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r'["“](under_[a-z0-9]+|evri_[a-z0-9_]+)["”]',
+        lambda match: f"“{shown(match.group(1))}”" if shown(match.group(1)) else "a valid package size",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\b(under_[a-z0-9]+|evri_[a-z0-9_]+)\b",
+        lambda match: shown(match.group(1)) or "the saved package size",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", re.sub(r"\.\s*\.", ".", text)).strip()
+
+
+def parcel_size_message(
+    listing: dict | None,
+    value: Any,
+    *,
+    missing: bool = False,
+    choices: list[dict[str, str]] | None = None,
+) -> str:
+    """Seller-facing package size error using Depop's offered labels and weight limits."""
+    offered = choices if choices is not None else parcel_choices(listing)
+    offered_text = parcel_choices_text(offered)
+    if missing or not str(value or "").strip():
+        base = "Depop needs a package size."
+        return f"{base} Choose one Depop offers: {offered_text}." if offered_text else base
+    old = parcel_choice_display(value, offered)
+    offered_texts = {choice["text"] for choice in offered}
+    if old and old not in offered_texts:
+        base = f"Depop does not offer {old} as a package size for this item."
+    elif old:
+        base = "Depop does not offer the saved package size as written."
+    else:
+        base = "Depop does not offer the saved package size for this item."
+    if offered_text:
+        return f"{base} Choose one Depop offers: {offered_text}."
+    return f"{base} Choose a valid package size."
 
 
 @lru_cache(maxsize=1)
@@ -192,6 +404,7 @@ def form(listing: dict) -> dict:
     quote = catalog()["us_parcel_quotes"].get(category_id, {}) if region.country == "US" else {}
 
     parcel_options = quote.get("options", fixed["parcelSize"])
+    parcel_notes = parcel_choice_help()
 
     def value(path: str, default: Any = "") -> Any:
         found = get_path(listing, path)
@@ -288,6 +501,7 @@ def form(listing: dict) -> dict:
               locked=True, section="Shipping", help="Your Depop account's shipping address is checked when you publish."),
         *([choice("depop_specifics.parcelSize", "Package size", parcel_options,
                   option_values={size: catalog()["us_parcel_ids"][size] for size in parcel_options} if region.country == "US" else {},
+                  option_help={size: parcel_notes[size] for size in parcel_options if parcel_notes.get(size)},
                   section="Shipping", required=True, **({
                       "option_groups": {size: "Suggested" if size == quote["suggested"] else "Change size" for size in quote["options"]},
                       "help": f"Depop suggests {quote['suggested']} for this item.",
