@@ -1,6 +1,7 @@
 # eBay
 
 Official API index: https://developer.ebay.com/develop/apis
+OpenAPI specs: https://developer.ebay.com/develop/api/spec/<name>.json
 Listing workflow: https://developer.ebay.com/api-docs/sell/inventory/overview.html
 Authentication: https://developer.ebay.com/api-docs/static/oauth-tokens.html
 
@@ -22,6 +23,12 @@ Additional official references used by other features:
 - Marketing: https://developer.ebay.com/api-docs/sell/marketing/overview.html
 - Negotiation: https://developer.ebay.com/api-docs/sell/negotiation/overview.html
 - Finances: https://developer.ebay.com/api-docs/sell/finances/overview.html
+
+Current OpenAPI specs for those and the other APIs Anteroom calls are named
+`marketing_api.json`, `negotiation_api.json`, `finances_api.json`,
+`analytics_api.json`, `notification_api.json`, `browse_api.json`,
+`identity_api.json`, `feedback_api.json`, `message_api.json`, and
+`recommendation_api.json` under the spec URL above.
 
 Implementation: [client](../../anteroom/server/anteroom/services/ebay_client.py),
 [listing lifecycle](../../anteroom/server/anteroom/services/ebay_listings.py),
