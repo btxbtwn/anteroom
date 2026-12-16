@@ -291,7 +291,9 @@ def test_generation_defaults_survive_captured_native_form_contracts(db):
         },
         "poshmark_specifics": {"smartSell": {"enabled": False}},
     }
-    forms = {"mercari": mf.form(base), "poshmark": poshmark_form.form(base)}
+    quote = {"id": 2552, "fee": 812, "standardFee": 812, "etaForSeller": "1 - 7 days",
+             "weightRange": {"min": 0, "max": 16}, "carrierDisplayName": "USPS Ground Advantage"}
+    forms = {"mercari": mf.form(base, [quote]), "poshmark": poshmark_form.form(base)}
     seed = {**base, native_contract.KEY: native_contract.capture(base, forms, forms)}
     listing_persistence.save_revision(db, conv_id, seed, source="native_schema")
 
@@ -312,3 +314,104 @@ def test_generation_defaults_survive_captured_native_form_contracts(db):
     assert saved["mercari_specifics"]["smartPricing"] == {"enabled": False}
     assert "shippingLabel" not in saved["mercari_specifics"]
     assert saved["poshmark_specifics"]["smartSell"] == {"enabled": True, "minimumPrice": 20}
+
+
+def test_generated_poshmark_smart_sell_respects_the_chosen_shipping_discount(db):
+    discount = "seller-discount"
+    for price, expected in ((8, {"enabled": False}), (10, {"enabled": True, "minimumPrice": 6})):
+        conv_id = _new_conversation(db)
+        seed = {
+            "title": "Levi's M Blue Cotton Tee",
+            "description": "Soft blue cotton tee.",
+            "price": price,
+            "_native_forms": {"poshmark": {"fields": [
+                {"path": "poshmark_specifics.shippingDiscountId", "label": "Shipping discount",
+                 "option_values": {"$1.50 off": discount}, "option_amounts": {discount: 1.5}},
+                {"path": "poshmark_specifics.smartSell.enabled", "label": "Smart Sell"},
+                {"path": "poshmark_specifics.smartSell.minimumPrice", "label": "Lowest Price",
+                 "input_type": "number", "min_value": 0, "step": 1},
+            ]}},
+        }
+        listing_persistence.save_revision(db, conv_id, seed, source="native_schema")
+        saved = _generate(
+            db, conv_id, price=price,
+            poshmark_specifics={
+                "shippingDiscountId": discount,
+                "smartSell": {"enabled": True, "minimumPrice": 4},
+            },
+        )
+        assert saved["poshmark_specifics"]["smartSell"] == expected, price
+
+
+def test_contract_backed_generation_keeps_weight_derived_mercari_shipping_label(db):
+    from anteroom.services import mercari_form as mf
+    from anteroom.services import native_contract
+
+    conv_id = _new_conversation(db)
+    base = {
+        "title": "Levi's M Blue Cotton Tee",
+        "description": "Soft blue cotton tee.",
+        "brand": "Levi's",
+        "size": "M",
+        "condition": "Pre-Owned - Good",
+        "price": 24,
+        "weight_lb": 1,
+        "weight_oz": 0,
+        "direct_category_ids": {"mercari": "303"},
+        "mercari_specifics": {"shippingMethod": "MERCARI", "shippingPayerId": "2"},
+    }
+    forms = {"mercari": mf.form(base)}
+    seed = {**base, native_contract.KEY: native_contract.capture(base, forms, forms)}
+    listing_persistence.save_revision(db, conv_id, seed, source="native_schema")
+
+    saved = _generate(
+        db, conv_id, weight_lb=1, weight_oz=0,
+        direct_category_ids=base["direct_category_ids"],
+        mercari_specifics={"shippingMethod": "MERCARI", "shippingPayerId": "2"},
+    )
+    assert saved["mercari_specifics"]["shippingPayerId"] == 1
+    assert type(saved["mercari_specifics"]["shippingPayerId"]) is int
+    assert saved["mercari_specifics"]["shippingLabel"] == ground_advantage(16)[1]
+
+
+def test_native_contract_edit_and_validation_reconcile_mercari_shipping_label(db):
+    from anteroom.services import listing_editor
+
+    previous = {
+        "title": "Levi's M Blue Cotton Tee",
+        "description": "Soft blue cotton tee.",
+        "price": 24,
+        "brand": "Levi's",
+        "size": "M",
+        "condition": "Pre-Owned - Good",
+        "weight_lb": 1,
+        "weight_oz": 0,
+        "direct_category_ids": {"mercari": "303"},
+        "mercari_specifics": {"shippingMethod": "MERCARI", "shippingLabel": STALE_LABEL},
+        "_native_forms": {"mercari": {"fields": [
+            {"path": "mercari_specifics.shippingPayerId", "label": "Offer buyers free shipping?"},
+            {"path": "mercari_specifics.nativeSizeId", "label": "Size"},
+        ]}},
+    }
+    submitted = copy.deepcopy(previous)
+    submitted["weight_lb"] = 2
+    updated = listing_editor.prepared_listing(previous, submitted)
+    assert updated["mercari_specifics"]["shippingLabel"] == ground_advantage(32)[1]
+
+    payload = copy.deepcopy(previous)
+    payload["weight_lb"] = 2
+    validation.validate_listing(payload, require_photos=False, selected_marketplaces=[])
+    assert payload["mercari_specifics"]["shippingLabel"] == ground_advantage(32)[1]
+
+    locked = copy.deepcopy(previous)
+    locked["seller_fields"] = ["mercari_specifics.shippingLabel"]
+    locked["mercari_specifics"]["shippingLabel"] = "Seller chosen label"
+    locked_submitted = copy.deepcopy(locked)
+    locked_submitted["weight_lb"] = 2
+    updated_locked = listing_editor.prepared_listing(locked, locked_submitted)
+    assert updated_locked["mercari_specifics"]["shippingLabel"] == "Seller chosen label"
+
+    locked_payload = copy.deepcopy(locked)
+    locked_payload["weight_lb"] = 2
+    validation.validate_listing(locked_payload, require_photos=False, selected_marketplaces=[])
+    assert locked_payload["mercari_specifics"]["shippingLabel"] == "Seller chosen label"

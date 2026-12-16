@@ -68,18 +68,18 @@ def mercari_shipping_payer(listing: dict, shipping_preset: dict | None = None) -
     return 1
 
 
-def smart_sell_for_price(price: Any) -> dict[str, Any]:
+def smart_sell_for_price(price: Any, *, shipping_discount_cents: int = 0) -> dict[str, Any]:
     """Poshmark Smart Sell from the list-this pricing formula at ``price``.
 
     Lowest Price is the formula's Minimum (price - $4) in whole dollars. It
-    stays off when that minimum does not cover Poshmark's fee, as the skill
-    rule requires.
+    stays off when that minimum does not cover Poshmark's fee and the seller's
+    chosen shipping discount, as the skill rule and Poshmark preflight require.
     """
     from anteroom.services.chrome_listing import poshmark_lowest_smart_floor
     from anteroom.services.vendoo_marketplace_fields import offer_floors
 
     floors = offer_floors(price)
-    if floors is None or int(floors[1]) < poshmark_lowest_smart_floor():
+    if floors is None or int(floors[1]) < poshmark_lowest_smart_floor(shipping_discount_cents):
         return {"enabled": False}
     return {"enabled": True, "minimumPrice": int(floors[1])}
 
@@ -127,9 +127,13 @@ def apply_generation_defaults(
     poshmark = listing.get("poshmark_specifics")
     if (isinstance(poshmark, dict) and _form_known(listing, "poshmark")
             and not _locked_under(listing, POSHMARK_SMART_SELL)):
+        from anteroom.services.chrome_listing import poshmark_shipping_discount_cents
         from anteroom.services.seller_overrides import price_for
 
-        desired = smart_sell_for_price(price_for(listing, "poshmark"))
+        desired = smart_sell_for_price(
+            price_for(listing, "poshmark"),
+            shipping_discount_cents=poshmark_shipping_discount_cents(listing),
+        )
         if poshmark.get("smartSell") != desired:
             poshmark["smartSell"] = desired
             changed = True

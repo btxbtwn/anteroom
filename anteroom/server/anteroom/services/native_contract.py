@@ -531,6 +531,9 @@ def _market_of(path: str, rows: dict[str, dict]) -> str:
 # for: styles are unconfirmed on the current page (etsy-native-form.json,
 # not_offered), so no captured form can check them. Keep the model's answer.
 _ETSY_SENT_WITHOUT_ROW = frozenset({"etsy_specifics.styles", "etsy_specifics.style"})
+# Mercari's shippingLabel text is derived server-side from shippingClassId and
+# package weight; the native form carries the class id, not this legacy text.
+_MERCARI_SENT_WITHOUT_ROW = frozenset({"mercari_specifics.shippingLabel"})
 
 _ETSY_FIELD_ALIASES = {
     "whomade": "etsy_specifics.whoMade",
@@ -784,6 +787,8 @@ def constrain_generated(
             if is_locked(seed, path):
                 set_path(listing, path, copy.deepcopy(get_path(seed, path)))
             elif market == "etsy" and path in _ETSY_SENT_WITHOUT_ROW and path not in rows:
+                continue
+            elif market == "mercari" and path in _MERCARI_SENT_WITHOUT_ROW and path not in rows:
                 continue
             elif path not in rows or value_error({**applicable_row(rows[path], listing, list(rows.values())), "required": False}, value):
                 _remove(listing, path)

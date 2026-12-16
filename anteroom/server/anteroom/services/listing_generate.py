@@ -1448,11 +1448,14 @@ def apply_send_readiness_fixes(listing: dict) -> bool:
 
 
 def _validation_blockers(listing: dict) -> list[dict]:
+    import copy
+
     from anteroom.services.validation import validate_listing
     from anteroom.services.marketplaces import get_selected_marketplaces
 
+    # Reading blockers must not normalize the saved snapshot after its commit.
     result = validate_listing(
-        listing,
+        copy.deepcopy(listing),
         require_photos=False,
         selected_marketplaces=get_selected_marketplaces(),
     )

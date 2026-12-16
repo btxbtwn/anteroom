@@ -959,6 +959,9 @@ def validate_listing(
     normalize_listing_dropdowns(payload)
     for market, block in native_blocks.items():
         payload[f"{market}_specifics"] = block
+    from anteroom.services.mercari_shipping_label import reconcile_shipping_label
+
+    reconcile_shipping_label(payload)
     selected = list(selected_marketplaces) if selected_marketplaces is not None else get_selected_marketplaces()
     selected_set = {item.lower() for item in selected}
     digital_listing = is_etsy_digital_listing(payload)
