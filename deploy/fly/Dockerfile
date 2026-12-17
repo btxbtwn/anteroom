@@ -26,6 +26,9 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
+# Static single-binary ffmpeg for wholesale sourcing video keyframes; hachoir handles duration probing.
+FROM mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 AS ffmpeg
+
 # The hosted packages exactly as uv.lock pins them, with their hashes.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS requirements
 COPY --from=uv /uv /usr/local/bin/uv
@@ -46,6 +49,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=cloud-runner /usr/local/bin/node /usr/local/bin/node
+COPY --from=ffmpeg --chmod=0755 /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=requirements /requirements.txt /tmp/requirements.txt
 # The app itself is not pip-installed: PYTHONPATH serves it from its source
 # folder, and installing it would build it with an unpinned setuptools.
@@ -68,6 +72,7 @@ RUN chmod -R a+rX /app/skills /app/anteroom /app/anteroom-extension /app/CHANGEL
 COPY --from=web /src/anteroom/dist /app/web
 ENV ANTEROOM_DATA_DIR=/home/anteroom/.local/share/anteroom
 USER anteroom
+RUN ffmpeg -version >/dev/null
 EXPOSE 8080
 # Authentication callbacks can contain one-use codes; do not log request URLs.
 CMD ["python", "-m", "anteroom.hosted_server"]

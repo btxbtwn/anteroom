@@ -16,6 +16,7 @@ End-to-end workflow to find high-ROI wholesale boxes on `papercranewholesale.com
 2. **Rank active PaperCrane drops against the store:**
    - Call `search_sourcing_lots(supplier="papercrane", max_landed_per_pc=7.50, max_total=200, grades=["a", "b"], limit=15)` on the Anteroom MCP.
    - Use `new_since_hours=24` for recurring drop checks.
+   - Check each lot's `projection.comp_warning`: when it warns that a bucket has too few sourced sales and uses the store-wide average, do not treat that ROI as a category comp—validate it against the photos and the lot's actual garments.
    - *Local fallback (only when `search_sourcing_lots` is unavailable or the catalog has not synced yet):* run [papercrane_sourcing.py](scripts/papercrane_sourcing.py):
 
      ```bash
