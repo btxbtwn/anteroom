@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1607 — 2026-12-17
+
+- Recorded append-only per-item attribution events (`item_events`), photo upload metadata (`uploaded_by`, `upload_surface`, EXIF `taken_at` without GPS, and preserved filenames), and approval decision actors (`decided_by`).
+
 ## 0.1.1606 — 2026-12-17
 
 - Get optional iPhone push notifications for sales and their post-sale results, sold items still listed, marketplace reconnects, Auto-Relist gaps, failed jobs, approvals, price-floor hits, and returns needing restock.

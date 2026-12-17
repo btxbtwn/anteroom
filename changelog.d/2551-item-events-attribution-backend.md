@@ -1,1 +1,0 @@
-- Recorded append-only per-item attribution events (`item_events`), photo upload metadata (`uploaded_by`, `upload_surface`, EXIF `taken_at` without GPS, and preserved filenames), and approval decision actors (`decided_by`).
