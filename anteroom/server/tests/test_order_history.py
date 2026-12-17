@@ -380,7 +380,10 @@ def test_partial_order_history_pass_keeps_listing_only_reports(history_db, monke
         ))
         db.commit()
 
-    monkeypatch.setattr("anteroom.services.service_context.current", lambda: type("Ctx", (), {"seller_id": "seller"})())
+    monkeypatch.setattr(
+        "anteroom.services.service_context.current",
+        lambda: type("Ctx", (), {"seller_id": "seller", "acting_user_id": "seller"})(),
+    )
     monkeypatch.setattr("anteroom.services.vendoo_sales_archive.ensure_archived", lambda _db: None)
     monkeypatch.setattr("anteroom.services.cloud_sessions.has_active_session", lambda _m: False)
     monkeypatch.setattr(order_history, "bridge_can_read", lambda _m=None: True)
