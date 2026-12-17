@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -192,6 +192,32 @@ class ConversationActivityRouteTest(unittest.TestCase):
         job.current_step = "native_poshmark_save_draft"
         self.db.commit()
         self.assertEqual(self.activity()["items"], ["Poshmark: Saving the listing…"])
+
+    def test_activity_query_count_does_not_grow_with_active_jobs(self):
+        def queries() -> tuple[int, dict]:
+            count = [0]
+
+            def counted(*_args, **_kwargs):
+                count[0] += 1
+
+            engine = self.db.get_bind()
+            event.listen(engine, "before_cursor_execute", counted)
+            try:
+                self.db.expire_all()
+                body = self.activity()
+            finally:
+                event.remove(engine, "before_cursor_execute", counted)
+            return count[0], body
+
+        idle, _body = queries()
+        for _ in range(5):
+            job = self.add_job("dispatched")
+            job.current_step = "native_poshmark_list"
+        self.db.commit()
+        busy, body = queries()
+        self.assertTrue(body["busy"])
+        self.assertEqual(body["items"], ["Poshmark: Listing…"])
+        self.assertEqual(busy, idle)
 
     def test_a_direct_marketplace_action_leaves_the_other_marketplaces_free(self):
         """Listing on one marketplace never locks List on the others."""

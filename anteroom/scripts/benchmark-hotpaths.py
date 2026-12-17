@@ -558,6 +558,25 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[idx]
 
 
+def _comparison_row(name: str, before_row: dict[str, Any], after_row: dict[str, Any]) -> dict[str, Any]:
+    """Before/after p50 and p95 together, so a p50 win cannot hide a p95 regression."""
+    before_p50, after_p50 = float(before_row["p50_ms"]), float(after_row["p50_ms"])
+    before_p95 = float(before_row.get("p95_ms", before_p50))
+    after_p95 = float(after_row.get("p95_ms", after_p50))
+    return {
+        "name": name,
+        "before_p50_ms": before_p50,
+        "after_p50_ms": after_p50,
+        "p50_speedup": before_p50 / after_p50 if after_p50 > 0 else float("inf"),
+        "before_p95_ms": before_p95,
+        "after_p95_ms": after_p95,
+        "p95_speedup": before_p95 / after_p95 if after_p95 > 0 else float("inf"),
+        "sql_before": before_row["sql_queries"],
+        "sql_after": after_row["sql_queries"],
+        "parity_ok": before_row["digest"] == after_row["digest"],
+    }
+
+
 def run_benchmark(
     *,
     num_items: int,
@@ -808,21 +827,22 @@ def run_benchmark(
             before = json.loads(verify_baseline.read_text())
             mismatches: list[str] = []
             print("\n=== BEFORE vs AFTER COMPARISON ===")
-            print(f"{'Endpoint':48s} | {'Before p50':>10s} | {'After p50':>10s} | {'Speedup':>8s} | {'SQL B->A':>12s} | {'Parity':>6s}")
-            print("-" * 112)
+            print(f"{'Endpoint':48s} | {'p50 B->A (ms)':>17s} | {'p50 x':>7s} | {'p95 B->A (ms)':>17s} | {'p95 x':>7s} | {'SQL B->A':>12s} | {'Parity':>6s}")
+            print("-" * 137)
             for name, after_row in results.items():
                 before_row = before["results"].get(name)
                 if before_row is None:
                     continue
-                b_p50 = before_row["p50_ms"]
-                a_p50 = after_row["p50_ms"]
-                speedup = b_p50 / a_p50 if a_p50 > 0 else float("inf")
-                parity_ok = before_row["digest"] == after_row["digest"]
+                row = _comparison_row(name, before_row, after_row)
+                parity_ok = row["parity_ok"]
                 if not parity_ok:
                     mismatches.append(name)
                 print(
-                    f"{name:48s} | {b_p50:8.2f}ms | {a_p50:8.2f}ms | {speedup:7.2f}x | "
-                    f"{before_row['sql_queries']:5d}->{after_row['sql_queries']:<5d} | {'OK' if parity_ok else 'DIFF!!'}"
+                    f"{name:48s} | {row['before_p50_ms']:8.2f}->{row['after_p50_ms']:<8.2f} | "
+                    f"{row['p50_speedup']:6.2f}x | "
+                    f"{row['before_p95_ms']:8.2f}->{row['after_p95_ms']:<8.2f} | "
+                    f"{row['p95_speedup']:6.2f}x | "
+                    f"{row['sql_before']:5d}->{row['sql_after']:<5d} | {'OK' if parity_ok else 'DIFF!!'}"
                 )
             if mismatches:
                 print(f"\nERROR: Response parity mismatch on: {mismatches}", file=sys.stderr)
