@@ -524,6 +524,10 @@ def test_score_lot_offer_guidance_actions():
         ("Dresses", "Short Sleeve Dress Bundle", "dresses"),
         ("Dresses", "Button Down Midi Dress", "dresses"),
         ("Bottoms", "Plaid Pants and Shorts Lot", "bottoms"),
+        ("Tops", "Vintage Denim Button Down Shirts Bundle", "flannels"),
+        ("Tops", "Denim Jacket Bundle", "outerwear"),
+        ("Bottoms", "Denim Bundle", "bottoms"),
+        ("Bottoms", "Denim Jeans Lot", "bottoms"),
         ("Mixed", "mall brand/sports/college/y2k", "other"),
         ("Bottoms", "B Grade Lot of 20 Y2k Cargo and Shorts", "bottoms"),
         ("Outerwear", "Fall/winter 15pc outerwear bundle", "outerwear"),
@@ -1601,6 +1605,5 @@ def test_get_sourcing_lot_photos_enforces_real_safe_fetch_ssrf_guards():
     assert "https" in reasons[0]
     assert "public" in reasons[1]
     assert "not allowed" in reasons[2]
-
 
 

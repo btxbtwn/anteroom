@@ -46,7 +46,7 @@ _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("hoodies", ("hoodie", "sweatshirt", "crewneck")),
     ("tees", ("tee", "t shirt", "tshirt", "graphic")),
     ("dresses", ("dress", "skirt", "romper", "jumpsuit")),
-    ("bottoms", ("pant", "jean", "denim", "shorts", "sweatpant", "trouser", "short pant", "short jean")),
+    ("bottoms", ("pant", "jean", "shorts", "sweatpant", "trouser", "short pant", "short jean", "bottom")),
     (
         "flannels",
         (
