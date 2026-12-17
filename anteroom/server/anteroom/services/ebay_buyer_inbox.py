@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+import xml.etree.ElementTree as ET
 
-from anteroom.services.ebay_client import EbayClient, EbayFailure, NS
+from anteroom.services.ebay_client import EbayClient, EbayFailure, NS, trading_xml
 
 MAX_CONVERSATIONS = 100
 MAX_MESSAGES = 100
@@ -197,3 +198,27 @@ async def send_reply(thread_id: str, message: str, *, client: EbayClient | None 
         receipt = body.get("messageId") or (nested.get("messageId") if isinstance(nested, dict) else None)
         return str(receipt) if isinstance(receipt, (str, int)) and str(receipt) else None
     return None
+
+
+async def respond_to_offer(
+    *, action: str, offer_id: str, item_id: str, counter_amount_cents: int | None = None,
+    currency: str = "USD", client: EbayClient | None = None,
+) -> str:
+    """Accept, decline or counter one eBay Best Offer through the Trading API."""
+    if action not in ("accept", "decline", "counter"):
+        raise EbayFailure("Choose accept, decline or counter.", 422)
+    if not offer_id or len(offer_id) > 256 or not item_id or len(item_id) > 256:
+        raise EbayFailure("eBay offer is missing its listing or offer ID.", 422)
+    if action == "counter" and (type(counter_amount_cents) is not int or counter_amount_cents <= 0):
+        raise EbayFailure("Enter a valid eBay counter amount.", 422)
+    if client is None:
+        client = await EbayClient.connect()
+    root = ET.Element("RespondToBestOfferRequest", xmlns=NS["e"])
+    ET.SubElement(root, "ItemID").text = item_id
+    ET.SubElement(root, "BestOfferID").text = offer_id
+    ET.SubElement(root, "Action").text = {"accept": "Accept", "decline": "Decline", "counter": "Counter"}[action]
+    if action == "counter" and counter_amount_cents is not None:
+        price = ET.SubElement(root, "CounterOfferPrice", currencyID=currency or "USD")
+        price.text = f"{counter_amount_cents // 100}.{counter_amount_cents % 100:02d}"
+    await client.request("POST", "/ws/api.dll", xml=trading_xml(root), call="RespondToBestOffer")
+    return offer_id

@@ -114,3 +114,42 @@ class BuyerInboxSource(SellerOwned, Base):
     error_code: Mapped[str | None] = mapped_column(String(32))
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class BuyerInboxOfferAction(SellerOwned, Base):
+    """One seller-confirmed accept, decline or counter of an incoming buyer offer."""
+
+    __tablename__ = "buyer_inbox_offer_actions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "id", name="uq_buyer_inbox_offer_actions_seller_id"),
+        UniqueConstraint("user_id", "client_request_id", name="uq_buyer_inbox_offer_actions_request"),
+        ForeignKeyConstraint(["user_id", "thread_id"], ["buyer_inbox_threads.user_id", "buyer_inbox_threads.id"],
+                             ondelete="CASCADE", name="fk_buyer_inbox_offer_actions_seller_thread",
+                             deferrable=True, initially="DEFERRED"),
+        CheckConstraint("action IN ('accept', 'decline', 'counter')",
+                        name="ck_buyer_inbox_offer_action_kind"),
+        CheckConstraint("status IN ('pending', 'sent', 'failed', 'unconfirmed')",
+                        name="ck_buyer_inbox_offer_action_status"),
+        CheckConstraint("counter_amount_cents IS NULL OR counter_amount_cents > 0",
+                        name="ck_buyer_inbox_offer_action_counter_amount"),
+        Index("ix_buyer_inbox_offer_actions_thread", "user_id", "thread_id", "created_at"),
+        Index("ix_buyer_inbox_offer_actions_message", "user_id", "message_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False)
+    message_id: Mapped[str] = mapped_column(String, nullable=False)
+    marketplace: Mapped[str] = mapped_column(String(16), nullable=False)
+    listing_id: Mapped[str | None] = mapped_column(String(256))
+    action: Mapped[str] = mapped_column(String(8), nullable=False)
+    offer_amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    counter_amount_cents: Mapped[int | None] = mapped_column(Integer)
+    currency: Mapped[str | None] = mapped_column(String(3))
+    floor_cents: Mapped[int | None] = mapped_column(Integer)
+    listing_price_cents: Mapped[int | None] = mapped_column(Integer)
+    client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", server_default="pending")
+    error_class: Mapped[str | None] = mapped_column(String(32))
+    external_receipt_id: Mapped[str | None] = mapped_column(String(256))
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)

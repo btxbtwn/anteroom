@@ -366,6 +366,12 @@ struct BuyerInboxOffer: Codable, Hashable, Sendable {
     var estimatedProfitCents: Int?
     var belowFloor: Bool = false
     var currency: String = "USD"
+    var canAccept: Bool = false
+    var canDecline: Bool = false
+    var canCounter: Bool = false
+    var counterMinCents: Int?
+    var counterMaxCents: Int?
+    var actionNote: String?
 
     enum CodingKeys: String, CodingKey {
         case currency
@@ -377,6 +383,12 @@ struct BuyerInboxOffer: Codable, Hashable, Sendable {
         case estimatedNetCents = "estimated_net_cents"
         case estimatedProfitCents = "estimated_profit_cents"
         case belowFloor = "below_floor"
+        case canAccept = "can_accept"
+        case canDecline = "can_decline"
+        case canCounter = "can_counter"
+        case counterMinCents = "counter_min_cents"
+        case counterMaxCents = "counter_max_cents"
+        case actionNote = "action_note"
     }
 }
 
@@ -392,6 +404,83 @@ extension BuyerInboxOffer {
         estimatedProfitCents = try values.decodeIfPresent(Int.self, forKey: .estimatedProfitCents)
         belowFloor = try values.decodeIfPresent(Bool.self, forKey: .belowFloor) ?? false
         currency = try values.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
+        canAccept = try values.decodeIfPresent(Bool.self, forKey: .canAccept) ?? false
+        canDecline = try values.decodeIfPresent(Bool.self, forKey: .canDecline) ?? false
+        canCounter = try values.decodeIfPresent(Bool.self, forKey: .canCounter) ?? false
+        counterMinCents = try values.decodeIfPresent(Int.self, forKey: .counterMinCents)
+        counterMaxCents = try values.decodeIfPresent(Int.self, forKey: .counterMaxCents)
+        actionNote = try values.decodeIfPresent(String.self, forKey: .actionNote)
+    }
+}
+
+struct BuyerInboxOfferAction: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var threadID: String
+    var messageID: String
+    var marketplace: String
+    var action: String
+    var offerAmountCents: Int
+    var counterAmountCents: Int?
+    var floorCents: Int?
+    var listingPriceCents: Int?
+    var currency: String?
+    var clientRequestID: String
+    var status: String
+    var errorClass: String?
+    var externalReceiptID: String?
+    var createdAt: String
+    var finishedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, marketplace, action, currency, status
+        case threadID = "thread_id"
+        case messageID = "message_id"
+        case offerAmountCents = "offer_amount_cents"
+        case counterAmountCents = "counter_amount_cents"
+        case floorCents = "floor_cents"
+        case listingPriceCents = "listing_price_cents"
+        case clientRequestID = "client_request_id"
+        case errorClass = "error_class"
+        case externalReceiptID = "external_receipt_id"
+        case createdAt = "created_at"
+        case finishedAt = "finished_at"
+    }
+}
+
+struct BuyerInboxOfferActionInput: Codable, Hashable, Sendable {
+    /// One of: accept, decline, counter.
+    var action: String
+    var counterAmountCents: Int?
+    var clientRequestID: String
+    var confirm: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case action, confirm
+        case counterAmountCents = "counter_amount_cents"
+        case clientRequestID = "client_request_id"
+    }
+}
+
+extension BuyerInboxOfferActionInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        action = try values.decode(String.self, forKey: .action)
+        counterAmountCents = try values.decodeIfPresent(Int.self, forKey: .counterAmountCents)
+        clientRequestID = try values.decode(String.self, forKey: .clientRequestID)
+        confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+    }
+}
+
+struct BuyerInboxOfferActionResult: Codable, Hashable, Sendable {
+    var action: BuyerInboxOfferAction
+    var sent: Bool = false
+}
+
+extension BuyerInboxOfferActionResult {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        action = try values.decode(BuyerInboxOfferAction.self, forKey: .action)
+        sent = try values.decodeIfPresent(Bool.self, forKey: .sent) ?? false
     }
 }
 
@@ -505,7 +594,24 @@ struct BuyerInboxThreadDetail: Codable, Hashable, Sendable {
     var thread: BuyerInboxThreadInfo
     var messages: [BuyerInboxMessage]
     var replies: [BuyerInboxReply]
+    var offerActions: [BuyerInboxOfferAction] = []
     var listing: BuyerInboxListing
+
+    enum CodingKeys: String, CodingKey {
+        case thread, messages, replies, listing
+        case offerActions = "offer_actions"
+    }
+}
+
+extension BuyerInboxThreadDetail {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        thread = try values.decode(BuyerInboxThreadInfo.self, forKey: .thread)
+        messages = try values.decode([BuyerInboxMessage].self, forKey: .messages)
+        replies = try values.decode([BuyerInboxReply].self, forKey: .replies)
+        offerActions = try values.decodeIfPresent([BuyerInboxOfferAction].self, forKey: .offerActions) ?? []
+        listing = try values.decode(BuyerInboxListing.self, forKey: .listing)
+    }
 }
 
 struct BuyerInboxThreadInfo: Identifiable, Codable, Hashable, Sendable {

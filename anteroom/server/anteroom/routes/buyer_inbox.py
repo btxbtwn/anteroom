@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from anteroom.database import get_db, in_worker_session
 from anteroom.routes.api_contract import (
+    BuyerInboxOfferActionInput,
+    BuyerInboxOfferActionResult,
     BuyerInboxDraftInput,
     BuyerInboxDraftResult,
     BuyerInboxList,
@@ -70,6 +72,53 @@ def mark_thread_read(thread_id: str, response: Response, db: Session = Depends(g
 
 def _prepare(db: Session, thread_id: str, message: str, client_request_id: str):
     return buyer_inbox.prepare_reply(db, thread_id, message=message, client_request_id=client_request_id)
+
+
+def _prepare_offer_action(
+    db: Session, thread_id: str, message_id: str, action: str,
+    counter_amount_cents: int | None, client_request_id: str,
+):
+    return buyer_inbox.prepare_offer_action(
+        db, thread_id, message_id, action=action,
+        counter_amount_cents=counter_amount_cents, client_request_id=client_request_id,
+    )
+
+
+@router.post(
+    "/threads/{thread_id}/offers/{message_id}/action",
+    response_model=BuyerInboxOfferActionResult,
+)
+async def act_on_offer(
+    thread_id: str, message_id: str, body: BuyerInboxOfferActionInput, response: Response,
+):
+    if body.confirm is not True:
+        raise HTTPException(409, "Confirm this offer action before sending it.")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        prepared = await in_worker_session(
+            _prepare_offer_action, thread_id, message_id, body.action,
+            body.counter_amount_cents, body.client_request_id,
+        )
+    except buyer_inbox.OfferActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except buyer_inbox.InboxError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if prepared is None:
+        raise HTTPException(404, "Buyer offer not found.")
+    if prepared.get("existing"):
+        action = prepared["action"]
+        return BuyerInboxOfferActionResult(action=action, sent=action["status"] == "sent")
+    outcome = buyer_inbox.OfferActionOutcome("unconfirmed", "unconfirmed")
+    try:
+        outcome = await buyer_inbox.deliver_offer_action(prepared)
+    finally:
+        settled = await in_worker_session(
+            buyer_inbox.settle_offer_action, prepared["action_id"], outcome.status,
+            outcome.error_class, outcome.external_receipt_id,
+        )
+    if settled is None:
+        raise HTTPException(404, "Buyer offer not found.")
+    return BuyerInboxOfferActionResult(action=settled, sent=settled["status"] == "sent")
 
 
 @router.post("/threads/{thread_id}/reply", response_model=BuyerInboxReplyResult)

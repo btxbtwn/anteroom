@@ -76,6 +76,7 @@ hosted API to Anteroom Bridge (`services/hosted_browser_relay.py`,
 | `marketplace.import.listing` | `marketplace.import` | `null` | `marketplace`, as above; `listing_id` (lowercase letters, digits and dashes, ≤201) | `{ok, listing}` or `{ok: false, error, error_code}` |
 | `marketplace.buyer_inbox` | `marketplace.buyer_inbox` | `null` | `marketplace` (poshmark, mercari, depop, etsy); optional `seller_region` (`CA` for Poshmark) | `{ok, threads}` or `{ok: false, error_code}` |
 | `marketplace.buyer_inbox.reply` | `marketplace.buyer_inbox` | a reply job | `marketplace`, `action: "buyer_inbox_reply"`, `listing_id`, `thread_id`, `message` (≤4,000), `confirm: true`, `client_request_id`; optional Poshmark CA `seller_region` | `{ok}` or `{ok: false, error_code}` |
+| `marketplace.buyer_offer_action` | `marketplace.buyer_offer_actions` | an action job | `marketplace`, `action: "buyer_offer_action"`, `decision` (accept, decline, counter), `listing_id`, `thread_id`, `offer_id`, `offer_message_id`, `offer_amount_cents`, optional `counter_amount_cents`, `currency`, `confirm: true`, `client_request_id`; optional Poshmark CA `seller_region` | `{ok, external_receipt_id}` or `{ok: false, error_code}` |
 
 A read's `error_code` is one of `signed_out`, `challenge`, `rate_limited`,
 `schema_drift` or `network`; the marketplace's own words stay in Chrome.
@@ -98,6 +99,9 @@ Buyer inbox reads return buyer names, messages and offers to the server only;
 the Bridge returns fixed error codes and never marketplace response text.
 Replies require `confirm: true`, are journaled by the server before the one
 send, and are never retried automatically. A lost reply stays unconfirmed.
+Offer actions require the same confirmation and use the same journaled,
+single-send rule; the server checks the saved floor and listing price before
+any request leaves Anteroom.
 
 Offers require positive integer offer and floor amounts, with offer at least
 the floor. Shares require both amounts to be null. Shipping choices are null

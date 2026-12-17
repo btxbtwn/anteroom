@@ -19,6 +19,21 @@ test('relayed buyer inbox reads and confirmed replies stay bounded', () => {
   assert.equal(protocol.command({ ...reply, payload: { ...reply.payload, confirm: false } }), null);
   assert.equal(protocol.command({ ...reply, job_id: null }), null);
   assert.equal(protocol.command({ ...reply, payload: { ...reply.payload, message: 'x'.repeat(4001) } }), null);
+  const offerAction = {
+    type: 'marketplace.buyer_offer_action', job_id: 'offer-1', message_id: messageId,
+    payload: {
+      request_id: messageId, job_id: 'offer-1', marketplace: 'poshmark',
+      action: 'buyer_offer_action', decision: 'counter', listing_id: 'a'.repeat(24),
+      thread_id: 'thread-1', offer_id: 'offer-9', offer_message_id: 'offer-offer-9',
+      offer_amount_cents: 2000, counter_amount_cents: 3000, currency: 'USD',
+      confirm: true, client_request_id: 'client-1',
+    },
+  };
+  assert.ok(protocol.command(offerAction));
+  assert.equal(protocol.command({ ...offerAction, payload: { ...offerAction.payload, confirm: false } }), null);
+  assert.equal(protocol.command({ ...offerAction, payload: { ...offerAction.payload, decision: 'counter', counter_amount_cents: 0 } }), null);
+  assert.equal(protocol.command({ ...offerAction, payload: { ...offerAction.payload, decision: 'accept', counter_amount_cents: 3000 } }), null);
+  assert.equal(protocol.command({ ...offerAction, payload: { ...offerAction.payload, marketplace: 'etsy' } }), null);
 });
 
 test('buyer inbox normalizes messages and offers without dropping seller-scoped data', () => {
@@ -80,4 +95,44 @@ test('buyer inbox capture returns fixed error codes and never marketplace text',
   const result = await c.buyerInboxResult(() => c.readMarketplaceBuyerInbox({ marketplace: 'poshmark' }));
   assert.deepEqual(plain(result), { ok: false, error_code: 'signed_out' });
   assert.equal(JSON.stringify(result).includes('secret'), false);
+});
+
+test('buyer offer actions require confirmation and send once through the marketplace', async () => {
+  const c = loadWorker();
+  const rejected = await c.actMarketplaceBuyerOffer({
+    marketplace: 'poshmark', decision: 'accept', offer_id: 'offer-9', currency: 'USD', confirm: false,
+  });
+  assert.deepEqual(plain(rejected), { ok: false, error_code: 'rejected' });
+
+  const calls = [];
+  c.poshmarkOrigin = () => 'https://poshmark.com';
+  c.poshmarkCsrf = async () => 'csrf';
+  c.poshmarkClient = () => ({
+    call: async (method, path, body, options) => {
+      calls.push({ method, path, body, options });
+      return { id: 'offer-9' };
+    },
+  });
+  const accepted = await c.actMarketplaceBuyerOffer({
+    marketplace: 'poshmark', decision: 'accept', offer_id: 'offer-9', currency: 'USD', confirm: true,
+  });
+  assert.deepEqual(plain(accepted), { ok: true, external_receipt_id: 'offer-9' });
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].path, '/vm-rest/offers/offer-9/accept');
+  assert.equal(calls[0].options.retry, false);
+
+  const fetched = [];
+  c.marketplaceFetch = async (url, options) => {
+    fetched.push({ url, options });
+    return { data: { offer_id: 'offer-8' } };
+  };
+  const countered = await c.actMarketplaceBuyerOffer({
+    marketplace: 'depop', decision: 'counter', offer_id: 'offer-8', offer_amount_cents: 2000,
+    counter_amount_cents: 3000, currency: 'USD', confirm: true,
+  });
+  assert.deepEqual(plain(countered), { ok: true, external_receipt_id: 'offer-8' });
+  assert.equal(fetched[0].options.method, 'POST');
+  assert.equal(fetched[0].options.retry, false);
+  assert.match(fetched[0].url, /offers\/offer-8\/counter\/$/);
+  assert.equal(JSON.parse(fetched[0].options.body).counter_amount_cents, 3000);
 });

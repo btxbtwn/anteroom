@@ -223,3 +223,49 @@ async function replyMarketplaceBuyerInbox(payload = {}) {
   const externalId = data?.id ?? data?.message_id ?? data?.data?.id ?? null;
   return { ok: true, ...(externalId != null ? { external_message_id: String(externalId) } : {}) };
 }
+
+async function actMarketplaceBuyerOffer(payload = {}) {
+  if (payload.confirm !== true) return { ok: false, error_code: 'rejected' };
+  const marketplace = String(payload.marketplace || '');
+  const decision = String(payload.decision || '');
+  const offerId = String(payload.offer_id || '');
+  const currency = String(payload.currency || 'USD');
+  if (!['poshmark', 'mercari', 'depop'].includes(marketplace)
+      || !['accept', 'decline', 'counter'].includes(decision)
+      || !offerId || offerId.length > 256
+      || !/^[A-Z]{3}$/.test(currency)
+      || (decision === 'counter' && (!Number.isInteger(payload.counter_amount_cents)
+        || payload.counter_amount_cents <= 0 || payload.counter_amount_cents > 100000000))) {
+    return { ok: false, error_code: 'rejected' };
+  }
+  const deadline = Date.now() + BUYER_INBOX_TIMEOUT_MS;
+  if (marketplace === 'poshmark') {
+    const origin = poshmarkOrigin(payload.seller_region);
+    const client = poshmarkClient(deadline, await poshmarkCsrf(deadline, origin), origin);
+    const body = decision === 'counter' ? {
+      offer_amount: { val: (payload.counter_amount_cents / 100).toFixed(2), currency_code: currency },
+    } : {};
+    const result = await client.call('POST', `/vm-rest/offers/${encodeURIComponent(offerId)}/${decision}`, body,
+      { step: 'buyer_offer_action', what: 'the offer response', retry: false });
+    const receipt = result?.id ?? result?.offer_id ?? offerId;
+    return { ok: true, external_receipt_id: String(receipt) };
+  }
+  const endpoint = {
+    mercari: `https://www.mercari.com/v1/api/offers/${encodeURIComponent(offerId)}/${decision}`,
+    depop: `https://webapi.depop.com/presentation/api/v1/offers/${encodeURIComponent(offerId)}/${decision}/`,
+  }[marketplace];
+  const body = {
+    decision, action: decision, offer_amount_cents: payload.offer_amount_cents,
+    ...(decision === 'counter' ? {
+      counter_amount_cents: payload.counter_amount_cents,
+      amount: (payload.counter_amount_cents / 100).toFixed(2), currency,
+    } : {}),
+  };
+  const { data } = await marketplaceFetch(endpoint, {
+    marketplace, step: 'buyer_offer_action', method: 'POST', retry: false, deadline,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const receipt = data?.id ?? data?.offer_id ?? data?.data?.id ?? offerId;
+  return { ok: true, external_receipt_id: String(receipt) };
+}

@@ -18,6 +18,8 @@ const COMMAND_TIMEOUT_MS: Record<string, number> = {
   "marketplace.execute": 290_000, "marketplace.result": 75_000, "marketplace.delete": 100_000, "job.cancel": 10_000,
   "marketplace.sessions": 30_000, "marketplace.connect": 50_000,
   "marketplace.import.page": 130_000, "marketplace.import.listing": 130_000,
+  "marketplace.buyer_inbox": 100_000, "marketplace.buyer_inbox.reply": 70_000,
+  "marketplace.buyer_offer_action": 70_000,
 };
 const ERRORS: Record<string, string> = {
   not_connected: "Connect Chrome before loading the Poshmark form.",
@@ -33,7 +35,8 @@ const ERRORS: Record<string, string> = {
 export const RELAY_CAPABILITIES = [
   "marketplace.actions", "marketplace.regions", "marketplace.sessions", "marketplace.sales_history",
   "marketplace.promotions", "marketplace.import", "marketplace.form.read",
-  "marketplace.signed_approvals", "marketplace.signed_commands",
+  "marketplace.signed_approvals", "marketplace.signed_commands", "marketplace.buyer_inbox",
+  "marketplace.buyer_offer_actions",
 ] as const;
 const BRIDGE_ACTIONS: readonly string[] = ["poshmark.form.read", ...RELAY_CAPABILITIES, "marketplace.cloud_connect"];
 /** The connection a Bridge reported, keeping only states and actions this page knows. */

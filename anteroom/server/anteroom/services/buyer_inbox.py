@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.buyer_inbox import (
     MARKETPLACES,
     BuyerInboxMessage,
+    BuyerInboxOfferAction,
     BuyerInboxReply,
     BuyerInboxSource,
     BuyerInboxThread,
@@ -44,6 +45,10 @@ MAX_BODY = 4000
 MAX_BUYER = 200
 MAX_TITLE = 500
 INBOX_CAPABILITY = "marketplace.buyer_inbox"
+OFFER_ACTION_CAPABILITY = "marketplace.buyer_offer_actions"
+OFFER_ACTION_MARKETPLACES = ("ebay", "poshmark", "mercari", "depop")
+OFFER_ACTION_TIMEOUT_S = 60
+OFFER_ACTION_LABELS = {"accept": "Accept", "decline": "Decline", "counter": "Counter"}
 # Typical marketplace selling fees, used only for the offer estimate shown in the inbox.
 FEES = {
     "ebay": (Decimal("0.1325"), 30),
@@ -58,6 +63,10 @@ _SYNC_LOCKS_GUARD = threading.Lock()
 
 class InboxError(ValueError):
     pass
+
+
+class OfferActionError(InboxError):
+    """A refused offer action before anything was sent to the marketplace."""
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,17 @@ def _serialize_sync(db: Session, owner: str, marketplace: str):
         yield
     else:
         with _sync_lock(owner, marketplace):
+            yield
+
+
+@contextmanager
+def _serialize_offer_action(db: Session, owner: str, message_id: str):
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key)::bigint)"),
+                   {"key": f"buyer-offer:{owner}:{message_id}"})
+        yield
+    else:
+        with _sync_lock(owner, f"offer-action:{message_id}"):
             yield
 
 
@@ -483,6 +503,10 @@ def _valuation(marketplace: str, amount_cents: int, *, listing_price_cents: int 
     rate, fixed = FEES.get(marketplace, (Decimal("0.10"), 0))
     fees = int((Decimal(amount_cents) * rate).quantize(Decimal("1"), rounding="ROUND_HALF_UP")) + fixed
     net = amount_cents - fees
+    actions = _offer_action_options(
+        marketplace, floor_cents=floor_cents, listing_price_cents=listing_price_cents,
+        offer_amount_cents=amount_cents,
+    )
     return {
         "listing_price_cents": listing_price_cents,
         "offer_amount_cents": amount_cents,
@@ -493,7 +517,62 @@ def _valuation(marketplace: str, amount_cents: int, *, listing_price_cents: int 
         "estimated_profit_cents": net - cost_cents if cost_cents is not None else None,
         "below_floor": floor_cents is not None and amount_cents < floor_cents,
         "currency": currency or "USD",
+        **actions,
     }
+
+
+def _offer_action_options(marketplace: str, *, floor_cents: int | None,
+                          listing_price_cents: int | None, offer_amount_cents: int) -> dict:
+    if marketplace not in OFFER_ACTION_MARKETPLACES:
+        return {
+            "can_accept": False, "can_decline": False, "can_counter": False,
+            "counter_min_cents": None, "counter_max_cents": None,
+            "action_note": "Offer actions are not available on this marketplace.",
+        }
+    if floor_cents is None:
+        return {
+            "can_accept": True, "can_decline": True, "can_counter": False,
+            "counter_min_cents": None, "counter_max_cents": None,
+            "action_note": "Set an offer floor before countering.",
+        }
+    minimum = max(floor_cents, offer_amount_cents + 1)
+    maximum = listing_price_cents
+    can_counter = maximum is None or maximum >= minimum
+    note = None
+    if not can_counter:
+        note = "Your floor is above the listing price, so this offer cannot be countered."
+    return {
+        "can_accept": True, "can_decline": True, "can_counter": can_counter,
+        "counter_min_cents": minimum if can_counter else None,
+        "counter_max_cents": maximum if can_counter else None,
+        "action_note": note,
+    }
+
+
+def _offer_action_view(row: BuyerInboxOfferAction) -> dict:
+    return {
+        "id": row.id, "thread_id": row.thread_id, "message_id": row.message_id,
+        "marketplace": row.marketplace, "action": row.action,
+        "offer_amount_cents": row.offer_amount_cents,
+        "counter_amount_cents": row.counter_amount_cents,
+        "floor_cents": row.floor_cents, "listing_price_cents": row.listing_price_cents,
+        "currency": row.currency, "client_request_id": row.client_request_id,
+        "status": row.status, "error_class": row.error_class,
+        "external_receipt_id": row.external_receipt_id,
+        "created_at": _iso(row.created_at), "finished_at": _iso(row.finished_at),
+    }
+
+
+def _dollars(cents: int) -> str:
+    return f"${cents / 100:.2f}"
+
+
+def _external_offer_id(external_message_id: str, marketplace: str) -> str:
+    if marketplace == "ebay" and external_message_id.startswith("offer:"):
+        return external_message_id[6:]
+    if external_message_id.startswith("offer-"):
+        return external_message_id[6:]
+    return external_message_id
 
 
 def _message_view(row: BuyerInboxMessage, marketplace: str, price_cents, cost_cents, floor_cents) -> dict:
@@ -569,6 +648,9 @@ def thread_detail(db: Session, thread_id: str, *, mark_read: bool = False) -> di
     replies = list(db.scalars(select(BuyerInboxReply).where(
         BuyerInboxReply.user_id == owner, BuyerInboxReply.thread_id == thread.id,
     ).order_by(BuyerInboxReply.created_at, BuyerInboxReply.id)))
+    offer_actions = list(db.scalars(select(BuyerInboxOfferAction).where(
+        BuyerInboxOfferAction.user_id == owner, BuyerInboxOfferAction.thread_id == thread.id,
+    ).order_by(BuyerInboxOfferAction.created_at, BuyerInboxOfferAction.id)))
     if mark_read:
         db.execute(update(BuyerInboxMessage).where(
             BuyerInboxMessage.user_id == owner, BuyerInboxMessage.thread_id == thread.id,
@@ -591,12 +673,126 @@ def thread_detail(db: Session, thread_id: str, *, mark_read: bool = False) -> di
             "external_message_id": row.external_message_id,
             "created_at": _iso(row.created_at), "sent_at": _iso(row.sent_at),
         } for row in replies],
+        "offer_actions": [_offer_action_view(row) for row in offer_actions],
         "listing": {
             "conversation_id": thread.conversation_id, "listing_id": thread.listing_id,
             "title": title, "price_cents": price_cents, "cost_cents": cost_cents,
             "floor_cents": floor_cents, "notes": notes,
         },
     }
+
+
+def prepare_offer_action(
+    db: Session, thread_id: str, message_id: str, *, action: str,
+    counter_amount_cents: int | None, client_request_id: str,
+) -> dict | None:
+    owner = _owner(db)
+    request_id = _identifier(client_request_id, 64)
+    with _serialize_offer_action(db, owner, message_id):
+        return _prepare_offer_action_locked(
+            db, owner, request_id, thread_id, message_id, action, counter_amount_cents,
+        )
+
+
+def _prepare_offer_action_locked(
+    db: Session, owner: str, request_id: str, thread_id: str, message_id: str,
+    action: str, counter_amount_cents: int | None,
+) -> dict | None:
+    thread = db.scalar(select(BuyerInboxThread).where(
+        BuyerInboxThread.user_id == owner, BuyerInboxThread.id == thread_id,
+    ))
+    message = db.scalar(select(BuyerInboxMessage).where(
+        BuyerInboxMessage.user_id == owner, BuyerInboxMessage.thread_id == thread_id,
+        BuyerInboxMessage.id == message_id,
+    )) if thread is not None else None
+    if thread is None or message is None:
+        return None
+    existing = db.scalar(select(BuyerInboxOfferAction).where(
+        BuyerInboxOfferAction.user_id == owner,
+        BuyerInboxOfferAction.client_request_id == request_id,
+    ))
+    if existing is not None:
+        if existing.thread_id != thread.id or existing.message_id != message.id:
+            raise OfferActionError("This request id belongs to another offer action.")
+        return {"existing": True, "action": _offer_action_view(existing)}
+    if action not in OFFER_ACTION_LABELS:
+        raise OfferActionError("Choose accept, decline or counter.")
+    if thread.marketplace not in OFFER_ACTION_MARKETPLACES:
+        raise OfferActionError("Offer actions are not available on this marketplace.")
+    if message.kind != "offer" or message.direction != "buyer" or not message.offer_amount_cents:
+        raise OfferActionError("This message is not an incoming buyer offer.")
+    if not thread.listing_id:
+        raise OfferActionError("This offer is missing its marketplace listing.")
+    blocking = db.scalar(select(BuyerInboxOfferAction.id).where(
+        BuyerInboxOfferAction.user_id == owner,
+        BuyerInboxOfferAction.thread_id == thread.id,
+        BuyerInboxOfferAction.message_id == message.id,
+        BuyerInboxOfferAction.status.in_(("pending", "sent", "unconfirmed")),
+    ).limit(1))
+    if blocking is not None:
+        raise OfferActionError(
+            "This offer already has an action waiting, confirmed or unconfirmed. Check the marketplace before acting again."
+        )
+    price_cents, _cost_cents, floor_cents, _notes, _title = _listing_values(db, thread)
+    offer_cents = message.offer_amount_cents
+    currency = message.currency or "USD"
+    if action == "counter":
+        if type(counter_amount_cents) is not int or counter_amount_cents <= 0 or counter_amount_cents > 100_000_000:
+            raise OfferActionError("Enter a valid counter amount.")
+        if floor_cents is None:
+            raise OfferActionError("Set a saved offer floor for this listing before countering.")
+        if counter_amount_cents < floor_cents:
+            raise OfferActionError(f"Counter must be at least your saved floor of {_dollars(floor_cents)}.")
+        if counter_amount_cents <= offer_cents:
+            raise OfferActionError("Counter must be more than the buyer's offer.")
+        if price_cents is not None and counter_amount_cents > price_cents:
+            raise OfferActionError(f"Counter cannot be more than the listing price of {_dollars(price_cents)}.")
+        options = _offer_action_options(
+            thread.marketplace, floor_cents=floor_cents,
+            listing_price_cents=price_cents, offer_amount_cents=offer_cents,
+        )
+        if not options["can_counter"]:
+            raise OfferActionError(options.get("action_note") or "This offer cannot be countered within your floor.")
+    elif counter_amount_cents is not None:
+        raise OfferActionError("Only a counter offer has an amount.")
+    row = BuyerInboxOfferAction(
+        user_id=owner, thread_id=thread.id, message_id=message.id,
+        marketplace=thread.marketplace, listing_id=thread.listing_id, action=action,
+        offer_amount_cents=offer_cents,
+        counter_amount_cents=counter_amount_cents if action == "counter" else None,
+        currency=currency, floor_cents=floor_cents, listing_price_cents=price_cents,
+        client_request_id=request_id, status="pending", created_at=_now(),
+    )
+    db.add(row)
+    db.commit()
+    return {
+        "existing": False, "action_id": row.id, "action": action,
+        "marketplace": thread.marketplace, "listing_id": thread.listing_id,
+        "external_thread_id": thread.external_thread_id,
+        "external_message_id": message.external_message_id,
+        "offer_amount_cents": offer_cents,
+        "counter_amount_cents": row.counter_amount_cents,
+        "currency": currency,
+    }
+
+
+def settle_offer_action(
+    db: Session, action_id: str, status: str, error_class: str | None = None,
+    external_receipt_id: str | None = None,
+) -> dict | None:
+    owner = _owner(db)
+    row = db.scalar(select(BuyerInboxOfferAction).where(
+        BuyerInboxOfferAction.user_id == owner, BuyerInboxOfferAction.id == action_id,
+    ))
+    if row is None:
+        return None
+    row.status = status
+    row.error_class = error_class[:32] if error_class else None
+    row.external_receipt_id = external_receipt_id
+    if status in ("sent", "failed", "unconfirmed"):
+        row.finished_at = _now()
+    db.commit()
+    return _offer_action_view(row)
 
 
 def prepare_reply(db: Session, thread_id: str, *, message: str, client_request_id: str) -> dict | None:
@@ -675,6 +871,119 @@ class ReplyOutcome:
     external_message_id: str | None = None
 
 
+@dataclass(frozen=True)
+class OfferActionOutcome:
+    status: str
+    error_class: str | None = None
+    external_receipt_id: str | None = None
+
+
+async def deliver_offer_action(prepared: dict) -> OfferActionOutcome:
+    """Send one journaled offer action at most once. Lost replies stay unconfirmed."""
+    marketplace = prepared["marketplace"]
+    action = prepared["action"]
+    offer_id = _external_offer_id(prepared["external_message_id"], marketplace)
+    if marketplace == "ebay":
+        try:
+            try:
+                receipt = await asyncio.wait_for(
+                    ebay_buyer_inbox.respond_to_offer(
+                        action=action, offer_id=offer_id,
+                        item_id=str(prepared.get("listing_id") or ""),
+                        counter_amount_cents=prepared.get("counter_amount_cents"),
+                        currency=str(prepared.get("currency") or "USD"),
+                    ),
+                    timeout=OFFER_ACTION_TIMEOUT_S,
+                )
+            except TimeoutError:
+                return OfferActionOutcome("unconfirmed", "unconfirmed")
+            return OfferActionOutcome("sent", None, receipt)
+        except (TimeoutError, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            from anteroom.services.ebay_client import EbayFailure
+            from anteroom.services.marketplace_accounts import SignInRequired
+
+            if isinstance(exc, SignInRequired):
+                return OfferActionOutcome("failed", "signed_out")
+            if isinstance(exc, EbayFailure):
+                if exc.code == "signed_out" or exc.http_status in (401, 403) or exc.status in (401, 403):
+                    return OfferActionOutcome("failed", "signed_out")
+                if exc.code == "rate_limited" or exc.status == 429 or exc.http_status == 429:
+                    return OfferActionOutcome("failed", "rate_limited")
+                if exc.code == "rejected":
+                    return OfferActionOutcome("failed", "rejected")
+                if (exc.status and 400 <= exc.status < 500) or (
+                    exc.http_status and 400 <= exc.http_status < 500
+                ):
+                    return OfferActionOutcome("failed", "rejected")
+            return OfferActionOutcome("unconfirmed", "unconfirmed")
+    from anteroom.services import browser_bridge, cloud_marketplace, cloud_sessions
+    from anteroom.services.service_context import current
+    from anteroom.services.hosted_browser_relay import ChromeReadError
+
+    payload: dict[str, object] = {
+        "marketplace": marketplace, "action": "buyer_offer_action", "decision": action,
+        "listing_id": prepared.get("listing_id") or prepared["external_thread_id"],
+        "thread_id": prepared["external_thread_id"], "offer_id": offer_id,
+        "offer_message_id": prepared["external_message_id"],
+        "offer_amount_cents": prepared["offer_amount_cents"],
+        "currency": prepared.get("currency") or "USD",
+        "confirm": True, "client_request_id": prepared.get("action_id"),
+    }
+    if prepared.get("counter_amount_cents") is not None:
+        payload["counter_amount_cents"] = prepared["counter_amount_cents"]
+    if marketplace == "poshmark":
+        from anteroom.services.seller_region import seller_region
+
+        if (await asyncio.to_thread(seller_region)).country == "CA":
+            payload["seller_region"] = "CA"
+    try:
+        async with asyncio.timeout(OFFER_ACTION_TIMEOUT_S):
+            use_cloud = await asyncio.to_thread(cloud_sessions.has_active_session, marketplace)
+            if use_cloud:
+                raw = await cloud_marketplace.execute(
+                    marketplace, {"type": "marketplace.buyer_offer_action", "payload": payload},
+                    timeout=OFFER_ACTION_TIMEOUT_S,
+                )
+            else:
+                context = current()
+                if context is None:
+                    from anteroom.services.extension_connection import current_extension
+
+                    manager = current_extension()
+                    if not manager.connected:
+                        return OfferActionOutcome("failed", "unavailable")
+                    if OFFER_ACTION_CAPABILITY not in manager.capabilities:
+                        return OfferActionOutcome("failed", "bridge_update")
+                raw = await browser_bridge.request(
+                    SimpleNamespace(id=f"buyer-offer-{prepared['action_id']}"),
+                    "marketplace.buyer_offer_action", payload, timeout=OFFER_ACTION_TIMEOUT_S,
+                )
+    except (TimeoutError, browser_bridge.BrowserBridgeError, ChromeReadError,
+            cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError,
+            OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if isinstance(exc, (TimeoutError, cloud_marketplace.CloudExecutionUncertain)):
+            return OfferActionOutcome("unconfirmed", "unconfirmed")
+        if isinstance(exc, (ChromeReadError, browser_bridge.BrowserBridgeError,
+                            cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError)):
+            if "Update Anteroom Bridge" in str(exc):
+                return OfferActionOutcome("failed", "bridge_update")
+            return OfferActionOutcome("failed", "unavailable")
+        return OfferActionOutcome("unconfirmed", "unconfirmed")
+    if not isinstance(raw, dict):
+        return OfferActionOutcome("unconfirmed", "unconfirmed")
+    if raw.get("ok") is True:
+        receipt = raw.get("external_receipt_id") or raw.get("external_message_id") or offer_id
+        return OfferActionOutcome(
+            "sent", None, str(receipt) if isinstance(receipt, (str, int)) and str(receipt) else None,
+        )
+    code = raw.get("error_code")
+    if code in ("signed_out", "challenge"):
+        return OfferActionOutcome("failed", "signed_out")
+    if code in ("rejected", "rate_limited", "schema_drift"):
+        return OfferActionOutcome("failed", str(code))
+    return OfferActionOutcome("unconfirmed", "unconfirmed")
+
+
 async def deliver_reply(prepared: dict) -> ReplyOutcome:
     """Send one journaled reply exactly once. Lost replies stay unconfirmed, never retried."""
     marketplace = prepared["marketplace"]
@@ -694,10 +1003,17 @@ async def deliver_reply(prepared: dict) -> ReplyOutcome:
 
             if isinstance(exc, SignInRequired):
                 return ReplyOutcome("failed", "signed_out")
-            if isinstance(exc, EbayFailure) and (exc.http_status in (401, 403) or exc.status in (401, 403)):
-                return ReplyOutcome("failed", "signed_out")
-            if isinstance(exc, EbayFailure) and exc.status and 400 <= exc.status < 500:
-                return ReplyOutcome("failed", "rejected")
+            if isinstance(exc, EbayFailure):
+                if exc.code == "signed_out" or exc.http_status in (401, 403) or exc.status in (401, 403):
+                    return ReplyOutcome("failed", "signed_out")
+                if exc.code == "rate_limited" or exc.status == 429 or exc.http_status == 429:
+                    return ReplyOutcome("failed", "rate_limited")
+                if exc.code == "rejected":
+                    return ReplyOutcome("failed", "rejected")
+                if (exc.status and 400 <= exc.status < 500) or (
+                    exc.http_status and 400 <= exc.http_status < 500
+                ):
+                    return ReplyOutcome("failed", "rejected")
             return ReplyOutcome("unconfirmed", "unconfirmed")
     from anteroom.services import browser_bridge, cloud_marketplace, cloud_sessions
     from anteroom.services.service_context import current

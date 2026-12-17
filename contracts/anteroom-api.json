@@ -862,9 +862,35 @@
       },
       "BuyerInboxOffer": {
         "properties": {
+          "action_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Note"
+          },
           "below_floor": {
             "default": false,
             "title": "Below Floor",
+            "type": "boolean"
+          },
+          "can_accept": {
+            "default": false,
+            "title": "Can Accept",
+            "type": "boolean"
+          },
+          "can_counter": {
+            "default": false,
+            "title": "Can Counter",
+            "type": "boolean"
+          },
+          "can_decline": {
+            "default": false,
+            "title": "Can Decline",
             "type": "boolean"
           },
           "cost_cents": {
@@ -877,6 +903,28 @@
               }
             ],
             "title": "Cost Cents"
+          },
+          "counter_max_cents": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counter Max Cents"
+          },
+          "counter_min_cents": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counter Min Cents"
           },
           "currency": {
             "default": "USD",
@@ -935,6 +983,197 @@
           "estimated_net_cents"
         ],
         "title": "BuyerInboxOffer",
+        "type": "object"
+      },
+      "BuyerInboxOfferAction": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "client_request_id": {
+            "title": "Client Request Id",
+            "type": "string"
+          },
+          "counter_amount_cents": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counter Amount Cents"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
+          "external_receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Receipt Id"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "floor_cents": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Floor Cents"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "listing_price_cents": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Listing Price Cents"
+          },
+          "marketplace": {
+            "title": "Marketplace",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "offer_amount_cents": {
+            "title": "Offer Amount Cents",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "thread_id": {
+            "title": "Thread Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "thread_id",
+          "message_id",
+          "marketplace",
+          "action",
+          "offer_amount_cents",
+          "client_request_id",
+          "status",
+          "created_at"
+        ],
+        "title": "BuyerInboxOfferAction",
+        "type": "object"
+      },
+      "BuyerInboxOfferActionInput": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "accept",
+              "decline",
+              "counter"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "client_request_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "title": "Client Request Id",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "counter_amount_cents": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counter Amount Cents"
+          }
+        },
+        "required": [
+          "action",
+          "client_request_id"
+        ],
+        "title": "BuyerInboxOfferActionInput",
+        "type": "object"
+      },
+      "BuyerInboxOfferActionResult": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BuyerInboxOfferAction"
+          },
+          "sent": {
+            "default": false,
+            "title": "Sent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "BuyerInboxOfferActionResult",
         "type": "object"
       },
       "BuyerInboxReply": {
@@ -1187,6 +1426,14 @@
               "$ref": "#/components/schemas/BuyerInboxMessage"
             },
             "title": "Messages",
+            "type": "array"
+          },
+          "offer_actions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BuyerInboxOfferAction"
+            },
+            "title": "Offer Actions",
             "type": "array"
           },
           "replies": {
@@ -7736,6 +7983,63 @@
           }
         },
         "summary": "Draft Reply"
+      }
+    },
+    "/api/buyer-inbox/threads/{thread_id}/offers/{message_id}/action": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuyerInboxOfferActionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerInboxOfferActionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Act On Offer"
       }
     },
     "/api/buyer-inbox/threads/{thread_id}/read": {
