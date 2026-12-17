@@ -1185,6 +1185,74 @@ def test_failed_marketplace_publishes_all_surface_in_needs_attention_without_job
     assert f"publish-error:{warn_conv.id}:ebay" not in keys
 
 
+def test_failed_promotion_jobs_do_not_surface_as_publish_errors():
+    """Poshmark share/bundle jobs are promotions, not listing publishes (#3106)."""
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-promo-fail", title="Simply Irresistible M Y2K Denim", status="active")
+        db.add(conv)
+        db.flush()
+        db.add(Job(conversation_id=conv.id, approved_revision_id="rev-1", listing_snapshot={},
+                   status="failed", current_step="native_promote",
+                   last_error="Poshmark refused creating the private bundle.",
+                   created_at=now, updated_at=now))
+        db.add_all([
+            MarketplaceListing(conversation_id=conv.id, marketplace="ebay", state="published",
+                               listing_id="eb-1", listing_url="https://www.ebay.com/itm/1", listed_at=now),
+            MarketplaceListing(conversation_id=conv.id, marketplace="poshmark", state="published",
+                               listing_id="65a1b2c3d4e5f6a7b8c9d0e1",
+                               listing_url="https://poshmark.com/listing/Denim-65a1b2c3d4e5f6a7b8c9d0e1",
+                               listed_at=now),
+            MarketplaceListing(conversation_id=conv.id, marketplace="mercari", state="published",
+                               listing_id="m12345678901", listing_url="https://www.mercari.com/us/item/m12345678901/",
+                               listed_at=now),
+            MarketplaceListing(conversation_id=conv.id, marketplace="depop", state="published",
+                               listing_id="denim-1", listing_url="https://www.depop.com/products/denim-1/",
+                               listed_at=now),
+        ])
+        db.commit()
+
+    items = [item for item in _attention(client)["needs_attention"] if item["kind"] == "failed_job"]
+    assert items == []
+
+
+def test_failed_listing_job_clears_automatically_when_the_listing_is_live():
+    """A corrected publish clears both the listing alert and its latest failed job (#3106)."""
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-publish-corrected", title="Wild Fable Y2K Baggy Jeans", status="active")
+        db.add(conv)
+        db.flush()
+        job = Job(conversation_id=conv.id, approved_revision_id="rev-1", listing_snapshot={},
+                  status="failed", current_step="native_poshmark_publish",
+                  last_error="Poshmark did not confirm the listing.", created_at=now, updated_at=now)
+        db.add(job)
+        db.flush()
+        db.add(MarketplaceListing(conversation_id=conv.id, marketplace="poshmark", state="failed",
+                                  job_id=job.id, error="Poshmark did not confirm the listing."))
+        db.commit()
+        conv_id = conv.id
+        job_id = job.id
+
+    initial = {item["key"] for item in _attention(client)["needs_attention"] if item["kind"] == "failed_job"}
+    assert f"publish-error:{conv_id}:poshmark" in initial
+
+    with SessionLocal() as db:
+        row = db.query(MarketplaceListing).filter_by(conversation_id=conv_id, marketplace="poshmark").one()
+        row.state = "published"
+        row.error = None
+        row.error_code = None
+        row.listing_id = "65a1b2c3d4e5f6a7b8c9d0e1"
+        row.listing_url = "https://poshmark.com/listing/Jeans-65a1b2c3d4e5f6a7b8c9d0e1"
+        db.commit()
+
+    later = {item["key"] for item in _attention(client)["needs_attention"] if item["kind"] == "failed_job"}
+    assert f"publish-error:{conv_id}:poshmark" not in later
+    assert f"failed-job:{conv_id}:{job_id}" not in later
+
+
 def test_today_summary_matches_analytics_and_does_not_inflate_profit_with_unoffset_shipping():
     # Exact Nov 29 CST scenario: two daytime sales with fees & shipping recorded plus one
     # evening Etsy sale (10:31 PM CST = Nov 30 04:31Z) with buyer shipping ($14.44) and no label/fees yet.
