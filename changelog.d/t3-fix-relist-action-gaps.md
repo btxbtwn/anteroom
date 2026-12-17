@@ -1,0 +1,1 @@
+- Auto-relist on Poshmark and Mercari now relists old listings whose price has cents at or below your price floor using a whole-dollar price, instead of stopping with an "Enter a whole-dollar price" relist gap.
