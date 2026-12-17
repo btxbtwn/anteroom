@@ -652,14 +652,16 @@ Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact
 expected cases and rejects missing, duplicate, foreign or incomplete cases,
 failed/cancelled/skipped project jobs, missing artifacts and mismatched source,
-workflow, lockfiles, execution runtime, runner image, run or attempt. Execution
-runs use vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on image identity.
-The `browser-single-vm-v2` contract also requires the same random execution
-identity, hashed runner name, job, Python version and measured Chromium/WebKit
-versions across all three records. Source and installed package identity are
-checked again after execution. `browser-projects-v1` receipts retain their
-three-job layout, selected by workflow identity; the pinned pre-split receipt
-retains its own older layout.
+workflow, lockfiles, execution runtime, run or attempt. Execution runs use
+vetted Node 22.23.5 on x64 Ubuntu 26 and must agree on Node, architecture and
+OS image. Each parallel project records its own GitHub runner image revision
+in the profile, because GitHub can assign different revisions while rolling
+out an image. The `browser-single-vm-v2` contract also requires the same
+random execution identity, hashed runner name, job, Python version, measured
+Chromium/WebKit versions and runner image revision across all three records.
+Source and installed package identity are checked again after execution.
+`browser-projects-v1` receipts retain their three-job layout, selected by
+workflow identity; the pinned pre-split receipt retains its own older layout.
 The non-executing aggregate records its validator runtime separately; its Node
 patch or rolling image does not have to match execution. Expected skips and
 every retry attempt remain visible. The existing one-retry policy, 40-minute

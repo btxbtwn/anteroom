@@ -8,7 +8,12 @@ import { regressionIdentities, verifyProjectCollections, buildVerificationInvent
 export const projects = ["desktop", "phone", "phone-webkit"];
 export const executionNode = "v22.23.5";
 export const singleVmJob = "studio-browser-sandbox";
-const runtimeFields = ["node", "arch", "imageOS", "imageVersion"];
+const sharedRuntimeFields = ["node", "arch", "imageOS"];
+// GitHub can assign different Ubuntu image revisions to the independent
+// project runners during a rollout. Each project still proves its own vetted
+// runtime and records its image revision, but the revision need not be shared.
+const runtimeFields = [...sharedRuntimeFields, "imageVersion"];
+const vettedRuntimeValue = (value) => typeof value === "string" && /^[a-zA-Z0-9._-]{1,40}$/.test(value);
 export const rerunGuidance = "After resolving the cause, choose Re-run all jobs for this workflow at the same commit. Do not use Re-run failed jobs or a named browser-check rerun: all three project artifacts must come from one attempt.";
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -40,14 +45,15 @@ export function verifyProjectEvidence(records, expected, dependencyResult) {
   if (dependencyResult !== "success") throw new Error("Every browser project must succeed");
   if (!Array.isArray(records) || records.length !== projects.length) throw new Error("Missing project artifacts");
   const execution = records[0]?.metadata;
-  if (execution?.node !== executionNode || execution.arch !== "x64" || execution.imageOS !== "ubuntu26" || runtimeFields.some((field) =>
-    typeof execution[field] !== "string" || !/^[a-zA-Z0-9._-]{1,40}$/.test(execution[field]))) {
+  if (execution?.node !== executionNode || execution.arch !== "x64" || execution.imageOS !== "ubuntu26"
+    || sharedRuntimeFields.some((field) => !vettedRuntimeValue(execution[field]))) {
     throw new Error("Invalid or unvetted browser execution runtime");
   }
   for (const record of records) {
     if (!record.metadata || Object.entries(expected).some(([key, value]) =>
       !runtimeFields.includes(key) && record.metadata[key] !== value)
-      || runtimeFields.some((field) => record.metadata[field] !== execution[field])) {
+      || sharedRuntimeFields.some((field) => record.metadata[field] !== execution[field])
+      || !vettedRuntimeValue(record.metadata.imageVersion)) {
       throw new Error("Browser source, workflow, locks, runtime or attempt mismatch");
     }
   }
@@ -68,6 +74,9 @@ export function verifySingleVmEvidence(records, expected, dependencyResult) {
   }
   if (records.some(({ metadata }) => JSON.stringify(metadata?.execution) !== JSON.stringify(execution))) {
     throw new Error("Mixed single-VM execution provenance");
+  }
+  if (!Array.isArray(records) || records.some(({ metadata }) => metadata?.imageVersion !== records[0]?.metadata?.imageVersion)) {
+    throw new Error("Mixed single-VM runner image provenance");
   }
   return verifyProjectEvidence(records, expected, dependencyResult);
 }
@@ -124,7 +133,11 @@ function main() {
   mkdirSync(join(directory, "evidence"));
   const execution = Object.fromEntries(runtimeFields.map((field) => [field, records[0].metadata[field]]));
   const validator = Object.fromEntries(runtimeFields.map((field) => [field, expected[field]]));
-  writeFileSync(join(directory, "evidence/profile.json"), JSON.stringify({ schema: 1, provenance: { ...expected, ...execution }, validator,
+  const runtimes = records.map(({ metadata }) => ({
+    project: metadata.project,
+    ...Object.fromEntries(runtimeFields.map((field) => [field, metadata[field]])),
+  }));
+  writeFileSync(join(directory, "evidence/profile.json"), JSON.stringify({ schema: 1, provenance: { ...expected, ...execution }, validator, runtimes,
     ...(mode === "verify-single-vm" ? { execution: records[0].metadata.execution } : {}), counts, cases }), { flag: "wx" });
   if (process.env.VERIFICATION_BROWSER_INVENTORY_PATH) {
     // Each project's runner hashed its own corrected cases with its own key.
