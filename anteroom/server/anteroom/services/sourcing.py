@@ -6,9 +6,11 @@ friend items that would otherwise inflate projected wholesale profits.
 """
 from __future__ import annotations
 
+import re
 import statistics
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Any
 
 from sqlalchemy import func, select
@@ -36,15 +38,38 @@ MIN_VIABLE_OFFER_ROI_PCT = 35.0
 SUPPLIER_ALL = "all"
 
 # Keyword hints to map wholesale bundle categories/titles onto seller inventory categories.
+# Order matters: more specific garment types run before generic ones (e.g. "t shirt"
+# matches tees before the generic "shirt" in tops, and "long sleeve" beats "shirt").
 _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("outerwear", ("outerwear", "jacket", "coat", "fleece", "windbreaker", "parka", "vest")),
     ("sweaters", ("sweater", "cardigan", "knit", "pullover")),
     ("hoodies", ("hoodie", "sweatshirt", "crewneck")),
-    ("flannels", ("flannel", "button", "long sleeve", "shirt", "chamois")),
-    ("tees", ("tee", "t-shirt", "tshirt", "graphic")),
+    ("tees", ("tee", "t shirt", "tshirt", "graphic")),
     ("dresses", ("dress", "skirt", "romper", "jumpsuit")),
-    ("bottoms", ("pant", "jean", "denim", "short", "sweatpant", "trouser")),
-    ("tops", ("top", "blouse", "polo", "tank")),
+    ("bottoms", ("pant", "jean", "shorts", "sweatpant", "trouser", "short pant", "short jean", "bottom")),
+    (
+        "flannels",
+        (
+            "flannel",
+            "chamois",
+            "plaid shirt",
+            "plaid flannel",
+            "plaid button up",
+            "plaid button down",
+            "long sleeve shirt",
+            "long sleeve button up",
+            "long sleeve button down",
+            "long sleeve flannel",
+            "short sleeve shirt",
+            "short sleeve button up",
+            "short sleeve button down",
+            "button up",
+            "button down",
+            "buttonup",
+            "buttondown",
+        ),
+    ),
+    ("tops", ("top", "tank", "blouse", "polo", "shirt")),
     ("shoes", ("shoe", "boot", "sneaker", "loafer", "heel", "sandal")),
     ("accessories", ("hat", "cap", "beanie", "bag", "belt", "scarf")),
 )
@@ -86,10 +111,20 @@ def _fee_rate(item: AnalyticsItem) -> float | None:
     return max(0.0, min(0.60, item.fees / gross))
 
 
+@cache
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    words = keyword.lower().replace("-", " ").split()
+    parts = [re.escape(word) for word in words[:-1]]
+    parts.append(re.escape(words[-1]) + r"(?:s|es)?")
+    return re.compile(r"(?<![a-z0-9])" + r"\s+".join(parts) + r"(?![a-z0-9])")
+
+
 def _bucket_name(raw_category: str, title: str = "") -> str:
-    haystack = f"{raw_category} {title}".lower()
+    # Match whole words/phrases so "shirt" cannot swallow "t-shirt" and "vest"
+    # cannot match inside "harvest".
+    haystack = " ".join(re.sub(r"[^a-z0-9]+", " ", f"{raw_category} {title}".lower()).split())
     for bucket, keywords in _CATEGORY_KEYWORDS:
-        if any(kw in haystack for kw in keywords):
+        if any(_keyword_pattern(keyword).search(haystack) for keyword in keywords):
             return bucket
     return "other"
 
@@ -371,6 +406,7 @@ def score_lot_for_profile(
     bucket = _bucket_name(lot.category, lot.title)
     cat_map = {c["category"]: c for c in profile.get("categories", [])}
     comp = cat_map.get(bucket)
+    comp_warning: str | None = None
 
     if comp and comp.get("sold_count", 0) >= MIN_CATEGORY_COMP_SAMPLE and comp.get("avg_net_before_cog_usd") is not None:
         comp_nbc = float(comp["avg_net_before_cog_usd"])
@@ -380,10 +416,23 @@ def score_lot_for_profile(
         comp_nbc = float(profile["avg_net_before_cog_usd"])
         comp_source = f"store_sourced_overall (n={profile.get('sourced_orders_count', 0)})"
         comp_median_days = profile.get("median_days_to_sell")
+        bucket_sold = int(comp.get("sold_count", 0)) if comp else 0
+        if bucket == "other":
+            comp_warning = "Lot is mixed/other category; projection uses the store-wide average."
+        elif bucket_sold > 0:
+            comp_warning = (
+                f"Category '{bucket}' has only {bucket_sold} sourced sales "
+                f"(minimum {MIN_CATEGORY_COMP_SAMPLE}); projection uses the store-wide average."
+            )
+        else:
+            comp_warning = (
+                f"No sourced category comp for '{bucket}'; projection uses the store-wide average."
+            )
     else:
         return {
             "matched_bucket": bucket,
             "comp_source": "insufficient_history",
+            "comp_warning": "Not enough sourced sales history for a comp yet.",
             "comp_net_before_cog_per_pc_usd": None,
             "projected_profit_per_pc_usd": None,
             "projected_total_profit_usd": None,
@@ -410,6 +459,7 @@ def score_lot_for_profile(
     return {
         "matched_bucket": bucket,
         "comp_source": comp_source,
+        "comp_warning": comp_warning,
         "comp_net_before_cog_per_pc_usd": round(comp_nbc, 2),
         "projected_profit_per_pc_usd": round(profit_per_pc, 2),
         "projected_total_profit_usd": round(total_profit, 2),

@@ -506,6 +506,109 @@ def test_score_lot_offer_guidance_actions():
     assert unknown["suggested_offer_usd"] is None
 
 
+@pytest.mark.parametrize(
+    ("category", "title", "expected"),
+    [
+        ("Tops", "Graphic t shirt bundle", "tees"),
+        ("Tops", "91 Piece Vintage/Modern T-Shirt Lot", "tees"),
+        ("Tops", "100pc chill depop shirts", "tops"),
+        ("Tops", "43 Piece Blank Shirts/Tank Tops Bundle", "tops"),
+        ("Tops", "FLANNEL / LONG SLEEVE BUNDLE", "flannels"),
+        ("Tops", "45 pc buttonup/ flannel #1", "flannels"),
+        ("Tops", "Vintage Plaid Button-Up Shirt", "flannels"),
+        ("Tops", "Plaid Shirt", "flannels"),
+        ("Tops", "Mixed Sweater Bundle 11Pc", "sweaters"),
+        ("Tops", "Harvest graphic tee", "tees"),
+        ("Tops", "Short Sleeve Top", "tops"),
+        ("Dresses", "Vintage Plaid Dresses Bundle", "dresses"),
+        ("Dresses", "Short Sleeve Dress Bundle", "dresses"),
+        ("Dresses", "Button Down Midi Dress", "dresses"),
+        ("Bottoms", "Plaid Pants and Shorts Lot", "bottoms"),
+        ("Tops", "Vintage Denim Button Down Shirts Bundle", "flannels"),
+        ("Tops", "Denim Jacket Bundle", "outerwear"),
+        ("Bottoms", "Denim Bundle", "bottoms"),
+        ("Bottoms", "Denim Jeans Lot", "bottoms"),
+        ("Mixed", "mall brand/sports/college/y2k", "other"),
+        ("Bottoms", "B Grade Lot of 20 Y2k Cargo and Shorts", "bottoms"),
+        ("Outerwear", "Fall/winter 15pc outerwear bundle", "outerwear"),
+    ],
+)
+def test_sourcing_bucket_matching_uses_garment_phrases(category, title, expected):
+    assert sourcing._bucket_name(category, title) == expected
+
+
+def test_sourcing_projection_warns_when_category_comp_falls_back():
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    profile = {
+        "sourced_orders_count": 20,
+        "avg_net_before_cog_usd": 10.0,
+        "median_days_to_sell": 14,
+        "categories": [
+            {"category": "tees", "sold_count": 5, "avg_net_before_cog_usd": 8.0, "median_days_to_sell": 6},
+            {"category": "flannels", "sold_count": 12, "avg_net_before_cog_usd": 7.0, "median_days_to_sell": 11},
+            {"category": "sweaters", "sold_count": 2, "avg_net_before_cog_usd": 6.0, "median_days_to_sell": 20},
+        ],
+    }
+
+    def _lot(*, category: str, title: str) -> SourcingLot:
+        price_cents, ship_cents, qty = 9800, 2890, 52
+        landed = price_cents + ship_cents + round((price_cents + ship_cents) * 0.03)
+        return SourcingLot(
+            id="papercrane:test",
+            supplier="papercrane",
+            external_id="test",
+            slug="test",
+            url="https://papercranewholesale.com/shop/test",
+            title=title,
+            status="active",
+            category=category,
+            department="unisex",
+            grade="b",
+            seller_handle="tester",
+            seller_state="TX",
+            size_range="S-XL",
+            price_cents=price_cents,
+            qty=qty,
+            est_shipping_cents=ship_cents,
+            est_landed_cents=landed,
+            est_landed_per_pc_cents=round(landed / qty),
+            saves_count=4,
+            posted_at=(now - timedelta(days=10)).isoformat(),
+            description="",
+            images_json=[],
+            videos_json=[],
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+
+    tee = sourcing.score_lot_for_profile(_lot(category="Tops", title="Graphic t shirt bundle"), profile, now=now)
+    assert tee["matched_bucket"] == "tees"
+    assert tee["comp_source"] == "category:tees (n=5)"
+    assert tee["comp_net_before_cog_per_pc_usd"] == 8.0
+    assert tee["comp_warning"] is None
+
+    # Sweaters comp exists but has fewer than MIN_CATEGORY_COMP_SAMPLE sales -> store-wide fallback must warn.
+    sweater = sourcing.score_lot_for_profile(_lot(category="Tops", title="Mixed Sweater Bundle"), profile, now=now)
+    assert sweater["matched_bucket"] == "sweaters"
+    assert sweater["comp_source"] == "store_sourced_overall (n=20)"
+    assert sweater["comp_warning"] is not None
+    assert "sweaters" in sweater["comp_warning"] and "store-wide" in sweater["comp_warning"]
+
+    mixed = sourcing.score_lot_for_profile(
+        _lot(category="Mixed", title="mall brand/sports/college/y2k"), profile, now=now
+    )
+    assert mixed["matched_bucket"] == "other"
+    assert mixed["comp_warning"] is not None
+    assert "store-wide" in mixed["comp_warning"]
+
+    no_history = sourcing.score_lot_for_profile(
+        _lot(category="Tops", title="Graphic t shirt bundle"),
+        {"sourced_orders_count": 0, "avg_net_before_cog_usd": None, "categories": []},
+        now=now,
+    )
+    assert no_history["comp_warning"] is not None
+
+
 def _sample_raghouse_collection_html(variants: list[dict], *, max_page: int = 1) -> str:
     payload = json.dumps({"collection": {"id": "all", "productVariants": variants}})
     escaped = payload.replace('"', '\\"').replace("/", "\\/")
@@ -1110,12 +1213,14 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     video_downloads: list[str] = []
 
     async def fake_fetch_no_ffmpeg(_client, url, **_kwargs):
-        if url.endswith(".mp4"):
-            video_downloads.append(url)
-            raise AssertionError("Should not download video when ffmpeg is absent")
         return cover_bytes, "image/jpeg", url
 
+    async def fake_video_no_ffmpeg(_client, url, _dest, **_kwargs):
+        video_downloads.append(url)
+        raise AssertionError("Should not download video when ffmpeg is absent")
+
     monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_no_ffmpeg)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_no_ffmpeg)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
 
     client = TestClient(app)
@@ -1136,12 +1241,14 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
 
-    async def fake_fetch_video_too_big(_client, url, **_kwargs):
-        if url.endswith(".mp4"):
-            raise safe_fetch.UnsafeURLError("Download exceeded the size limit")
+    async def fake_fetch_cover(_client, url, **_kwargs):
         return cover_bytes, "image/jpeg", url
 
-    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_video_too_big)
+    async def fake_video_too_big(_client, _url, _dest, **_kwargs):
+        raise safe_fetch.UnsafeURLError("Download exceeded the size limit")
+
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_cover)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_too_big)
     too_big = _call_raw(
         client,
         "get_sourcing_lot_photos",
@@ -1171,6 +1278,8 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
                     "lavfi",
                     "-i",
                     "testsrc=duration=4:size=640x480:rate=8",
+                    "-g",
+                    "8",
                     "-pix_fmt",
                     "yuv420p",
                     str(vid_path),
@@ -1179,15 +1288,15 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
             )
             mp4_bytes = vid_path.read_bytes()
 
-        async def fake_fetch_with_video(_client, url, *, allow_http=False, accept=None, max_bytes=0, **_kwargs):
+        async def fake_video_to_file(_client, url, dest, *, allow_http=False, accept=None, max_bytes=0, **_kwargs):
             assert allow_http is False
-            if url.endswith(".mp4"):
-                assert accept is sourcing_media.is_video_type
-                assert max_bytes == sourcing_media.VIDEO_MAX_BYTES
-                return mp4_bytes, "video/mp4", url
-            return cover_bytes, "image/jpeg", url
+            assert accept is sourcing_media.is_video_type
+            assert max_bytes == sourcing_media.VIDEO_MAX_BYTES
+            dest.write_bytes(mp4_bytes)
+            return len(mp4_bytes), "video/mp4", url
 
-        monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_with_video)
+        monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_cover)
+        monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_to_file)
         extracted = _call_raw(
             client,
             "get_sourcing_lot_photos",
@@ -1210,6 +1319,29 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
         assert all(_image_sides(img) == (320, 240) for img in frame_images)
         assert all(label.startswith("Video 1/1 frame ") for label in frame_labels)
 
+        # Also exercise the unknown-duration keyframe-only fallback (-skip_frame nokey -t 120) on real ffmpeg.
+        async def fake_no_duration(_path, *, deadline):
+            return None
+
+        monkeypatch.setattr(sourcing_media, "_probe_video_duration", fake_no_duration)
+        fallback = _call_raw(
+            client,
+            "get_sourcing_lot_photos",
+            {
+                "lot_id": lot_id,
+                "max_photos": 0,
+                "include_video_frames": True,
+                "video_frame_count": 2,
+                "max_side": 320,
+            },
+        )
+        assert fallback["isError"] is False
+        fb_summary = json.loads(fallback["content"][0]["text"])
+        assert fb_summary["returned_video_frame_count"] == 2
+        fb_images = [item for item in fallback["content"][1:] if item["type"] == "image"]
+        assert all(_image_sides(img) == (320, 240) for img in fb_images)
+        monkeypatch.undo()
+
     # 4. HLS (.m3u8) playlist-only lot skips cleanly.
     hls_lot_id = _seed_lot(
         supplier="raghouse",
@@ -1218,7 +1350,8 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
         images=["https://cdn.example.com/cover.jpg"],
         videos=["https://cdn.shopify.com/videos/c/vp/sample.m3u8"],
     )
-    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_no_ffmpeg)
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_cover)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_no_ffmpeg)
     hls = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": hls_lot_id, "include_video_frames": True})
     assert hls["isError"] is False
     hls_summary = json.loads(hls["content"][0]["text"])
@@ -1227,16 +1360,17 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     assert any(".m3u8" in note for note in hls_summary["notes"])
 
     # 5. ffmpeg timeout falls back cleanly to returning photos with a concise note.
-    async def fake_fetch_valid_video(_client, url, **_kwargs):
-        if url.endswith(".mp4"):
-            return b"\x00\x00\x00\x18ftypmp42", "video/mp4", url
-        return cover_bytes, "image/jpeg", url
+    async def fake_valid_video_to_file(_client, url, dest, **_kwargs):
+        data = b"\x00\x00\x00\x18ftypmp42"
+        dest.write_bytes(data)
+        return len(data), "video/mp4", url
 
     async def fake_run_timeout(_cmd, *, timeout):
         raise TimeoutError("ffmpeg stalled")
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
-    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_valid_video)
+    monkeypatch.setattr(safe_fetch, "fetch_public", fake_fetch_cover)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_valid_video_to_file)
     monkeypatch.setattr(sourcing_media, "_run_subprocess", fake_run_timeout)
     timed_out = _call_raw(client, "get_sourcing_lot_photos", {"lot_id": lot_id, "include_video_frames": True})
     assert timed_out["isError"] is False
@@ -1244,6 +1378,214 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     assert to_summary["returned_photo_count"] == 1
     assert to_summary["returned_video_frame_count"] == 0
     assert any("timed out" in note.lower() for note in to_summary["notes"])
+
+
+def test_sourcing_media_ffmpeg_hardened_flags_and_fallback_cmd(monkeypatch):
+    import asyncio
+    import shutil
+    from time import monotonic
+
+    import httpx
+
+    from anteroom.services import safe_fetch, sourcing_media
+
+    captured: list[list[str]] = []
+
+    async def fake_video_to_file(_client, url, dest, **_kwargs):
+        data = b"\x00\x00\x00\x18ftypmp42"
+        dest.write_bytes(data)
+        return len(data), "video/mp4", url
+
+    async def fake_run(cmd, *, timeout):
+        captured.append(list(cmd))
+        return 0, b"", b""
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/ffmpeg" if name == "ffmpeg" else None)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_to_file)
+    monkeypatch.setattr(sourcing_media, "_run_subprocess", fake_run)
+
+    async def run_both() -> None:
+        async with httpx.AsyncClient() as client:
+            # Known duration path.
+            async def known_dur(_path, *, deadline):
+                return 10.0
+
+            monkeypatch.setattr(sourcing_media, "_probe_video_duration", known_dur)
+            await sourcing_media.extract_video_keyframes(
+                client,
+                "https://cdn.example.com/walk.mp4",
+                frame_count=2,
+                max_side=512,
+                deadline=monotonic() + 30.0,
+            )
+
+            # Unknown duration fallback path.
+            async def unknown_dur(_path, *, deadline):
+                return None
+
+            monkeypatch.setattr(sourcing_media, "_probe_video_duration", unknown_dur)
+            await sourcing_media.extract_video_keyframes(
+                client,
+                "https://cdn.example.com/walk.mp4",
+                frame_count=3,
+                max_side=640,
+                deadline=monotonic() + 30.0,
+            )
+
+    asyncio.run(run_both())
+    assert len(captured) == 2
+
+    known_cmd, fallback_cmd = captured
+    for cmd, side in ((known_cmd, 512), (fallback_cmd, 640)):
+        assert "-filter_threads" in cmd and cmd[cmd.index("-filter_threads") + 1] == "1"
+        assert "-threads" in cmd and cmd[cmd.index("-threads") + 1] == "1"
+        assert "-protocol_whitelist" in cmd and cmd[cmd.index("-protocol_whitelist") + 1] == "file,pipe"
+        assert "-an" in cmd and "-sn" in cmd and "-dn" in cmd
+        assert f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease" in cmd
+
+    # Known-duration path applies -protocol_whitelist to every -i input.
+    assert known_cmd.count("-i") == 2
+    assert known_cmd.count("-protocol_whitelist") == 2
+
+    # Unknown-duration fallback uses keyframe-only decode bounded to 120s (no full-decode thumbnail filter).
+    assert "-skip_frame" in fallback_cmd and fallback_cmd[fallback_cmd.index("-skip_frame") + 1] == "nokey"
+    assert "-t" in fallback_cmd and fallback_cmd[fallback_cmd.index("-t") + 1] == "120"
+    assert "-fps_mode" in fallback_cmd and fallback_cmd[fallback_cmd.index("-fps_mode") + 1] == "vfr"
+    assert all("thumbnail=" not in arg for arg in fallback_cmd)
+
+
+def test_sourcing_media_video_concurrency_semaphore_and_busy_timeout(monkeypatch):
+    import asyncio
+    import shutil
+    from time import monotonic
+
+    import httpx
+
+    from anteroom.services import safe_fetch, sourcing_media
+
+    active = 0
+    max_active = 0
+
+    async def fake_video_to_file(_client, url, dest, **_kwargs):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.05)
+            dest.write_bytes(b"mp4")
+            return 3, "video/mp4", url
+        finally:
+            active -= 1
+
+    async def fake_probe(_path, *, deadline):
+        return 6.0
+
+    async def fake_run(_cmd, *, timeout):
+        return 0, b"", b""
+
+    monkeypatch.setattr(sourcing_media, "VIDEO_DECODE_CONCURRENCY", 2)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/ffmpeg" if name == "ffmpeg" else None)
+    monkeypatch.setattr(safe_fetch, "fetch_public_to_file", fake_video_to_file)
+    monkeypatch.setattr(sourcing_media, "_probe_video_duration", fake_probe)
+    monkeypatch.setattr(sourcing_media, "_run_subprocess", fake_run)
+
+    async def run_concurrent() -> None:
+        async with httpx.AsyncClient() as client:
+            await asyncio.gather(*(
+                sourcing_media.extract_video_keyframes(
+                    client,
+                    f"https://cdn.example.com/v{i}.mp4",
+                    frame_count=2,
+                    max_side=320,
+                    deadline=monotonic() + 10.0,
+                )
+                for i in range(5)
+            ))
+
+    asyncio.run(run_concurrent())
+    assert max_active == 2
+
+    # When all slots are held past the caller's deadline, it degrades cleanly with a busy note.
+    async def run_busy() -> tuple[list, str | None, bool]:
+        sem = sourcing_media._video_semaphore()
+        await sem.acquire()
+        await sem.acquire()
+        try:
+            async with httpx.AsyncClient() as client:
+                return await sourcing_media.extract_video_keyframes(
+                    client,
+                    "https://cdn.example.com/busy.mp4",
+                    frame_count=2,
+                    max_side=320,
+                    deadline=monotonic() + 1.05,
+                )
+        finally:
+            sem.release()
+            sem.release()
+
+    frames, note, is_err = asyncio.run(run_busy())
+    assert frames == []
+    assert is_err is True
+    assert note is not None and "busy" in note.lower()
+
+
+def test_safe_fetch_to_file_streams_enforces_cap_and_cleans_partial_file(monkeypatch, tmp_path):
+    import asyncio
+
+    import httpx
+
+    from anteroom.services import safe_fetch
+
+    async def fake_resolve(url: str, *, allow_http: bool = True):
+        return url, ["93.184.216.34"]
+
+    monkeypatch.setattr(safe_fetch, "resolve_fetch_target", fake_resolve)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ok.mp4":
+            return httpx.Response(200, headers={"content-type": "video/mp4"}, content=b"a" * 512)
+        if request.url.path == "/declared-big.mp4":
+            return httpx.Response(
+                200,
+                headers={"content-type": "video/mp4", "content-length": "2048"},
+                content=b"b" * 2048,
+            )
+        if request.url.path == "/stream-big.mp4":
+            # No content-length header; body streams past max_bytes.
+            class _AsyncChunks(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    yield b"c" * 400
+                    yield b"c" * 400
+
+            return httpx.Response(200, headers={"content-type": "video/mp4"}, stream=_AsyncChunks())
+        return httpx.Response(404)
+
+    async def run() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            ok_dest = tmp_path / "ok.mp4"
+            written, ctype, _url = await safe_fetch.fetch_public_to_file(
+                client, "https://cdn.example.com/ok.mp4", ok_dest, max_bytes=600,
+            )
+            assert written == 512
+            assert ctype == "video/mp4"
+            assert ok_dest.read_bytes() == b"a" * 512
+
+            decl_dest = tmp_path / "declared-big.mp4"
+            with pytest.raises(safe_fetch.UnsafeURLError, match="size limit"):
+                await safe_fetch.fetch_public_to_file(
+                    client, "https://cdn.example.com/declared-big.mp4", decl_dest, max_bytes=600,
+                )
+            assert not decl_dest.exists()
+
+            stream_dest = tmp_path / "stream-big.mp4"
+            with pytest.raises(safe_fetch.UnsafeURLError, match="size limit"):
+                await safe_fetch.fetch_public_to_file(
+                    client, "https://cdn.example.com/stream-big.mp4", stream_dest, max_bytes=600,
+                )
+            assert not stream_dest.exists()
+
+    asyncio.run(run())
 
 
 def test_get_sourcing_lot_photos_enforces_real_safe_fetch_ssrf_guards():
@@ -1263,8 +1605,5 @@ def test_get_sourcing_lot_photos_enforces_real_safe_fetch_ssrf_guards():
     assert "https" in reasons[0]
     assert "public" in reasons[1]
     assert "not allowed" in reasons[2]
-
-
-
 
 

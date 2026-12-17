@@ -50,11 +50,11 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "search_sourcing_lots",
         "Search wholesale sourcing lots",
-        "Search active wholesale bundles (PaperCrane Wholesale, Raghouse) ranked by projected ROI "
+        "Search active wholesale bundles (PaperCrane, Raghouse) ranked by projected ROI "
         "against the seller's sourced-sales profile, with offer guidance. Filter by supplier, "
         "landed $/pc, total cost, grade, category, keyword, or new drops. Use get_sourcing_lot "
         "for details and get_sourcing_lot_photos to visually audit condition and brand mix. "
-        "Read-only.",
+        "See projection.comp_warning for store-wide comps. Read-only.",
         {
             "supplier": prop(
                 "string",
@@ -98,8 +98,9 @@ TOOLS: list[dict[str, Any]] = [
         "Get wholesale sourcing lot details",
         "Inspect one synced wholesale lot's full description, landed-cost breakdown, store-matched "
         "profit projection with offer guidance (buy outright vs. target offer and walk-away max), "
-        "and photo/video URLs. Call get_sourcing_lot_photos to visually audit condition and brand "
-        "mix directly as images. Read-only.",
+        "and photo/video URLs. projection.comp_warning flags store-wide comp fallbacks. Call "
+        "get_sourcing_lot_photos to visually audit condition and brand mix directly as images. "
+        "Read-only.",
         {
             "lot_id": prop(
                 "string",

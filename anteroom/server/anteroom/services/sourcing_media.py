@@ -18,6 +18,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -35,16 +36,38 @@ MAX_VIDEO_FRAME_COUNT = 6
 
 JPEG_QUALITY = 82
 PHOTO_FETCH_CONCURRENCY = 4
+VIDEO_DECODE_CONCURRENCY = 2
 IMAGE_MAX_BYTES = 12 * 1024 * 1024
 IMAGE_FETCH_TIMEOUT_SECONDS = 10.0
 VIDEO_MAX_BYTES = 25 * 1024 * 1024
 VIDEO_FETCH_TIMEOUT_SECONDS = 18.0
+VIDEO_FALLBACK_MAX_SECONDS = 120
 FFPROBE_TIMEOUT_SECONDS = 4.0
 FFMPEG_TIMEOUT_SECONDS = 12.0
 # Keep combined raw JPEG bytes well within MCP transport/client payload limits (~4.7 MB base64).
 MAX_TOTAL_IMAGE_BYTES = 3_500_000
+_FFMPEG_PROTOCOL_WHITELIST = "file,pipe"
 _USER_AGENT = "AnteroomSourcingBot/1.0 (+https://myanteroom.com)"
 _REQUEST_HEADERS = {"User-Agent": _USER_AGENT}
+
+# Process-wide semaphore (keyed per running event loop) bounding concurrent
+# video downloads and ffmpeg subprocesses across all callers on the web Machine.
+_VIDEO_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = WeakKeyDictionary()
+
+
+def _video_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    limit = max(1, int(VIDEO_DECODE_CONCURRENCY))
+    cached = _VIDEO_SEMAPHORES.get(loop)
+    if cached is None or cached[0] != limit:
+        sem = asyncio.Semaphore(limit)
+        _VIDEO_SEMAPHORES[loop] = (limit, sem)
+        return sem
+    return cached[1]
+
+
+def _scale_filter(max_side: int) -> str:
+    return f"scale=w='min({max_side},iw)':h='min({max_side},ih)':force_original_aspect_ratio=decrease"
 
 
 def is_video_type(content_type: str) -> bool:
@@ -173,6 +196,8 @@ async def _probe_video_duration(video_path: Path, *, deadline: float) -> float |
                 ffprobe_bin,
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                _FFMPEG_PROTOCOL_WHITELIST,
                 *entries,
                 "-of",
                 "default=noprint_wrappers=1:nokey=1",
@@ -193,10 +218,6 @@ def _evenly_spaced_timestamps(duration: float, frame_count: int) -> list[float]:
     count = max(1, frame_count)
     safe_end = max(0.0, duration - 0.1)
     return [min(duration * (i + 0.5) / count, safe_end) for i in range(count)]
-
-
-def _write_video_file(path: Path, data: bytes) -> None:
-    path.write_bytes(data)
 
 
 def _decode_extracted_frames(
@@ -239,8 +260,10 @@ async def extract_video_keyframes(
     max_side: int,
     deadline: float,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Download ``video_url`` safely and extract up to ``frame_count`` evenly spaced JPEGs.
+    """Stream ``video_url`` safely to temp disk and extract up to ``frame_count`` JPEGs.
 
+    Uses a process-wide concurrency semaphore, single-threaded protocol-restricted
+    ``ffmpeg`` flags, decode-time downscaling, and a bounded keyframe-only fallback.
     Returns ``(frames, note, is_error)``. Never raises: failures degrade cleanly
     to an empty frame list with a concise explanatory note.
     """
@@ -252,78 +275,137 @@ async def extract_video_keyframes(
     if remaining <= 1.0:
         return [], "Video keyframe extraction skipped: request deadline reached.", True
 
+    sem = _video_semaphore()
     try:
-        video_bytes, _content_type, _final_url = await safe_fetch.fetch_public(
-            client,
-            video_url,
-            allow_http=False,
-            accept=is_video_type,
-            max_bytes=VIDEO_MAX_BYTES,
-            headers=_REQUEST_HEADERS,
-            timeout=min(VIDEO_FETCH_TIMEOUT_SECONDS, remaining),
-        )
-    except Exception as exc:
-        return [], f"Video could not be downloaded ({_safe_error_reason(exc)}).", True
+        await asyncio.wait_for(sem.acquire(), timeout=max(0.1, remaining - 0.5))
+    except TimeoutError:
+        return [], "Video keyframe extraction skipped: video decoder busy.", True
 
-    if not video_bytes:
-        return [], "Video response was empty.", True
-
-    with tempfile.TemporaryDirectory(prefix="anteroom-sourcing-video-") as tmpdir:
-        work = Path(tmpdir)
-        video_path = work / "walkthrough.mp4"
-        await asyncio.to_thread(_write_video_file, video_path, video_bytes)
-        del video_bytes
-
-        duration = await _probe_video_duration(video_path, deadline=deadline)
+    try:
         remaining = deadline - monotonic()
-        if remaining <= 0.5:
-            return [], "Video keyframe extraction timed out before decoding.", True
+        if remaining <= 1.0:
+            return [], "Video keyframe extraction skipped: request deadline reached.", True
 
-        planned_outputs: list[tuple[Path, float | None]] = []
-        if duration is not None and duration > 0:
-            timestamps = _evenly_spaced_timestamps(duration, frame_count)
-            cmd = [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error"]
-            for ts in timestamps:
-                cmd.extend(["-ss", f"{ts:.3f}", "-i", str(video_path)])
-            for idx, ts in enumerate(timestamps):
-                out_path = work / f"frame_{idx:02d}.jpg"
-                cmd.extend(["-map", f"{idx}:v:0", "-frames:v", "1", "-q:v", "3", str(out_path)])
-                planned_outputs.append((out_path, ts))
-        else:
-            pattern = work / "frame_%02d.jpg"
-            cmd = [
-                ffmpeg_bin,
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                str(video_path),
-                "-vf",
-                "thumbnail=30",
-                "-vsync",
-                "vfr",
-                "-frames:v",
-                str(frame_count),
-                "-q:v",
-                "3",
-                str(pattern),
-            ]
+        with tempfile.TemporaryDirectory(prefix="anteroom-sourcing-video-") as tmpdir:
+            work = Path(tmpdir)
+            video_path = work / "walkthrough.mp4"
+            try:
+                bytes_written, _content_type, _final_url = await safe_fetch.fetch_public_to_file(
+                    client,
+                    video_url,
+                    video_path,
+                    allow_http=False,
+                    accept=is_video_type,
+                    max_bytes=VIDEO_MAX_BYTES,
+                    headers=_REQUEST_HEADERS,
+                    timeout=min(VIDEO_FETCH_TIMEOUT_SECONDS, remaining),
+                )
+            except Exception as exc:
+                return [], f"Video could not be downloaded ({_safe_error_reason(exc)}).", True
 
-        try:
-            await _run_subprocess(cmd, timeout=min(FFMPEG_TIMEOUT_SECONDS, remaining))
-        except TimeoutError:
-            return [], "Video keyframe extraction timed out.", True
-        except OSError:
-            return [], "Video keyframe extraction failed to start ffmpeg.", True
+            if bytes_written <= 0:
+                return [], "Video response was empty.", True
 
-        frames = await asyncio.to_thread(
-            _decode_extracted_frames,
-            work,
-            planned_outputs,
-            frame_count=frame_count,
-            max_side=max_side,
-        )
+            duration = await _probe_video_duration(video_path, deadline=deadline)
+            remaining = deadline - monotonic()
+            if remaining <= 0.5:
+                return [], "Video keyframe extraction timed out before decoding.", True
+
+            scale_filter = _scale_filter(max_side)
+            planned_outputs: list[tuple[Path, float | None]] = []
+            if duration is not None and duration > 0:
+                timestamps = _evenly_spaced_timestamps(duration, frame_count)
+                cmd = [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-filter_threads",
+                    "1",
+                ]
+                for ts in timestamps:
+                    cmd.extend([
+                        "-threads",
+                        "1",
+                        "-protocol_whitelist",
+                        _FFMPEG_PROTOCOL_WHITELIST,
+                        "-ss",
+                        f"{ts:.3f}",
+                        "-i",
+                        str(video_path),
+                    ])
+                for idx, ts in enumerate(timestamps):
+                    out_path = work / f"frame_{idx:02d}.jpg"
+                    cmd.extend([
+                        "-map",
+                        f"{idx}:v:0",
+                        "-an",
+                        "-sn",
+                        "-dn",
+                        "-threads",
+                        "1",
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        scale_filter,
+                        "-q:v",
+                        "3",
+                        str(out_path),
+                    ])
+                    planned_outputs.append((out_path, ts))
+            else:
+                pattern = work / "frame_%02d.jpg"
+                cmd = [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-filter_threads",
+                    "1",
+                    "-threads",
+                    "1",
+                    "-protocol_whitelist",
+                    _FFMPEG_PROTOCOL_WHITELIST,
+                    "-skip_frame",
+                    "nokey",
+                    "-t",
+                    str(VIDEO_FALLBACK_MAX_SECONDS),
+                    "-i",
+                    str(video_path),
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-threads",
+                    "1",
+                    "-vf",
+                    scale_filter,
+                    "-fps_mode",
+                    "vfr",
+                    "-frames:v",
+                    str(frame_count),
+                    "-q:v",
+                    "3",
+                    str(pattern),
+                ]
+
+            try:
+                await _run_subprocess(cmd, timeout=min(FFMPEG_TIMEOUT_SECONDS, remaining))
+            except TimeoutError:
+                return [], "Video keyframe extraction timed out.", True
+            except OSError:
+                return [], "Video keyframe extraction failed to start ffmpeg.", True
+
+            frames = await asyncio.to_thread(
+                _decode_extracted_frames,
+                work,
+                planned_outputs,
+                frame_count=frame_count,
+                max_side=max_side,
+            )
+    finally:
+        sem.release()
 
     if not frames:
         return [], "Video keyframes could not be extracted from this video.", True

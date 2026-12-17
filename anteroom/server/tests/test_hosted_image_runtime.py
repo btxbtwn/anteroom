@@ -71,3 +71,17 @@ def test_dependabot_keeps_the_image_python_and_moves_only_its_digest():
     assert {'version-update:semver-major', 'version-update:semver-minor'} <= ignored.get('python', set())
     # Keep Node on CI's LTS major; Dependabot still updates the digest.
     assert 'version-update:semver-major' in ignored.get('node', set())
+
+
+def test_hosted_image_pins_static_ffmpeg_and_verifies_as_unprivileged_user():
+    dockerfile = (ROOT / 'deploy/fly/Dockerfile').read_text(encoding='utf-8')
+    assert re.search(
+        r'^FROM mwader/static-ffmpeg:[^\s@]+@sha256:[0-9a-f]{64} AS ffmpeg$',
+        dockerfile,
+        re.M,
+    ), 'hosted Dockerfile must pin mwader/static-ffmpeg by SHA-256 digest'
+    assert 'COPY --from=ffmpeg --chmod=0755 /ffmpeg /usr/local/bin/ffmpeg' in dockerfile
+    assert not re.search(r'apt-get\s+install[^\n]*\bffmpeg\b', dockerfile)
+    user_pos = dockerfile.index('USER anteroom')
+    verify_pos = dockerfile.index('RUN ffmpeg -version')
+    assert verify_pos > user_pos, 'ffmpeg -version check must run as USER anteroom'
