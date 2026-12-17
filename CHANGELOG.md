@@ -6,6 +6,13 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1601 — 2026-12-17
+
+- Improve keyboard focus visibility on sidebar listing rows and add arrow-key navigation to status tabs, segmented controls, and the editor's marketplace rail.
+- Fix missing and doubled accessible names on multi-select buttons, the sidebar Select/Done toggle, marketplace logos paired with text, and notification regions.
+- Increase contrast on warning and error text across light and dark themes so status chips and alerts stay readable.
+- Point eBay category load errors at the Reload fields button, remove repeated Goals empty-state wording, and use "Choose…" as the empty placeholder for searchable selects.
+
 ## 0.1.1600 — 2026-12-17
 
 - Sales records search now waits until you pause typing and keeps the current rows visible while matches load.
