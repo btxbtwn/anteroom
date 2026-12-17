@@ -3,6 +3,7 @@ import { reportError } from "./errorReports";
 import type { FormRefreshInput, FormRefreshResult, ListRequest } from "./contract.gen";
 import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftHoldInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
+import type { SellerPushDeviceInput, SellerPushDeviceResult, SellerPushPreferences, SellerPushSettings, SellerPushTestResult } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
@@ -566,6 +567,13 @@ export const api = {
     save: (preferences: SellerEmailPreferences) => putJson<SellerEmailSettings>("/settings/email-alerts", preferences),
     preview: (body: SellerEmailPreviewInput, signal: AbortSignal) => postJson<SellerEmailPreview>("/settings/email-alerts/preview", body, { signal: signal }),
     sendTest: (body: SellerEmailPreviewInput) => postJson<SellerEmailTestResult>("/settings/email-alerts/test", body),
+  },
+  sellerPush: {
+    settings: (signal: AbortSignal) => read<SellerPushSettings>("/settings/push-notifications", { signal }),
+    save: (preferences: SellerPushPreferences) => putJson<SellerPushSettings>("/settings/push-notifications", preferences),
+    registerDevice: (body: SellerPushDeviceInput) => postJson<SellerPushDeviceResult>("/settings/push-notifications/devices", body),
+    unregisterDevice: (body: SellerPushDeviceInput) => del<SellerPushDeviceResult>("/settings/push-notifications/devices", body),
+    sendTest: () => postJson<SellerPushTestResult>("/settings/push-notifications/test"),
   },
   plaid: {
     status: (signal: AbortSignal) => read<PlaidStatus>("/business-expenses/plaid/status", { signal }),

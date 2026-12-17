@@ -281,6 +281,7 @@ ALLOWED_SELLER_SECURITY_DEFINER_FUNCS: frozenset[str] = frozenset({
     "account_deletion_ready",
     "account_photo_keys",
     "account_write_allowed",
+    "claim_seller_push_device",
     "delete_account",
     "finish_account_deletion",
     "secret_read",

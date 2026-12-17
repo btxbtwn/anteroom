@@ -82,7 +82,7 @@ struct SettingsRootView: View {
             .confirmationDialog("Sign out of Anteroom?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) {
                     signingOut = true
-                    Task { await session.signOut(); signingOut = false }
+                    Task { _ = await session.signOut(); signingOut = false }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {

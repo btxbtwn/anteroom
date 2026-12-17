@@ -2,18 +2,24 @@ import SwiftUI
 
 @main
 struct AnteroomApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var session = SessionStore()
+    @State private var pushRouter = PushNotificationRouter.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(session)
                 .environment(session.reachability)
+                .environment(pushRouter)
+                .environment(PushNotificationManager.shared)
                 .tint(WorkspaceStyle.accent)
                 .toggleStyle(WorkspaceSwitchStyle())
                 .task { await session.start() }
                 .onOpenURL { url in
-                    if let signIn = MarketplaceSignInReturn(url: url) {
+                    if let link = PushDeepLink(url: url) {
+                        pushRouter.open(link)
+                    } else if let signIn = MarketplaceSignInReturn(url: url) {
                         Task { await session.completeMarketplaceSignIn(signIn) }
                     } else {
                         Task { await session.completeSignIn(from: url) }

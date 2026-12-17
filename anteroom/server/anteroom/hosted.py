@@ -622,7 +622,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog, hosted_offer_scheduler,
                 hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks, hosted_sales_scheduler,
-                hosted_seller_email, plaid_expenses, runtime_invariant_auditor, sourcing_catalog,
+                hosted_seller_email, hosted_seller_push, plaid_expenses, runtime_invariant_auditor, sourcing_catalog,
             )
             from anteroom.services import background_tasks as queue
             from anteroom.routes.assistant import answer_task
@@ -648,6 +648,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             worker.add_done_callback(_watch_worker)
             sender = hosted_seller_email.available_sender()
             email_job = partial(hosted_seller_email.serve, engine, sender) if sender is not None else None
+            push_sender = hosted_seller_push.available_sender()
+            push_job = partial(hosted_seller_push.serve, engine, push_sender) if push_sender is not None else None
             starts[process_handoff.LEASE] = scheduler_set([
                 # Automations still submit regenerations through the same durable queue.
                 (lambda: hosted_automation_scheduler.serve(engine), 'anteroom-automations'),
@@ -663,6 +665,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 (lambda: runtime_invariant_auditor.serve(engine), 'anteroom-invariant-auditor'),
                 (lambda: sourcing_catalog.serve(engine), 'anteroom-sourcing-catalog'),
                 (email_job, 'anteroom-seller-email'),
+                (push_job, 'anteroom-seller-push'),
             ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
             from anteroom.services import hosted_promotion_scheduler, hosted_sale_checks
@@ -802,6 +805,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     from anteroom.routes.seller_email_alerts import public_router as email_unsubscribe_router, router as seller_email_router
     app.include_router(seller_email_router)
     app.include_router(email_unsubscribe_router)
+    from anteroom.routes.seller_push_notifications import router as seller_push_router
+    app.include_router(seller_push_router)
     from anteroom.routes.hosted_tasks import router as task_router
     app.include_router(task_router)
     from anteroom.routes.mac_inference import router as mac_ai_router

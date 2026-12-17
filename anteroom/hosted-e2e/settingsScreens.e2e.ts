@@ -190,6 +190,15 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.locator("#ships-from-zip")).toContainText("eBay, Mercari and Depop");
       await shot("settings-ships-from");
 
+      await openSettings(page, "Notifications", phone);
+      const push = page.locator("#seller-push-notifications");
+      await expect(push).toBeVisible();
+      await expect(push.getByRole("switch", { name: "Push notifications", exact: true })).not.toBeChecked();
+      await expect(push.getByRole("switch", { name: "Return needs restock", exact: true })).not.toBeChecked();
+      await expect(page.getByRole("button", { name: "Send test push", exact: true })).toBeDisabled();
+      await push.scrollIntoViewIfNeeded();
+      await shot("settings-notifications");
+
       await openPage(page, "Analytics", phone);
       await page.getByRole("tab", { name: "Expenses", exact: true }).click();
       await expect(page.getByRole("tab", { name: "Boxes", exact: true })).toHaveCount(0);

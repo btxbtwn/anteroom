@@ -250,6 +250,7 @@ _MODEL_MODULES: tuple[str, ...] = (
     "anteroom.models.user_secret",
     "anteroom.models.user_preference",
     "anteroom.models.seller_email",
+    "anteroom.models.push_notification",
     "anteroom.models.seller_change",
     "anteroom.models.listing_video",
     "anteroom.models.conversation",

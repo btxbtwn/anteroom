@@ -93,6 +93,7 @@ final class WorkspaceRuntimeModel {
 struct WorkspaceView: View {
     let api: AnteroomAPI
     @Environment(SessionStore.self) private var session
+    @Environment(PushNotificationRouter.self) private var pushRouter
     @Environment(\.scenePhase) private var scenePhase
     @State private var appearance: AppearanceModel
     @State private var bootstrap: WorkspaceRuntimeModel
@@ -100,6 +101,7 @@ struct WorkspaceView: View {
     @State private var loadAttempt = 0
     @State private var stalled = false
     @State private var signingOut = false
+    @State private var lastPushRoute: Int?
 
     init(api: AnteroomAPI) {
         self.api = api
@@ -124,6 +126,10 @@ struct WorkspaceView: View {
         .preferredColorScheme(appearance.theme.colorScheme)
         // Ends with this workspace: on sign-out or when another account signs in.
         .task { await session.followChanges() }
+        .task(id: pushRouter.request?.id) { routePendingPush() }
+        .onChange(of: bootstrap.runtime != nil) { _, loaded in
+            if loaded { routePendingPush() }
+        }
         .task(id: loadAttempt) {
             guard bootstrap.runtime == nil else { return }
             stalled = false
@@ -142,6 +148,7 @@ struct WorkspaceView: View {
                 await appearance.refresh()
                 await bootstrap.recoverIfUnavailable()
                 await attention.refresh()
+                await PushNotificationManager.shared.refresh(api: api)
             }
         }
         // A sale or a finished job elsewhere can raise an alert; a burst of
@@ -150,6 +157,22 @@ struct WorkspaceView: View {
             guard session.changes.listings + session.changes.jobs > 0 else { return }
             try? await Task.sleep(for: .milliseconds(1500))
             if !Task.isCancelled { await attention.refresh() }
+        }
+    }
+
+    /// Switch to the tab a push notification targets; the destination view
+    /// consumes the same router request and opens the item, approval or inbox.
+    private func routePendingPush() {
+        guard let runtime = bootstrap.runtime, let request = pushRouter.request,
+              request.id != lastPushRoute else { return }
+        lastPushRoute = request.id
+        switch request.link.destination {
+        case .listings:
+            bootstrap.selection = .inventory
+        case .automations, .settings:
+            bootstrap.selection = .more
+        case .today:
+            bootstrap.selection = runtime.views.contains("home") ? .today : .inventory
         }
     }
 
@@ -186,7 +209,7 @@ struct WorkspaceView: View {
                 Button("Sign out", role: .destructive) {
                     signingOut = true
                     Task {
-                        await session.signOut()
+                        _ = await session.signOut()
                         signingOut = false
                     }
                 }

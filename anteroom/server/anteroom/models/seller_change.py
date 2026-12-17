@@ -56,6 +56,9 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     # The email scheduler updates the next check regularly. Those writes do not refresh other screens.
     "seller_email_preferences": None,
     "seller_email_deliveries": None,
+    "seller_push_preferences": None,
+    "seller_push_devices": None,
+    "seller_push_deliveries": None,
     "attention_dismissals": "settings",
     "listing_templates": "settings",
     "assistant_threads": "assistant",

@@ -87,6 +87,10 @@ echo "Test seller email preferences and preview"
 xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Tests/SellerEmailTests.swift -o "$RUNNER_TEMP/seller-email-tests"
 "$RUNNER_TEMP/seller-email-tests"
 
+echo "Test push notification contracts and routing"
+xcrun swiftc Sources/API/Generated/APIContract.swift Sources/API/Models.swift Sources/Notifications/PushDeepLink.swift Sources/Notifications/PushNotificationPolicy.swift Tests/PushNotificationTests.swift -o "$RUNNER_TEMP/push-notification-tests"
+"$RUNNER_TEMP/push-notification-tests"
+
 echo "Test appearance preference contract"
 xcrun swiftc Sources/API/AppearancePreferences.swift Tests/AppearancePreferencesTests.swift -o "$RUNNER_TEMP/appearance-tests"
 "$RUNNER_TEMP/appearance-tests"

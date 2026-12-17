@@ -68,6 +68,7 @@ final class SessionStore {
             refreshedToken: { try await SessionStore.renewing { try await client.auth.refreshSession().accessToken } },
             signedOut: { await ended.fire() }),
             databaseUnavailable: { Task { @MainActor in reachability.note() } })
+        PushNotificationManager.shared.attach(api: api)
         ended.handler = { [weak self] in await self?.sessionEnded() }
     }
 
@@ -234,13 +235,20 @@ final class SessionStore {
         await changes.follow(client: client, userID: user.id)
     }
 
-    func signOut() async {
+    func signOut() async -> Bool {
         signingOut = true
         defer { signingOut = false }
+        // Remove this iPhone's push token while the seller's session can still authorize it.
+        guard await PushNotificationManager.shared.forgetSeller(api: api) else {
+            marketplaceSignInMessage = PushNotificationManager.shared.lastError
+                ?? "Could not sign out while removing this iPhone from push notifications. Try again."
+            return false
+        }
         try? await client?.auth.signOut()
         UserDefaults.standard.removeObject(forKey: Self.pendingResetKey)
         await forgetSeller()
         state = .signedOut
+        return true
     }
 
     /// The server refused the sign-in and it could not be renewed: back to the sign-in screen.
@@ -257,6 +265,7 @@ final class SessionStore {
     /// Nothing of this seller's stays on the phone after sign-out.
     private func forgetSeller() async {
         reachability.reset()
+        await PushNotificationManager.shared.forgetSeller(api: api)
         await api?.forgetSeller()
         URLCache.shared.removeAllCachedResponses()
         PhotoCache.images.removeAllObjects()
