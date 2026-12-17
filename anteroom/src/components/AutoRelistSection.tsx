@@ -37,7 +37,7 @@ import { Input } from "./ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
-import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspacePage";
+import { EmptyRow, FormField, PageError, PageSection, Panel, ScrollableList } from "./WorkspacePage";
 
 const KEY = autoRelistRulesQuery.queryKey;
 const SCHEDULED_KEY = autoRelistScheduledQuery.queryKey;
@@ -777,9 +777,11 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
       {refreshes.data?.length ? (
         <Panel>
           <h3 className="px-4 py-2.5 text-xs font-medium text-muted-foreground">Listing refreshes</h3>
-          {refreshes.data.map((item) => (
-            <RefreshRow key={item.id} item={item} onOpenListing={onOpenListing} />
-          ))}
+          <ScrollableList label="Listing refreshes" className="divide-y divide-border/50">
+            {refreshes.data.map((item) => (
+              <RefreshRow key={item.id} item={item} onOpenListing={onOpenListing} />
+            ))}
+          </ScrollableList>
         </Panel>
       ) : null}
 
@@ -788,38 +790,40 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
           <div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-2.5 text-xs font-medium text-muted-foreground">
             <span>Scheduled relists ({scheduled.length})</span>
           </div>
-          <ul className="divide-y divide-border/50">
-            {scheduled.map((item) => (
-              <li key={item.id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate font-medium text-foreground">{item.title || item.conversation_id}</span>
-                  <span className="text-xs text-muted-foreground tabular-nums sm:truncate">
-                    Cadence · Scheduled for {formatSlotWhen(item.scheduled_for)} on {marketplaceName(item.marketplace)}
-                    {item.price != null && item.proposed_price != null && item.price !== item.proposed_price
-                      ? ` · $${item.price} → $${item.proposed_price}`
-                      : ""}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {onOpenListing ? (
-                    <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(item.conversation_id)}>
-                      Open listing
-                      <ArrowRightIcon />
+          <ScrollableList label="Scheduled relists">
+            <ul className="divide-y divide-border/50">
+              {scheduled.map((item) => (
+                <li key={item.id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-medium text-foreground">{item.title || item.conversation_id}</span>
+                    <span className="text-xs text-muted-foreground tabular-nums sm:truncate">
+                      Cadence · Scheduled for {formatSlotWhen(item.scheduled_for)} on {marketplaceName(item.marketplace)}
+                      {item.price != null && item.proposed_price != null && item.price !== item.proposed_price
+                        ? ` · $${item.price} → $${item.proposed_price}`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {onOpenListing ? (
+                      <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(item.conversation_id)}>
+                        Open listing
+                        <ArrowRightIcon />
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => skipScheduled.mutate(item.id)}
+                    >
+                      Skip
                     </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => skipScheduled.mutate(item.id)}
-                  >
-                    Skip
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </ScrollableList>
         </Panel>
       ) : cadenceEnabled && anyCadenceRuleEnabled ? (
         <EmptyRow>
@@ -835,25 +839,27 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
           </CollapsibleTrigger>
           <CollapsiblePanel className="mt-2">
             <Panel>
-              {logs.map((entry) => (
-                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-foreground">
-                      {entry.title || entry.conversation_id} · {marketplaceName(entry.marketplace)}
-                    </p>
-                    <p className={entry.status === "failed" || entry.status === "down_needs_relist" ? "text-destructive-foreground" : "text-muted-foreground"}>
-                      {STATUS_LABELS.get(entry.status) ?? "Unknown status"}
-                      {entry.old_price != null && entry.new_price != null && entry.old_price !== entry.new_price
-                        ? ` · $${entry.old_price} → $${entry.new_price}`
-                        : ""}
-                      {entry.reason ? ` · ${entry.reason}` : ""}
-                    </p>
+              <ScrollableList label="Auto-relist log" className="divide-y divide-border/50">
+                {logs.map((entry) => (
+                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">
+                        {entry.title || entry.conversation_id} · {marketplaceName(entry.marketplace)}
+                      </p>
+                      <p className={entry.status === "failed" || entry.status === "down_needs_relist" ? "text-destructive-foreground" : "text-muted-foreground"}>
+                        {STATUS_LABELS.get(entry.status) ?? "Unknown status"}
+                        {entry.old_price != null && entry.new_price != null && entry.old_price !== entry.new_price
+                          ? ` · $${entry.old_price} → $${entry.new_price}`
+                          : ""}
+                        {entry.reason ? ` · ${entry.reason}` : ""}
+                      </p>
+                    </div>
+                    <span className="tabular-nums text-muted-foreground">
+                      {entry.created_at ? new Date(entry.created_at).toLocaleString() : ""}
+                    </span>
                   </div>
-                  <span className="tabular-nums text-muted-foreground">
-                    {entry.created_at ? new Date(entry.created_at).toLocaleString() : ""}
-                  </span>
-                </div>
-              ))}
+                ))}
+              </ScrollableList>
             </Panel>
           </CollapsiblePanel>
         </Collapsible>

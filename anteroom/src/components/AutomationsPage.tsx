@@ -33,7 +33,8 @@ import { emptyPromotionForm, formFromAutomation, type PromotionAutomationForm } 
 import { EbayOffersSettings } from "./settings/EbayOffersSettings";
 import { marketplaceName } from "./marketplaceNames";
 import {
-  EmptyRow, FormError, FormField, ListRow, PageError, PageHeader, PageNote, PageSection, Panel, RowList, WorkspacePage,
+  EmptyRow, FormError, FormField, ListRow, PageError, PageHeader, PageNote, PageSection, Panel, RowList, ScrollableList,
+  WorkspacePage,
 } from "./WorkspacePage";
 import { useWorkspaceRuntime } from "../app/runtime";
 import {
@@ -357,7 +358,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
             </> : null}
           </> : undefined}
         >
-          <RowList>
+          <RowList scrollable label="Items waiting for approval">
             {waiting.map((row) => (
               <li key={row.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
                 <Checkbox aria-label={`Select ${row.title || row.conversation_id}`} checked={selectedApprovals.includes(row.id)}
@@ -406,7 +407,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
 
       {down.length ? (
         <PageSection title="Taken down, not relisted yet">
-          <RowList>
+          <RowList scrollable label="Items taken down, not relisted yet">
             {down.map((gap: RelistGap) => (
               <ListRow
                 key={gap.id}
@@ -449,72 +450,74 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
               <span className="w-24 text-center">On</span>
               <span className="w-7" />
             </div>
-            <ul className="divide-y divide-border/50">
-              {tasks.map((task) => {
-                const view = scheduledRow(task);
-                return (
-                  <AutomationRow
-                    key={view.key}
-                    view={view}
-                    busy={busy === view.key}
-                    onOpen={() => openPanel({ kind: "edit", task })}
-                    onToggle={(on) => setActive(task, on)}
-                    menu={(
-                      <>
-                        <MenuItem onClick={() => openPanel({ kind: "edit", task })}>Edit</MenuItem>
-                        {task.status !== "draft" ? (
-                          <>
-                            <MenuItem onClick={() => run(task, true)}>Dry run</MenuItem>
-                            <MenuItem onClick={() => run(task, false)}>Run now</MenuItem>
-                          </>
-                        ) : null}
-                        <MenuItem onClick={() => showHistory(task)}>History</MenuItem>
-                        <MenuSeparator />
-                        <MenuItem variant="destructive" onClick={() => void remove(task)}>Delete</MenuItem>
-                      </>
-                    )}
-                  />
-                );
-              })}
-              {ebayStatus ? (() => {
-                const view = ebayOffersRow(ebayStatus);
-                return (
-                  <AutomationRow
-                    view={view}
-                    busy={busy === view.key}
-                    onOpen={() => openPanel({ kind: "ebay_offers" })}
-                    onToggle={setEbayOffers}
-                    menu={(
-                      <>
-                        {ebayStatus.connected ? null : <MenuItem disabled={busy === view.key} onClick={connectEbay}>Connect eBay</MenuItem>}
-                        <MenuItem onClick={() => openPanel({ kind: "ebay_offers" })}>Edit</MenuItem>
-                        <MenuItem disabled={!view.on} onClick={() => setEbayOffers(false)}>Pause all</MenuItem>
-                      </>
-                    )}
-                  />
-                );
-              })() : null}
-              {sharing.map((row) => {
-                const view = promotionRow(row);
-                return (
-                  <AutomationRow
-                    key={view.key}
-                    view={view}
-                    busy={busy === view.key}
-                    onOpen={() => openPanel({ kind: "promotion", form: formFromAutomation(row) })}
-                    onToggle={(on) => setPromotion(row, on)}
-                    menu={(
-                      <>
-                        <MenuItem onClick={() => openPanel({ kind: "promotion", form: formFromAutomation(row) })}>Edit</MenuItem>
-                        <MenuItem onClick={() => openPanel({ kind: "promotion_details", row })}>Listings and activity</MenuItem>
-                        <MenuSeparator />
-                        <MenuItem variant="destructive" onClick={() => void removePromotion(row)}>Delete</MenuItem>
-                      </>
-                    )}
-                  />
-                );
-              })}
-            </ul>
+            <ScrollableList label="Automation rows">
+              <ul className="divide-y divide-border/50">
+                {tasks.map((task) => {
+                  const view = scheduledRow(task);
+                  return (
+                    <AutomationRow
+                      key={view.key}
+                      view={view}
+                      busy={busy === view.key}
+                      onOpen={() => openPanel({ kind: "edit", task })}
+                      onToggle={(on) => setActive(task, on)}
+                      menu={(
+                        <>
+                          <MenuItem onClick={() => openPanel({ kind: "edit", task })}>Edit</MenuItem>
+                          {task.status !== "draft" ? (
+                            <>
+                              <MenuItem onClick={() => run(task, true)}>Dry run</MenuItem>
+                              <MenuItem onClick={() => run(task, false)}>Run now</MenuItem>
+                            </>
+                          ) : null}
+                          <MenuItem onClick={() => showHistory(task)}>History</MenuItem>
+                          <MenuSeparator />
+                          <MenuItem variant="destructive" onClick={() => void remove(task)}>Delete</MenuItem>
+                        </>
+                      )}
+                    />
+                  );
+                })}
+                {ebayStatus ? (() => {
+                  const view = ebayOffersRow(ebayStatus);
+                  return (
+                    <AutomationRow
+                      view={view}
+                      busy={busy === view.key}
+                      onOpen={() => openPanel({ kind: "ebay_offers" })}
+                      onToggle={setEbayOffers}
+                      menu={(
+                        <>
+                          {ebayStatus.connected ? null : <MenuItem disabled={busy === view.key} onClick={connectEbay}>Connect eBay</MenuItem>}
+                          <MenuItem onClick={() => openPanel({ kind: "ebay_offers" })}>Edit</MenuItem>
+                          <MenuItem disabled={!view.on} onClick={() => setEbayOffers(false)}>Pause all</MenuItem>
+                        </>
+                      )}
+                    />
+                  );
+                })() : null}
+                {sharing.map((row) => {
+                  const view = promotionRow(row);
+                  return (
+                    <AutomationRow
+                      key={view.key}
+                      view={view}
+                      busy={busy === view.key}
+                      onOpen={() => openPanel({ kind: "promotion", form: formFromAutomation(row) })}
+                      onToggle={(on) => setPromotion(row, on)}
+                      menu={(
+                        <>
+                          <MenuItem onClick={() => openPanel({ kind: "promotion", form: formFromAutomation(row) })}>Edit</MenuItem>
+                          <MenuItem onClick={() => openPanel({ kind: "promotion_details", row })}>Listings and activity</MenuItem>
+                          <MenuSeparator />
+                          <MenuItem variant="destructive" onClick={() => void removePromotion(row)}>Delete</MenuItem>
+                        </>
+                      )}
+                    />
+                  );
+                })}
+              </ul>
+            </ScrollableList>
           </Panel>
         )}
       </PageSection>

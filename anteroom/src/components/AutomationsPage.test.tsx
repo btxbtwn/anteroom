@@ -128,6 +128,7 @@ describe("AutomationsPage", () => {
     expect(html).toContain('title="Every day 9:00 AM · listed 60+ days on eBay, Poshmark"');
     expect(html).not.toContain("@2xl/page:truncate");
     expect(html).not.toContain("No automations yet.");
+    expect(html).toContain('aria-label="Automation rows"');
   });
 
   it("shows items waiting for approval, each approved on its own", () => {
@@ -143,6 +144,7 @@ describe("AutomationsPage", () => {
     expect(html).toContain("Dismiss");
     expect(html).toContain("Select all");
     expect(html).toContain('aria-label="Select Blue tee"');
+    expect(html).toContain('aria-label="Items waiting for approval"');
     const web = hosted(["inventory"]);
     expect(web).toContain('aria-describedby="approval-reason-p1"');
     // renderToStaticMarkup escapes the apostrophe.

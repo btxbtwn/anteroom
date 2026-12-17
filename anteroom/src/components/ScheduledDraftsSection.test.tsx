@@ -124,6 +124,10 @@ describe("ScheduledDraftsSection", () => {
     const rowButtons = buttonsByText("Open listing");
     expect(rowButtons).toHaveLength(2);
     expect(rowButtons[0].querySelector("svg")).not.toBeNull();
+    const draftList = container?.querySelector('[aria-label="Scheduled drafts"]');
+    expect(draftList?.getAttribute("role")).toBe("group");
+    expect(draftList?.className).toContain("max-h-80");
+    expect(draftList?.className).toContain("overflow-y-auto");
 
     act(() => {
       rowButtons[0].click();

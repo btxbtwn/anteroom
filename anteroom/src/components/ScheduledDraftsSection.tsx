@@ -29,7 +29,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsi
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
-import { EmptyRow, FormField, PageError, PageSection, Panel } from "./WorkspacePage";
+import { EmptyRow, FormField, PageError, PageSection, Panel, ScrollableList } from "./WorkspacePage";
 
 const SCHEDULE_MARKETPLACES = ["ebay", "etsy", "poshmark", "mercari", "depop"] as const;
 const KEY = scheduledDraftsQuery.queryKey;
@@ -391,50 +391,52 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
             </div>
           </div>
 
-          <ul className="divide-y divide-border/50">
-            {drafts.map((draft) => (
-              <li key={draft.conversation_id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
-                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                  <Checkbox
-                    checked={Boolean(selected[draft.conversation_id])}
-                    disabled={busy}
-                    onCheckedChange={(checked) =>
-                      setSelected((prev) => ({ ...prev, [draft.conversation_id]: checked === true }))
-                    }
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate font-medium text-foreground">{draft.title || draft.conversation_id}</span>
-                    <span
-                      className={
-                        isFailedStatus(draft.scheduled_status)
-                          ? "text-xs text-destructive-foreground sm:truncate"
-                          : "text-xs text-muted-foreground sm:truncate"
-                      }
-                    >
-                      {statusSummary(draft)}
-                    </span>
-                  </span>
-                </label>
-                <div className="flex items-center gap-2 pl-6 sm:pl-0">
-                  <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(draft.conversation_id)}>
-                    Open listing
-                    <ArrowRightIcon />
-                  </Button>
-                  {draft.scheduled_publish_at || isFailedStatus(draft.scheduled_status) ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
+          <ScrollableList label="Scheduled drafts">
+            <ul className="divide-y divide-border/50">
+              {drafts.map((draft) => (
+                <li key={draft.conversation_id} className="flex flex-col gap-2 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-x-4">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                    <Checkbox
+                      checked={Boolean(selected[draft.conversation_id])}
                       disabled={busy}
-                      onClick={() => unscheduleOne.mutate(draft.conversation_id)}
-                    >
-                      Unschedule
+                      onCheckedChange={(checked) =>
+                        setSelected((prev) => ({ ...prev, [draft.conversation_id]: checked === true }))
+                      }
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate font-medium text-foreground">{draft.title || draft.conversation_id}</span>
+                      <span
+                        className={
+                          isFailedStatus(draft.scheduled_status)
+                            ? "text-xs text-destructive-foreground sm:truncate"
+                            : "text-xs text-muted-foreground sm:truncate"
+                        }
+                      >
+                        {statusSummary(draft)}
+                      </span>
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-2 pl-6 sm:pl-0">
+                    <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(draft.conversation_id)}>
+                      Open listing
+                      <ArrowRightIcon />
                     </Button>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
+                    {draft.scheduled_publish_at || isFailedStatus(draft.scheduled_status) ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => unscheduleOne.mutate(draft.conversation_id)}
+                      >
+                        Unschedule
+                      </Button>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </ScrollableList>
         </Panel>
       )}
 
@@ -446,28 +448,30 @@ export function ScheduledDraftsSection({ onOpenListing }: { onOpenListing: (id: 
           </CollapsibleTrigger>
           <CollapsiblePanel className="mt-2">
             <Panel>
-              {logs.map((entry) => (
-                <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-foreground">
-                      {entry.title || entry.conversation_id} · {entry.marketplaces.map(marketplaceName).join(", ")}
-                    </p>
-                    <p className={isFailedStatus(entry.status) ? "text-destructive-foreground" : "text-muted-foreground"}>
-                      {historyStatusLabel(entry.status)}
-                      {entry.error ? ` · ${entry.error}` : ""}
-                    </p>
+              <ScrollableList label="Scheduled publish history" className="divide-y divide-border/50">
+                {logs.map((entry) => (
+                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium text-foreground">
+                        {entry.title || entry.conversation_id} · {entry.marketplaces.map(marketplaceName).join(", ")}
+                      </p>
+                      <p className={isFailedStatus(entry.status) ? "text-destructive-foreground" : "text-muted-foreground"}>
+                        {historyStatusLabel(entry.status)}
+                        {entry.error ? ` · ${entry.error}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="tabular-nums text-muted-foreground">{formatWhen(entry.created_at)}</span>
+                      {entry.conversation_id ? (
+                        <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(entry.conversation_id)}>
+                          Open listing
+                          <ArrowRightIcon />
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="tabular-nums text-muted-foreground">{formatWhen(entry.created_at)}</span>
-                    {entry.conversation_id ? (
-                      <Button type="button" size="xs" variant="outline" onClick={() => onOpenListing(entry.conversation_id)}>
-                        Open listing
-                        <ArrowRightIcon />
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </ScrollableList>
             </Panel>
           </CollapsiblePanel>
         </Collapsible>
