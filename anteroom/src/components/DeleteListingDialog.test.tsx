@@ -58,8 +58,20 @@ describe("DeleteListingDialog", () => {
     };
   }
 
-  function findButton(label: string) {
+  function findButton(label: string): HTMLButtonElement | null {
     return Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === label) ?? null;
+  }
+
+  async function waitForButton(label: string, { enabled = false } = {}): Promise<HTMLButtonElement> {
+    return vi.waitFor(
+      () => {
+        const button = findButton(label);
+        expect(button).not.toBeNull();
+        if (enabled) expect(button!.disabled).toBe(false);
+        return button!;
+      },
+      { timeout: 3000 },
+    );
   }
 
   it("requires two deliberate steps and deletes only after final confirmation", async () => {
@@ -79,26 +91,24 @@ describe("DeleteListingDialog", () => {
     const { mount, onClose, onDeleted } = renderDialog();
     await mount();
 
+    const continueBtn = await waitForButton("Continue", { enabled: true });
     expect(previewSpy).toHaveBeenCalledWith(["conv-1"]);
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("A private draft may still exist on eBay.");
 
-    const continueBtn = findButton("Continue");
-    expect(continueBtn).not.toBeNull();
     await act(async () => {
-      continueBtn!.click();
+      continueBtn.click();
       await flush();
     });
-    await vi.waitFor(() => expect(findButton("Delete from Anteroom")).not.toBeNull());
+    await waitForButton("Delete from Anteroom", { enabled: true });
 
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("Confirm permanent deletion");
     expect(document.body.textContent).toContain("A private draft may still exist on eBay.");
 
-    const deleteBtn = findButton("Delete from Anteroom");
-    expect(deleteBtn).not.toBeNull();
+    const deleteBtn = await waitForButton("Delete from Anteroom", { enabled: true });
     await act(async () => {
-      deleteBtn!.click();
+      deleteBtn.click();
       await flush();
       await flush();
     });
@@ -122,8 +132,9 @@ describe("DeleteListingDialog", () => {
     const { mount, onClose, onDeleted } = renderDialog();
     await mount();
 
+    const continueBtn = await waitForButton("Continue", { enabled: true });
     await act(async () => {
-      findButton("Continue")!.click();
+      continueBtn.click();
       await flush();
     });
     await act(async () => {
@@ -151,9 +162,9 @@ describe("DeleteListingDialog", () => {
     const { mount } = renderDialog();
     await mount();
 
-    expect(document.body.textContent).toContain("recorded sales");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("recorded sales"), { timeout: 3000 });
     expect(findButton("Continue")).toBeNull();
-    expect(findButton("Close")).not.toBeNull();
+    await waitForButton("Close");
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
@@ -178,18 +189,19 @@ describe("DeleteListingDialog", () => {
     const { mount, onClose, onDeleted } = renderDialog();
     await mount();
 
+    const continueBtn = await waitForButton("Continue", { enabled: true });
     await act(async () => {
-      findButton("Continue")!.click();
+      continueBtn.click();
       await flush();
     });
-    await vi.waitFor(() => expect(findButton("Delete from Anteroom")).not.toBeNull());
+    const deleteBtn = await waitForButton("Delete from Anteroom", { enabled: true });
     await act(async () => {
-      findButton("Delete from Anteroom")!.click();
+      deleteBtn.click();
       await flush();
       await flush();
     });
 
-    expect(document.body.textContent).toContain("Still listed on eBay");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Still listed on eBay"), { timeout: 3000 });
     expect(onDeleted).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
