@@ -1,3 +1,0 @@
-- Sales records search now waits until you pause typing and keeps the current rows visible while matches load.
-- Bulk photo edits start loading draft photos immediately instead of waiting for schedules first.
-- Opening a listing from the inventory table starts preparing it on hover, and promotion floor prices load faster for multi-item selections.
