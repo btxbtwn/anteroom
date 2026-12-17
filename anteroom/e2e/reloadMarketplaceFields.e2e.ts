@@ -1,4 +1,5 @@
-import { test, expect, createListing, openListing, openForm, titleBox } from "./fixtures";
+import { test, expect, createListing, openListing, titleBox } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("Reload fields appears only to retry a failed automatic reload, and keeps answers", async ({ page, request, phone }, info) => {
   test.setTimeout(90_000);

@@ -1,5 +1,6 @@
 import { deflateSync } from "node:zlib";
-import { expect, openForm, openListing, showStatusTab, test } from "./fixtures";
+import { expect, openListing, showStatusTab, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 /** PNG chunk checksum, including on Node versions before zlib exposed crc32. */
 function crc32(bytes: Buffer): number {

@@ -1,4 +1,5 @@
-import { createListing, expect, openListing, openForm, test } from "./fixtures";
+import { createListing, expect, openListing, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 const GIRLS_SCARVES = "Clothing, Shoes & Accessories > Kids > Girls > Girls' Accessories > Scarves & Wraps";
 

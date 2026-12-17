@@ -1,4 +1,5 @@
-import { createListing, expect, openForm, openListing, test } from "./fixtures";
+import { createListing, expect, openListing, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("a marketplace description that differs from General can copy General in one click", async ({ page, request, phone }, info) => {
   test.setTimeout(150_000);

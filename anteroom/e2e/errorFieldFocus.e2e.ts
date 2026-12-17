@@ -1,4 +1,5 @@
-import { createListing, expect, openListing, openForm, test } from "./fixtures";
+import { createListing, expect, openListing, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("the pinned validation summary takes a delisted Depop draft to Size", async ({ page, phone, request }, info) => {
   await page.emulateMedia({ colorScheme: phone ? "dark" : "light" });

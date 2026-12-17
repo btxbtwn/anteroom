@@ -1,4 +1,5 @@
-import { createListing, expect, openForm, openListing, test, titleBox } from "./fixtures";
+import { createListing, expect, openListing, test, titleBox } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 const SAMPLES = [
   "Levi's M Blue Cotton Crew Neck T-Shirt",

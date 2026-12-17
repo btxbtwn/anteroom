@@ -1,4 +1,5 @@
-import { createListing, expect, openListing, openForm, test, titleBox } from "./fixtures";
+import { createListing, expect, openListing, test, titleBox } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("manual General edits reach every marketplace and survive reload without generation", async ({page, request, phone}, info) => {
   test.setTimeout(150_000);

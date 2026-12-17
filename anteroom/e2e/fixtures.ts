@@ -166,6 +166,6 @@ export async function openForm(page: Page, phone: boolean, name: string): Promis
     await nav.getByRole("button", { name: /^Form, / }).click();
     await page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
   } else {
-    await nav.getByRole("listitem", { name, exact: true }).getByRole("button").first().click();
+    await nav.getByRole("button", { name: new RegExp(`^${name} ${name}`) }).click();
   }
 }

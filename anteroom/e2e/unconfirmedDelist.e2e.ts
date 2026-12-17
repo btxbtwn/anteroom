@@ -1,4 +1,5 @@
-import { createListing, expect, openForm, openListing, test } from "./fixtures";
+import { createListing, expect, openListing, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("View opens the saved marketplace link when the result is unconfirmed", async ({ context, page, phone, request }, info) => {
   const title = `Unconfirmed delist ${info.project.name} ${Date.now()}`;

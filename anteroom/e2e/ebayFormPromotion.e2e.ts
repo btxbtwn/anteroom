@@ -1,4 +1,5 @@
-import { createListing, expect, openForm, openListing, test } from "./fixtures";
+import { createListing, expect, openListing, test } from "./fixtures";
+import { openForm } from "./marketplaceRail";
 
 test("eBay form saves the campaign and rate from an explicit opt-in", async ({ page, phone, request }, info) => {
   test.setTimeout(90_000);
